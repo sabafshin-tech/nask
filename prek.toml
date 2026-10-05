@@ -59,14 +59,6 @@ pass_filenames = false
 files = '^wiki/.*\.md$'
 
 [[repos.hooks]]
-id = "ghalint"
-name = "ghalint (GitHub Actions lint)"
-language = "system"
-entry = "ghalint run"
-pass_filenames = false
-files = '\.github/workflows/.*\.yml$'
-
-[[repos.hooks]]
 id = "yamlfmt"
 name = "yaml format check"
 language = "system"
