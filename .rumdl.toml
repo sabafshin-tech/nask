@@ -1,0 +1,29 @@
+[global]
+disable = ["MD012", "MD013", "MD025", "MD033", "MD072", "MD082"]
+respect-gitignore = true
+
+[MD060]
+enabled = true
+style = "compact"
+
+[MD070]
+enabled = true
+
+[MD073]
+enabled = true
+
+[MD080]
+enabled = true
+levels = [1, 2]
+
+[MD083]
+enabled = true
+
+[MD084]
+enabled = true
+
+[MD085]
+enabled = true
+
+[MD088]
+enabled = true

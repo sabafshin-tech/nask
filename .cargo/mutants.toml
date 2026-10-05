@@ -1,0 +1,8 @@
+examine_globs = [
+  "crates/nask-core/src/parse.rs",
+  "crates/nask-core/src/codeblock.rs",
+  "crates/nask-core/src/fold.rs",
+  "crates/nask-core/src/edit_batch.rs",
+]
+
+test_package = ["nask-core"]

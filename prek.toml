@@ -1,0 +1,103 @@
+[default_language_version]
+python = "python3"
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-yaml" },
+  { id = "check-json" },
+  { id = "check-toml" },
+  { id = "check-xml" },
+  { id = "check-merge-conflict" },
+  { id = "end-of-file-fixer" },
+  { id = "trailing-whitespace" },
+  { id = "mixed-line-ending", args = ["--fix=lf"] },
+  { id = "check-added-large-files", args = ["--maxkb=500"] },
+  { id = "check-case-conflict" },
+  { id = "check-illegal-windows-names" },
+  { id = "check-executables-have-shebangs" },
+  { id = "check-shebang-scripts-are-executable" },
+  { id = "check-symlinks" },
+  { id = "detect-private-key" },
+  { id = "check-vcs-permalinks" },
+  { id = "fix-byte-order-marker" },
+]
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "license-headers-mit"
+name = "license headers MIT: addlicense on changed crates/nask-core .rs files"
+language = "system"
+entry = "addlicense -c sabafshin-tech -y 2026 -s=only -l mit"
+files = '^crates/nask-core/.*\.rs$'
+exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edit_batch)\.rs|crates/nask-mcp/src/tools/query\.rs|README\.md)$'
+
+[[repos.hooks]]
+id = "license-headers-apache"
+name = "license headers Apache-2.0: addlicense on changed cli/mcp/api .rs files"
+language = "system"
+entry = "addlicense -c sabafshin-tech -y 2026 -s=only -l apache"
+files = '^(crates/(nask-cli|nask-mcp|nask-api)|xtask)/.*\.rs$'
+exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edit_batch)\.rs|crates/nask-mcp/src/tools/query\.rs|README\.md)$'
+
+[[repos.hooks]]
+id = "help-text-hygiene"
+name = "help-text hygiene: no dev-process vocabulary in rendered help or shipped resources"
+language = "system"
+entry = "scripts/help-text-hygiene.sh"
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
+id = "guides-hygiene"
+name = "guides hygiene: no editorial meta vocabulary in the wiki guide corpus"
+language = "system"
+entry = "scripts/guides-hygiene.sh"
+pass_filenames = false
+files = '^wiki/.*\.md$'
+
+[[repos.hooks]]
+id = "ghalint"
+name = "ghalint (GitHub Actions lint)"
+language = "system"
+entry = "ghalint run"
+pass_filenames = false
+files = '\.github/workflows/.*\.yml$'
+
+[[repos.hooks]]
+id = "yamlfmt"
+name = "yaml format check"
+language = "system"
+entry = "yamlfmt -lint"
+files = '\.(yaml|yml)$'
+
+[[repos.hooks]]
+id = "shellcheck"
+name = "shellcheck (shell lint)"
+language = "system"
+entry = "shellcheck --severity=warning"
+files = '\.sh$'
+
+[[repos.hooks]]
+id = "rumdl"
+name = "rumdl (markdown lint)"
+language = "system"
+entry = "rumdl check"
+files = '\.md$'
+exclude = '(CHANGELOG\.md|resources/|^issues/|^scripts/nd-to-nask/tests/fixtures/)'
+
+[[repos.hooks]]
+id = "actionlint"
+name = "actionlint (workflow lint)"
+language = "system"
+entry = "actionlint"
+pass_filenames = false
+
+[[repos.hooks]]
+id = "gitleaks"
+name = "gitleaks (secret scan)"
+language = "system"
+entry = "gitleaks protect --staged --no-banner"
+pass_filenames = false
