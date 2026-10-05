@@ -78,7 +78,7 @@ name = "rumdl (markdown lint)"
 language = "system"
 entry = "rumdl check"
 files = '\.md$'
-exclude = '(CHANGELOG\.md|resources/|^issues/|^scripts/nd-to-nask/tests/fixtures/)'
+exclude = '(CHANGELOG\.md|resources/)'
 
 [[repos.hooks]]
 id = "actionlint"

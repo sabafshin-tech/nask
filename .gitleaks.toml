@@ -1,7 +1,2 @@
 [extend]
 useDefault = true
-
-[[allowlists]]
-description = "nd vault bookkeeping: document version/content tokens are sha256 hashes, not secrets"
-paths = ['''^issues/.*\.md$''', '''^issues/\.archive/closed\.jsonl$''']
-regexes = ['''sha256:[0-9a-f]{64}''']
