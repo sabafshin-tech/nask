@@ -7,10 +7,8 @@ for readers years from now: what changed, why, and how it was verified; scoped
 to the change, neutral in tone. Leave out anything that only makes sense during
 the review.
 
-Remove the `# Pull Request` heading and the guidance comments when filling in.
+Remove the guidance comments when filling in.
 -->
-
-# Pull Request
 
 ## Summary
 
