@@ -30,7 +30,7 @@ repo = "local"
 id = "license-headers-mit"
 name = "license headers MIT: addlicense on changed crates/nask-core .rs files"
 language = "system"
-entry = "addlicense -c sabafshin-tech -y 2026 -s=only -l mit"
+entry = 'addlicense -c "Afshin Sabahi (sabafshin)" -y 2026 -s=only -l mit'
 files = '^crates/nask-core/.*\.rs$'
 exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edit_batch)\.rs|crates/nask-mcp/src/tools/query\.rs|README\.md)$'
 
@@ -38,7 +38,7 @@ exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edi
 id = "license-headers-apache"
 name = "license headers Apache-2.0: addlicense on changed cli/mcp/api .rs files"
 language = "system"
-entry = "addlicense -c sabafshin-tech -y 2026 -s=only -l apache"
+entry = 'addlicense -c "Afshin Sabahi (sabafshin)" -y 2026 -s=only -l apache'
 files = '^(crates/(nask-cli|nask-mcp|nask-api)|xtask)/.*\.rs$'
 exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edit_batch)\.rs|crates/nask-mcp/src/tools/query\.rs|README\.md)$'
 
