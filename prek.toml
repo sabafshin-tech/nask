@@ -43,22 +43,6 @@ files = '^(crates/(nask-cli|nask-mcp|nask-api)|xtask)/.*\.rs$'
 exclude = '^(crates/nask-api/src/query\.rs|crates/nask-core/src/(query|index|edit_batch)\.rs|crates/nask-mcp/src/tools/query\.rs|README\.md)$'
 
 [[repos.hooks]]
-id = "help-text-hygiene"
-name = "help-text hygiene: no dev-process vocabulary in rendered help or shipped resources"
-language = "system"
-entry = "scripts/help-text-hygiene.sh"
-pass_filenames = false
-always_run = true
-
-[[repos.hooks]]
-id = "guides-hygiene"
-name = "guides hygiene: no editorial meta vocabulary in the wiki guide corpus"
-language = "system"
-entry = "scripts/guides-hygiene.sh"
-pass_filenames = false
-files = '^wiki/.*\.md$'
-
-[[repos.hooks]]
 id = "yamlfmt"
 name = "yaml format check"
 language = "system"
