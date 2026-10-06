@@ -1,5 +1,8 @@
-# Repository tool pins (non-cargo). rustup is pinned here; the Rust toolchain
-# itself stays rustup-managed from rust-toolchain.toml.
+# Repository tool pins. rustup is pinned here; the Rust toolchain is read from
+# rust-toolchain.toml via idiomatic discovery and stays the single toolchain pin.
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+
 [tools]
 "aqua:j178/prek" = "0.5.5"
 "aqua:google/addlicense" = "1.2.0"
