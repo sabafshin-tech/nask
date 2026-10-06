@@ -10,7 +10,7 @@
 //! # rumdl integration (library crate, not CLI)
 //!
 //! `rumdl_lib` (the `rumdl` crate, pinned exactly in `Cargo.toml` and kept
-//! in lockstep with the aqua-pinned CLI in `aqua.yaml`) is linked with
+//! in lockstep with the mise-pinned CLI in `mise.toml`) is linked with
 //! `default-features = false` so the heavy native stack (tokio,
 //! tower-lsp, notify) is excluded; MSRV 1.94 is below nask's 1.97. The
 //! public lint surface is [`MarkdownRules`] + [`lint_markdown`]: rules are

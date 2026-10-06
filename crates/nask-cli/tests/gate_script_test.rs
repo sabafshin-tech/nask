@@ -667,7 +667,7 @@ fn a_missing_tool_stops_the_run_before_any_step_and_is_never_a_pass() {
         run.out
     );
     assert!(
-        run.out.contains("aqua install"),
+        run.out.contains("mise install"),
         "the fix is named: {}",
         run.out
     );

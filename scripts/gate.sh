@@ -72,7 +72,7 @@ Tools:
   cargo, rustc, rustfmt and clippy come from PATH. When PATH cannot supply
   them, the toolchain pinned in rust-toolchain.toml is used from
   \${RUSTUP_HOME:-\$HOME/.rustup}/toolchains/<channel>-*/bin. cargo-audit and
-  cargo-deny must be on PATH (aqua install). Every tool the selected steps
+  cargo-deny must be on PATH (mise install). Every tool the selected steps
   need is checked before any step runs; a missing tool stops the run (exit 3).
 
 One run at a time: a second run is refused (exit 4) while the lock under
@@ -536,7 +536,7 @@ preflight() {
         *) continue ;;
       esac
       check_tool "$id" ||
-        problem "$id" "$PROBE_LINE" "run aqua install in the repository root (aqua.yaml declares $id), or install it with: cargo install $id --locked"
+        problem "$id" "$PROBE_LINE" "run mise install in the repository root (mise.toml declares $id), or install it with: cargo install $id --locked"
     done
   fi
   [ "$PROBLEMS" -eq 0 ]
