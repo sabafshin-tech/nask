@@ -1,4 +1,4 @@
-// Copyright 2026 sabafshin-tech
+// Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
 //! The unified `list` result: ONE kind-discriminated union over the two

@@ -1,4 +1,4 @@
-// Copyright 2026 sabafshin-tech
+// Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
 //! The 1:1 CLI↔MCP surface mapping tables.

@@ -1,4 +1,4 @@
-// Copyright 2026 sabafshin-tech
+// Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
 //! Issue-domain result DTOs (`issue_*` tools / `nask issue *` commands).
