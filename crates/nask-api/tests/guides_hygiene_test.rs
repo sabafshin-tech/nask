@@ -8,9 +8,9 @@
 //! that cannot fail is not a guard) plus a negative control for the
 //! mandated vocabulary the scans must never flag.
 //!
-//! The shell gate runs on every wiki edit (prek); this test is the CI
-//! half and the drift check. Both scan the same tree with the same
-//! classes over the same masked text.
+//! The shell gate runs on every wiki edit (prek); this test is the drift
+//! check. Both scan the same tree with the same classes over the same
+//! masked text.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"
@@ -120,14 +120,14 @@ fn every_class_flags_its_canonical_shape() {
     }
 }
 
-/// Negative controls: mandated vocabulary, results-not-roadmaps prose,
+/// Negative controls: mandated vocabulary, results-not-promises prose,
 /// and example code stay clean.
 #[test]
 fn mandated_vocabulary_and_examples_stay_clean() {
     let benign = [
         // The `history` section vocabulary, not history narration.
         "The history field records each change.",
-        // A result, not a roadmap promise.
+        // A result, not a promise.
         "A duplicate name lands as a loud error.",
         // Code spans: an example never fires.
         "The `previously` marker never fires inside a code span.",
