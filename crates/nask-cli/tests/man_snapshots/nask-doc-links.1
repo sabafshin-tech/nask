@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LINKS 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-links \- Show the wikilink graph around a doc: forward links, backlinks, orphan status, and dangling links
+.SH SYNOPSIS
+\fBnask doc links\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Show the wikilink graph around a doc: forward links, backlinks, orphan status, and dangling links
+.PP
+Exit codes: 0 = links found, 1 = no links (orphan) or no such doc, 2 = error.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

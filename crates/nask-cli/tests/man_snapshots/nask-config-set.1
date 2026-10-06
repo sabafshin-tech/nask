@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-SET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-set \- Set a scalar key (validate\-the\-result, lossless patch, token CAS)
+.SH SYNOPSIS
+\fBnask config set\fR [\fB\-\-add\fR] [\fB\-\-remove\fR] [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIKEY\fR> <\fIVALUE\fR>
+.SH DESCRIPTION
+Set a scalar key (validate\-the\-result, lossless patch, token CAS)
+.PP
+`\-\-add` / `\-\-remove` manage list keys (e.g. `disabled_templates`). Structured and layout\-affecting keys (`doc_types:`, `tools:`, `paths:`, ...) are refused with the reason — edit the file for those. The `\-\-expect\-version` token is the config file\*(Aqs current version, printed by `nask config list`, `nask config get` and `nask config where`.
+.SH OPTIONS
+.TP
+\fB\-\-add\fR
+Append one item to a list\-managed key
+.TP
+\fB\-\-remove\fR
+Remove one item from a list\-managed key
+.TP
+\fB\-\-dry\-run\fR
+Validate and report without writing
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the config file\*(Aqs current bytes (`nask config list` prints it); a stale token rejects loudly
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `config_set` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIKEY\fR>
+Dotted key, e.g. `archive.hard_limit`
+.TP
+<\fIVALUE\fR>
+The value (YAML scalar semantics) or the list item with `\-\-add`/`\-\-remove`
+.SH VERSION
+v0.1.0

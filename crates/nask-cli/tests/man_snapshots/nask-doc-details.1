@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-DETAILS 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-details \- Manage the doc\*(Aqs collapsible `<details>` blocks (list, add, edit, remove)
+.SH SYNOPSIS
+\fBnask doc details\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Manage the doc\*(Aqs collapsible `<details>` blocks (list, add, edit, remove)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-doc\-details\-list(1)
+List the doc\*(Aqs top\-level details blocks (index, summary text, line range; `(open)` marks an unterminated block)
+.TP
+nask\-doc\-details\-add(1)
+Add a details block (appends at the end; \-\-index inserts before block n). The summary is mandatory and single\-line; the content may be empty. Content with a line that would close the block is rejected
+.TP
+nask\-doc\-details\-edit(1)
+Replace the summary and/or content of block n. An empty summary removes the block\*(Aqs summary; identical summary+content is a no\-op
+.TP
+nask\-doc\-details\-remove(1)
+Remove block n entirely (including its trailing blank line)
+.TP
+nask\-doc\-details\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

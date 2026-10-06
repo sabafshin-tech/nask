@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-READ 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-read \- Numbered read surface for the edit loop: the issue\-scoped alias of the unified `read` surface
+.SH SYNOPSIS
+\fBnask issue read\fR [\fB\-\-range\fR] [\fB\-\-all\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Numbered read surface for the edit loop: the issue\-scoped alias of the unified `read` surface.
+.PP
+The issue id resolves through the same target resolver as the top\-level `nask read`, so the numbered read, version token, protected flags, and `\-\-all`/`\-\-range` semantics are identical — the target kind is always `LiveIssue` (or `ArchivedIssue` for a closed\-archived id).
+.SH OPTIONS
+.TP
+\fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR
+1\-based inclusive line range in full\-document coordinates (e.g. `\-\-range 1 100`); disables the 2,048\-line cap
+.TP
+\fB\-\-all\fR
+Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged `protected`
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `read` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.SH VERSION
+v0.1.0

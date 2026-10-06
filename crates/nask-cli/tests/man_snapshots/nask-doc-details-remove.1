@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-DETAILS-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-details\-remove \- Remove block n entirely (including its trailing blank line)
+.SH SYNOPSIS
+\fBnask doc details remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fB\-\-index\fR> <\fIID\fR>
+.SH DESCRIPTION
+Remove block n entirely (including its trailing blank line)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-index\fR \fI<INDEX>\fR
+1\-based block index
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

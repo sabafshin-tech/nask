@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-SCHEMA 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-schema \- Print or install the JSON Schema (Draft 7) for `nask.yaml`
+.SH SYNOPSIS
+\fBnask config schema\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-print\fR|\fB\-\-install\fR>
+.SH DESCRIPTION
+Print or install the JSON Schema (Draft 7) for `nask.yaml`.
+.PP
+The schema powers editor autocomplete and validation via yaml\-language\-server (`yaml.schemas`). Editor tooling is host\-side configuration, not an agent\-facing knowledge\-base operation — so there is no MCP tool for this subcommand.
+.SH OPTIONS
+.TP
+\fB\-\-print\fR
+Emit the nask.yaml JSON Schema (Draft 7) to stdout. Works without a vault — the schema is static per the config surface (`doc_types` overrides change the effective conformance schema served at <nask://schema>, not this document)
+.TP
+\fB\-\-install\fR
+Write `.nask/nask\-schema.json` and merge `.vscode/settings.json` with the `yaml.schemas` mapping (preserves other keys). Runs in a vault; the settings file lives at the vault root
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

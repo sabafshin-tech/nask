@@ -1,0 +1,65 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask \- Nask CLI — typed Markdown knowledge base, one command per capability
+.SH SYNOPSIS
+\fBnask\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Nask — a typed Markdown knowledge base for your repo.
+.PP
+Docs and issues live as plain Markdown in one vault and one graph. Every MCP tool has a CLI counterpart; the CLI additionally carries host\-side and porcelain leaves (`nask mcp`).
+.PP
+Exit codes (rg\-style, documented per command where they differ): `0` success, `1` clean no\-match / no links / lint findings, `2` any error.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-init(1)
+Initialize a Nask vault in the current repository
+.TP
+nask\-config(1)
+Configuration: inspect and change `.nask/nask.yaml` — the one config surface
+.TP
+nask\-read(1)
+Unified numbered read: the numbered lines of any target, with the current `version:` token for a subsequent `\-\-expect\-version` on `edit` (the cheap token path: `\-\-mode map` — bounded structure, no body)
+.TP
+nask\-edit(1)
+Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to an `expect\-version` token
+.TP
+nask\-delete(1)
+Soft\-delete a doc or issue into trash (recoverable via `restore`). The unified CLI face of the MCP `delete` tool: a doc resolves to the vault\*(Aqs trash directory, an issue compacts to the vault\*(Aqs trash archive, and the target\*(Aqs current version token is required — any surface that serves it works
+.TP
+nask\-restore(1)
+Restore a trashed doc or issue (the undo of `delete`). The unified CLI face of the MCP `restore` tool: a doc moves back from the vault\*(Aqs trash directory to the docs tree, an issue is rehydrated from its trash archive record. Takes NO version token — the reverse of an already\-tokened delete; immutable full\-snapshot trash records plus the `Exists` guard and the atomic prune that refuses a concurrent re\-trash are the concurrency controls
+.TP
+nask\-doc(1)
+Doc operations (typed Markdown documents)
+.TP
+nask\-issue(1)
+Issue operations (in\-repo issue tracking)
+.TP
+nask\-search(1)
+Search the knowledge base (docs + issues) with a DSL query
+.TP
+nask\-vault(1)
+Vault\-scoped operator commands: facts, overview, index maintenance, validation, and health
+.TP
+nask\-mcp(1)
+Run the MCP server — stdio by default, streamable HTTP with `\-\-http`
+.TP
+nask\-resource(1)
+Fetch a served MCP resource by URI via the `get` subcommand
+.TP
+nask\-completion(1)
+Generate a shell completion script (bash, zsh, fish, powershell)
+.TP
+nask\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

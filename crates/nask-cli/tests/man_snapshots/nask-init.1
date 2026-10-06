@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-INIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-init \- Initialize a Nask vault in the current repository
+.SH SYNOPSIS
+\fBnask init\fR [\fB\-\-prefix\fR] [\fB\-\-workflow\fR] [\fB\-\-write\-full\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Initialize a Nask vault in the current repository
+.SH OPTIONS
+.TP
+\fB\-\-prefix\fR \fI<PREFIX>\fR
+Id prefix for generated doc ids (default NASK)
+.TP
+\fB\-\-workflow\fR \fI<WORKFLOW>\fR [default: simple]
+Issue workflow written into nask.yaml: simple (default — `open`/`in_progress`/`blocked`/`deferred`/`closed`) or fsm (the full review\-as\-state machine, written as explicit keys)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+simple: Simple statuses (`open/in_progress/blocked/deferred/closed`) with free movement between them and a close from `in_progress` — the default (the compiled\-in workflow; no config keys are written unless `\-\-write\-full` pins them)
+.IP \(bu 2
+fsm: The full review\-as\-state FSM (`review`/`fix`/`re_review`/ `integrate` states), written as explicit `status_*` keys
+.RE
+.TP
+\fB\-\-write\-full\fR
+Write the full default config (all blocks) for discovery/editing. Without this flag, only `version` + `prefix` (+ the workflow keys for `\-\-workflow fsm`) are written — the rest is compiled into the binary. No `.nask/schema.yaml` is written in either case (schema stays built\-in\-only)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

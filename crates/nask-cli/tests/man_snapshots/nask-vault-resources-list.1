@@ -1,0 +1,21 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-RESOURCES-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-resources\-list \- List every served resource: the guide, reference, and config pages from the page registry, the effective schema (`nask://schema`), and this vault\*(Aqs concrete template resources — the same entries the protocol\*(Aqs `resources/list` channel serves, including each page\*(Aqs audience and priority
+.SH SYNOPSIS
+\fBnask vault resources list\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List every served resource: the guide, reference, and config pages from the page registry, the effective schema (`nask://schema`), and this vault\*(Aqs concrete template resources — the same entries the protocol\*(Aqs `resources/list` channel serves, including each page\*(Aqs audience and priority
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (the listing entries as served, plus the entry count)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

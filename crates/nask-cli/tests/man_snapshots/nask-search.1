@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-SEARCH 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-search \- Search the knowledge base (docs + issues) with a DSL query
+.SH SYNOPSIS
+\fBnask search\fR [\fB\-\-limit\fR] [\fB\-\-quiet\fR] [\fB\-\-json\fR] [\fB\-\-explain\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIQUERY\fR>
+.SH DESCRIPTION
+Search the knowledge base (docs + issues) with a DSL query.
+.PP
+The DSL supports frontmatter\-field scoping, boolean operators, and markdown\-structure operators — the combined counterpart of `doc query` (docs only) and `issue query` (issues only).
+.PP
+Exit codes: 0 = matches found, 1 = no matches, 2 = error (rg\-style, CI\-friendly).
+.SH OPTIONS
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR [default: 20]
+Maximum number of results returned (the vault may contain more)
+.TP
+\fB\-\-quiet\fR
+Suppress the "(no matches)" message (exit code still reports)
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-\-explain\fR
+Show the parsed DSL structure
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIQUERY\fR>
+Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title", links:\\[\\[id\\]\\], code:lang. Empty matches everything
+.SH VERSION
+v0.1.0

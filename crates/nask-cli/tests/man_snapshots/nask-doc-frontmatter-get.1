@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-FRONTMATTER-GET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-frontmatter\-get \- Print the YAML\-serialized value of one frontmatter field (nothing when the field is absent)
+.SH SYNOPSIS
+\fBnask doc frontmatter get\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR> <\fIFIELD\fR>
+.SH DESCRIPTION
+Print the YAML\-serialized value of one frontmatter field (nothing when the field is absent)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fIFIELD\fR>
+Frontmatter field name
+.SH VERSION
+v0.1.0

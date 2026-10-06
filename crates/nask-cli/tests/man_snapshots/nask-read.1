@@ -1,0 +1,53 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-READ 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-read \- Unified numbered read: the numbered lines of any target, with the current `version:` token for a subsequent `\-\-expect\-version` on `edit` (the cheap token path: `\-\-mode map` — bounded structure, no body)
+.SH SYNOPSIS
+\fBnask read\fR [\fB\-\-range\fR] [\fB\-\-all\fR] [\fB\-\-mode\fR] [\fB\-\-depth\fR] [\fB\-\-edge\fR] [\fB\-\-direction\fR] [\fB\-\-to\fR] [\fB\-\-section\fR] [\fB\-\-map\-free\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fITARGET\fR>
+.SH DESCRIPTION
+Unified numbered read: the numbered lines of any target, with the current `version:` token for a subsequent `\-\-expect\-version` on `edit` (the cheap token path: `\-\-mode map` — bounded structure, no body).
+.PP
+Targets are doc id/stem/path, issue id, archived issue id, or a plain Markdown path under the vault. Returns 1\-based lines in full\-document coordinates with byte\-exact text: the terminator field rides only when it is not LF (absent means `"\\n"`), the deepest `section:` path only when it changes (absent carries the previous value forward), and the `protected:` flag only when true. The default read caps at 2,048 lines; `\-\-range LO HI` slices larger targets; `\-\-all` reveals the hidden managed surface (History/Comments sections and managed frontmatter fields), each flagged `protected`; `\-\-map\-free` omits the section map from the payload (`full` and `slice` modes); `\-\-mode markdown` prints the canonical document text verbatim on stdout (no `target:` / `version:` trailers) for file capture; `\-\-mode version` prints the bare token line, so `nask read <target> \-\-mode version | nask edit <target> \-\-expect\-version \-` composes. Every version\-returning mode (`full`, `map`, `slice`, `markdown`, `integrity`) serves the current version token; `edit` compares it against the target\*(Aqs current content, and a stale token rejects loudly. `neighbors` and `path` are traversal views and serve NO version (their payloads carry the graph shape only). The `meta` view serves docs and live issues; the four doc\-scoped views (`section`, `table`, `toc`, `links`) apply to doc targets only. These are MCP\-face views of the `read` tool (this CLI face covers the file\-target modes).
+.SH OPTIONS
+.TP
+\fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR
+1\-based inclusive line range in full\-document coordinates (e.g. `\-\-range 1 100`); disables the 2,048\-line cap. `full` and `slice` modes
+.TP
+\fB\-\-all\fR
+Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged `protected`. `full` and `slice` modes
+.TP
+\fB\-\-mode\fR \fI<MODE>\fR [default: full]
+Read mode: `full` (the default — the numbered read leading with the canonical section map), `map` (the section map only — the CHEAP TOKEN PATH for `\-\-expect\-version`: bounded structure, no body), `slice` (the map plus one targeted slice addressed by `\-\-section` or `\-\-range`), `markdown` (the cooked read: the canonical document text — frontmatter and folds included, no map, line numbers, caps, or markers), `version` (the bare token fetch: one token line on stdout, the pipe source for `\-\-expect\-version \-`), `integrity` (the document\-level link\-integrity report), `neighbors` (the typed N\-hop neighborhood, filtered by `\-\-depth`/`\-\-edge`/`\-\-direction`), or `path` (the shortest typed path to `\-\-to`)
+.TP
+\fB\-\-depth\fR \fI<DEPTH>\fR
+The hop depth (`1..=3`); `neighbors` mode only. Defaults to 1
+.TP
+\fB\-\-edge\fR \fI<EDGE>\fR
+The edge filter (`all` | `wikilink` | `related` | `supersedes`); `neighbors` and `path` modes only. Defaults to `all`
+.TP
+\fB\-\-direction\fR \fI<DIRECTION>\fR
+The direction (`both` | `in` | `out`); `neighbors` mode only. Defaults to `both`
+.TP
+\fB\-\-to\fR \fI<TO>\fR
+The other endpoint reference (doc id, issue id, plain path, or archived id); `path` mode only
+.TP
+\fB\-\-section\fR \fI<SECTION>\fR
+Root\-anchored `/`\-separated heading path of the slice target (e.g. `\-\-section Design/Details`); the path must match a section\-map entry exactly — unknown or ambiguous paths error loudly with line context. When no entry matches exactly, a UNIQUE leaf resolves (the last path segment across all sections); several candidates reject loudly with each path and line range. A `/` inside a heading TITLE is spelled with a doubled slash: a heading `Design/Details` is addressed as `\-\-section Design//Details` (the MCP face needs no escape — its section arg is a JSON array of strings). `slice` mode only
+.TP
+\fB\-\-map\-free\fR
+Omit the canonical section map from the payload (the map\-free mode): `full` and `slice` serve an empty `"map"` instead of the section inventory — a smaller `\-\-json` payload when only the lines are needed. The `map` mode serves the map by definition and rejects the flag
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `read` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fITARGET\fR>
+Target reference: doc id/file stem/documented path, issue id, archived issue id, or a plain Markdown path under the vault
+.SH VERSION
+v0.1.0

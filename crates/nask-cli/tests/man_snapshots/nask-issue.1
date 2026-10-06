@@ -1,0 +1,64 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue \- Issue operations (in\-repo issue tracking)
+.SH SYNOPSIS
+\fBnask issue\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Issue operations (in\-repo issue tracking)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-issue\-create(1)
+Create an issue
+.TP
+nask\-issue\-show(1)
+Show an issue (rendered markdown)
+.TP
+nask\-issue\-read(1)
+Numbered read surface for the edit loop: the issue\-scoped alias of the unified `read` surface
+.TP
+nask\-issue\-list(1)
+List issues, optionally filtered and sorted
+.TP
+nask\-issue\-query(1)
+Search issues only (full\-text + frontmatter filters)
+.TP
+nask\-issue\-update(1)
+Update an issue (title, status, priority, labels, ...)
+.TP
+nask\-issue\-edit(1)
+Edit an issue in $EDITOR; whitespace\-separated arguments are supported, quoted arguments are not; VS Code\-family editors wait automatically and the auto fields are refreshed on save
+.TP
+nask\-issue\-subtask(1)
+Manage the issue\*(Aqs `## Subtasks` checklist
+.TP
+nask\-issue\-comment(1)
+Manage the issue\*(Aqs threaded `## Comments` section (append\-only: add, list, show — the mirror of `doc comment`)
+.TP
+nask\-issue\-delete(1)
+Soft\-delete an issue (moves it to issues/.trash/)
+.TP
+nask\-issue\-archive(1)
+Compact closed issue files into the JSONL closed archive
+.TP
+nask\-issue\-related(1)
+`## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs become `[[PREFIX\-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+.TP
+nask\-issue\-supersedes(1)
+Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list) — ID\-based, validated, acyclic
+.TP
+nask\-issue\-links(1)
+List git commits linked to this issue via commit\-message references (resolved directly from the repository\*(Aqs history; no external git tooling required)
+.TP
+nask\-issue\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

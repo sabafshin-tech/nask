@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-LINT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-lint \- Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask\-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related\-issues consistency, `<details>` blocks)
+.SH SYNOPSIS
+\fBnask vault lint\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH\fR]
+.SH DESCRIPTION
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask\-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related\-issues consistency, `<details>` blocks).
+.PP
+Exit codes: 0 = clean, 1 = findings, 2 = error.
+.PP
+Doc conformance checks each doc against its type\*(Aqs manifest (`sections:` + `field_type` from the built\-in schema — the schema is compiled into the binary, never read from disk): a missing required section is an error by default, an empty required section a warning, and unknown extra sections are allowed — all configurable under `conformance:` in `.nask/nask.yaml` (`sections`, `frontmatter`, `frontmatter_duplicate`, `frontmatter_style`, `empty_section`, `relissue`, `reltarget`, `supersede_cycle`, `supersede_orphan`, `supersede_self`, `supersede_symmetry`, `supersede_adr`, `details_summary` severities: error | warn | silent; `strict: true` flags extra sections). Frontmatter YAML\-syntax findings (duplicate keys, YAML\-1.1 ambiguous bare scalars, non\-string keys) ride the same FRONTMATTER rule with their own severities.
+.PP
+The supersedes rules flag hand\-edited `supersedes` / `superseded_by` / `related_issues` frontmatter: cycles (with the path), ids that resolve to nothing (deleted issues get a distinct message), self\-links, asymmetric `supersedes/superseded_by` pairs (warn by default), and non\-monotonic ADR chains. Tool\-written state is consistent by construction and lints clean.
+.PP
+DETAILS findings cover `<details>` blocks: an unterminated block, a stray `</details>`, and an unclosed `<summary>` are errors; a block without `<summary>` warns (severity `details_summary`).
+.PP
+Markdown rules honor a vault\-root `.rumdl.toml` `[global]` section (enable / disable / extend\-disable / extend\-enable, "all" keyword included) and the `[MD060]` per\-rule section (enabled / style / aligned\-delimiter); without one, a curated default set is used that matches nask\*(Aqs canonical document format: six rules stay disabled — MD012/013/025/033/072/082 — and the opt\-in rules MD060 (table format, `compact` style — the shape the table ops write), MD070 (nested fence collisions), MD073 (TOC validation), MD080 (heading anchor collisions at H1/H2 — `levels = [1, 2]`, so the canonical repeatable `###` subsections never collide), MD083 (mojibake), MD084 (invisible characters), MD085 (paragraph continuation indent) and MD088 (look\-alike quotes) are curated default\-on. The `.rumdl.toml` `exclude` globs (vault\-relative, rumdl\*(Aqs globset dialect) gate the markdown rules only: an excluded file yields no markdown findings, matching the `rumdl check` prek hook, while the nask\-native checks still run on it — hygiene debt in excluded subtrees stays visible. Other per\-rule options and `respect\-gitignore` are not honored in v1.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (per\-file reports; field names match the MCP `validate` tool\*(Aqs `findings`)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIPATH\fR]
+Files to lint (paths under docs/ or issues/, relative to the vault root). Default: every doc and issue
+.SH VERSION
+v0.1.0

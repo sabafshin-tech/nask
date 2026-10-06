@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DELETE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-delete \- Soft\-delete a doc or issue into trash (recoverable via `restore`). The unified CLI face of the MCP `delete` tool: a doc resolves to the vault\*(Aqs trash directory, an issue compacts to the vault\*(Aqs trash archive, and the target\*(Aqs current version token is required — any surface that serves it works
+.SH SYNOPSIS
+\fBnask delete\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fITARGET\fR>
+.SH DESCRIPTION
+Soft\-delete a doc or issue into trash (recoverable via `restore`). The unified CLI face of the MCP `delete` tool: a doc resolves to the vault\*(Aqs trash directory, an issue compacts to the vault\*(Aqs trash archive, and the target\*(Aqs current version token is required — any surface that serves it works
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the target\*(Aqs current bytes
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `delete` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fITARGET\fR>
+Target reference: doc id/file stem/documented path, or issue id (the same resolution as `read`). Only live docs and issues are deletable
+.SH VERSION
+v0.1.0

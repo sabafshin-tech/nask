@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-COMMENT-SHOW 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-comment\-show \- Show one comment by its id; a top\-level comment prints threaded with its reply subtree
+.SH SYNOPSIS
+\fBnask issue comment show\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR> <\fICOMMENT_ID\fR>
+.SH DESCRIPTION
+Show one comment by its id; a top\-level comment prints threaded with its reply subtree
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.TP
+<\fICOMMENT_ID\fR>
+Comment id (`c1`, `c2`, ...; a reply is `c1\-r1`, `c1\-r2`, ...). A top\-level comment prints with its reply subtree; a reply prints on its own
+.SH VERSION
+v0.1.0

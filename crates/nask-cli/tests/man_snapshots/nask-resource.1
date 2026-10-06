@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-RESOURCE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-resource \- Fetch a served MCP resource by URI via the `get` subcommand
+.SH SYNOPSIS
+\fBnask resource\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Fetch a served MCP resource by URI via the `get` subcommand.
+.PP
+`nask resource get <uri>` prints the actual served resource body — the 1:1 CLI counterpart of the MCP `resource_get` tool. Note this is NOT the `schema` command, which prints the nask.yaml editor JSON Schema.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-resource\-get(1)
+Print the served body of one nask:// resource. Accepts the full URI (`nask://guide`) or a bare suffix (`guide`, `template/adr`). An unknown URI is a loud error naming the valid URIs
+.TP
+nask\-resource\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

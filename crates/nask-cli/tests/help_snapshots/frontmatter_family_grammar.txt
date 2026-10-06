@@ -1,0 +1,298 @@
+# Frozen porcelain grammars — NASK-bjdr slice 1 (frontmatter family)
+# Rendered clap long help; regenerate ONLY deliberately with
+# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+
+===== nask doc frontmatter =====
+Frontmatter field operations (get, set, set-json, remove, list).
+
+Edits re-serialize only the frontmatter block — `serde_yaml` quotes values that need escaping, and
+the body is byte-identical. The `updated` field and the `## History` entry move together with
+content changes only, through the same write path as `doc edit`.
+
+Usage: nask doc frontmatter <COMMAND>
+
+Commands:
+  get       Print the YAML-serialized value of one frontmatter field (nothing when the field is
+            absent)
+  set       Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists,
+            and maps); `--string` stores it verbatim as a scalar string. `-` reads the value from
+            stdin. The doc is written through the canonical path (a frontmatter-only edit moves
+            neither `updated` nor the `## History` entry); a no-op write (the field already holds
+            the value) touches nothing
+  set-json  Merge a JSON object into the frontmatter: every key of the object is set, nested objects
+            become nested YAML mappings. The JSON is converted to YAML via serde (no hand-rolled
+            conversion), and the doc is written through the canonical path. `-` reads the JSON from
+            stdin
+  remove    Remove one frontmatter field; removing the last field drops the whole frontmatter block.
+            A no-op write (field absent) touches nothing
+  list      Print every frontmatter field as YAML (`key: value` per line, canonical `serde_yaml`
+            serialization)
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask doc frontmatter get =====
+Print the YAML-serialized value of one frontmatter field (nothing when the field is absent)
+
+Usage: nask doc frontmatter get <ID> <FIELD>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <FIELD>
+          Frontmatter field name
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc frontmatter set =====
+Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps);
+`--string` stores it verbatim as a scalar string. `-` reads the value from stdin. The doc is written
+through the canonical path (a frontmatter-only edit moves neither `updated` nor the `## History`
+entry); a no-op write (the field already holds the value) touches nothing
+
+Usage: nask doc frontmatter set [OPTIONS] --expect-version <EXPECT_VERSION> <ID> <FIELD> <VALUE>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <FIELD>
+          Frontmatter field name
+
+  <VALUE>
+          The value, parsed as YAML — flow scalars, lists, and maps (`[a, b]` stores a list, `3`
+          stores a number). Values that parse to null only because they are comments (`# hash`) are
+          stored as strings
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects loudly)
+
+      --string
+          Store the value verbatim as a scalar string (no YAML parsing)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc frontmatter set-json =====
+Merge a JSON object into the frontmatter: every key of the object is set, nested objects become
+nested YAML mappings. The JSON is converted to YAML via serde (no hand-rolled conversion), and the
+doc is written through the canonical path. `-` reads the JSON from stdin
+
+Usage: nask doc frontmatter set-json --expect-version <EXPECT_VERSION> <ID> <JSON>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <JSON>
+          A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled
+          conversion; nested objects become nested mappings)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects loudly)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc frontmatter remove =====
+Remove one frontmatter field; removing the last field drops the whole frontmatter block. A no-op
+write (field absent) touches nothing
+
+Usage: nask doc frontmatter remove --expect-version <EXPECT_VERSION> <ID> <FIELD>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <FIELD>
+          Frontmatter field name
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects loudly)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc frontmatter list =====
+Print every frontmatter field as YAML (`key: value` per line, canonical `serde_yaml` serialization)
+
+Usage: nask doc frontmatter list <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc category =====
+Research-note category operations: get, or set (which moves the file into
+`docs/research/<category>/`)
+
+Usage: nask doc category <COMMAND>
+
+Commands:
+  get   Show the `category` of a research-note doc
+  set   Set the `category` of a research-note doc; moves the file into `docs/research/<category>/`
+        (keeping the filename) and refreshes the auto fields. Inbound links are rewritten to the
+        moved file's own relative destination before the move, so no link is left stale; any safe
+        category name is allowed (`projects` is the default when unset at create)
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc category get =====
+Show the `category` of a research-note doc
+
+Usage: nask doc category get <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc category set =====
+Set the `category` of a research-note doc; moves the file into `docs/research/<category>/` (keeping
+the filename) and refreshes the auto fields. Inbound links are rewritten to the moved file's own
+relative destination before the move, so no link is left stale; any safe category name is allowed
+(`projects` is the default when unset at create)
+
+Usage: nask doc category set --expect-version <EXPECT_VERSION> <ID> <CATEGORY>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <CATEGORY>
+          The category subdir under docs/research/ — one safe path segment (no whitespace,
+          separators, `..`, or leading dot); any safe name is allowed (`projects` is the default
+          when unset at create)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects loudly)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask edit =====
+Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to
+an `expect-version` token.
+
+Operations address 1-based line ranges (`--range LO HI`) or a heading path (`--section PATH...`,
+mutually exclusive), each carrying a `--kind` (default `update`) and `--content` (`-` for stdin).
+The batch must carry the target's current token (any surface that serves it works; a stale token
+rejects loudly) — except the `search_replace` anchor-only opt-out (`--anchor-only`), where no token
+means the live unique anchor is the only freshness carrier and a supplied token is still enforced.
+Every operation is classified before anything is written: both outcomes print a per-op verdict
+table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero
+with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON
+through `--json` — while writing zero bytes. `--dry-run` validates and reports without writing. The
+MCP counterpart is the `edit` tool.
+
+Usage: nask edit [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+          Target reference: doc id/file stem/documented path, issue id, or a plain Markdown path
+          under the vault
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the target's current bytes (`-` reads it from stdin). Required
+          for every operation except the `search_replace` anchor-only opt-out: with `--anchor-only`
+          and no token, the live unique anchor is the only freshness carrier; a SUPPLIED token is
+          still enforced
+
+      --kind <KIND>
+          Operation kind: insert | update | replace | delete | `search_replace` (a UNIQUE `--anchor`
+          replaced by `--content`, exact-first then tolerant; the other kinds are coordinate
+          splices)
+
+          [default: update]
+
+      --anchor-only
+          Anchor-only opt-out for `--kind search_replace`: run under the live unique anchor as the
+          only freshness carrier, without an `--expect-version` token. Valid only for
+          `search_replace`; an ambiguous or missing anchor still rejects loudly, and a supplied
+          token is still enforced
+
+      --range <LO> <HI>
+          1-based inclusive line range for the operation (e.g. `--range 1 5`); for insert, one
+          cursor line (`line_count + 1` addresses EOF). Mutually exclusive with `--section`
+
+      --section <PATH>
+          Root-anchored section path selector for the operation (heading titles, matched exactly,
+          first match wins), `/`-separated from root to the selected heading, e.g. `--section
+          Example/Summary`. A `/` inside a heading TITLE is spelled with a doubled slash: a heading
+          `A/B` is addressed as `--section A//B`. Mutually exclusive with `--range`
+
+      --anchor <ANCHOR>
+          The unique anchor string for `--kind search_replace` (prose fast-follow): exact-first,
+          then the whitespace/ similarity tolerant tier
+
+      --content <CONTENT>
+          Replacement or insertion payload: positional, `-` for stdin, or `@file` (never argv).
+          Delete operations ignore it
+
+      --batch <BATCH>
+          Multiple operations as a JSON array on stdin (`-`) or from a file (`@path`) — the batch
+          form of the MCP `edit` tool's `operations` array. Each element: `{"kind",
+          "range"|"section", "text"}`. Mutually exclusive with the single-op flags
+
+      --dry-run
+          Validate and report without writing anything
+
+      --json
+          Emit typed JSON (field names match the MCP `edit` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

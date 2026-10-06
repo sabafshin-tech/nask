@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-VALIDATE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-validate \- Validate the vault against the schema and lint it
+.SH SYNOPSIS
+\fBnask vault validate\fR [\fB\-\-json\fR] [\fB\-\-findings\-only\fR] [\fB\-\-schema\-only\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH\fR]
+.SH DESCRIPTION
+Validate the vault against the schema and lint it
+.PP
+Schema validation checks every doc and issue against its type\*(Aqs manifest (required fields and field types); the lint pass reports per\-file markdown rules (rumdl `MD0xx`), embedded\-block validation, and the nask\-native checks (frontmatter schema, doc conformance, wikilinks, issue layout, supersedes/related\-issues consistency, `<details>` blocks) — the same data `nask vault lint` prints.
+.PP
+The gate is the aggregate of both channels: 0 = no violations and no findings, 1 = at least one violation or finding, 2 = error. Findings are stated in the human output when they exist. `\-\-schema\-only` restores the schema\-only gate (findings are still reported).
+.PP
+Payload sizing: naming a `PATH` is the uncapped canonical report (and the recommended way to ask "is this file fine?"); the whole\-vault default prints at most 20 findings\-carrying file reports plus the whole\-set counts, with a truncation pointer, so the default answer stays answerable.
+.PP
+The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`) under the same sizing rule.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (the same envelope as the MCP `validate` tool)
+.TP
+\fB\-\-findings\-only\fR
+JSON mode: keep only files with lint findings or failing blocks (clean\-file reports are omitted; the `validated` count is unchanged)
+.TP
+\fB\-\-schema\-only\fR
+Gate on schema violations only: lint findings are reported but do not change the exit code (the pre\-consolidation gate)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIPATH\fR]
+Files to validate and lint (paths under docs/ or issues/, relative to the vault root; a directory recurses). Default: every doc and issue
+.SH VERSION
+v0.1.0

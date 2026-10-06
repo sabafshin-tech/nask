@@ -1,0 +1,30 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-COMMENT-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-comment\-add \- Append a comment (ids c1, c2, ...); \-\-reply\-to nests a reply under a top\-level comment (ids c1\-r1, c1\-r2, ...)
+.SH SYNOPSIS
+\fBnask issue comment add\fR [\fB\-\-expect\-version\fR] [\fB\-\-reply\-to\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-body\fR> <\fIID\fR>
+.SH DESCRIPTION
+Append a comment (ids c1, c2, ...); \-\-reply\-to nests a reply under a top\-level comment (ids c1\-r1, c1\-r2, ...)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the issue\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-body\fR \fI<BODY>\fR
+Comment body (free text; may span lines)
+.TP
+\fB\-\-reply\-to\fR \fI<REPLY_TO>\fR
+Reply to an existing top\-level comment id (e.g. `c1`); replies nest one level deep
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.SH VERSION
+v0.1.0

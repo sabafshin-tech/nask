@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-SUPERSEDES-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-supersedes\-remove \- Remove a supersedes edge (a no\-op when the edge is absent)
+.SH SYNOPSIS
+\fBnask doc supersedes remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fITARGET\fR>
+.SH DESCRIPTION
+Remove a supersedes edge (a no\-op when the edge is absent)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects the remove loudly; a no\-op remove still validates the token)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fITARGET\fR>
+The superseded doc id / issue id (PREFIX\-xxxx)
+.SH VERSION
+v0.1.0

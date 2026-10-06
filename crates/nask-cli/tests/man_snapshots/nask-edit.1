@@ -1,0 +1,53 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-edit \- Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to an `expect\-version` token
+.SH SYNOPSIS
+\fBnask edit\fR [\fB\-\-expect\-version\fR] [\fB\-\-kind\fR] [\fB\-\-anchor\-only\fR] [\fB\-\-range\fR] [\fB\-\-section\fR] [\fB\-\-anchor\fR] [\fB\-\-content\fR] [\fB\-\-batch\fR] [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fITARGET\fR>
+.SH DESCRIPTION
+Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to an `expect\-version` token.
+.PP
+Operations address 1\-based line ranges (`\-\-range LO HI`) or a heading path (`\-\-section PATH...`, mutually exclusive), each carrying a `\-\-kind` (default `update`) and `\-\-content` (`\-` for stdin). The batch must carry the target\*(Aqs current token (any surface that serves it works; a stale token rejects loudly) — except the `search_replace` anchor\-only opt\-out (`\-\-anchor\-only`), where no token means the live unique anchor is the only freshness carrier and a supplied token is still enforced. Every operation is classified before anything is written: both outcomes print a per\-op verdict table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON through `\-\-json` — while writing zero bytes. `\-\-dry\-run` validates and reports without writing. The MCP counterpart is the `edit` tool.
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the target\*(Aqs current bytes (`\-` reads it from stdin). Required for every operation except the `search_replace` anchor\-only opt\-out: with `\-\-anchor\-only` and no token, the live unique anchor is the only freshness carrier; a SUPPLIED token is still enforced
+.TP
+\fB\-\-kind\fR \fI<KIND>\fR [default: update]
+Operation kind: insert | update | replace | delete | `search_replace` (a UNIQUE `\-\-anchor` replaced by `\-\-content`, exact\-first then tolerant; the other kinds are coordinate splices)
+.TP
+\fB\-\-anchor\-only\fR
+Anchor\-only opt\-out for `\-\-kind search_replace`: run under the live unique anchor as the only freshness carrier, without an `\-\-expect\-version` token. Valid only for `search_replace`; an ambiguous or missing anchor still rejects loudly, and a supplied token is still enforced
+.TP
+\fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR
+1\-based inclusive line range for the operation (e.g. `\-\-range 1 5`); for insert, one cursor line (`line_count + 1` addresses EOF). Mutually exclusive with `\-\-section`
+.TP
+\fB\-\-section\fR \fI<PATH>\fR
+Root\-anchored section path selector for the operation (heading titles, matched exactly, first match wins), `/`\-separated from root to the selected heading, e.g. `\-\-section Example/Summary`. A `/` inside a heading TITLE is spelled with a doubled slash: a heading `A/B` is addressed as `\-\-section A//B`. Mutually exclusive with `\-\-range`
+.TP
+\fB\-\-anchor\fR \fI<ANCHOR>\fR
+The unique anchor string for `\-\-kind search_replace` (prose fast\-follow): exact\-first, then the whitespace/ similarity tolerant tier
+.TP
+\fB\-\-content\fR \fI<CONTENT>\fR
+Replacement or insertion payload: positional, `\-` for stdin, or `@file` (never argv). Delete operations ignore it
+.TP
+\fB\-\-batch\fR \fI<BATCH>\fR
+Multiple operations as a JSON array on stdin (`\-`) or from a file (`@path`) — the batch form of the MCP `edit` tool\*(Aqs `operations` array. Each element: `{"kind", "range"|"section", "text"}`. Mutually exclusive with the single\-op flags
+.TP
+\fB\-\-dry\-run\fR
+Validate and report without writing anything
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `edit` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fITARGET\fR>
+Target reference: doc id/file stem/documented path, issue id, or a plain Markdown path under the vault
+.SH VERSION
+v0.1.0

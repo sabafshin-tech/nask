@@ -1,0 +1,51 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config \- Configuration: inspect and change `.nask/nask.yaml` — the one config surface
+.SH SYNOPSIS
+\fBnask config\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Configuration: inspect and change `.nask/nask.yaml` — the one config surface.
+.PP
+`list`/`get`/`effective`/`where`/`check` read; `set`/`unset` write through validate\-the\-result, a lossless YAML patch, an atomic write, and a version\-token CAS; `schema` prints or installs the editor JSON Schema; `edit` opens the file in `$EDITOR`. The MCP counterparts are the `config` (read) and `config_set` (mutation) tools.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-config\-list(1)
+List every known key with its resolved value and source
+.TP
+nask\-config\-get(1)
+Show one key: value, raw YAML, default, source, and set verdict
+.TP
+nask\-config\-effective(1)
+Show the resolved runtime view: machine, archive, gating, schema
+.TP
+nask\-config\-where(1)
+Show discovery facts: vault root, config path, env overrides
+.TP
+nask\-config\-check(1)
+Validate the current config (never writes; exit 1 on findings)
+.TP
+nask\-config\-set(1)
+Set a scalar key (validate\-the\-result, lossless patch, token CAS)
+.TP
+nask\-config\-unset(1)
+Remove a key (defaults resume)
+.TP
+nask\-config\-schema(1)
+Print or install the JSON Schema (Draft 7) for `nask.yaml`
+.TP
+nask\-config\-edit(1)
+Open `.nask/nask.yaml` in $EDITOR and validate the result
+.TP
+nask\-config\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

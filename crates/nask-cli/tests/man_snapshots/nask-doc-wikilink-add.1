@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-WIKILINK-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-wikilink\-add \- Add a `[[target]]` / `[[target|alias]]` link at the end of the section
+.SH SYNOPSIS
+\fBnask doc wikilink add\fR [\fB\-\-expect\-version\fR] [\fB\-\-alias\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-target\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Add a `[[target]]` / `[[target|alias]]` link at the end of the section
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-target\fR \fI<TARGET>\fR
+Link target (must resolve to a doc or issue in the vault, exact path or stem match; self\-links are rejected)
+.TP
+\fB\-\-alias\fR \fI<ALIAS>\fR
+Optional alias shown in place of the target
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

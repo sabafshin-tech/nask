@@ -1,0 +1,47 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-ARCHIVE-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-archive\-list \- List the effective archived records (read\-only)
+.SH SYNOPSIS
+\fBnask vault archive list\fR [\fB\-\-status\fR] [\fB\-\-project\fR] [\fB\-\-id\fR] [\fB\-\-since\fR] [\fB\-\-until\fR] [\fB\-\-summary\fR] [\fB\-\-limit\fR] [\fB\-\-offset\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List the effective archived records (read\-only).
+.PP
+One row per archived id across the closed logs, with its stored status, project, effective `updated_at`, record counts (snapshots and folded deltas), and whether a live markdown file shadows it. Exit codes: 0 = rows; 1 = no match; 2 = error.
+.SH OPTIONS
+.TP
+\fB\-\-status\fR \fI<STATUS>\fR
+Only records whose stored status equals this value
+.TP
+\fB\-\-project\fR \fI<PROJECT>\fR
+Only records carrying this project
+.TP
+\fB\-\-id\fR \fI<ID>\fR
+Only this issue id
+.TP
+\fB\-\-since\fR \fI<TIME>\fR
+Lower bound on the effective `updated_at` (RFC3339 or `YYYY\-MM\-DD`)
+.TP
+\fB\-\-until\fR \fI<TIME>\fR
+Upper bound on the effective `updated_at` (RFC3339 or `YYYY\-MM\-DD`; a date covers the whole UTC day)
+.TP
+\fB\-\-summary\fR
+Print per\-log counts, sizes, and dirty ratios instead of rows
+.TP
+\fB\-\-limit\fR \fI<N>\fR
+Maximum rows printed (default: all)
+.TP
+\fB\-\-offset\fR \fI<N>\fR
+Skip this many rows before the limit
+.TP
+\fB\-\-json\fR
+Emit typed JSON
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

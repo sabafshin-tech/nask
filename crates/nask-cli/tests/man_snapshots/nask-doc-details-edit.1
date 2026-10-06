@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-DETAILS-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-details\-edit \- Replace the summary and/or content of block n. An empty summary removes the block\*(Aqs summary; identical summary+content is a no\-op
+.SH SYNOPSIS
+\fBnask doc details edit\fR [\fB\-\-summary\fR] [\fB\-\-content\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fB\-\-index\fR> <\fIID\fR>
+.SH DESCRIPTION
+Replace the summary and/or content of block n. An empty summary removes the block\*(Aqs summary; identical summary+content is a no\-op
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-index\fR \fI<INDEX>\fR
+1\-based block index
+.TP
+\fB\-\-summary\fR \fI<SUMMARY>\fR
+New summary (an empty string removes the summary; when omitted, the current summary is kept)
+.TP
+\fB\-\-content\fR \fI<CONTENT>\fR
+New content (when omitted, the current content is kept)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-RELATED-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-related\-add \- Add a `## Related` entry (the section is created before `## History`/`## Comments` when missing)
+.SH SYNOPSIS
+\fBnask doc related add\fR [\fB\-\-expect\-version\fR] [\fB\-\-label\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-issue\fR|\fB\-\-doc\fR|\fB\-\-uri\fR> <\fIID\fR>
+.SH DESCRIPTION
+Add a `## Related` entry (the section is created before `## History`/`## Comments` when missing)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-issue\fR \fI<ISSUE>\fR
+Issue id (PREFIX\-xxxx): written as `[[PREFIX\-xxxx]]` — live or closed\-archived issues resolve; deleted issues are rejected
+.TP
+\fB\-\-doc\fR \fI<DOC>\fR
+Vault\-root\-relative `docs/...` path (the source\-relative form is accepted too): written as `[label](path)` in the canonical source\-relative form (must resolve; no self\-links)
+.TP
+\fB\-\-uri\fR \fI<URI>\fR
+External `http(s)://` url: written as `[label](url)`
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+Entry label (the wikilink alias for `issue`); defaults to the target doc\*(Aqs title (`doc`) or the uri (`uri`)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

@@ -1,0 +1,45 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-FMT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-fmt \- Format markdown files with the fix\-based engine: apply every available fix (markdown rules, rumdl `MD0xx`) to the vault or to specific files
+.SH SYNOPSIS
+\fBnask vault fmt\fR [\fB\-\-check\fR] [\fB\-\-diff\fR] [\fB\-\-dry\-run\fR] [\fB\-\-rules\fR] [\fB\-\-no\-exclude\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH\fR]
+.SH DESCRIPTION
+Format markdown files with the fix\-based engine: apply every available fix (markdown rules, rumdl `MD0xx`) to the vault or to specific files.
+.PP
+Only what a fix changes is rewritten — the document is never re\-serialized, so untouched bytes stay byte\-identical — and a file whose managed ranges (`## History`, `## Comments`, `## Related`, folded tails, managed frontmatter) would change is refused, never rewritten. A fix pass that does not converge, introduces new findings, or fails validation is refused for that file and reported as a conflict.
+.PP
+Exit codes: 0 = clean, or every changed file written; 1 = changes pending in check mode, or conflicts; 2 = error.
+.PP
+The default scope is every doc and issue, walked with the vault `.rumdl.toml` settings applied (rule lists, `[MD060]`, `respect\-gitignore`, `exclude` globs). `\-\-check` reports what would change without writing; `\-\-diff` prints a unified diff per changed file and implies `\-\-check`; `\-\-dry\-run` is an alias of `\-\-check`; `\-\-rules` restricts the fix pass to the named rule ids; `\-\-no\-exclude` also formats files matched by the `exclude` globs.
+.SH OPTIONS
+.TP
+\fB\-\-check\fR
+Report what would change without writing anything; exit 1 when any file would change
+.TP
+\fB\-\-diff\fR
+Print a unified diff for every changed file (implies `\-\-check`)
+.TP
+\fB\-\-dry\-run\fR
+Alias of `\-\-check`
+.TP
+\fB\-\-rules\fR \fI<ID>\fR
+Restrict the fix pass to these markdown rule ids (comma\-separated or repeated; canonical ids or aliases)
+.TP
+\fB\-\-no\-exclude\fR
+Also format files matched by the vault `.rumdl.toml` `exclude` globs
+.TP
+\fB\-\-json\fR
+Emit typed JSON (counts, conflicts, and per\-file rows)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIPATH\fR]
+Files to format (paths under docs/ or issues/, relative to the vault root; a directory recurses). Default: every doc and issue
+.SH VERSION
+v0.1.0

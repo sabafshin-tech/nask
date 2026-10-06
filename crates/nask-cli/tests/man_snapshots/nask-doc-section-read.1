@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-SECTION-READ 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-section\-read \- Print the section (heading + content, children included)
+.SH SYNOPSIS
+\fBnask doc section read\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Print the section (heading + content, children included)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments (each segment is a heading title; a section\*(Aqs range includes its children). Empty matches no section and errors
+.SH VERSION
+v0.1.0

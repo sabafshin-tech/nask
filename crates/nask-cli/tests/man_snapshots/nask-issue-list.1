@@ -1,0 +1,42 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-list \- List issues, optionally filtered and sorted
+.SH SYNOPSIS
+\fBnask issue list\fR [\fB\-\-status\fR] [\fB\-\-type\fR] [\fB\-\-parent\fR] [\fB\-\-sort\fR] [\fB\-\-limit\fR] [\fB\-\-label\fR] [\fB\-\-reverse\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List issues, optionally filtered and sorted
+.SH OPTIONS
+.TP
+\fB\-\-status\fR \fI<STATUS>\fR
+Only list issues with this status (open, `in_progress`, review, `needs_changes`, fix, `re_review`, integrate, blocked, deferred, closed)
+.TP
+\fB\-\-type\fR \fI<TYPE>\fR
+Only list issues of this type (one of the vault\*(Aqs configured `types:`, e.g. task, bug). Unknown types error loudly listing the valid types
+.TP
+\fB\-\-parent\fR \fI<ID>\fR
+Only list the live children of this issue id. An id that names no issue, or one with no children, yields an empty list rather than an error
+.TP
+\fB\-\-sort\fR \fI<SORT>\fR [default: severity]
+Sort column: id, severity, priority, status, created, updated (default: severity, highest impact first)
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR
+Maximum number of results returned (the vault may contain more; default: all)
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+Only list issues carrying this label (repeatable; matches any)
+.TP
+\fB\-\-reverse\fR
+Reverse the sort order
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

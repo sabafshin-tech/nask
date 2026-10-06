@@ -1,0 +1,947 @@
+# Frozen porcelain grammars — NASK-bjdr root + restructured commands (NASK-6tha)
+# Rendered clap long help; regenerate ONLY deliberately with
+# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+
+===== nask  =====
+Nask — a typed Markdown knowledge base for your repo.
+
+Docs and issues live as plain Markdown in one vault and one graph. Every MCP tool has a CLI
+counterpart; the CLI additionally carries host-side and porcelain leaves (`nask mcp`).
+
+Exit codes (rg-style, documented per command where they differ): `0` success, `1` clean no-match /
+no links / lint findings, `2` any error.
+
+Usage: nask <COMMAND>
+
+Commands:
+  init        Initialize a Nask vault in the current repository
+  config      Configuration: inspect and change `.nask/nask.yaml` — the one config surface
+  read        Unified numbered read: the numbered lines of any target, with the current `version:`
+              token for a subsequent `--expect-version` on `edit` (the cheap token path: `--mode
+              map` — bounded structure, no body)
+  edit        Unified versioned edit: apply insert / update / replace / delete operations to any
+              target, bound to an `expect-version` token
+  delete      Soft-delete a doc or issue into trash (recoverable via `restore`). The unified CLI
+              face of the MCP `delete` tool: a doc resolves to the vault's trash directory, an issue
+              compacts to the vault's trash archive, and the target's current version token is
+              required — any surface that serves it works
+  restore     Restore a trashed doc or issue (the undo of `delete`). The unified CLI face of the MCP
+              `restore` tool: a doc moves back from the vault's trash directory to the docs tree, an
+              issue is rehydrated from its trash archive record. Takes NO version token — the
+              reverse of an already-tokened delete; immutable full-snapshot trash records plus the
+              `Exists` guard and the atomic prune that refuses a concurrent re-trash are the
+              concurrency controls
+  doc         Doc operations (typed Markdown documents)
+  issue       Issue operations (in-repo issue tracking)
+  search      Search the knowledge base (docs + issues) with a DSL query
+  vault       Vault-scoped operator commands: facts, overview, index maintenance, validation, and
+              health
+  mcp         Run the MCP server — stdio by default, streamable HTTP with `--http`
+  resource    Fetch a served MCP resource by URI via the `get` subcommand
+  completion  Generate a shell completion script (bash, zsh, fish, powershell)
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask init =====
+Initialize a Nask vault in the current repository
+
+Usage: nask init [OPTIONS]
+
+Options:
+      --prefix <PREFIX>
+          Id prefix for generated doc ids (default NASK)
+
+      --workflow <WORKFLOW>
+          Issue workflow written into nask.yaml: simple (default —
+          `open`/`in_progress`/`blocked`/`deferred`/`closed`) or fsm (the full review-as-state
+          machine, written as explicit keys)
+
+          Possible values:
+          - simple: Simple statuses (`open/in_progress/blocked/deferred/closed`) with free movement
+            between them and a close from `in_progress` — the default (the compiled-in workflow; no
+            config keys are written unless `--write-full` pins them)
+          - fsm:    The full review-as-state FSM (`review`/`fix`/`re_review`/ `integrate` states),
+            written as explicit `status_*` keys
+
+          [default: simple]
+
+      --write-full
+          Write the full default config (all blocks) for discovery/editing. Without this flag, only
+          `version` + `prefix` (+ the workflow keys for `--workflow fsm`) are written — the rest is
+          compiled into the binary. No `.nask/schema.yaml` is written in either case (schema stays
+          built-in-only)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault =====
+Vault-scoped operator commands: facts, overview, index maintenance, validation, and health.
+
+`info` and `overview` are read-only reports; `index` manages the derived full-text search index. The
+group is the single home for operations that act on the vault as a whole.
+
+Usage: nask vault info
+       nask vault overview
+       nask vault index <COMMAND>
+       nask vault archive <COMMAND>
+       nask vault fmt [OPTIONS] [PATH]...
+       nask vault lint [OPTIONS] [PATH]...
+       nask vault validate [OPTIONS] [PATH]...
+       nask vault doctor [OPTIONS] [COMMAND]
+       nask vault resources <COMMAND>
+       nask vault help [COMMAND]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault info:
+Show vault facts: root path, doc/issue counts, embedded-block parser mode, the auto-index toggle, and the effective workflow (status machine plus issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity)
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault overview:
+Show the deterministic vault overview: doc-type counts, issue-status distribution, archive and orphan/dangling totals, top linked clusters, and the link-integrity summary
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault index:
+Manage the derived full-text search index
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault archive:
+Archive lifecycle: hydrate records back to markdown, and the read-only list/inspect/verify reports
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault fmt:
+Format markdown files with the fix-based engine: apply every available fix (markdown rules, rumdl `MD0xx`) to the vault or to specific files
+      --check
+          Report what would change without writing anything; exit 1 when any file would change
+
+      --diff
+          Print a unified diff for every changed file (implies `--check`)
+
+      --dry-run
+          Alias of `--check`
+
+      --rules <ID>
+          Restrict the fix pass to these markdown rule ids (comma-separated or repeated; canonical
+          ids or aliases)
+
+      --no-exclude
+          Also format files matched by the vault `.rumdl.toml` `exclude` globs
+
+      --json
+          Emit typed JSON (counts, conflicts, and per-file rows)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to format (paths under docs/ or issues/, relative to the vault root; a directory
+          recurses). Default: every doc and issue
+
+nask vault lint:
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks)
+      --json
+          Emit typed JSON (per-file reports; field names match the MCP `validate` tool's `findings`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to lint (paths under docs/ or issues/, relative to the vault root). Default: every
+          doc and issue
+
+nask vault validate:
+Validate the vault against the schema and lint it
+      --json
+          Emit typed JSON (the same envelope as the MCP `validate` tool)
+
+      --findings-only
+          JSON mode: keep only files with lint findings or failing blocks (clean-file reports are
+          omitted; the `validated` count is unchanged)
+
+      --schema-only
+          Gate on schema violations only: lint findings are reported but do not change the exit code
+          (the pre-consolidation gate)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to validate and lint (paths under docs/ or issues/, relative to the vault root; a
+          directory recurses). Default: every doc and issue
+
+nask vault doctor:
+Diagnose vault health, or repair it with the `fix` subcommand
+      --json
+          Emit typed JSON (checks + repairs)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault resources:
+List the served MCP resources — the CLI-only porcelain over the same listing the protocol's `resources/list` channel serves
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault help:
+Print this message or the help of the given subcommand(s)
+
+===== nask read =====
+Unified numbered read: the numbered lines of any target, with the current `version:` token for a
+subsequent `--expect-version` on `edit` (the cheap token path: `--mode map` — bounded structure, no
+body).
+
+Targets are doc id/stem/path, issue id, archived issue id, or a plain Markdown path under the vault.
+Returns 1-based lines in full-document coordinates with byte-exact text: the terminator field rides
+only when it is not LF (absent means `"\n"`), the deepest `section:` path only when it changes
+(absent carries the previous value forward), and the `protected:` flag only when true. The default
+read caps at 2,048 lines; `--range LO HI` slices larger targets; `--all` reveals the hidden managed
+surface (History/Comments sections and managed frontmatter fields), each flagged `protected`;
+`--map-free` omits the section map from the payload (`full` and `slice` modes); `--mode markdown`
+prints the canonical document text verbatim on stdout (no `target:` / `version:` trailers) for file
+capture; `--mode version` prints the bare token line, so `nask read <target> --mode version | nask
+edit <target> --expect-version -` composes. Every version-returning mode (`full`, `map`, `slice`,
+`markdown`, `integrity`) serves the current version token; `edit` compares it against the target's
+current content, and a stale token rejects loudly. `neighbors` and `path` are traversal views and
+serve NO version (their payloads carry the graph shape only). The `meta` view serves docs and live
+issues; the four doc-scoped views (`section`, `table`, `toc`, `links`) apply to doc targets only.
+These are MCP-face views of the `read` tool (this CLI face covers the file-target modes).
+
+Usage: nask read [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+          Target reference: doc id/file stem/documented path, issue id, archived issue id, or a
+          plain Markdown path under the vault
+
+Options:
+      --range <LO> <HI>
+          1-based inclusive line range in full-document coordinates (e.g. `--range 1 100`); disables
+          the 2,048-line cap. `full` and `slice` modes
+
+      --all
+          Include hidden protected lines (managed History/Comments sections and managed frontmatter
+          fields), each flagged `protected`. `full` and `slice` modes
+
+      --mode <MODE>
+          Read mode: `full` (the default — the numbered read leading with the canonical section
+          map), `map` (the section map only — the CHEAP TOKEN PATH for `--expect-version`: bounded
+          structure, no body), `slice` (the map plus one targeted slice addressed by `--section` or
+          `--range`), `markdown` (the cooked read: the canonical document text — frontmatter and
+          folds included, no map, line numbers, caps, or markers), `version` (the bare token fetch:
+          one token line on stdout, the pipe source for `--expect-version -`), `integrity` (the
+          document-level link-integrity report), `neighbors` (the typed N-hop neighborhood, filtered
+          by `--depth`/`--edge`/`--direction`), or `path` (the shortest typed path to `--to`)
+
+          [default: full]
+
+      --depth <DEPTH>
+          The hop depth (`1..=3`); `neighbors` mode only. Defaults to 1
+
+      --edge <EDGE>
+          The edge filter (`all` | `wikilink` | `related` | `supersedes`); `neighbors` and `path`
+          modes only. Defaults to `all`
+
+      --direction <DIRECTION>
+          The direction (`both` | `in` | `out`); `neighbors` mode only. Defaults to `both`
+
+      --to <TO>
+          The other endpoint reference (doc id, issue id, plain path, or archived id); `path` mode
+          only
+
+      --section <SECTION>
+          Root-anchored `/`-separated heading path of the slice target (e.g. `--section
+          Design/Details`); the path must match a section-map entry exactly — unknown or ambiguous
+          paths error loudly with line context. When no entry matches exactly, a UNIQUE leaf
+          resolves (the last path segment across all sections); several candidates reject loudly
+          with each path and line range. A `/` inside a heading TITLE is spelled with a doubled
+          slash: a heading `Design/Details` is addressed as `--section Design//Details` (the MCP
+          face needs no escape — its section arg is a JSON array of strings). `slice` mode only
+
+      --map-free
+          Omit the canonical section map from the payload (the map-free mode): `full` and `slice`
+          serve an empty `"map"` instead of the section inventory — a smaller `--json` payload when
+          only the lines are needed. The `map` mode serves the map by definition and rejects the
+          flag
+
+      --json
+          Emit typed JSON (field names match the MCP `read` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask edit =====
+Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to
+an `expect-version` token.
+
+Operations address 1-based line ranges (`--range LO HI`) or a heading path (`--section PATH...`,
+mutually exclusive), each carrying a `--kind` (default `update`) and `--content` (`-` for stdin).
+The batch must carry the target's current token (any surface that serves it works; a stale token
+rejects loudly) — except the `search_replace` anchor-only opt-out (`--anchor-only`), where no token
+means the live unique anchor is the only freshness carrier and a supplied token is still enforced.
+Every operation is classified before anything is written: both outcomes print a per-op verdict
+table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero
+with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON
+through `--json` — while writing zero bytes. `--dry-run` validates and reports without writing. The
+MCP counterpart is the `edit` tool.
+
+Usage: nask edit [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+          Target reference: doc id/file stem/documented path, issue id, or a plain Markdown path
+          under the vault
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the target's current bytes (`-` reads it from stdin). Required
+          for every operation except the `search_replace` anchor-only opt-out: with `--anchor-only`
+          and no token, the live unique anchor is the only freshness carrier; a SUPPLIED token is
+          still enforced
+
+      --kind <KIND>
+          Operation kind: insert | update | replace | delete | `search_replace` (a UNIQUE `--anchor`
+          replaced by `--content`, exact-first then tolerant; the other kinds are coordinate
+          splices)
+
+          [default: update]
+
+      --anchor-only
+          Anchor-only opt-out for `--kind search_replace`: run under the live unique anchor as the
+          only freshness carrier, without an `--expect-version` token. Valid only for
+          `search_replace`; an ambiguous or missing anchor still rejects loudly, and a supplied
+          token is still enforced
+
+      --range <LO> <HI>
+          1-based inclusive line range for the operation (e.g. `--range 1 5`); for insert, one
+          cursor line (`line_count + 1` addresses EOF). Mutually exclusive with `--section`
+
+      --section <PATH>
+          Root-anchored section path selector for the operation (heading titles, matched exactly,
+          first match wins), `/`-separated from root to the selected heading, e.g. `--section
+          Example/Summary`. A `/` inside a heading TITLE is spelled with a doubled slash: a heading
+          `A/B` is addressed as `--section A//B`. Mutually exclusive with `--range`
+
+      --anchor <ANCHOR>
+          The unique anchor string for `--kind search_replace` (prose fast-follow): exact-first,
+          then the whitespace/ similarity tolerant tier
+
+      --content <CONTENT>
+          Replacement or insertion payload: positional, `-` for stdin, or `@file` (never argv).
+          Delete operations ignore it
+
+      --batch <BATCH>
+          Multiple operations as a JSON array on stdin (`-`) or from a file (`@path`) — the batch
+          form of the MCP `edit` tool's `operations` array. Each element: `{"kind",
+          "range"|"section", "text"}`. Mutually exclusive with the single-op flags
+
+      --dry-run
+          Validate and report without writing anything
+
+      --json
+          Emit typed JSON (field names match the MCP `edit` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask search =====
+Search the knowledge base (docs + issues) with a DSL query.
+
+The DSL supports frontmatter-field scoping, boolean operators, and markdown-structure operators —
+the combined counterpart of `doc query` (docs only) and `issue query` (issues only).
+
+Exit codes: 0 = matches found, 1 = no matches, 2 = error (rg-style, CI-friendly).
+
+Usage: nask search [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>
+          Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title",
+          links:\[\[id\]\], code:lang. Empty matches everything
+
+Options:
+      --limit <LIMIT>
+          Maximum number of results returned (the vault may contain more)
+
+          [default: 20]
+
+      --quiet
+          Suppress the "(no matches)" message (exit code still reports)
+
+      --json
+          Emit typed JSON (field names match the MCP tool outputs)
+
+      --explain
+          Show the parsed DSL structure
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask config =====
+Configuration: inspect and change `.nask/nask.yaml` — the one config surface.
+
+`list`/`get`/`effective`/`where`/`check` read; `set`/`unset` write through validate-the-result, a
+lossless YAML patch, an atomic write, and a version-token CAS; `schema` prints or installs the
+editor JSON Schema; `edit` opens the file in `$EDITOR`. The MCP counterparts are the `config` (read)
+and `config_set` (mutation) tools.
+
+Usage: nask config <COMMAND>
+
+Commands:
+  list       List every known key with its resolved value and source
+  get        Show one key: value, raw YAML, default, source, and set verdict
+  effective  Show the resolved runtime view: machine, archive, gating, schema
+  where      Show discovery facts: vault root, config path, env overrides
+  check      Validate the current config (never writes; exit 1 on findings)
+  set        Set a scalar key (validate-the-result, lossless patch, token CAS)
+  unset      Remove a key (defaults resume)
+  schema     Print or install the JSON Schema (Draft 7) for `nask.yaml`
+  edit       Open `.nask/nask.yaml` in $EDITOR and validate the result
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask config list =====
+List every known key with its resolved value and source
+
+Prints one row per registry key: the resolved value (default, file, or environment), the source, and
+the set-ability verdict. Unknown top-level keys are shown as `unrecognized`.
+
+The MCP counterpart is the `config` tool's `list` action.
+
+Usage: nask config list [OPTIONS]
+
+Options:
+      --json
+          Emit typed JSON (field names match the MCP `config` tool)
+
+      --file-only
+          Only keys present in the config file
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask config set =====
+Set a scalar key (validate-the-result, lossless patch, token CAS)
+
+`--add` / `--remove` manage list keys (e.g. `disabled_templates`). Structured and layout-affecting
+keys (`doc_types:`, `tools:`, `paths:`, ...) are refused with the reason — edit the file for those.
+The `--expect-version` token is the config file's current version, printed by `nask config list`,
+`nask config get` and `nask config where`.
+
+Usage: nask config set [OPTIONS] --expect-version <EXPECT_VERSION> <KEY> <VALUE>
+
+Arguments:
+  <KEY>
+          Dotted key, e.g. `archive.hard_limit`
+
+  <VALUE>
+          The value (YAML scalar semantics) or the list item with `--add`/`--remove`
+
+Options:
+      --add
+          Append one item to a list-managed key
+
+      --remove
+          Remove one item from a list-managed key
+
+      --dry-run
+          Validate and report without writing
+
+      --expect-version <EXPECT_VERSION>
+          Version token for the config file's current bytes (`nask config list` prints it); a stale
+          token rejects loudly
+
+      --json
+          Emit typed JSON (field names match the MCP `config_set` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask config schema =====
+Print or install the JSON Schema (Draft 7) for `nask.yaml`.
+
+The schema powers editor autocomplete and validation via yaml-language-server (`yaml.schemas`).
+Editor tooling is host-side configuration, not an agent-facing knowledge-base operation — so there
+is no MCP tool for this subcommand.
+
+Usage: nask config schema <--print|--install>
+
+Options:
+      --print
+          Emit the nask.yaml JSON Schema (Draft 7) to stdout. Works without a vault — the schema is
+          static per the config surface (`doc_types` overrides change the effective conformance
+          schema served at <nask://schema>, not this document)
+
+      --install
+          Write `.nask/nask-schema.json` and merge `.vscode/settings.json` with the `yaml.schemas`
+          mapping (preserves other keys). Runs in a vault; the settings file lives at the vault root
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask resource =====
+Fetch a served MCP resource by URI via the `get` subcommand.
+
+`nask resource get <uri>` prints the actual served resource body — the 1:1 CLI counterpart of the
+MCP `resource_get` tool. Note this is NOT the `schema` command, which prints the nask.yaml editor
+JSON Schema.
+
+Usage: nask resource <COMMAND>
+
+Commands:
+  get   Print the served body of one nask:// resource. Accepts the full URI (`nask://guide`) or a
+        bare suffix (`guide`, `template/adr`). An unknown URI is a loud error naming the valid URIs
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask doc =====
+Doc operations (typed Markdown documents)
+
+Usage: nask doc <COMMAND>
+
+Commands:
+  create       Create a typed doc from a template
+  show         Show a doc (frontmatter + body)
+  read         Numbered read surface for the edit loop: 1-based lines in full-document coordinates
+               with a `version:` token binding a subsequent edit batch
+  list         List docs, optionally filtered by type
+  query        Search docs only (DSL query with field:value scoping, boolean operators, and
+               markdown-structure operators)
+  toc          Compute the auto `## Table of Contents` of a doc (from its level-2+ headings, GFM
+               anchors). Prints the rendered TOC block; `--json` prints the heading entries instead
+  line         Context-anchored line edits (insert, replace, remove) — anchor text (unique substring
+               of a line) or 1-based line number, never both blind: ambiguity and not-found are loud
+               errors
+  links        Show the wikilink graph around a doc: forward links, backlinks, orphan status, and
+               dangling links
+  delete       Soft-delete a doc (moves it to docs/.trash/)
+  edit         Edit a doc in $EDITOR; whitespace-separated arguments are supported, quoted arguments
+               are not; VS Code-family editors wait automatically and a content change refreshes the
+               auto fields on save
+  codeblock    Manage the doc's fenced code blocks (list, add, edit, remove)
+  details      Manage the doc's collapsible `<details>` blocks (list, add, edit, remove)
+  comment      Manage the doc's threaded `## Comments` section (append-only: add, list, show)
+  section      Heading-path anchored section operations (read, add, move, delete)
+  table        GFM table operations on the first table in a section (rows, insert-row,
+               insert-column)
+  item         List-item operations on a doc (add)
+  callout      Callout operations on a doc (add)
+  link         Markdown link operations on a doc (add, edit, remove, list)
+  wikilink     Wikilink operations on a doc (add, edit, remove, list)
+  related      `## Related` operations on a doc (add, remove, list). Tool-written entries are
+               validated: issue refs become `[[PREFIX-xxxx]]` wikilinks (live or closed-archived
+               resolve; deleted rejected), doc refs become `[label](path)` links in the canonical
+               source-relative form, and `http(s)://` urls are allowed
+  supersedes   Frontmatter `supersedes` / `superseded_by` operations on a doc (add, remove, list).
+               ID-based and validated: the target must resolve, self-links and cycles are rejected
+               (the error names the cycle path), and ADR chains stay monotonic
+  frontmatter  Frontmatter field operations (get, set, set-json, remove, list)
+  category     Research-note category operations: get, or set (which moves the file into
+               `docs/research/<category>/`)
+  import       Convert foreign markdown files under docs/ into nask docs: adds the auto fields,
+               preserves existing frontmatter keys and the body byte-for-byte (no section backfill
+               by default). Explicit opt-in — `doctor --fix` never converts
+  rename       Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound
+               `wikilink/markdown_link` in the vault atomically
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc read =====
+Numbered read surface for the edit loop: 1-based lines in full-document coordinates with a
+`version:` token binding a subsequent edit batch.
+
+Returns byte-exact text plus its terminator marker, the deepest `section:` path, and the
+`protected:` flag. The default read mode (`mode:lines`) caps at 2,048 lines; `--range LO HI` slices
+larger docs; `--all` reveals the hidden managed surface (History/Comments sections and managed
+frontmatter fields), each flagged `protected`.
+
+This is the doc-scoped alias of the unified `read` surface: the doc id/stem/path resolves through
+the same target resolver as the top-level `nask read`, so the numbered read, version token,
+protected flags, and `--all`/`--range` semantics are identical.
+
+Usage: nask doc read [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+      --numbered
+          Numbered line listing — the explicit spelling of the default `mode:lines` read
+
+      --range <LO> <HI>
+          1-based inclusive line range in full-document coordinates (e.g. `--range 1 100`); disables
+          the 2,048-line cap
+
+      --all
+          Include hidden protected lines (managed History/Comments sections and managed frontmatter
+          fields), each flagged `protected`
+
+      --json
+          Emit typed JSON (field names match the MCP tool outputs)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask doc line =====
+Context-anchored line edits (insert, replace, remove) — anchor text (unique substring of a line) or
+1-based line number, never both blind: ambiguity and not-found are loud errors.
+
+These operations route through the unified protected-range-aware surface (`read`/`edit` at the top
+level): a line inside the managed History/Comments sections or a managed frontmatter field is
+rejected loudly.
+
+Usage: nask doc line <COMMAND>
+
+Commands:
+  insert   Insert line(s) after (or, with `--before`, before) the target line. The content is
+           inserted as one or more new lines
+  replace  Replace the target line's full content with the new content
+  remove   Remove the target line entirely
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask doc import =====
+Convert foreign markdown files under docs/ into nask docs: adds the auto fields, preserves existing
+frontmatter keys and the body byte-for-byte (no section backfill by default). Explicit opt-in —
+`doctor --fix` never converts.
+
+`--skeleton-only` backfills the doc type's missing required sections as bare headings — never the
+template's placeholder prose. `--raw` imports as the shape-free `raw` caliber instead: no required
+sections, title optional, no backfill (a declared type of another name is preserved verbatim as
+`original_type`).
+
+The overwrite path — a re-import that rewrites an existing nask doc's frontmatter — requires a
+`--expect-version` token for the doc's current bytes. The fresh-conversion path — a foreign file
+with no `type` frontmatter — needs no caller version because the freshly generated artifact IS the
+version.
+
+Usage: nask doc import [OPTIONS] <PATH>...
+
+Arguments:
+  <PATH>...
+          Files to convert (paths under docs/, relative to the vault root)
+
+Options:
+      --dry-run
+          Print what would change without writing
+
+      --skeleton-only
+          Backfill the doc type's missing required sections as bare headings (skeleton-only: never
+          template placeholder prose; off by default — the body is preserved byte-for-byte)
+
+      --raw
+          Import as the shape-free `raw` caliber (no required sections; a declared type of another
+          name is preserved as `original_type`)
+
+      --expect-version <VERSION>
+          Version tokens for existing nask docs' current bytes (mandatory for the overwrite path —
+          re-importing a foreign file or a no-op re-import needs no version because the artifact IS
+          the version). The tokens are matched positionally to `paths`; if fewer versions are
+          supplied than paths, the remaining paths get an empty token (the fresh-conversion / no-op
+          paths accept it). A stale or empty token on an overwrite path is rejected loudly
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask doc rename =====
+Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound
+`wikilink/markdown_link` in the vault atomically.
+
+The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot,
+no path separators. A new stem equal to the current stem is a no-op (returns the unchanged path).
+
+Inbound links are rewritten before the rename. A per-file stale token on any inbound file blocks the
+rename, so the doc stays at its original path with every inbound link unchanged.
+
+Usage: nask doc rename [OPTIONS] --new-stem <NEW_STEM> <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/ (the source)
+
+Options:
+      --new-stem <NEW_STEM>
+          The new file stem (sans `.md`); the doc moves to `docs/<stem>.md`. Must be a safe slug
+          (lowercase alnum + hyphens, no leading dot, no path separators)
+
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (the rename class is MANDATORY — the seam
+          validates a supplied token against the current doc before any rename or inbound-link
+          rewrite, and a stale inbound-link file blocks the rename). The field is OPTIONAL on both
+          transports so an omitted token reaches the typed `precondition_required` outcome, never a
+          deserialize or clap transport error (absence rides the empty-token convention)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask issue =====
+Issue operations (in-repo issue tracking)
+
+Usage: nask issue <COMMAND>
+
+Commands:
+  create      Create an issue
+  show        Show an issue (rendered markdown)
+  read        Numbered read surface for the edit loop: the issue-scoped alias of the unified `read`
+              surface
+  list        List issues, optionally filtered and sorted
+  query       Search issues only (full-text + frontmatter filters)
+  update      Update an issue (title, status, priority, labels, ...)
+  edit        Edit an issue in $EDITOR; whitespace-separated arguments are supported, quoted
+              arguments are not; VS Code-family editors wait automatically and the auto fields are
+              refreshed on save
+  subtask     Manage the issue's `## Subtasks` checklist
+  comment     Manage the issue's threaded `## Comments` section (append-only: add, list, show — the
+              mirror of `doc comment`)
+  delete      Soft-delete an issue (moves it to issues/.trash/)
+  archive     Compact closed issue files into the JSONL closed archive
+  related     `## Related` operations on an issue (add, remove, list) — the mirror of `doc related`:
+              issue refs become `[[PREFIX-xxxx]]` wikilinks, doc refs `[label](docs/...)` path
+              links, urls allowed
+  supersedes  Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list)
+              — ID-based, validated, acyclic
+  links       List git commits linked to this issue via commit-message references (resolved directly
+              from the repository's history; no external git tooling required)
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue read =====
+Numbered read surface for the edit loop: the issue-scoped alias of the unified `read` surface.
+
+The issue id resolves through the same target resolver as the top-level `nask read`, so the numbered
+read, version token, protected flags, and `--all`/`--range` semantics are identical — the target
+kind is always `LiveIssue` (or `ArchivedIssue` for a closed-archived id).
+
+Usage: nask issue read [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --range <LO> <HI>
+          1-based inclusive line range in full-document coordinates (e.g. `--range 1 100`); disables
+          the 2,048-line cap
+
+      --all
+          Include hidden protected lines (managed History/Comments sections and managed frontmatter
+          fields), each flagged `protected`
+
+      --json
+          Emit typed JSON (field names match the MCP `read` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask issue update =====
+Update an issue (title, status, priority, labels, ...)
+
+Usage: nask issue update [OPTIONS] --expect-version <EXPECT_VERSION> <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Version token for the issue's current bytes (any surface that serves it works); the update
+          is rejected with the current token when the issue has changed (mandatory — no internal
+          fresh-version substitution)
+
+      --title <TITLE>
+          New issue title: the filename slug is regenerated from the new title (a collision within
+          the status directory gets a `-2`, `-3`, … suffix) and the file moves to the new slug
+          within its status directory, clearing a `SLUG-MISMATCH` left by a hand-edited title; a
+          slug pinned at create time (`--slug`) does not persist across a retitle
+
+      --type <ISSUE_TYPE>
+          New issue type (Jira's "move" pattern): the current status is re-validated against the new
+          type's machine; a mismatch is rejected with the allowed targets
+
+      --status <STATUS>
+          New status (open, `in_progress`, review, `needs_changes`, fix, `re_review`, integrate,
+          blocked, deferred, closed)
+
+      --parent <PARENT>
+          Set or clear the parent issue (hierarchy link): the parent must exist (id aliases resolve
+          to the canonical id) and must not be a leaf-type or trashed issue; the edge must not form
+          a cycle. An empty value (`--parent ""`) clears a non-leaf issue's edge; clearing a
+          leaf-type issue's parent is rejected (leaf types require a parent)
+
+      --body-file <BODY_FILE>
+          Read the replacement body from a file, or `-` for stdin (never argv) — the whole `##
+          Description` content container is replaced: every sibling section inside it (for example
+          `## Context` or `## Subtasks`) is destroyed, and only frontmatter, `## History`, and `##
+          Comments` are protected; the replacement is refused unless `--allow-replace` is set
+
+      --allow-replace
+          Confirm the wholesale replacement: `--body-file` replaces the whole `## Description`
+          content container and destroys every sibling section inside it; without this flag the
+          replacement is refused (a section-scoped `edit` write or a relationships op is the
+          non-destructive alternative)
+
+      --priority <PRIORITY>
+          New priority (`High`, `Medium`, `Low`, or `PriorityUnassigned`)
+
+      --label <LABEL>
+          Add a label (repeatable)
+
+      --remove-label <REMOVE_LABEL>
+          Remove a label (repeatable)
+
+      --close <CLOSE>
+          Close the issue with a single-line reason
+
+      --reopen
+          Reopen a closed issue
+
+      --force
+          Bypass the close guard-rail: allow closing with unchecked `## Subtasks` items
+
+      --field <KEY=VALUE>
+          Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved
+          keys are rejected loudly; declared `issue_fields:` mandatory fields must all be present
+          after the update)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue subtask set =====
+Check or un-check a subtask by 1-based index
+
+Usage: nask issue subtask set [OPTIONS] --expect-version <EXPECT_VERSION> <ID> <INDEX>
+
+Arguments:
+  <ID>
+          Issue id
+
+  <INDEX>
+          1-based subtask index within `## Subtasks` (checkbox items only)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Version token for the issue's current bytes (mandatory — any surface that serves it works;
+          even a no-op toggle validates the token)
+
+      --done
+          Mark the subtask done (`- [x]`; the default when neither flag is given)
+
+      --undone
+          Un-check the subtask (`- [ ]`)
+
+      --reason <REASON>
+          Reason recorded in the issue History
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

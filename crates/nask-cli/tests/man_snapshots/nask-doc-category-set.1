@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CATEGORY-SET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-category\-set \- Set the `category` of a research\-note doc; moves the file into `docs/research/<category>/` (keeping the filename) and refreshes the auto fields. Inbound links are rewritten to the moved file\*(Aqs own relative destination before the move, so no link is left stale; any safe category name is allowed (`projects` is the default when unset at create)
+.SH SYNOPSIS
+\fBnask doc category set\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fICATEGORY\fR>
+.SH DESCRIPTION
+Set the `category` of a research\-note doc; moves the file into `docs/research/<category>/` (keeping the filename) and refreshes the auto fields. Inbound links are rewritten to the moved file\*(Aqs own relative destination before the move, so no link is left stale; any safe category name is allowed (`projects` is the default when unset at create)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fICATEGORY\fR>
+The category subdir under docs/research/ — one safe path segment (no whitespace, separators, `..`, or leading dot); any safe name is allowed (`projects` is the default when unset at create)
+.SH VERSION
+v0.1.0

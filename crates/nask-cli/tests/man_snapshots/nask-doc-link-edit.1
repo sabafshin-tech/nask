@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LINK-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-link\-edit \- Replace the label and/or uri of link n (1\-based within the section); changed fields are validated like `add`
+.SH SYNOPSIS
+\fBnask doc link edit\fR [\fB\-\-label\fR] [\fB\-\-uri\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fB\-\-index\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Replace the label and/or uri of link n (1\-based within the section); changed fields are validated like `add`
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-index\fR \fI<INDEX>\fR
+1\-based link index within the section
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+New label
+.TP
+\fB\-\-uri\fR \fI<URI>\fR
+New uri (validated like `nask doc link add`; written in the canonical source\-relative form)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

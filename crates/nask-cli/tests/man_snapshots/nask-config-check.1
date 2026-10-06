@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-CHECK 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-check \- Validate the current config (never writes; exit 1 on findings)
+.SH SYNOPSIS
+\fBnask config check\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Validate the current config (never writes; exit 1 on findings)
+.PP
+Runs every loader against the file — the same validate\-the\-result seam `set`/`unset` use before writing.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `config` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0
