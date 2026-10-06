@@ -1,0 +1,1387 @@
+# Nask doc-type schema.
+# Each doc type declares frontmatter fields (mandatory / optional /
+# custom; the auto fields id/created/updated are injected at parse
+# time, never declared) plus the body-skeleton conformance manifest
+# (`sections:`: name/level/kind required|optional|repeatable + pattern
+# for repeatable blocks) and optional per-field `field_type` and
+# `enum_values` constraints (FRONTMATTER rule). The bundled doc formats
+# are declared with a mandatory title; their templates supply the
+# remaining frontmatter defaults.
+# The docs-side `issue` type is dropped: the tracker owns issues (issue
+# files validate against a built-in spec).
+# Conformance severities are configured in nask.yaml (`conformance:`).
+doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+      status:
+        kind: optional
+        field_type: string
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Context"
+        kind: required
+      - name: "Details"
+        kind: required
+      - name: "Open questions"
+        kind: optional
+      - name: "Related"
+        kind: required
+  decision:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Decision"
+        kind: required
+      - name: "Context"
+        kind: required
+      - name: "Alternatives considered"
+        kind: required
+      - name: "Consequences"
+        kind: required
+      - name: "Revisit trigger"
+        kind: required
+      - name: "Related"
+        kind: required
+  meeting:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Purpose and agenda"
+        kind: required
+      - name: "Discussion notes"
+        kind: required
+      - name: "Decisions made"
+        kind: required
+      - name: "Action items"
+        kind: required
+      - name: "Parking lot"
+        kind: optional
+      - name: "Next steps"
+        kind: required
+      - name: "Related"
+        kind: required
+  journal:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Focus"
+        kind: required
+      - name: "Log"
+        kind: required
+      - name: "Learned"
+        kind: optional
+      - name: "Blocked"
+        kind: optional
+      - name: "Tomorrow"
+        kind: required
+      - name: "Related"
+        kind: required
+  adr:
+    fields:
+      title:
+        kind: mandatory
+      status:
+        kind: mandatory
+      summary:
+        kind: optional
+      tags:
+        kind: custom
+    sections:
+      - name: "Context"
+        level: 3
+        kind: required
+      - name: "Decision Drivers"
+        level: 3
+        kind: required
+      - name: "Considered Options"
+        level: 3
+        kind: required
+      - name: "Option"
+        level: 4
+        kind: repeatable
+        pattern: '^Option \d+: .*'
+        min: 1
+      - name: "Decision Outcome"
+        level: 3
+        kind: required
+      - name: "Metadata notes"
+        level: 3
+        kind: required
+      - name: "Related"
+        kind: required
+  api-reference:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Authentication"
+        kind: required
+      - name: "Parameters"
+        kind: required
+      - name: "Request body"
+        kind: required
+      - name: "Request example"
+        kind: required
+      - name: "Response"
+        kind: required
+      - name: "Status codes"
+        kind: required
+      - name: "Errors"
+        kind: required
+      - name: "Pagination"
+        kind: optional
+      - name: "Rate limits"
+        kind: optional
+      - name: "Idempotency"
+        kind: optional
+      - name: "Versioning policy"
+        kind: optional
+      - name: "Webhooks"
+        kind: optional
+      - name: "Related"
+        kind: required
+  bug-report:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Steps to reproduce"
+        kind: required
+      - name: "Minimal reproduction"
+        kind: required
+      - name: "Expected behavior"
+        kind: required
+      - name: "Actual behavior"
+        kind: required
+      - name: "Environment"
+        kind: required
+      - name: "Logs and evidence"
+        kind: optional
+      - name: "Regression assessment"
+        kind: optional
+      - name: "Frequency and workarounds"
+        kind: required
+      - name: "Related"
+        kind: required
+  decision-brief:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Problem"
+        kind: required
+      - name: "Options Assessed"
+        kind: required
+      - name: "Option"
+        level: 3
+        kind: repeatable
+        pattern: '^Option [A-Z]: .*'
+        min: 1
+      - name: "Comparison criteria"
+        kind: required
+      - name: "Recommendation"
+        kind: required
+      - name: "Trade-offs"
+        kind: required
+      - name: "Decision Requested"
+        kind: required
+      - name: "Action Items"
+        kind: required
+      - name: "When to Escalate to a Full ADR"
+        kind: optional
+      - name: "Sources"
+        kind: optional
+      - name: "Related"
+        kind: required
+  design-doc:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Context and background"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Proposed solution"
+        level: 3
+        kind: required
+      - name: "Alternatives considered"
+        level: 3
+        kind: required
+      - name: "Alternative"
+        level: 4
+        kind: repeatable
+        pattern: '^Alternative \d+: .*'
+        min: 1
+      - name: "Cross-cutting concerns"
+        level: 3
+        kind: required
+      - name: "Testing strategy"
+        level: 3
+        kind: required
+      - name: "Rollout plan"
+        level: 3
+        kind: required
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Timeline"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  experiment-report:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Hypothesis"
+        level: 3
+        kind: required
+      - name: "Background"
+        level: 3
+        kind: required
+      - name: "Method"
+        level: 3
+        kind: required
+      - name: "Results"
+        level: 3
+        kind: required
+      - name: "Analysis"
+        level: 3
+        kind: required
+      - name: "Recommendations"
+        level: 3
+        kind: optional
+      - name: "Open Issues"
+        level: 3
+        kind: optional
+      - name: "References"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  glossary:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Glossary"
+        kind: required
+      - name: "Relationships"
+        kind: optional
+      - name: "Example dialogue"
+        kind: optional
+      - name: "Flagged ambiguities"
+        kind: optional
+      - name: "Related"
+        kind: required
+  plan:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Vision / objective"
+        level: 3
+        kind: required
+      - name: "Themes"
+        level: 3
+        kind: required
+      - name: "Horizon plan: Now / Next / Later"
+        level: 3
+        kind: required
+      - name: "Bets / initiatives per theme"
+        level: 3
+        kind: required
+      - name: "OKR links"
+        level: 3
+        kind: required
+      - name: "Dependencies and risks"
+        level: 3
+        kind: required
+      - name: "Review cadence"
+        level: 3
+        kind: required
+      - name: "Status / change log"
+        level: 3
+        kind: required
+      - name: "Related"
+        kind: required
+  postmortem:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Key information"
+        level: 3
+        kind: required
+      - name: "Summary"
+        level: 3
+        kind: required
+      - name: "Impact"
+        level: 3
+        kind: required
+      - name: "Timeline (UTC)"
+        level: 3
+        kind: required
+      - name: "Root cause"
+        level: 3
+        kind: required
+      - name: "Contributing factors"
+        level: 3
+        kind: optional
+      - name: "Mitigators"
+        level: 3
+        kind: optional
+      - name: "What went well"
+        level: 3
+        kind: optional
+      - name: "What went poorly"
+        level: 3
+        kind: optional
+      - name: "Action items"
+        level: 3
+        kind: required
+      - name: "Lessons learned"
+        level: 3
+        kind: required
+      - name: "Related"
+        kind: required
+  prd:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Problem statement"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Background and context"
+        level: 3
+        kind: optional
+      - name: "User personas / jobs-to-be-done"
+        level: 3
+        kind: optional
+      - name: "Functional requirements"
+        level: 3
+        kind: required
+      - name: "Non-functional requirements"
+        level: 3
+        kind: optional
+      - name: "Out of scope"
+        level: 3
+        kind: optional
+      - name: "Success metrics"
+        level: 3
+        kind: required
+      - name: "Risks and dependencies"
+        level: 3
+        kind: optional
+      - name: "Timeline and milestones"
+        level: 3
+        kind: optional
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  protocol:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Purpose"
+        kind: required
+      - name: "When to use this"
+        kind: required
+      - name: "Before you start"
+        kind: required
+      - name: "Steps"
+        kind: required
+      - name: "Verify the result"
+        kind: required
+      - name: "If something goes wrong"
+        kind: required
+      - name: "Escalation path"
+        kind: required
+      - name: "Revision history"
+        kind: optional
+      - name: "Related"
+        kind: required
+  readme:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Quick start"
+        kind: required
+      - name: "What this contains"
+        kind: required
+      - name: "Features"
+        kind: required
+      - name: "Usage"
+        kind: required
+      - name: "Configuration"
+        kind: required
+      - name: "Key concepts"
+        kind: optional
+      - name: "Contributing"
+        kind: required
+      - name: "License"
+        kind: required
+      - name: "Project status"
+        kind: optional
+      - name: "Related"
+        kind: required
+  research-brief:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Trigger"
+        level: 3
+        kind: required
+      - name: "Questions"
+        level: 3
+        kind: required
+      - name: "Scope"
+        level: 3
+        kind: required
+      - name: "Search Plan"
+        level: 3
+        kind: required
+      - name: "Confidence Targets"
+        level: 3
+        kind: required
+      - name: "Known Sources"
+        level: 3
+        kind: required
+      - name: "Dependencies"
+        level: 3
+        kind: required
+      - name: "Output"
+        level: 3
+        kind: required
+      - name: "Revision history"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  research-note:
+    fields:
+      title:
+        kind: mandatory
+      category:
+        kind: mandatory
+        field_type: string
+    sections:
+      - name: "Summary"
+        level: 3
+        kind: required
+      - name: "Research Questions"
+        level: 3
+        kind: required
+      - name: "Methodology"
+        level: 3
+        kind: required
+      - name: "Findings"
+        level: 3
+        kind: required
+      - name: "Recommendations"
+        level: 3
+        kind: required
+      - name: "Trade-offs"
+        level: 3
+        kind: required
+      - name: "Open Questions"
+        level: 3
+        kind: required
+      - name: "Sources"
+        level: 3
+        kind: required
+      - name: "Related"
+        kind: required
+  runbook:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "At a glance"
+        kind: required
+      - name: "Symptoms and signals"
+        kind: required
+      - name: "Initial response"
+        kind: required
+      - name: "Diagnostics"
+        kind: required
+      - name: "Mitigation options"
+        kind: required
+      - name: "Escalation path"
+        kind: required
+      - name: "Post-incident"
+        kind: required
+      - name: "Related"
+        kind: required
+  session-note:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Purpose and agenda"
+        kind: required
+      - name: "Discussion notes"
+        kind: required
+      - name: "Decisions made"
+        kind: required
+      - name: "Action items"
+        kind: required
+      - name: "Parking lot"
+        kind: optional
+      - name: "Next steps"
+        kind: required
+      - name: "Related"
+        kind: required
+  changelog:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Unreleased"
+        kind: required
+        pattern: '^\[?Unreleased\]?$'
+      - name: "Added"
+        level: 3
+        kind: repeatable
+      - name: "Changed"
+        level: 3
+        kind: repeatable
+      - name: "Deprecated"
+        level: 3
+        kind: repeatable
+      - name: "Removed"
+        level: 3
+        kind: repeatable
+      - name: "Fixed"
+        level: 3
+        kind: repeatable
+      - name: "Security"
+        level: 3
+        kind: repeatable
+      - name: "Related"
+        kind: required
+  contributing-guide:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Welcome"
+        kind: required
+      - name: "Ground rules"
+        kind: required
+      - name: "Community engagement"
+        kind: optional
+      - name: "Share ideas"
+        kind: optional
+      - name: "Before you start"
+        kind: optional
+      - name: "Environment setup"
+        kind: required
+      - name: "Best practices"
+        kind: required
+      - name: "Contribution workflow"
+        kind: required
+      - name: "Recognition"
+        kind: optional
+      - name: "Related"
+        kind: required
+  code-of-conduct:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Our Pledge"
+        kind: required
+      - name: "Our Standards"
+        kind: required
+      - name: "Enforcement Responsibilities"
+        kind: required
+      - name: "Scope"
+        kind: required
+      - name: "Enforcement"
+        kind: required
+      - name: "Enforcement Guidelines"
+        kind: required
+      - name: "Attribution"
+        kind: required
+      - name: "Related"
+        kind: required
+  security-policy:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Supported Versions"
+        kind: required
+      - name: "Reporting a Vulnerability"
+        kind: required
+      - name: "Response expectations"
+        kind: required
+      - name: "Disclosure"
+        kind: required
+      - name: "Not in scope"
+        kind: optional
+      - name: "Related"
+        kind: required
+  architecture:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Introduction and Goals"
+        kind: required
+      - name: "Constraints"
+        kind: required
+      - name: "Context and Scope"
+        kind: required
+      - name: "Solution Strategy"
+        kind: required
+      - name: "Building Block View"
+        kind: required
+      - name: "Runtime View"
+        kind: required
+      - name: "Deployment View"
+        kind: required
+      - name: "Crosscutting Concepts"
+        kind: required
+      - name: "Architectural Decisions"
+        kind: required
+      - name: "Quality Requirements"
+        kind: required
+      - name: "Risks and Technical Debt"
+        kind: required
+      - name: "Glossary"
+        kind: required
+      - name: "Related"
+        kind: required
+  migration-guide:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Overview"
+        kind: required
+      - name: "Feature differences"
+        kind: required
+      - name: "Migration paths"
+        kind: required
+      - name: "Prerequisites and readiness checklist"
+        kind: required
+      - name: "Migration steps"
+        kind: required
+      - name: "Timeline"
+        kind: optional
+      - name: "Rollback"
+        kind: required
+      - name: "Post-migration tasks"
+        kind: optional
+      - name: "Support"
+        kind: optional
+      - name: "Related"
+        kind: required
+  faq:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Review"
+        kind: required
+      - name: "Related"
+        kind: required
+  vulnerability-advisory:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Impact"
+        kind: required
+      - name: "Affected versions"
+        kind: required
+      - name: "Patched versions"
+        kind: required
+      - name: "Workarounds"
+        kind: optional
+      - name: "Timeline"
+        kind: required
+      - name: "Credits"
+        kind: optional
+      - name: "References"
+        kind: optional
+      - name: "Related"
+        kind: required
+  decision-log:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Decisions"
+        kind: required
+      - name: "How this index is generated"
+        kind: required
+      - name: "Related"
+        kind: required
+  tutorial:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Audience and prerequisites"
+        kind: required
+      - name: "Steps"
+        kind: required
+      - name: "End state"
+        kind: required
+      - name: "Related"
+        kind: required
+  onboarding:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Organizational setup"
+        kind: required
+      - name: "Technical setup"
+        kind: required
+      - name: "Social onboarding"
+        kind: required
+      - name: "First 30 days"
+        kind: required
+      - name: "Related"
+        kind: required
+  incident-report:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Current status"
+        kind: required
+      - name: "Timeline"
+        kind: required
+      - name: "Open actions"
+        kind: required
+      - name: "Communications log"
+        kind: optional
+      - name: "Related"
+        kind: required
+  readme-internal:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Quick Start"
+        kind: required
+      - name: "Prerequisites"
+        kind: required
+      - name: "Installation"
+        kind: required
+      - name: "Usage / Core features"
+        kind: required
+      - name: "Architecture"
+        kind: optional
+      - name: "Docs"
+        kind: optional
+      - name: "Common operations"
+        kind: required
+      - name: "On-call"
+        kind: optional
+      - name: "Known gotchas"
+        kind: optional
+      - name: "Related"
+        kind: required
+  readme-library:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Install"
+        kind: required
+      - name: "Quick start"
+        kind: required
+      - name: "Features"
+        kind: optional
+      - name: "API"
+        kind: optional
+      - name: "Configuration"
+        kind: optional
+      - name: "Contributing"
+        kind: optional
+      - name: "License"
+        kind: required
+      - name: "Related"
+        kind: required
+  readme-cli:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Installation"
+        kind: required
+      - name: "Quick start"
+        kind: required
+      - name: "Commands"
+        kind: required
+      - name: "Flags & options"
+        kind: required
+      - name: "Configuration"
+        kind: optional
+      - name: "Examples"
+        kind: optional
+      - name: "Shell completion"
+        kind: optional
+      - name: "Exit codes"
+        kind: optional
+      - name: "Supported platforms"
+        kind: optional
+      - name: "Contributing"
+        kind: optional
+      - name: "License"
+        kind: required
+      - name: "Related"
+        kind: required
+  readme-service:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Quick Start"
+        kind: required
+      - name: "Endpoints"
+        kind: required
+      - name: "Authentication"
+        kind: optional
+      - name: "Rate limits"
+        kind: optional
+      - name: "Errors"
+        kind: optional
+      - name: "Deployment"
+        kind: optional
+      - name: "Operations"
+        kind: optional
+      - name: "On-call"
+        kind: optional
+      - name: "Related"
+        kind: required
+  readme-monorepo:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Layout"
+        kind: required
+      - name: "Workspace"
+        kind: required
+      - name: "Common commands"
+        kind: required
+      - name: "Adding a package"
+        kind: required
+      - name: "Dependency rules"
+        kind: required
+      - name: "Package index"
+        kind: optional
+      - name: "Contributing"
+        kind: optional
+      - name: "License"
+        kind: required
+      - name: "Related"
+        kind: required
+  plan-sprint:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Sprint goal"
+        kind: required
+      - name: "Commitments"
+        kind: required
+      - name: "Breakdown and capacity"
+        kind: required
+      - name: "Definition of Done"
+        kind: optional
+      - name: "Tracking"
+        kind: optional
+      - name: "Related"
+        kind: required
+  plan-release:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Release scope"
+        kind: required
+      - name: "Milestones"
+        kind: required
+      - name: "Forecast"
+        kind: required
+      - name: "Feature freeze"
+        kind: required
+      - name: "Risks and dependencies"
+        kind: required
+      - name: "Related"
+        kind: required
+  postmortem-lite:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Key information"
+        kind: required
+      - name: "Summary"
+        kind: required
+      - name: "Timeline"
+        kind: required
+      - name: "Action items"
+        kind: required
+      - name: "Lessons learned"
+        kind: required
+      - name: "Related"
+        kind: required
+  # ── Design-doc platform variants ──
+  # Each variant inherits the base design-doc sections plus
+  # 3-7 platform-specific sections.
+  design-doc-web-app:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Context and background"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Proposed solution"
+        level: 3
+        kind: required
+      - name: "Browser compatibility"
+        level: 3
+        kind: required
+      - name: "Responsive design strategy"
+        level: 3
+        kind: required
+      - name: "Client-side vs server-side rendering"
+        level: 3
+        kind: required
+      - name: "CDN and edge caching"
+        level: 3
+        kind: optional
+      - name: "SEO considerations"
+        level: 3
+        kind: optional
+      - name: "Bundle size and performance budget"
+        level: 3
+        kind: optional
+      - name: "Accessibility (WCAG target)"
+        level: 3
+        kind: required
+      - name: "Cookie and session management"
+        level: 3
+        kind: optional
+      - name: "Alternatives considered"
+        level: 3
+        kind: required
+      - name: "Alternative"
+        level: 4
+        kind: repeatable
+        pattern: '^Alternative \d+: .*'
+        min: 1
+      - name: "Cross-cutting concerns"
+        level: 3
+        kind: required
+      - name: "Testing strategy"
+        level: 3
+        kind: required
+      - name: "Rollout plan"
+        level: 3
+        kind: required
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Timeline"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  design-doc-mobile-app:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Context and background"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Proposed solution"
+        level: 3
+        kind: required
+      - name: "Platform decision"
+        level: 3
+        kind: required
+      - name: "Minimum OS versions"
+        level: 3
+        kind: required
+      - name: "Device capabilities"
+        level: 3
+        kind: required
+      - name: "Offline behavior"
+        level: 3
+        kind: required
+      - name: "Push notifications"
+        level: 3
+        kind: optional
+      - name: "App store compliance"
+        level: 3
+        kind: required
+      - name: "Permissions model"
+        level: 3
+        kind: required
+      - name: "Screen support (size, orientation)"
+        level: 3
+        kind: required
+      - name: "Accessibility (Dynamic Type, screen readers)"
+        level: 3
+        kind: required
+      - name: "Battery and data usage"
+        level: 3
+        kind: optional
+      - name: "Alternatives considered"
+        level: 3
+        kind: required
+      - name: "Alternative"
+        level: 4
+        kind: repeatable
+        pattern: '^Alternative \d+: .*'
+        min: 1
+      - name: "Cross-cutting concerns"
+        level: 3
+        kind: required
+      - name: "Testing strategy"
+        level: 3
+        kind: required
+      - name: "Rollout plan"
+        level: 3
+        kind: required
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Timeline"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  design-doc-desktop-app:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Context and background"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Proposed solution"
+        level: 3
+        kind: required
+      - name: "Target OS matrix"
+        level: 3
+        kind: required
+      - name: "Installation and packaging"
+        level: 3
+        kind: required
+      - name: "Auto-update mechanism"
+        level: 3
+        kind: optional
+      - name: "Process architecture"
+        level: 3
+        kind: required
+      - name: "IPC communication"
+        level: 3
+        kind: optional
+      - name: "Native dependencies"
+        level: 3
+        kind: optional
+      - name: "Window management"
+        level: 3
+        kind: optional
+      - name: "System tray / menu bar"
+        level: 3
+        kind: optional
+      - name: "File system access"
+        level: 3
+        kind: optional
+      - name: "Offline-first strategy"
+        level: 3
+        kind: optional
+      - name: "Hardware acceleration"
+        level: 3
+        kind: optional
+      - name: "Alternatives considered"
+        level: 3
+        kind: required
+      - name: "Alternative"
+        level: 4
+        kind: repeatable
+        pattern: '^Alternative \d+: .*'
+        min: 1
+      - name: "Cross-cutting concerns"
+        level: 3
+        kind: required
+      - name: "Testing strategy"
+        level: 3
+        kind: required
+      - name: "Rollout plan"
+        level: 3
+        kind: required
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Timeline"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  design-doc-universal-app:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "TL;DR"
+        level: 3
+        kind: required
+      - name: "Context and background"
+        level: 3
+        kind: required
+      - name: "Goals and non-goals"
+        level: 3
+        kind: required
+      - name: "Proposed solution"
+        level: 3
+        kind: required
+      - name: "Platform matrix"
+        level: 3
+        kind: required
+      - name: "Shared vs platform-specific code"
+        level: 3
+        kind: required
+      - name: "Adaptive layout strategy"
+        level: 3
+        kind: required
+      - name: "Platform-conditional API decisions"
+        level: 3
+        kind: required
+      - name: "UI adaptation strategy"
+        level: 3
+        kind: required
+      - name: "Shared business logic boundaries"
+        level: 3
+        kind: optional
+      - name: "Testing matrix"
+        level: 3
+        kind: required
+      - name: "Build and CI pipeline"
+        level: 3
+        kind: required
+      - name: "Alternatives considered"
+        level: 3
+        kind: required
+      - name: "Alternative"
+        level: 4
+        kind: repeatable
+        pattern: '^Alternative \d+: .*'
+        min: 1
+      - name: "Cross-cutting concerns"
+        level: 3
+        kind: required
+      - name: "Testing strategy"
+        level: 3
+        kind: required
+      - name: "Rollout plan"
+        level: 3
+        kind: required
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Timeline"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  # ── AI-era convention types ──
+  spec-spec-kit:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Context"
+        level: 3
+        kind: required
+      - name: "User stories"
+        level: 3
+        kind: required
+      - name: "Non-functional requirements"
+        level: 3
+        kind: optional
+      - name: "Out of scope"
+        level: 3
+        kind: optional
+      - name: "Dependencies"
+        level: 3
+        kind: optional
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  spec-openspec:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Context"
+        level: 3
+        kind: required
+      - name: "Requirements"
+        level: 3
+        kind: required
+      - name: "Delta (for change proposals)"
+        level: 3
+        kind: optional
+      - name: "Non-functional requirements"
+        level: 3
+        kind: optional
+      - name: "Out of scope"
+        level: 3
+        kind: optional
+      - name: "Dependencies"
+        level: 3
+        kind: optional
+      - name: "Open questions"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  design:
+    fields:
+      title:
+        kind: mandatory
+      colors:
+        kind: custom
+        field_type: map
+      typography:
+        kind: custom
+        field_type: map
+      spacing:
+        kind: custom
+        field_type: map
+      rounded:
+        kind: custom
+        field_type: map
+    sections:
+      - name: "Overview"
+        level: 3
+        kind: required
+      - name: "Colors"
+        level: 3
+        kind: required
+      - name: "Typography"
+        level: 3
+        kind: required
+      - name: "Layout"
+        level: 3
+        kind: required
+      - name: "Elevation and depth"
+        level: 3
+        kind: required
+      - name: "Shapes"
+        level: 3
+        kind: required
+      - name: "Components"
+        level: 3
+        kind: required
+      - name: "Do's and Don'ts"
+        level: 3
+        kind: required
+      - name: "Related"
+        kind: required
+  agents:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Project overview"
+        level: 3
+        kind: required
+      - name: "Build and test commands"
+        level: 3
+        kind: required
+      - name: "Code conventions"
+        level: 3
+        kind: required
+      - name: "Gotchas and edge cases"
+        level: 3
+        kind: required
+      - name: "External dependencies"
+        level: 3
+        kind: optional
+      - name: "Don'ts"
+        level: 3
+        kind: required
+      - name: "Related files"
+        level: 3
+        kind: optional
+      - name: "Related"
+        kind: required
+  # ── Shape-free caliber ──
+  # The lightweight management path for arbitrary documents that are
+  # not template-shaped (the repo-root README class): no required
+  # sections, title optional — `nask doc import --raw` writes this
+  # type. Validate still enforces the invariant layer (type + auto
+  # fields); SECTIONS/backfill no-op for the type.
+  raw:
+    fields:
+      title:
+        kind: optional

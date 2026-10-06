@@ -1,0 +1,6 @@
+# Nask vault: tracked — .nask/nask.yaml (config) + .nask/templates/;
+# ignored (derived, regenerable) — the rest of .nask/ (index/, locks/).
+# Glob `.nask/*` is required: a `.nask/` dir rule kills the child negations.
+.nask/*
+!.nask/templates/
+!.nask/nask.yaml

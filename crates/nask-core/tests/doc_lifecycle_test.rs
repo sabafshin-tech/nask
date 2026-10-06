@@ -1,0 +1,3196 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Doc lifecycle tests (delete / read-path / import / rename / template
+//! field-satisfaction).
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fs;
+
+use nask_core::doc::{self, DocError};
+use nask_core::parse;
+use nask_core::schema::SchemaError;
+use nask_core::vault::Vault;
+use serde_yaml::{Mapping, Value};
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-doc-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn init_vault(name: &str) -> Vault {
+    let dir = temp_dir(name);
+    Vault::init(&dir, "NASK").unwrap()
+}
+
+fn fm_str(fm: &Mapping, key: &str) -> String {
+    fm.get(Value::String(key.to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delete_doc_checked_current_token_moves_to_trash() {
+    let vault = init_vault("d5-doc-ok");
+    let created = doc::create_doc(&vault, "doc", "Doomed", None).unwrap();
+    let token = doc::read_doc(&vault, "doomed").unwrap().version();
+    let destination = doc::delete_doc_checked(&vault, "doomed", &token).unwrap();
+    assert!(!created.path.exists(), "the file is gone from docs/");
+    assert!(destination.starts_with(vault.docs_dir().join(".trash")));
+    assert!(destination.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn delete_doc_checked_stale_token_deletes_nothing() {
+    let vault = init_vault("d5-doc-stale");
+    let created = doc::create_doc(&vault, "doc", "Doomed", None).unwrap();
+    let err = doc::delete_doc_checked(&vault, "doomed", "deadbeef").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            DocError::Precondition(nask_core::mutation::PreconditionError::Failed { .. })
+        ),
+        "err: {err:?}"
+    );
+    assert!(
+        created.path.exists(),
+        "a stale token must not move the live file"
+    );
+    // The doc must still read (the file was never moved away).
+    assert_eq!(
+        doc::read_doc(&vault, "doomed")
+            .unwrap()
+            .field_str("title")
+            .as_deref(),
+        Some("Doomed")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn delete_doc_checked_empty_token_is_precondition_required() {
+    let vault = init_vault("d5-doc-empty");
+    let created = doc::create_doc(&vault, "doc", "Doomed", None).unwrap();
+    let err = doc::delete_doc_checked(&vault, "doomed", "").unwrap_err();
+    assert!(matches!(
+        err,
+        DocError::Precondition(nask_core::mutation::PreconditionError::Required { .. })
+    ));
+    assert!(created.path.exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn delete_avoids_trash_collisions_with_timestamp() {
+    let vault = init_vault("delete-collision");
+    doc::create_doc(&vault, "doc", "Collision", None).unwrap();
+    doc::delete_doc(&vault, "collision").unwrap();
+    // Recreate the same title and delete again — must not clobber the
+    // first trashed file.
+    doc::create_doc(&vault, "doc", "Collision", None).unwrap();
+    let destination = doc::delete_doc(&vault, "collision").unwrap();
+    assert_ne!(destination, vault.docs_dir().join(".trash/collision.md"));
+    assert!(destination.is_file());
+    let trashed: Vec<_> = fs::read_dir(vault.docs_dir().join(".trash"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        trashed.len(),
+        2,
+        "both trashed files must survive: {trashed:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// restore: a trashed doc comes back with content intact
+// ---------------------------------------------------------------------------
+
+#[test]
+fn restore_doc_round_trips_content_and_prunes_trash() {
+    let vault = init_vault("doc-restore");
+    let created = doc::create_doc(
+        &vault,
+        "doc",
+        "Restorable",
+        Some("body text\n\n## Notes\n\nkept"),
+    )
+    .unwrap();
+    let before = fs::read_to_string(&created.path).unwrap();
+    let token = doc::read_doc(&vault, "restorable").unwrap().version();
+    let trash = doc::delete_doc_checked(&vault, "restorable", &token).unwrap();
+    assert!(trash.starts_with(vault.docs_dir().join(".trash")));
+
+    let restored = doc::restore_doc(&vault, "restorable").unwrap();
+    assert!(
+        restored.is_file(),
+        "restored file exists: {}",
+        restored.display()
+    );
+    assert!(!trash.exists(), "the trashed file is gone after restore");
+    // True round-trip: the restored file is byte-identical to the
+    // pre-delete doc (no data loss on delete → restore).
+    let after = fs::read_to_string(&restored).unwrap();
+    assert_eq!(after, before, "restored bytes equal pre-delete bytes");
+
+    let read_back = doc::read_doc(&vault, "restorable").unwrap();
+    assert_eq!(read_back.field_str("title").as_deref(), Some("Restorable"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn restore_doc_does_not_misstrip_stems_containing_yearish_tokens() {
+    // A legit stem containing `-20<digit>` (`changelog-2023-notes`) must
+    // NOT be treated as a collision-stamp prefix. The stamp stripper is
+    // END-anchored to the exact `-YYYY-MM-DDTHH-MM-SSZ` shape appended by
+    // trash_target_for.
+    let vault = init_vault("restore-stamp");
+    let created = doc::create_doc(&vault, "doc", "Changelog 2023 Notes", None).unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .expect("slug stem");
+    doc::delete_doc(&vault, stem).unwrap();
+
+    // Restore by the FULL original stem: an exact match, never a false
+    // NotFound caused by stripping `-2023` out of the name.
+    let restored = doc::restore_doc(&vault, stem).unwrap();
+    assert!(
+        restored.is_file(),
+        "full-stem restore matches: {}",
+        restored.display()
+    );
+    assert!(doc::read_doc(&vault, stem).is_ok());
+
+    // The mis-stripped prefix (`changelog`, the prefix a first-`-20` cut
+    // would derive) must NOT false-match this doc.
+    doc::delete_doc(&vault, stem).unwrap();
+    let err = doc::restore_doc(&vault, "changelog").unwrap_err();
+    assert!(
+        matches!(err, DocError::NotFound(_)),
+        "restoring the mis-stripped prefix must not resurrect a different doc: {err:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn restore_doc_by_id_and_refuses_unknown() {
+    let vault = init_vault("doc-restore-id");
+    let created = doc::create_doc(&vault, "doc", "By Id", None).unwrap();
+    let id = created.field_str("id").unwrap();
+    doc::delete_doc(&vault, &id).unwrap();
+    let restored = doc::restore_doc(&vault, &id).unwrap();
+    assert!(restored.is_file());
+    let err = doc::restore_doc(&vault, "no-such-doc").unwrap_err();
+    assert!(matches!(err, DocError::NotFound(_)), "err: {err:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn body_override_bypasses_template() {
+    let vault = init_vault("body-override");
+    let doc = doc::create_doc(&vault, "doc", "Direct", Some("custom body line\n")).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+    assert!(text.contains("custom body line"), "{text}");
+    assert!(
+        !text.contains("## Overview"),
+        "template body leaked into override: {text}"
+    );
+    let fm = doc.doc.frontmatter.as_ref().unwrap();
+    assert_eq!(fm_str(fm, "title"), "Direct");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn user_template_renders_into_created_doc() {
+    let vault = init_vault("user-template");
+    fs::create_dir_all(vault.root.join(".nask/templates/docs/adr")).unwrap();
+    fs::write(
+        vault.root.join(".nask/templates/docs/adr/adr.md"),
+        "# {{ title }}\n\nCustom ADR body for {{ id }}\n",
+    )
+    .unwrap();
+    let doc = doc::create_doc(&vault, "adr", "Overridden", None).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+    assert!(text.contains("Custom ADR body"), "{text}");
+    assert!(!text.contains("## Context"), "builtin leaked: {text}");
+    let fm = doc.doc.frontmatter.as_ref().unwrap();
+    assert_eq!(fm_str(fm, "status"), "draft");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn update_auto_fields_strips_obsolete_derived_keys() {
+    // The auto-field pass bumps `updated` and strips the obsolete derived
+    // keys content_hash/word_count from files that still carry them
+    // (strip-on-write normalisation).
+    let vault = init_vault("update");
+    let mut doc = doc::create_doc(&vault, "doc", "Mutable", None).unwrap();
+    let before_created = doc.field_str("created").unwrap();
+
+    doc.doc.body.push_str("\nextra words for the update");
+    let updated = doc::update_doc_auto_fields(&doc);
+
+    let fm = updated.doc.frontmatter.as_ref().unwrap();
+    assert!(
+        fm_str(fm, "updated") >= before_created,
+        "updated must be bumped"
+    );
+    assert!(
+        !fm.contains_key(Value::String("content_hash".to_string())),
+        "content_hash must be stripped"
+    );
+    assert!(
+        !fm.contains_key(Value::String("word_count".to_string())),
+        "word_count must be stripped"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Path resolution forms
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_doc_accepts_docs_prefixed_path() {
+    let vault = init_vault("docs-prefix");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let doc = doc::read_doc(&vault, "docs/hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn read_doc_accepts_dot_docs_prefixed_path() {
+    let vault = init_vault("dot-docs-prefix");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let doc = doc::read_doc(&vault, "./docs/hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn read_doc_accepts_dot_prefixed_relative_path() {
+    let vault = init_vault("dot-relative");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let doc = doc::read_doc(&vault, "./hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn read_doc_accepts_docs_prefixed_stem() {
+    let vault = init_vault("docs-stem");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let doc = doc::read_doc(&vault, "docs/hello-world").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn read_doc_accepts_absolute_path_within_docs_dir() {
+    let vault = init_vault("absolute");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let absolute = vault.docs_dir().join("hello-world.md");
+    let doc = doc::read_doc(&vault, &absolute.display().to_string()).unwrap();
+    assert_eq!(doc.path, absolute);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn delete_doc_accepts_docs_prefixed_path() {
+    let vault = init_vault("delete-docs-prefix");
+    doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
+    let target = doc::delete_doc(&vault, "docs/hello-world.md").unwrap();
+    assert_eq!(target, vault.docs_dir().join(".trash/hello-world.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Custom types with mandatory fields via template frontmatter
+// ---------------------------------------------------------------------------
+
+fn write_changelog_schema(vault: &Vault) {
+    fs::write(
+        vault.schema_path(),
+        r"doc_types:
+  changelog:
+    fields:
+      title:
+        kind: mandatory
+      version:
+        kind: mandatory
+",
+    )
+    .unwrap();
+}
+
+fn write_changelog_template(vault: &Vault, frontmatter: &str, body: &str) {
+    let templates = vault.root.join(".nask/templates/docs/changelog");
+    fs::create_dir_all(&templates).unwrap();
+    fs::write(
+        templates.join("changelog.md"),
+        format!("{frontmatter}{body}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn template_frontmatter_satisfies_mandatory_fields() {
+    let vault = init_vault("changelog");
+    write_changelog_schema(&vault);
+    write_changelog_template(
+        &vault,
+        "---\nversion: \"0.0.0\"\n---\n",
+        "# {{ title }}\n\n## Changelog\n",
+    );
+
+    let doc = doc::create_doc(&vault, "changelog", "v1.0.0", None).unwrap();
+    let fm = doc.doc.frontmatter.as_ref().expect("frontmatter");
+    assert_eq!(fm_str(fm, "version"), "0.0.0");
+    assert_eq!(fm_str(fm, "title"), "v1.0.0");
+    // The template frontmatter must land in the doc frontmatter — never in
+    // the body.
+    assert!(
+        !doc.doc.body.contains("version"),
+        "template frontmatter leaked into body: {}",
+        doc.doc.body
+    );
+    assert!(
+        !doc.doc.body.contains("---"),
+        "frontmatter delimiters leaked into body: {}",
+        doc.doc.body
+    );
+    assert!(doc.doc.body.contains("# v1.0.0"), "{}", doc.doc.body);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn template_frontmatter_renders_placeholders() {
+    let vault = init_vault("changelog-placeholder");
+    write_changelog_schema(&vault);
+    write_changelog_template(
+        &vault,
+        "---\nversion: \"{{ title }}\"\n---\n",
+        "# {{ title }}\n",
+    );
+
+    let doc = doc::create_doc(&vault, "changelog", "v1.0.0", None).unwrap();
+    let fm = doc.doc.frontmatter.as_ref().unwrap();
+    assert_eq!(fm_str(fm, "version"), "v1.0.0");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn template_frontmatter_values_available_to_body() {
+    let vault = init_vault("changelog-body");
+    write_changelog_schema(&vault);
+    write_changelog_template(
+        &vault,
+        "---\nversion: \"0.0.0\"\n---\n",
+        "# {{ title }}\n\nCurrent version: {{ version }}\n",
+    );
+
+    let doc = doc::create_doc(&vault, "changelog", "v1.0.0", None).unwrap();
+    assert!(
+        doc.doc.body.contains("Current version: 0.0.0"),
+        "{}",
+        doc.doc.body
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn template_without_frontmatter_value_still_errors_on_missing() {
+    let vault = init_vault("changelog-missing");
+    write_changelog_schema(&vault);
+    // Template exists but provides no `version` value.
+    write_changelog_template(&vault, "", "# {{ title }}\n");
+
+    match doc::create_doc(&vault, "changelog", "v1.0.0", None) {
+        Err(DocError::Schema(SchemaError::MissingMandatory(fields))) => {
+            assert!(fields.contains("version"), "got: {fields}");
+        }
+        other => panic!("expected MissingMandatory(version), got {other:?}"),
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// doc import: foreign-doc conversion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn import_plain_md_becomes_valid_doc_with_byte_identical_body() {
+    let vault = init_vault("import-plain");
+    let path = vault.docs_dir().join("legacy.md");
+    let body = "# Legacy doc\n\nSome **existing** content.\n\n- one\n- two\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "plain md must be converted: {outcome:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    let doc = parse::Document::parse(&text).unwrap();
+    let fm = doc.frontmatter.as_ref().expect("frontmatter added");
+    for key in ["id", "type", "title", "created", "updated"] {
+        assert!(
+            fm.contains_key(Value::String(key.to_string())),
+            "missing {key} after import"
+        );
+    }
+    // The obsolete derived keys are not added by import.
+    for key in ["content_hash", "word_count"] {
+        assert!(
+            !fm.contains_key(Value::String(key.to_string())),
+            "{key} must not be emitted after import"
+        );
+    }
+    assert_eq!(
+        fm_str(fm, "title"),
+        "Legacy doc",
+        "title from first heading"
+    );
+    assert_eq!(fm_str(fm, "type"), "doc", "type from schema default");
+    // The canonical blank line after the fence is serializer-owned; the
+    // body content itself is byte-identical.
+    assert_eq!(doc.body, format!("\n{body}"), "body must be byte-identical");
+
+    // The result validates against the vault schema.
+    let schema = nask_core::schema::builtin_schema();
+    nask_core::schema::validate_doc(&schema, "doc", fm).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_foreign_frontmatter_preserves_keys_and_adds_auto_fields() {
+    let vault = init_vault("import-foreign");
+    let path = vault.docs_dir().join("foreign.md");
+    let body = "---\ntitle: Foreign\nauthor: sabafshin\ncustom:\n  - a\n  - b\n---\n\n# Foreign\n\nBody here.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    let doc::ImportOutcome::Converted {
+        added,
+        sections_added,
+        doc_type,
+    } = outcome
+    else {
+        panic!("foreign frontmatter doc must be converted: {outcome:?}");
+    };
+    assert!(
+        added.contains(&"id".to_string()),
+        "auto fields must be added: {added:?}"
+    );
+    assert_eq!(doc_type, "doc");
+    assert!(sections_added.is_empty(), "no backfill by default");
+
+    let text = fs::read_to_string(&path).unwrap();
+    let doc = parse::Document::parse(&text).unwrap();
+    let fm = doc.frontmatter.as_ref().expect("frontmatter present");
+    assert_eq!(fm_str(fm, "title"), "Foreign", "existing title preserved");
+    assert_eq!(fm_str(fm, "author"), "sabafshin", "foreign key preserved");
+    assert!(
+        fm.contains_key(Value::String("custom".to_string())),
+        "foreign list key preserved"
+    );
+    assert!(
+        fm_str(fm, "id").starts_with("NASK-"),
+        "id generated: {}",
+        fm_str(fm, "id")
+    );
+    assert!(!fm_str(fm, "created").is_empty(), "created added");
+    assert!(doc.body.contains("# Foreign"), "body preserved");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_of_a_complex_key_foreign_doc_is_refused_with_zero_bytes() {
+    // A foreign file carrying a complex key cannot ride the canonical
+    // re-render the import performs: the import refuses loudly and leaves
+    // the file byte-identical (zero bytes) instead of silently
+    // restructuring the entry. Every field the import would otherwise
+    // fill is present except `type`, so the aborted set is the ONLY
+    // re-render the import performs — the refusal is the gate's, never a
+    // downstream parse failure of an already-mangled render.
+    let vault = init_vault("import-complex-key");
+    let path = vault.docs_dir().join("exotic-foreign.md");
+    let text = "---\ntitle: \"Foreign\"\nid: \"NASK-fm99\"\ncreated: \"2026-08-01T00:00:00Z\"\nupdated: \"2026-08-01T00:00:00Z\"\n? [a, b]: \"v\"\n---\n\n# Foreign\n\nBody.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    let error = doc::import_doc(&vault, &path, false).expect_err("a lossy import is refused");
+    assert!(matches!(error, DocError::Parse(_)), "{error:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text,
+        "zero bytes: a refused import leaves the file unchanged"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_fills_title_and_type_when_foreign_auto_fields_are_present() {
+    let vault = init_vault("import-missing-schema-fields");
+    let path = vault.docs_dir().join("schema-fields.md");
+    let body = "# Inferred title\n\nForeign body.\n";
+    let foreign = format!(
+        "---\nid: NASK-foreign\ncreated: 2026-08-01T00:00:00Z\nupdated: 2026-08-01T00:00:00Z\ncontent_hash: sha256:placeholder\nword_count: 2\nauthor: external\n---\n\n{body}"
+    );
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, foreign).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false)
+        .expect("foreign docs with placeholder auto fields remain importable");
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "schema fields must be filled: {outcome:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    let doc = parse::Document::parse(&text).unwrap();
+    let frontmatter = doc.frontmatter.as_ref().expect("frontmatter present");
+    assert_eq!(fm_str(frontmatter, "title"), "Inferred title");
+    assert_eq!(fm_str(frontmatter, "type"), "doc");
+    assert_eq!(fm_str(frontmatter, "id"), "NASK-foreign");
+    assert_eq!(fm_str(frontmatter, "author"), "external");
+    assert_eq!(doc.body, format!("\n{body}"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_dry_run_changes_nothing() {
+    let vault = init_vault("import-dry");
+    let path = vault.docs_dir().join("dry.md");
+    let body = "# Dry\n\nBody.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, true).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "dry-run still reports what would change: {outcome:?}"
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "dry-run must not write the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_existing_doc_is_noop() {
+    let vault = init_vault("import-noop");
+    let doc = doc::create_doc(&vault, "doc", "Existing", None).unwrap();
+    let before = fs::read(&doc.path).unwrap();
+
+    let outcome = doc::import_doc(&vault, &doc.path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        "an existing nask doc is a no-op: {outcome:?}"
+    );
+    assert_eq!(
+        fs::read(&doc.path).unwrap(),
+        before,
+        "no-op must not rewrite the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_rejects_non_markdown_and_missing_files() {
+    let vault = init_vault("import-bad");
+    let txt = vault.docs_dir().join("docs.txt");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&txt, "hello\n").unwrap();
+    assert!(
+        doc::import_doc(&vault, &txt, false).is_err(),
+        "non-markdown must be rejected"
+    );
+    assert!(
+        doc::import_doc(&vault, &vault.docs_dir().join("nope.md"), false).is_err(),
+        "missing files must be rejected"
+    );
+    assert!(
+        doc::import_doc(&vault, &vault.root.join("outside.md"), false).is_err(),
+        "paths outside docs/ must be rejected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// doc import: no section backfill by default; --skeleton-only
+// headings-only backfill + verbose report
+// ---------------------------------------------------------------------------
+
+#[test]
+fn import_default_never_backfills_template_sections() {
+    let vault = init_vault("import-no-backfill");
+    let path = vault.docs_dir().join("plain.md");
+    let body = "# Plain\n\nJust content.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    let doc::ImportOutcome::Converted {
+        added,
+        sections_added,
+        doc_type,
+    } = &outcome
+    else {
+        panic!("plain md must be converted: {outcome:?}");
+    };
+    assert_eq!(doc_type, "doc", "default type");
+    assert!(
+        sections_added.is_empty(),
+        "default import must NEVER add sections: {sections_added:?}"
+    );
+    assert!(
+        added.contains(&"title".to_string()) && added.contains(&"type".to_string()),
+        "title/type are inferred by the import: {added:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    for section in ["## Summary", "## Context", "## Details", "## Related"] {
+        assert!(
+            !text.contains(section),
+            "body must stay byte-for-byte without the flag: {text}"
+        );
+    }
+    assert!(text.contains("Just content."), "body preserved");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_skeleton_only_backfills_required_headings_without_template_prose() {
+    let vault = init_vault("import-backfill");
+    let path = vault.docs_dir().join("typed.md");
+    let body = "---\ntype: doc\ntitle: Typed\n---\n\n# Typed\n\nContent.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: true,
+            raw: false,
+        },
+    )
+    .unwrap();
+    let doc::ImportOutcome::Converted { sections_added, .. } = &outcome else {
+        panic!("must be converted: {outcome:?}");
+    };
+
+    let text = fs::read_to_string(&path).unwrap();
+    for section in ["Summary", "Context", "Details", "Related"] {
+        assert!(
+            text.contains(&format!("## {section}")),
+            "missing required section {section} after backfill: {text}"
+        );
+        assert!(
+            sections_added
+                .iter()
+                .any(|added| added.eq_ignore_ascii_case(section)),
+            "report lists {section}: {sections_added:?}"
+        );
+    }
+    // Skeleton-only: the template's placeholder prose is NEVER copied.
+    assert!(
+        !text.contains("<2-4 sentences") && !text.contains("why this note exists"),
+        "no template placeholder prose on the skeleton path: {text}"
+    );
+    assert!(text.contains("Content."), "existing content preserved");
+    // The backfilled doc validates and has no missing required sections.
+    let schema = nask_core::schema::builtin_schema();
+    let parsed = parse::Document::parse(&text).unwrap();
+    nask_core::schema::validate_doc(
+        &schema,
+        "doc",
+        parsed.frontmatter.as_ref().expect("frontmatter"),
+    )
+    .unwrap();
+    assert!(
+        !nask_core::conformance::backfill_candidate(&schema, "doc", &text),
+        "no missing required sections after backfill"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_raw_pins_the_raw_caliber_and_preserves_declared_type() {
+    let vault = init_vault("import-raw");
+    let path = vault.docs_dir().join("shape-free.md");
+    // A fully conformant doc of another type: without --raw this import
+    // would be a no-op; --raw must still convert it (explicit intent).
+    let body = "---\nid: NASK-raw01\ntype: research-note\ntitle: Shape free\ncategory: projects\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Shape free\n\n## Summary\n\nReal summary.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: false,
+            raw: true,
+        },
+    )
+    .unwrap();
+    let doc::ImportOutcome::Converted {
+        doc_type,
+        sections_added,
+        ..
+    } = &outcome
+    else {
+        panic!("--raw must convert even a conformant doc: {outcome:?}");
+    };
+    assert_eq!(doc_type, "raw");
+    assert!(
+        sections_added.is_empty(),
+        "the raw caliber has no required sections: {sections_added:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    let parsed = parse::Document::parse(&text).unwrap();
+    let fm = parsed.frontmatter.as_ref().expect("frontmatter");
+    assert_eq!(fm_str(fm, "type"), "raw");
+    assert_eq!(
+        fm_str(fm, "original_type"),
+        "research-note",
+        "the declared type is preserved losslessly: {text}"
+    );
+    assert!(text.contains("Real summary."), "body preserved");
+    // The raw caliber is shape-free: it validates without any sections.
+    let schema = nask_core::schema::builtin_schema();
+    nask_core::schema::validate_doc(&schema, "raw", fm).unwrap();
+    assert!(
+        schema.doc_types["raw"].sections.is_empty(),
+        "raw must declare no required sections"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_raw_accepts_a_foreign_file_without_frontmatter() {
+    let vault = init_vault("import-raw-foreign");
+    let path = vault.docs_dir().join("legacy.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, "# Legacy readme\n\nArbitrary text.\n").unwrap();
+
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: false,
+            raw: true,
+        },
+    )
+    .unwrap();
+    let doc::ImportOutcome::Converted { doc_type, .. } = outcome else {
+        panic!("foreign file must convert: {outcome:?}");
+    };
+    assert_eq!(doc_type, "raw");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("type: \"raw\""), "{text}");
+    assert!(text.contains("title: \"Legacy readme\""), "{text}");
+    assert!(text.contains("Arbitrary text."), "{text}");
+    // No section headings are invented for a shape-free import.
+    assert!(!text.contains("## Summary"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_with_flag_on_conformant_doc_is_unchanged_noop() {
+    let vault = init_vault("import-backfill-noop");
+    let doc = doc::create_doc(&vault, "doc", "Existing", None).unwrap();
+    let before = fs::read(&doc.path).unwrap();
+
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &doc.path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: true,
+            raw: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        "a conformant doc with nothing to backfill stays a no-op: {outcome:?}"
+    );
+    assert_eq!(
+        fs::read(&doc.path).unwrap(),
+        before,
+        "no-op must not rewrite the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_dry_run_with_backfill_flag_reports_without_writing() {
+    let vault = init_vault("import-backfill-dry");
+    let path = vault.docs_dir().join("dry.md");
+    let body = "# Dry\n\nBody.\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, body).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: true,
+            skeleton_only: true,
+            raw: false,
+        },
+    )
+    .unwrap();
+    let doc::ImportOutcome::Converted { sections_added, .. } = outcome else {
+        panic!("dry-run still reports the pending import: {outcome:?}");
+    };
+    assert!(
+        !sections_added.is_empty(),
+        "dry-run reports the sections that would be added: {sections_added:?}"
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "dry-run must not write the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// doc import: partial/unknown frontmatter fallback
+// ---------------------------------------------------------------------------
+
+/// Import the file at `path` (created by the caller) and re-parse it.
+fn import_and_parse(
+    vault: &Vault,
+    path: &std::path::Path,
+) -> (doc::ImportOutcome, parse::Document) {
+    let outcome = doc::import_doc(vault, path, false).unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    let parsed = parse::Document::parse(&text).unwrap();
+    (outcome, parsed)
+}
+
+#[test]
+fn import_unknown_type_falls_back_to_default_and_preserves_original() {
+    let vault = init_vault("import-unknown-type");
+    let path = vault.docs_dir().join("unknown.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &path,
+        "---\ntype: foobar\ntitle: Strange\n---\n\n# Strange\n\nBody.\n",
+    )
+    .unwrap();
+
+    let (outcome, parsed) = import_and_parse(&vault, &path);
+    let doc::ImportOutcome::Converted {
+        added,
+        sections_added,
+        doc_type,
+    } = outcome
+    else {
+        panic!("unknown-type doc must import: {outcome:?}");
+    };
+    assert_eq!(doc_type, "doc", "fallback to the schema default type");
+    assert!(sections_added.is_empty());
+    let fm = parsed.frontmatter.as_ref().expect("frontmatter");
+    assert_eq!(fm_str(fm, "type"), "doc", "type rewritten to the fallback");
+    assert_eq!(
+        fm_str(fm, "original_type"),
+        "foobar",
+        "the original type survives verbatim"
+    );
+    assert!(
+        added.contains(&"original_type".to_string()),
+        "report lists the preserved type: {added:?}"
+    );
+
+    // The fallback doc validates against the schema.
+    let schema = nask_core::schema::builtin_schema();
+    nask_core::schema::validate_doc(&schema, "doc", fm).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_research_note_without_category_defaults_to_projects() {
+    let vault = init_vault("import-research-category");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // research-note with type but no category: the locked convention
+    // defaults the category to `projects`.
+    let missing = vault.docs_dir().join("research-note.md");
+    fs::write(
+        &missing,
+        "---\ntype: research-note\ntitle: No Category\n---\n\n# No Category\n\nBody.\n",
+    )
+    .unwrap();
+    let (outcome, parsed) = import_and_parse(&vault, &missing);
+    let doc::ImportOutcome::Converted { added, .. } = outcome else {
+        panic!("category-less research note must import: {outcome:?}");
+    };
+    let fm = parsed.frontmatter.as_ref().expect("frontmatter");
+    assert_eq!(fm_str(fm, "category"), "projects", "default category");
+    assert!(
+        added.contains(&"category".to_string()),
+        "report lists the added category: {added:?}"
+    );
+    let schema = nask_core::schema::builtin_schema();
+    nask_core::schema::validate_doc(&schema, "research-note", fm).unwrap();
+
+    // An explicit category is preserved, not overwritten.
+    let explicit = vault.docs_dir().join("explicit.md");
+    fs::write(
+        &explicit,
+        "---\ntype: research-note\ntitle: With Category\ncategory: standards\n---\n\n# With Category\n\nBody.\n",
+    )
+    .unwrap();
+    let (outcome, parsed) = import_and_parse(&vault, &explicit);
+    let doc::ImportOutcome::Converted { added, .. } = outcome else {
+        panic!("explicit-category note must import: {outcome:?}");
+    };
+    assert_eq!(
+        fm_str(
+            parsed.frontmatter.as_ref().expect("frontmatter"),
+            "category"
+        ),
+        "standards",
+        "explicit category preserved"
+    );
+    assert!(
+        !added.contains(&"category".to_string()),
+        "no category rewrite when present: {added:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// doc import: cheap-first no-op detection + validate-on-convert
+// ---------------------------------------------------------------------------
+
+#[test]
+fn import_noop_path_skips_full_validation_when_fields_present() {
+    let vault = init_vault("import-noop-validate");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // A field-complete doc whose mandatory custom field is missing (a
+    // tool-written doc left behind by a later schema change — here
+    // research-note without its mandatory `category`). Under
+    // validate-on-convert the no-op path is the cheap field-presence
+    // check only — the full schema validation gates the CONVERT path,
+    // not the no-op path. The missing mandatory field still surfaces
+    // through `nask lint` / `nask doctor`. Stale content_hash/word_count
+    // keys do not affect the decision.
+    let frontmatter = "---\ntype: research-note\ntitle: Drifted\nid: NASK-drft\n\
+                       created: 2026-08-08T00:00:00Z\nupdated: 2026-08-08T00:00:00Z\n\
+                       content_hash: sha256:stale\nword_count: 3\n";
+    let body = "# Drifted\n\nBody.\n";
+    let path = vault.docs_dir().join("drifted.md");
+    fs::write(&path, format!("{frontmatter}---\n\n{body}")).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        "hash-consistent doc is a no-op even with a missing mandatory \
+         custom field (validate-on-convert): {outcome:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_converted_doc_still_fails_loudly_on_schema_error() {
+    // Validate-on-convert keeps the loud gate on the CONVERT path: a
+    // doc that converts (stale derived fields force the rewrite) but
+    // whose declared type still misses a mandatory field after the
+    // conversion must error, never silently no-op.
+    let vault = init_vault("import-convert-validate");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // adr declares `status` mandatory; the conversion path does not
+    // fabricate it, so the final validation must fail loudly.
+    let path = vault.docs_dir().join("adr.md");
+    fs::write(
+        &path,
+        "---\ntype: adr\ntitle: Decision One\nstatus: accepted\n---\n\n# Decision One\n\nBody.\n",
+    )
+    .unwrap();
+    // All mandatory fields present → converts cleanly.
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "complete adr imports: {outcome:?}"
+    );
+
+    // Now strip the mandatory `status` — the stale (missing) field makes
+    // the derived fields mismatch, so the conversion proceeds and the
+    // final validation must reject it loudly.
+    let broken = vault.docs_dir().join("broken.md");
+    fs::write(
+        &broken,
+        "---\ntype: adr\ntitle: Decision Two\n---\n\n# Decision Two\n\nBody.\n",
+    )
+    .unwrap();
+    let error = doc::import_doc(&vault, &broken, false)
+        .expect_err("conversion of an invalid adr must error loudly");
+    assert!(
+        matches!(error, DocError::Schema(SchemaError::MissingMandatory(ref field)) if field == "status"),
+        "expected the missing-mandatory status error, got: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_matrix_typed_type_missing_category_missing_unknown_all_validate() {
+    let vault = init_vault("import-matrix");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let cases: Vec<(&str, &str)> = vec![
+        // Typed, complete.
+        (
+            "typed.md",
+            "---\ntype: research-note\ntitle: Typed\ncategory: standards\n---\n\n# Typed\n\nBody.\n",
+        ),
+        // Type missing → fallback to the default type.
+        (
+            "type-missing.md",
+            "---\ntitle: Type Missing\n---\n\n# Type Missing\n\nBody.\n",
+        ),
+        // research-note with type but no category → default category.
+        (
+            "category-missing.md",
+            "---\ntype: research-note\ntitle: Category Missing\n---\n\n# Category Missing\n\nBody.\n",
+        ),
+        // Unknown type → fallback + original preserved.
+        (
+            "unknown-type.md",
+            "---\ntype: custom-thing\ntitle: Unknown\n---\n\n# Unknown\n\nBody.\n",
+        ),
+    ];
+    let schema = nask_core::schema::builtin_schema();
+    for (name, content) in cases {
+        let path = vault.docs_dir().join(name);
+        fs::write(&path, content).unwrap();
+        let outcome = doc::import_doc(&vault, &path, false).unwrap();
+        let doc::ImportOutcome::Converted { doc_type, .. } = outcome else {
+            panic!("{name} must convert");
+        };
+        assert!(
+            schema.doc_types.contains_key(&doc_type),
+            "{name}: resolved type {doc_type} must be declared"
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        let parsed = parse::Document::parse(&text).unwrap();
+        nask_core::schema::validate_doc(
+            &schema,
+            &doc_type,
+            parsed.frontmatter.as_ref().expect("frontmatter"),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// doc category get/set
+// ---------------------------------------------------------------------------
+
+#[test]
+fn category_get_returns_category_and_set_moves_file() {
+    let vault = init_vault("category-move");
+    let doc = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Category Move",
+        None,
+        Some("standards"),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.path,
+        vault.docs_dir().join("research/standards/category-move.md")
+    );
+    assert_eq!(
+        doc::doc_category(&vault, "category-move").unwrap(),
+        "standards"
+    );
+
+    // Set moves the file into docs/research/<category>/ keeping the
+    // filename, updates the frontmatter, and refreshes the auto fields.
+    let change = doc::set_doc_category(&vault, "category-move", "projects").unwrap();
+    assert_eq!(change.from, doc.path);
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/category-move.md")
+    );
+    assert!(change.to.is_file(), "moved file exists");
+    assert!(!change.from.exists(), "old path gone");
+
+    let moved = doc::read_doc(&vault, "category-move").unwrap();
+    assert_eq!(moved.field_str("category").as_deref(), Some("projects"));
+    // The moved file carries no derived keys (content_hash/word_count).
+    let text = fs::read_to_string(&change.to).unwrap();
+    assert!(!text.contains("content_hash"), "{text}");
+    assert!(!text.contains("word_count"), "{text}");
+    assert_eq!(
+        doc::doc_category(&vault, "category-move").unwrap(),
+        "projects",
+        "get works after the move"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_same_category_is_noop() {
+    let vault = init_vault("category-noop");
+    doc::create_doc_with(&vault, "research-note", "Stable", None, Some("projects")).unwrap();
+    let change = doc::set_doc_category(&vault, "stable", "projects").unwrap();
+    assert_eq!(change.from, change.to, "no-op when already in the category");
+    assert!(
+        doc::set_doc_category(&vault, "stable", "projects")
+            .unwrap()
+            .to
+            .is_file()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_keeps_wikilinks_resolving() {
+    let vault = init_vault("category-links");
+    doc::create_doc_with(&vault, "research-note", "Target", None, Some("old")).unwrap();
+    let linker = doc::create_doc(&vault, "doc", "Linker", None).unwrap();
+    // The linker wikilinks the target by stem.
+    let text = fs::read_to_string(&linker.path).unwrap();
+    let with_link = text.replace("## Related", "## Related\n\n- [[target]]\n");
+    doc::write_doc_text(&vault, "linker", &with_link).unwrap();
+    // A second inbound file links the target by its vault-root path — the
+    // class that would otherwise go stale silently.
+    let path_linker = write_doc_at(
+        &vault,
+        "docs/notes/path-linker.md",
+        "NASK-pathlnk",
+        "Path Linker",
+        Some("[Target](docs/research/old/target.md)"),
+    );
+
+    let change = doc::set_doc_category(&vault, "target", "new").expect("move across categories");
+    assert_ne!(change.from, change.to);
+
+    // Graph resolution is stem-based: the wikilink still resolves after
+    // the move.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.resolves("target"),
+        "stem wikilink must keep resolving after the move"
+    );
+    assert!(
+        graph.resolves("docs/research/new/target.md"),
+        "new path resolves too"
+    );
+    // The path-form inbound link is rewritten to the moved file's own
+    // relative destination, so it resolves exactly (no stale path left).
+    let rewritten = fs::read_to_string(&path_linker).unwrap();
+    assert!(
+        rewritten.contains("- [Target](../research/new/target.md)"),
+        "the path-form inbound link must be rewritten: {rewritten}"
+    );
+    assert!(
+        !graph
+            .dangling_links("docs/notes/path-linker.md")
+            .contains(&"docs/research/old/target.md".to_string()),
+        "no stale path link may remain"
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &path_linker)).is_empty(),
+        "the rewritten inbound file must lint clean: {:?}",
+        lint_doc(&vault, &path_linker)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_tools_reject_wrong_types_and_unsafe_categories() {
+    let vault = init_vault("category-errors");
+    doc::create_doc(&vault, "doc", "Plain Doc", None).unwrap();
+    let note = doc::create_doc_with(&vault, "research-note", "Note", None, Some("a")).unwrap();
+    let note_id = note.field_str("id").unwrap();
+
+    // Category operations are research-note-only (loud error otherwise).
+    match doc::doc_category(&vault, "plain-doc") {
+        Err(DocError::CategoryType(ty)) => assert_eq!(ty, "doc"),
+        other => panic!("expected CategoryType, got {other:?}"),
+    }
+    match doc::set_doc_category(&vault, "plain-doc", "x") {
+        Err(DocError::CategoryType(ty)) => assert_eq!(ty, "doc"),
+        other => panic!("expected CategoryType, got {other:?}"),
+    }
+
+    // Unsafe category names are loud errors: empty, path separators,
+    // traversal, hidden dirs.
+    for bad in ["", "a/b", "a\\b", "..", ".hidden", "a..b", "a b"] {
+        assert!(
+            doc::set_doc_category(&vault, &note_id, bad).is_err(),
+            "category {bad:?} must be rejected"
+        );
+    }
+    // The note is untouched after the failed sets.
+    assert!(note.path.is_file());
+    assert_eq!(
+        doc::doc_category(&vault, &note_id).unwrap(),
+        "a",
+        "category unchanged after rejected sets"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_target_exists_errors() {
+    let vault = init_vault("category-collision");
+    let note = doc::create_doc_with(&vault, "research-note", "Collide", None, Some("one")).unwrap();
+    let note_id = note.field_str("id").unwrap();
+    // A second file with the same filename in the target category
+    // (distinct content — the create path would reject a slug collision;
+    // resolving by the unique id finds the real note).
+    let target = vault
+        .docs_dir()
+        .join("research/two")
+        .join(note.path.file_name().unwrap());
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(
+        &target,
+        "---\ntitle: Other\nid: NASK-other\n---\n\n# Other\n",
+    )
+    .unwrap();
+
+    match doc::set_doc_category(&vault, &note_id, "two") {
+        Err(DocError::Exists(path)) => assert_eq!(path, target),
+        other => panic!("expected Exists, got {other:?}"),
+    }
+    // The original file is untouched.
+    assert!(note.path.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Write a research-note carrying a hand-written complex (sequence) key —
+/// a frontmatter entry the canonical re-render is lossy for. `category`
+/// is `None` for the absent-field variant.
+fn write_complex_key_research_note_at(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+    category: Option<&str>,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let category = category.map_or_else(String::new, |category| {
+        format!("category: \"{category}\"\n")
+    });
+    let text = format!(
+        "---\nid: {id}\ntype: research-note\ntitle: {title}\n{category}\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n\
+         y: [{{? [c, d]: w}}]\n---\n\n## {title}\n\nbody\n"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn category_set_lossy_refusal_leaves_zero_side_effects() {
+    // A research-note whose frontmatter cannot ride the canonical
+    // re-render (a complex key) refuses the category update. The refusal
+    // must fire BEFORE any side effect: no inbound rewrite, no move, the
+    // bytes untouched. The retry cannot complete either — it must
+    // surface the refusal again, never a silent Ok.
+    let vault = init_vault("category-lossy-refusal");
+    let note = write_complex_key_research_note_at(
+        &vault,
+        "docs/research/projects/stale-note.md",
+        "NASK-fm05",
+        "Stale Note",
+        Some("projects"),
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/notes/linker.md",
+        "NASK-ink001",
+        "Linker",
+        Some("[Stale Note](docs/research/projects/stale-note.md)"),
+    );
+    let note_before = fs::read_to_string(&note).unwrap();
+    let inbound_before = fs::read_to_string(&inbound).unwrap();
+
+    let err = doc::set_doc_category(&vault, "NASK-fm05", "other")
+        .expect_err("the lossy rewrite is refused");
+    assert!(
+        err.to_string().contains("the canonical render is lossy"),
+        "the refusal names the lossy gate: {err}"
+    );
+    assert!(note.is_file(), "a refused move must not relocate the file");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/other/stale-note.md")
+            .exists(),
+        "the destination must not exist after a refusal"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "a refusal must leave the doc bytes byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&inbound).unwrap(),
+        inbound_before,
+        "a refusal must leave every inbound file byte-identical"
+    );
+    assert_eq!(
+        doc::doc_category(&vault, "NASK-fm05").unwrap(),
+        "projects",
+        "the frontmatter category is unchanged"
+    );
+
+    // The retry: the same lossy render refuses again — loudly, with the
+    // same zero side effects, never a path-only Ok.
+    let retry = doc::set_doc_category(&vault, "NASK-fm05", "other");
+    assert!(retry.is_err(), "the retry must not report Ok: {retry:?}");
+    assert!(note.is_file(), "the retry must not move the file");
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the retry must leave the bytes byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_lossy_refusal_with_absent_category_leaves_zero_side_effects() {
+    // The absent-`category` variant: the refusal must not relocate the
+    // doc into the target category with the mandatory field absent, and
+    // the retry must stay loud.
+    let vault = init_vault("category-lossy-absent");
+    let note = write_complex_key_research_note_at(
+        &vault,
+        "docs/research/projects/no-cat-note.md",
+        "NASK-fm06",
+        "No Cat Note",
+        None,
+    );
+    let before = fs::read_to_string(&note).unwrap();
+
+    let err = doc::set_doc_category(&vault, "NASK-fm06", "other")
+        .expect_err("the lossy rewrite is refused");
+    assert!(
+        err.to_string().contains("the canonical render is lossy"),
+        "the refusal names the lossy gate: {err}"
+    );
+    assert!(note.is_file(), "a refused move must not relocate the file");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/other/no-cat-note.md")
+            .exists(),
+        "the destination must not exist after a refusal"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        before,
+        "a refusal must leave the bytes byte-identical"
+    );
+    assert!(
+        matches!(
+            doc::doc_category(&vault, "NASK-fm06"),
+            Err(DocError::Schema(SchemaError::MissingMandatory(field))) if field == "category"
+        ),
+        "the absent category stays absent: {:?}",
+        doc::doc_category(&vault, "NASK-fm06")
+    );
+
+    let retry = doc::set_doc_category(&vault, "NASK-fm06", "other");
+    assert!(retry.is_err(), "the retry must not report Ok: {retry:?}");
+    assert!(note.is_file(), "the retry must not move the file");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_retry_completes_a_stale_category_at_the_target_path() {
+    // A doc already sitting at the target path with a STALE category must
+    // have the op genuinely completed (the frontmatter written) — the
+    // path alone must never short-circuit to Ok.
+    let vault = init_vault("category-retry-completes");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/other/stale-note.md",
+        "NASK-fm07",
+        "Stale Note",
+        "projects",
+        None,
+    );
+    let change = doc::set_doc_category(&vault, "NASK-fm07", "other")
+        .expect("the retry writes the frontmatter");
+    assert_eq!(change.from, note, "the file does not move");
+    assert_eq!(change.to, note);
+    assert!(note.is_file());
+    assert_eq!(
+        doc::doc_category(&vault, "NASK-fm07").unwrap(),
+        "other",
+        "the retry genuinely completes the frontmatter update"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_checked_retry_completes_a_stale_category_at_the_target_path() {
+    // The checked sibling keeps its version-token semantics: a stale
+    // category at the target path is genuinely written under the token,
+    // never short-circuited to Ok.
+    let vault = init_vault("category-checked-retry");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/other/stale-note.md",
+        "NASK-fm08",
+        "Stale Note",
+        "projects",
+        None,
+    );
+    let token = file_version(&note);
+    let change = doc::set_doc_category_checked(&vault, "NASK-fm08", &token, "other")
+        .expect("the checked retry writes the frontmatter");
+    assert_eq!(change.from, note, "the file does not move");
+    assert_eq!(change.to, note);
+    assert_eq!(
+        doc::doc_category(&vault, "NASK-fm08").unwrap(),
+        "other",
+        "the checked retry genuinely completes the frontmatter update"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_set_checked_lossy_refusal_leaves_zero_side_effects() {
+    // The checked sibling's refusal: the lossy rewrite must fire before
+    // any side effect, so nothing is written and nothing moves.
+    let vault = init_vault("category-checked-lossy");
+    let note = write_complex_key_research_note_at(
+        &vault,
+        "docs/research/projects/lossy-note.md",
+        "NASK-fm09",
+        "Lossy Note",
+        Some("projects"),
+    );
+    let before = fs::read_to_string(&note).unwrap();
+    let token = file_version(&note);
+    let err = doc::set_doc_category_checked(&vault, "NASK-fm09", &token, "other")
+        .expect_err("the lossy rewrite is refused");
+    assert!(
+        err.to_string().contains("the canonical render is lossy"),
+        "the refusal names the lossy gate: {err}"
+    );
+    assert!(note.is_file(), "a refused move must not relocate the file");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/other/lossy-note.md")
+            .exists(),
+        "the destination must not exist after a refusal"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        before,
+        "a refusal must leave the bytes byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// The post-move frontmatter write must land on the MOVED file, never on a
+// same-filename doc in another category (stem re-resolution takes an
+// arbitrary first match in readdir order).
+#[test]
+fn category_set_does_not_touch_duplicate_stem_doc() {
+    let vault = init_vault("category-stem-clash");
+    // Two research notes with the SAME title in different categories are
+    // both allowed: create checks collisions only within one subdir, so
+    // the filenames collide while the files do not.
+    let alpha = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Same Stem Doc",
+        None,
+        Some("alpha"),
+    )
+    .unwrap();
+    let beta =
+        doc::create_doc_with(&vault, "research-note", "Same Stem Doc", None, Some("beta")).unwrap();
+    assert_eq!(
+        alpha.path,
+        vault.docs_dir().join("research/alpha/same-stem-doc.md")
+    );
+    assert_eq!(
+        beta.path,
+        vault.docs_dir().join("research/beta/same-stem-doc.md")
+    );
+    let alpha_id = alpha.field_str("id").unwrap();
+    let beta_id = beta.field_str("id").unwrap();
+    assert_ne!(alpha_id, beta_id, "distinct ids");
+    let alpha_text_before = fs::read_to_string(&alpha.path).unwrap();
+
+    // Move the beta doc to gamma (resolving by the unique id). The
+    // frontmatter write must go to the moved file.
+    let change = doc::set_doc_category(&vault, &beta_id, "gamma").unwrap();
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/gamma/same-stem-doc.md")
+    );
+    assert!(!beta.path.exists(), "beta file moved away");
+
+    // The moved file: new category, its own id.
+    let moved = doc::read_doc(&vault, &change.to.display().to_string()).unwrap();
+    assert_eq!(moved.field_str("category").as_deref(), Some("gamma"));
+    assert_eq!(moved.field_str("id").as_deref(), Some(beta_id.as_str()));
+
+    // The alpha file is untouched: byte-identical content, its own id,
+    // category still alpha — no overwrite, no shared id.
+    assert_eq!(
+        fs::read_to_string(&alpha.path).unwrap(),
+        alpha_text_before,
+        "same-stem doc must not be overwritten"
+    );
+    let alpha_now = doc::read_doc(&vault, &alpha.path.display().to_string()).unwrap();
+    assert_eq!(
+        alpha_now.field_str("id").as_deref(),
+        Some(alpha_id.as_str())
+    );
+    assert_eq!(alpha_now.field_str("category").as_deref(), Some("alpha"));
+
+    // Ids stay unique: each id resolves to exactly its own file.
+    assert_eq!(doc::read_doc(&vault, &beta_id).unwrap().path, change.to);
+    assert_eq!(doc::read_doc(&vault, &alpha_id).unwrap().path, alpha.path);
+    assert_ne!(
+        doc::read_doc(&vault, &beta_id).unwrap().path,
+        doc::read_doc(&vault, &alpha_id).unwrap().path
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// nask.yaml doc_types: overrides drive the effective schema
+// ---------------------------------------------------------------------------
+
+/// Overwrite the vault's nask.yaml, appending the given override block
+/// after the minimal version/prefix header.
+fn write_nask_yaml(vault: &Vault, extra: &str) {
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        format!("version: \"1\"\nprefix: NASK\n{extra}"),
+    )
+    .unwrap();
+}
+
+/// Lint one doc, returning its findings.
+fn lint_doc(vault: &Vault, path: &std::path::Path) -> Vec<nask_core::lint::Finding> {
+    let schema = doc::load_schema(vault).unwrap();
+    let rules = nask_core::lint::vault_markdown_rules(vault);
+    let (graph, machine, layout, issues, trashed, links) =
+        nask_core::lint::lint_context(vault).expect("lint context");
+    let input = nask_core::lint::LintInput {
+        vault,
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: nask_core::lint::BlockParserMode::Heuristic,
+    };
+    let report = nask_core::lint::lint_file(&input, path).expect("lint doc");
+    report.findings
+}
+
+/// The SECTIONS findings of a lint run.
+fn sections_findings(findings: &[nask_core::lint::Finding]) -> Vec<&nask_core::lint::Finding> {
+    findings
+        .iter()
+        .filter(|finding| finding.rule == "SECTIONS")
+        .collect()
+}
+
+#[test]
+fn doc_create_sections_follow_doc_types_override() {
+    // A doc_types override for `doc` replaces the built-in sections — a
+    // created doc whose body satisfies the override (but not the built-in
+    // manifest) lints clean, and a doc missing the override's section is
+    // flagged for exactly that.
+    let vault = init_vault("doc-types-override");
+    write_nask_yaml(
+        &vault,
+        r#"doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+"#,
+    );
+
+    // Satisfies the override (Summary present); the built-in's Context /
+    // Details / Related are absent — no finding under the override.
+    let ok = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Overridden",
+        Some("# Overridden\n\n## Summary\n\nok\n"),
+        None,
+    )
+    .unwrap();
+    let ok_findings = lint_doc(&vault, &ok.path);
+    assert!(
+        sections_findings(&ok_findings).is_empty(),
+        "override-satisfying doc must lint clean under the override: {ok_findings:?}"
+    );
+
+    // Missing the override's Summary → flagged. The built-in Context
+    // requirement is NOT enforced (replace, not merge).
+    let bad = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Missing Summary",
+        Some("# Missing Summary\n\n## Context\n\nok\n"),
+        None,
+    )
+    .unwrap();
+    let bad_findings = lint_doc(&vault, &bad.path);
+    let sections = sections_findings(&bad_findings);
+    assert!(
+        sections.iter().any(|finding| finding
+            .message
+            .contains("missing required section: `Summary`")),
+        "override section must be enforced: {bad_findings:?}"
+    );
+    for builtin in ["Context", "Details", "Related"] {
+        assert!(
+            !sections
+                .iter()
+                .any(|finding| finding.message.contains(builtin)),
+            "built-in requirement {builtin} must not be enforced: {bad_findings:?}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_other_types_keep_builtin_manifests() {
+    // Overriding `doc` must not disturb other types — `decision` still
+    // enforces its built-in required sections.
+    let vault = init_vault("doc-types-other");
+    write_nask_yaml(
+        &vault,
+        r#"doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+"#,
+    );
+
+    let decision = doc::create_doc_with(
+        &vault,
+        "decision",
+        "Decision X",
+        Some("# Decision X\n\n## Context\n\nok\n"),
+        None,
+    )
+    .unwrap();
+    let findings = lint_doc(&vault, &decision.path);
+    let sections = sections_findings(&findings);
+    assert!(
+        sections.iter().any(|finding| finding
+            .message
+            .contains("missing required section: `Decision`")),
+        "built-in decision manifest must still be enforced: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn load_schema_new_doc_type_override_registers() {
+    // An override naming a type the built-in schema does not declare
+    // REGISTERS A NEW DOC TYPE: create-time loud errors and doctor pairing
+    // checks replace the typo guard.
+    let vault = init_vault("doc-types-new");
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  incident:\n    fields:\n      title:\n        kind: mandatory\n",
+    );
+    let schema = doc::load_schema(&vault).expect("new type must load");
+    assert!(
+        schema.doc_types.contains_key("incident"),
+        "new type must be in the effective schema"
+    );
+    // The built-in types stay untouched.
+    assert!(schema.doc_types.contains_key("decision"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn load_schema_malformed_doc_types_override_errors() {
+    // A malformed override manifest errors loudly, naming the offending
+    // type and key.
+    let vault = init_vault("doc-types-malformed");
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  doc:\n    fields:\n      title:\n        kind: solid\n",
+    );
+    let err = doc::load_schema(&vault).expect_err("malformed override");
+    let msg = err.to_string();
+    assert!(msg.contains("config error"), "{msg}");
+    assert!(msg.contains("doc_types.doc"), "{msg}");
+    assert!(msg.contains("kind"), "{msg}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// `doc create --field key=value`: repeatable flag, first-`=` split,
+// pass-through for undeclared keys, reserved-key rejection, wins over
+// template defaults, declared field_type enforcement
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doc_create_field_sets_frontmatter_and_undeclared_passes_through() {
+    let vault = init_vault("field");
+    let doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Fielded",
+        None,
+        None,
+        &[
+            ("owner".to_string(), Value::String("alice".to_string())),
+            ("sprint".to_string(), Value::from(12)),
+        ],
+    )
+    .unwrap();
+    let fm = doc.doc.frontmatter.as_ref().unwrap();
+    assert_eq!(fm_str(fm, "owner"), "alice");
+    assert_eq!(
+        fm.get(Value::String("sprint".to_string())),
+        Some(&Value::from(12))
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_field_reserved_key_rejected_loudly() {
+    let vault = init_vault("field-reserved");
+    for key in ["id", "type", "title", "created", "updated"] {
+        let err = doc::create_doc_with_fields(
+            &vault,
+            "doc",
+            "Fielded",
+            None,
+            None,
+            &[(key.to_string(), Value::String("x".to_string()))],
+        )
+        .expect_err("reserved key must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains(key), "{msg}");
+        assert!(msg.contains("reserved"), "{msg}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_break_bearing_field_key_round_trips() {
+    // A U+2028/U+2029-bearing field key rides the same escaped
+    // double-quoted scalar the string values use, so the create lands a
+    // readable file and the key reads back byte-identically — instead of
+    // leaving an unparseable file behind while the call errors.
+    let vault = init_vault("field-break-key");
+    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let key = "a\u{2028}b".to_string();
+    let doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Break key",
+        None,
+        None,
+        &[(key.clone(), Value::String("v".to_string()))],
+    )
+    .expect("a break-bearing key must render parseably");
+    assert!(doc.path.exists(), "the create lands the file");
+    let text = fs::read_to_string(&doc.path).unwrap();
+    assert!(
+        text.contains("\"a\\u2028b\": \"v\""),
+        "the key rides the escaped double-quoted scalar:\n{text}"
+    );
+    let reread = doc::read_doc(&vault, &doc.path.display().to_string()).unwrap();
+    assert_eq!(
+        reread
+            .doc
+            .frontmatter
+            .as_ref()
+            .expect("frontmatter present")
+            .get(Value::String(key)),
+        Some(&Value::String("v".to_string())),
+        "the escaped key reads back byte-identically"
+    );
+
+    // The same class escapes at every mapping depth: a nested key
+    // carrying U+2029 must render and round-trip too.
+    let mut nested = Mapping::new();
+    nested.insert(
+        Value::String("a\u{2029}b".to_string()),
+        Value::String("nested".to_string()),
+    );
+    let nested_doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Nested break key",
+        None,
+        None,
+        &[("x".to_string(), Value::Mapping(nested))],
+    )
+    .expect("a nested break-bearing key must render parseably");
+    let nested_reread = doc::read_doc(&vault, &nested_doc.path.display().to_string()).unwrap();
+    let x = nested_reread
+        .doc
+        .frontmatter
+        .as_ref()
+        .expect("frontmatter present")
+        .get(Value::String("x".to_string()))
+        .cloned()
+        .expect("the nested field persists");
+    assert_eq!(
+        x.as_mapping()
+            .and_then(|mapping| mapping.get(Value::String("a\u{2029}b".to_string()))),
+        Some(&Value::String("nested".to_string())),
+        "the nested escaped key reads back byte-identically"
+    );
+    assert_eq!(
+        nask_core::index::markdown_files(&vault.docs_dir())
+            .unwrap()
+            .len(),
+        docs_before.len() + 2,
+        "exactly the two new docs land"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_unparseable_render_is_refused_with_zero_bytes() {
+    // A render the parser refuses — a complex (sequence) YAML key
+    // serialises to a mangled entry — must be refused BEFORE any byte
+    // lands: never write the unparseable file and report afterwards.
+    let vault = init_vault("field-refused-render");
+    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let complex = serde_yaml::from_str::<Value>("? [a, b]\n: v").unwrap();
+    let err = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Complex key",
+        None,
+        None,
+        &[("x".to_string(), complex)],
+    )
+    .expect_err("a render that cannot parse is refused");
+    assert_eq!(
+        nask_core::index::markdown_files(&vault.docs_dir()).unwrap(),
+        docs_before,
+        "zero bytes: a refused create leaves the docs tree unchanged"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("refusing to write"),
+        "the refusal is loud: {message}"
+    );
+    assert!(
+        message.contains("the canonical render does not parse"),
+        "the refusal names the parse gate: {message}"
+    );
+    assert!(
+        matches!(err, DocError::Parse(_)),
+        "the refusal rides the parse error surface: {err:?}"
+    );
+
+    // Positive control: an ordinary create still works and round-trips.
+    let ok = doc::create_doc_with_fields(&vault, "doc", "Ordinary", None, None, &[]).unwrap();
+    assert!(ok.path.exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_lossy_render_is_refused_with_zero_bytes() {
+    // A frontmatter VALUE whose canonical render is lossy but still
+    // parses — a nested non-scalar key restructures the entry silently —
+    // must be refused before any byte lands. Parseability alone is not
+    // the create contract: the constructed mapping IS the source, so the
+    // render must re-parse to that exact mapping (the equality contract
+    // the frontmatter mutators already enforce on their rewrite paths).
+    let vault = init_vault("field-refused-lossy");
+    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let mut complex = Mapping::new();
+    complex.insert(
+        Value::Sequence(vec![
+            Value::String("c".to_string()),
+            Value::String("d".to_string()),
+        ]),
+        Value::String("w".to_string()),
+    );
+    let lossy = Value::Sequence(vec![Value::Mapping(complex)]);
+    let err = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Lossy nested",
+        None,
+        None,
+        &[("y".to_string(), lossy)],
+    )
+    .expect_err("a parseable-but-lossy render is refused");
+    assert_eq!(
+        nask_core::index::markdown_files(&vault.docs_dir()).unwrap(),
+        docs_before,
+        "zero bytes: a refused create leaves the docs tree unchanged"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("refusing to write"),
+        "the refusal is loud: {message}"
+    );
+    assert!(
+        message.contains("the canonical render is lossy"),
+        "the refusal names the lossy gate: {message}"
+    );
+    assert!(
+        matches!(err, DocError::Parse(_)),
+        "the refusal rides the parse error surface: {err:?}"
+    );
+
+    // Positive control: an ordinary create still works and round-trips.
+    let ok = doc::create_doc_with_fields(&vault, "doc", "Ordinary", None, None, &[]).unwrap();
+    assert!(ok.path.exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// `doc frontmatter set` / `set-json` reserved-key + id-format guard:
+// the create-time guard mirrored on the frontmatter-set paths — reserved
+// keys (id/type/title/created/updated) rejected loudly, id values
+// validated against the `PREFIX-xxxxxx` shape, and legitimate user keys
+// left settable.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frontmatter_set_reserved_key_rejected_loudly() {
+    let vault = init_vault("fm-set-reserved");
+    for key in ["id", "type", "title", "created", "updated"] {
+        // The `id` key needs a well-formed id value: the format check
+        // fires before the reserved check, so a malformed value is an
+        // id-format error, not a reserved-key one.
+        let value = if key == "id" {
+            Value::String("NASK-abc123".to_string())
+        } else {
+            Value::String("x".to_string())
+        };
+        let err = doc::validate_frontmatter_set_key(&vault, key, &value)
+            .expect_err("reserved key must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains(key), "{msg}");
+        assert!(msg.contains("reserved"), "{msg}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn frontmatter_set_id_format_validated_before_reserved_check() {
+    let vault = init_vault("fm-set-id-format");
+    // A well-formed generated-style id is still reserved (tool-managed).
+    let err =
+        doc::validate_frontmatter_set_key(&vault, "id", &Value::String("NASK-abc123".to_string()))
+            .expect_err("id is reserved");
+    assert!(err.to_string().contains("reserved"), "{err}");
+    // Any other shape is an id-format error: no prefix, wrong suffix
+    // length, uppercase (non-base36) suffix, and an over-long suffix.
+    for bad in ["abc", "NASK-abc12", "NASK-ABCDEF", "NASK-abc1234"] {
+        let err = doc::validate_frontmatter_set_key(&vault, "id", &Value::String(bad.to_string()))
+            .expect_err("malformed id must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("invalid id format"), "{msg}");
+        assert!(msg.contains("NASK-xxxxxx"), "{msg}");
+    }
+    // A non-string id value is a format error too.
+    let err = doc::validate_frontmatter_set_key(&vault, "id", &Value::from(42))
+        .expect_err("non-string id must be rejected");
+    assert!(err.to_string().contains("invalid id format"), "{err}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn frontmatter_set_legitimate_keys_pass() {
+    let vault = init_vault("fm-set-ok");
+    doc::validate_frontmatter_set_key(&vault, "owner", &Value::String("alice".to_string()))
+        .expect("custom key passes");
+    doc::validate_frontmatter_set_key(&vault, "sprint", &Value::from(12))
+        .expect("number value passes");
+    doc::validate_frontmatter_set_key(
+        &vault,
+        "tags",
+        &Value::Sequence(vec![Value::String("a".to_string())]),
+    )
+    .expect("list value passes");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_field_overrides_template_default() {
+    // The built-in `doc` template carries `status: "draft"` and
+    // `author: "<name-or-role>"` in its frontmatter; --field values must
+    // win over both (declared and undeclared template defaults).
+    let vault = init_vault("field-template");
+    let doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Fielded",
+        None,
+        None,
+        &[
+            ("status".to_string(), Value::String("active".to_string())),
+            ("author".to_string(), Value::String("alice".to_string())),
+        ],
+    )
+    .unwrap();
+    let fm = doc.doc.frontmatter.as_ref().unwrap();
+    assert_eq!(fm_str(fm, "status"), "active");
+    assert_eq!(fm_str(fm, "author"), "alice");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_field_fills_declared_mandatory_field() {
+    // A newly declared mandatory field is fillable via --field, with no
+    // template edit needed. (Overrides apply to base-manifest types only —
+    // `doc` here — per the shallow-replace model.)
+    let vault = init_vault("field-mandatory");
+    write_nask_yaml(
+        &vault,
+        r"doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+      owner:
+        kind: mandatory
+        field_type: string
+",
+    );
+    // Without --field → loud missing-mandatory error (existing behavior).
+    let err = doc::create_doc_with_fields(&vault, "doc", "Widget", None, None, &[])
+        .expect_err("missing mandatory");
+    assert!(
+        err.to_string().contains("missing mandatory field: owner"),
+        "{err}"
+    );
+
+    // With --field → creates, and the value lands in the frontmatter.
+    let doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Widget",
+        None,
+        None,
+        &[("owner".to_string(), Value::String("alice".to_string()))],
+    )
+    .unwrap();
+    assert_eq!(
+        fm_str(doc.doc.frontmatter.as_ref().unwrap(), "owner"),
+        "alice"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_field_declared_type_mismatch_loud() {
+    let vault = init_vault("field-type");
+    write_nask_yaml(
+        &vault,
+        r"doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+      owner:
+        kind: mandatory
+        field_type: string
+",
+    );
+    // An int for a declared string field → loud error.
+    let err = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Widget",
+        None,
+        None,
+        &[("owner".to_string(), Value::from(42))],
+    )
+    .expect_err("type mismatch");
+    let msg = err.to_string();
+    assert!(msg.contains("owner"), "{msg}");
+    assert!(msg.contains("string"), "{msg}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_create_field_value_set_mismatch_loud() {
+    let vault = init_vault("field-enum");
+    write_nask_yaml(
+        &vault,
+        r"doc_types:
+  doc:
+    fields:
+      title:
+        kind: mandatory
+      status:
+        kind: optional
+        enum_values: [draft, active]
+",
+    );
+    // An in-set value is accepted and lands in the frontmatter.
+    let doc = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Widget",
+        None,
+        None,
+        &[("status".to_string(), Value::String("active".to_string()))],
+    )
+    .expect("an in-set value is accepted");
+    assert_eq!(
+        fm_str(doc.doc.frontmatter.as_ref().unwrap(), "status"),
+        "active"
+    );
+
+    // An out-of-set value is rejected at write time, naming the field,
+    // the value, and the allowed set.
+    let err = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Bogus status",
+        None,
+        None,
+        &[("status".to_string(), Value::String("archived".to_string()))],
+    )
+    .expect_err("an out-of-set value must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("status"), "{msg}");
+    assert!(
+        msg.contains("archived"),
+        "the rejection names the value: {msg}"
+    );
+    assert!(
+        msg.contains("draft") && msg.contains("active"),
+        "the rejection names the allowed set: {msg}"
+    );
+
+    // A non-string value can never satisfy a string set.
+    let err = doc::create_doc_with_fields(
+        &vault,
+        "doc",
+        "Number status",
+        None,
+        None,
+        &[("status".to_string(), Value::from(42))],
+    )
+    .expect_err("a non-string value must be rejected");
+    assert!(err.to_string().contains("status"), "{err}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn display_title_falls_back_to_h1_then_stem() {
+    // The presentation title of a doc — frontmatter `title` → first body
+    // H1 → file stem — the same fallback order the graph nodes, the index,
+    // and the unimported listing use, so a manifest-title-optional doc
+    // never renders an empty title in `doc list`, `doc links`, or the MCP
+    // doc_links result.
+    let vault = init_vault("display-title");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(vault.docs_dir().join("titleless.md"), titleless_doc_text()).unwrap();
+    let doc = doc::read_doc(&vault, "docs/titleless.md").unwrap();
+    assert_eq!(
+        doc::display_title(&doc),
+        "Title from body H1 only",
+        "a title-less doc displays its first H1"
+    );
+
+    fs::write(
+        vault.docs_dir().join("stem-only.md"),
+        "---\nid: NASK-ab13\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\nNo headings here.\n",
+    )
+    .unwrap();
+    let doc = doc::read_doc(&vault, "docs/stem-only.md").unwrap();
+    assert_eq!(
+        doc::display_title(&doc),
+        "stem-only",
+        "no H1 either → the file stem"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// manifest-driven title classification — a doc whose type manifest
+// declares `title: {kind: optional}` classifies without a frontmatter
+// title; graph labels and the index fall back to the first body heading
+// ---------------------------------------------------------------------------
+
+/// A title-less doc body + frontmatter (auto fields only) — the
+/// half-state fixture.
+const fn titleless_doc_text() -> &'static str {
+    "---\nid: NASK-ab12\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n"
+}
+
+#[test]
+fn title_optional_manifest_classifies_titleless_doc() {
+    let vault = init_vault("title-optional");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("titleless.md");
+    fs::write(&path, titleless_doc_text()).unwrap();
+
+    // Control: with the default manifest (title mandatory) the same doc
+    // is unimported.
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &path).unwrap().is_some(),
+        "title-mandatory manifest must reject a title-less doc"
+    );
+
+    // With title optional, the doc classifies and lists as a nask doc.
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  doc:\n    fields:\n      title:\n        kind: optional\n",
+    );
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &path).unwrap().is_none(),
+        "title-optional manifest must classify a title-less doc"
+    );
+    let report = doc::list_docs(&vault, None).unwrap();
+    assert!(
+        report.docs.iter().any(|doc| doc.path == path),
+        "the title-less doc must list as imported: {:?}",
+        report
+            .docs
+            .iter()
+            .map(|doc| doc.path.display().to_string())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        report.unimported.is_empty(),
+        "no unimported docs expected: {:?}",
+        report.unimported
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn title_optional_graph_label_falls_back_to_h1() {
+    let vault = init_vault("title-graph");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(vault.docs_dir().join("titleless.md"), titleless_doc_text()).unwrap();
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  doc:\n    fields:\n      title:\n        kind: optional\n",
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == "docs/titleless.md")
+        .expect("title-less doc must be a graph node");
+    assert_eq!(
+        node.title.as_deref(),
+        Some("Title from body H1 only"),
+        "graph label must fall back to the first H1"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// doc_types rejects kind: auto on user-declared fields — the same loud
+// rejection issue_fields applies; the reserved auto names
+// (id/created/updated) stay allowed (they ARE tool-maintained) and the
+// built-in schema keeps its injection path
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doc_types_override_auto_kind_rejected_loudly() {
+    // A user declaring a doc field `kind: auto` would get a silent no-op:
+    // the field is never injected, never enforced. The error must name the
+    // doc_types.<type>.fields.<name> path.
+    let vault = init_vault("doc-types-auto");
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  doc:\n    fields:\n      owner:\n        kind: auto\n",
+    );
+    let err = doc::load_schema(&vault).expect_err("kind: auto must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("config error"), "{msg}");
+    assert!(msg.contains("doc_types.doc.fields.owner"), "{msg}");
+    assert!(msg.contains("auto"), "{msg}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doc_types_override_auto_kind_allowed_on_reserved_auto_names() {
+    // The rejection targets USER fields only: the reserved auto names
+    // (id/created/updated) are tool-maintained, so declaring them as
+    // kind: auto is semantically consistent with the injection and
+    // stays accepted.
+    let vault = init_vault("doc-types-auto-reserved");
+    write_nask_yaml(
+        &vault,
+        "doc_types:\n  doc:\n    fields:\n      id:\n        kind: auto\n",
+    );
+    let schema = doc::load_schema(&vault).unwrap();
+    for name in ["id", "created", "updated"] {
+        assert_eq!(
+            schema.doc_types["doc"].fields[name].kind,
+            nask_core::schema::FieldKind::Auto,
+            "{name} must stay auto on the overridden type"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn builtin_schema_injects_auto_fields_without_declaring_them() {
+    // The built-in manifest never declares kind: auto — the auto fields
+    // are injected at parse time. The doc_types rejection must not
+    // touch this path: the built-in schema still parses and every type
+    // still carries id/created/updated as auto.
+    let schema_text = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/schemas/default.yaml"),
+    )
+    .unwrap();
+    assert!(
+        !schema_text.contains("kind: auto"),
+        "the built-in manifest must not declare kind: auto"
+    );
+    let schema = nask_core::schema::parse_schema(&schema_text).unwrap();
+    assert!(!schema.doc_types.is_empty(), "built-in types parsed");
+    for doc_type in schema.doc_types.values() {
+        for name in ["id", "created", "updated"] {
+            assert_eq!(
+                doc_type.fields[name].kind,
+                nask_core::schema::FieldKind::Auto,
+                "{name} must be injected on every built-in type"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Move-seam inbound rewrite alignment.
+//
+// Both the rename seam and the category-move seam rewrite every inbound
+// file to that file's OWN relative destination, computed through the one
+// writer formatter. The inbound match covers the canonical relative form,
+// the vault-root form, and the unambiguous stem form. The rewrite batch is
+// all-or-nothing: one stale inbound token blocks the operation and no
+// inbound file is written.
+// ---------------------------------------------------------------------------
+
+/// Write a conformant `doc` document at a vault-relative path, creating
+/// parents. `related` is an optional `## Related` list entry.
+fn write_doc_at(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+    related: Option<&str>,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entry = related.map_or_else(String::new, |link| format!("- {link}\n"));
+    let text = format!(
+        "---\nid: {id}\ntype: doc\ntitle: {title}\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-01T00:00:00Z\n---\n\n# {title}\n\n## Summary\n\nsummary\n\n\
+         ## Context\n\ncontext\n\n## Details\n\ndetails\n\n## Related\n\n{entry}"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// Write a conformant `research-note` at a vault-relative path, creating
+/// parents. `related` is an optional `## Related` list entry.
+fn write_research_note_at(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+    category: &str,
+    related: Option<&str>,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entry = related.map_or_else(String::new, |link| format!("- {link}\n"));
+    let text = format!(
+        "---\nid: {id}\ntype: research-note\ntitle: {title}\ncategory: {category}\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         ## {title}\n\n### Summary\n\nsummary\n\n### Research Questions\n\nquestions\n\n\
+         ### Methodology\n\nmethod\n\n### Findings\n\nfindings\n\n### Recommendations\n\n\
+         recommendations\n\n### Trade-offs\ntrade-offs\n\n### Open Questions\n\nopen\n\n\
+         ### Sources\n\nsources\n\n## Related\n\n{entry}"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// The SHA-256 version token of a file's current bytes.
+fn file_version(path: &std::path::Path) -> String {
+    nask_core::edit_batch::version_for(&fs::read_to_string(path).unwrap())
+}
+
+/// The lint findings that concern links (the defect class under test).
+fn link_findings(findings: &[nask_core::lint::Finding]) -> Vec<&nask_core::lint::Finding> {
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.rule.as_str(),
+                "MARKDOWN-LINK" | "RELTARGET" | "RELATED" | "WIKILINK"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn rename_rewrites_each_inbound_file_to_its_own_relative_destination() {
+    // A rename must rewrite each inbound markdown link to the destination
+    // computed from that file's own directory — a bare new stem
+    // (`new-stem.md`) only resolves file-relative for an inbound file at
+    // the docs root and never satisfies the canonical source-relative
+    // form the lint requires.
+    //
+    // Two inbound files in DIFFERENT directories must each receive the
+    // destination computed from their OWN directory, with the label and
+    // the fragment preserved.
+    let vault = init_vault("rename-inbound-relative");
+    let target = write_doc_at(
+        &vault,
+        "docs/adr/ADR-0002-other-adr.md",
+        "NASK-adr002",
+        "Other ADR",
+        None,
+    );
+    // Inbound A: the vault-root form, carrying a fragment.
+    let inbound_a = write_doc_at(
+        &vault,
+        "docs/research/tooling/source-note.md",
+        "NASK-src001",
+        "Source Note",
+        Some("[Other ADR](docs/adr/ADR-0002-other-adr.md#details)"),
+    );
+    // Inbound B: the legacy bare-stem form, from another directory.
+    let inbound_b = write_doc_at(
+        &vault,
+        "docs/notes/peer.md",
+        "NASK-peer01",
+        "Peer",
+        Some("[Other ADR](ADR-0002-other-adr.md)"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "other-adr-renamed",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("other-adr-renamed.md"));
+
+    let a = fs::read_to_string(&inbound_a).unwrap();
+    assert!(
+        a.contains("- [Other ADR](../../other-adr-renamed.md#details)"),
+        "the nested inbound file must get its own relative destination, \
+         label and fragment preserved: {a}"
+    );
+    let b = fs::read_to_string(&inbound_b).unwrap();
+    assert!(
+        b.contains("- [Other ADR](../other-adr-renamed.md)"),
+        "the second directory must get a different destination: {b}"
+    );
+    assert_ne!(
+        "../../other-adr-renamed.md", "../other-adr-renamed.md",
+        "the fixture must exercise two distinct destinations"
+    );
+
+    // Both rewritten links resolve to the renamed doc.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let backlinks = graph.backlinks("docs/other-adr-renamed.md");
+    for source in ["docs/research/tooling/source-note.md", "docs/notes/peer.md"] {
+        assert!(
+            backlinks.contains(&source.to_string()),
+            "the rewritten link from {source} must resolve: {backlinks:?}"
+        );
+    }
+
+    // The tool's own lint accepts what the rename wrote.
+    for path in [&inbound_a, &inbound_b] {
+        let findings = lint_doc(&vault, path);
+        assert!(
+            link_findings(&findings).is_empty(),
+            "a rename must leave every inbound file lint-clean: {findings:?}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_rewrites_an_inbound_link_whose_label_carries_a_masked_bracket() {
+    // The label's `]` sits inside a code span (and, in the second file,
+    // inside an HTML comment), so the raw first-`]` scan finds a bracket
+    // that is not the link's close bracket. The span scanner must locate
+    // the close bracket through the same masked scan the extractor uses;
+    // otherwise the rename skips the rewrite, moves the file anyway, and
+    // leaves the inbound link dangling.
+    let vault = init_vault("rename-masked-label-bracket");
+    let target = write_doc_at(&vault, "docs/renameme.md", "NASK-ren001", "Rename Me", None);
+    let code_span = write_doc_at(
+        &vault,
+        "docs/inbound-code.md",
+        "NASK-inb001",
+        "Inbound Code",
+        Some("[`a]b`](./renameme.md)"),
+    );
+    let comment = write_doc_at(
+        &vault,
+        "docs/inbound-comment.md",
+        "NASK-inb002",
+        "Inbound Comment",
+        Some("[a<!-- ] -->b](./renameme.md)"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "renamed",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("renamed.md"));
+
+    let code_text = fs::read_to_string(&code_span).unwrap();
+    assert!(
+        code_text.contains("- [`a]b`](./renamed.md)"),
+        "the code-span label's masked `]` must not derail the rewrite: {code_text}"
+    );
+    let comment_text = fs::read_to_string(&comment).unwrap();
+    assert!(
+        comment_text.contains("- [a<!-- ] -->b](./renamed.md)"),
+        "the comment label's masked `]` must not derail the rewrite: {comment_text}"
+    );
+
+    // Both rewritten links resolve to the renamed doc, and the tool's own
+    // lint accepts what the rename wrote.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let backlinks = graph.backlinks("docs/renamed.md");
+    for source in ["docs/inbound-code.md", "docs/inbound-comment.md"] {
+        assert!(
+            backlinks.contains(&source.to_string()),
+            "the rewritten link from {source} must resolve: {backlinks:?}"
+        );
+    }
+    for path in [&code_span, &comment] {
+        let findings = lint_doc(&vault, path);
+        assert!(
+            link_findings(&findings).is_empty(),
+            "a rename must leave every inbound file lint-clean: {findings:?}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_rewrites_inbound_links_to_the_moved_files_destination() {
+    // The category move relocates the file and updates its frontmatter, so
+    // it must rewrite inbound links too — otherwise the stored vault-root
+    // path goes stale, and the link is broken in editors while the graph's
+    // tolerant resolution hides it.
+    let vault = init_vault("category-inbound-rewrite");
+    write_research_note_at(
+        &vault,
+        "docs/research/tooling/drift-note.md",
+        "NASK-drift1",
+        "Drift Note",
+        "tooling",
+        None,
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/adr/ADR-0002-path-drift-adr.md",
+        "NASK-adr003",
+        "Path Drift ADR",
+        Some("[Drift Note](docs/research/tooling/drift-note.md)"),
+    );
+    // Precondition: the vault-root form is the legacy warning class.
+    assert!(
+        link_findings(&lint_doc(&vault, &inbound))
+            .iter()
+            .any(|finding| finding.rule == "RELTARGET"),
+        "the fixture must start from the legacy vault-root form"
+    );
+
+    let change = doc::set_doc_category(&vault, "drift-note", "projects").expect("move");
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/drift-note.md")
+    );
+
+    let text = fs::read_to_string(&inbound).unwrap();
+    assert!(
+        text.contains("- [Drift Note](../research/projects/drift-note.md)"),
+        "the category move must rewrite the inbound link to the moved \
+         file's own relative destination: {text}"
+    );
+
+    // The moved doc and its inbound file both lint clean afterwards.
+    assert!(
+        link_findings(&lint_doc(&vault, &change.to)).is_empty(),
+        "the moved doc must lint clean: {:?}",
+        lint_doc(&vault, &change.to)
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &inbound)).is_empty(),
+        "the inbound file must lint clean: {:?}",
+        lint_doc(&vault, &inbound)
+    );
+    // The rewritten link resolves to the moved doc.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("docs/research/projects/drift-note.md")
+            .contains(&"docs/adr/ADR-0002-path-drift-adr.md".to_string()),
+        "the rewritten inbound link must resolve to the moved doc"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_rewrites_an_inbound_link_whose_label_carries_a_masked_bracket() {
+    // Same masked-`]` label shape through the category-move seam.
+    let vault = init_vault("category-masked-label-bracket");
+    write_research_note_at(
+        &vault,
+        "docs/research/tooling/drift-note.md",
+        "NASK-drift1",
+        "Drift Note",
+        "tooling",
+        None,
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/notes/inbound.md",
+        "NASK-inb003",
+        "Inbound",
+        Some("[`a]b`](../research/tooling/drift-note.md)"),
+    );
+
+    let change = doc::set_doc_category(&vault, "drift-note", "projects").expect("move");
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/drift-note.md")
+    );
+
+    let text = fs::read_to_string(&inbound).unwrap();
+    assert!(
+        text.contains("- [`a]b`](../research/projects/drift-note.md)"),
+        "the code-span label's masked `]` must not derail the rewrite: {text}"
+    );
+    // The rewritten link resolves to the moved doc, and the tool's own
+    // lint accepts what the move wrote.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("docs/research/projects/drift-note.md")
+            .contains(&"docs/notes/inbound.md".to_string()),
+        "the rewritten inbound link must resolve to the moved doc"
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &inbound)).is_empty(),
+        "the inbound file must lint clean: {:?}",
+        lint_doc(&vault, &inbound)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A vault whose content trees are configured away from the defaults
+/// (`paths: {docs: notes, issues: board}`) — the layout the move seams
+/// must classify and rewrite inbound links under.
+fn init_custom_layout_vault(name: &str) -> Vault {
+    let dir = temp_dir(name);
+    let _seeded = Vault::init(&dir, "NASK").expect("init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    Vault::discover(&dir).unwrap()
+}
+
+#[test]
+fn rename_rewrites_inbound_links_under_a_custom_layout() {
+    // The inbound set and the per-file rewrite are classified against the
+    // CONFIGURED content roots, exactly as the lint classifies them. Under
+    // `paths: {docs: notes, issues: board}` a markdown inbound link must
+    // still count: otherwise the rename rewrites nothing, reports success,
+    // and leaves every inbound link stale and the vault lint-dirty.
+    let vault = init_custom_layout_vault("rename-inbound-custom-layout");
+    let target = write_doc_at(
+        &vault,
+        "notes/target-doc.md",
+        "NASK-tgt001",
+        "Target Doc",
+        None,
+    );
+    // Inbound A: the canonical source-relative form.
+    let inbound_a = write_doc_at(
+        &vault,
+        "notes/inbound-a.md",
+        "NASK-inb001",
+        "Inbound A",
+        Some("[Target](./target-doc.md)"),
+    );
+    // Inbound B: the vault-root form, spelled under the configured root.
+    let inbound_b = write_doc_at(
+        &vault,
+        "notes/inbound-b.md",
+        "NASK-inb002",
+        "Inbound B",
+        Some("[Target](notes/target-doc.md)"),
+    );
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.inbound_files("notes/target-doc.md"),
+        vec![
+            "notes/inbound-a.md".to_string(),
+            "notes/inbound-b.md".to_string()
+        ],
+        "both inbound forms must count under the configured docs root"
+    );
+
+    let pre_text = fs::read_to_string(&target).unwrap();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "target-renamed",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("target-renamed.md"));
+
+    // The post-rename report must re-parse the renamed doc under the
+    // configured layout: resolving the vault-relative key against the docs
+    // root a second time (`notes/notes/...`) would report `reparse:
+    // failed` for a healthy doc.
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &target,
+        &new_path,
+        &[
+            "notes/inbound-a.md".to_string(),
+            "notes/inbound-b.md".to_string(),
+        ],
+        &pre_text,
+    )
+    .expect("the rename report must build");
+    assert!(
+        report.reparse_ok,
+        "the renamed doc must re-parse under a custom layout: {report:?}"
+    );
+    assert!(
+        report.links_ok,
+        "every rewritten inbound link must resolve: {report:?}"
+    );
+
+    for path in [&inbound_a, &inbound_b] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("- [Target](./target-renamed.md)"),
+            "every inbound file must be rewritten to its own relative \
+             destination: {text}"
+        );
+    }
+
+    // Both rewritten links resolve, and the tool's own lint accepts what
+    // the rename wrote.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let backlinks = graph.backlinks("notes/target-renamed.md");
+    for source in ["notes/inbound-a.md", "notes/inbound-b.md"] {
+        assert!(
+            backlinks.contains(&source.to_string()),
+            "the rewritten link from {source} must resolve: {backlinks:?}"
+        );
+    }
+    for path in [&inbound_a, &inbound_b] {
+        let findings = lint_doc(&vault, path);
+        assert!(
+            link_findings(&findings).is_empty(),
+            "a custom-layout rename must leave every inbound file lint-clean: {findings:?}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_resolves_a_vault_relative_spelling_under_a_custom_layout() {
+    // The read surface resolves a doc's vault-relative spelling under a
+    // custom docs root; `doc rename` — the argument-resolution entry
+    // point — must resolve the same spelling instead of joining the
+    // docs root a second time (`notes/notes/target-doc.md`).
+    let vault = init_custom_layout_vault("rename-vault-relative-arg");
+    let target = write_doc_at(
+        &vault,
+        "notes/target-doc.md",
+        "NASK-tgt002",
+        "Target Doc",
+        None,
+    );
+
+    let read = doc::read_doc(&vault, "notes/target-doc.md")
+        .expect("the vault-relative spelling must resolve on the read surface");
+    assert_eq!(read.path, target);
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        "notes/target-doc.md",
+        "target-renamed",
+        &file_version(&target),
+    )
+    .expect("doc rename must resolve the vault-relative spelling under a custom layout");
+    assert_eq!(new_path, vault.docs_dir().join("target-renamed.md"));
+    assert!(
+        vault.docs_dir().join("target-renamed.md").is_file(),
+        "the rename must move the doc to the new stem"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_rewrites_inbound_links_under_a_custom_layout() {
+    // The category move shares the rewrite cycle, so it must classify the
+    // inbound set under the configured content roots too: otherwise the
+    // moved file keeps a stale inbound link and the vault goes lint-dirty.
+    let vault = init_custom_layout_vault("category-inbound-custom-layout");
+    write_research_note_at(
+        &vault,
+        "notes/research/tooling/drift-note.md",
+        "NASK-drift1",
+        "Drift Note",
+        "tooling",
+        None,
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "notes/adr/ADR-0002-path-drift-adr.md",
+        "NASK-adr003",
+        "Path Drift ADR",
+        Some("[Drift Note](notes/research/tooling/drift-note.md)"),
+    );
+
+    let change = doc::set_doc_category(&vault, "drift-note", "projects").expect("move");
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/drift-note.md")
+    );
+
+    let text = fs::read_to_string(&inbound).unwrap();
+    assert!(
+        text.contains("- [Drift Note](../research/projects/drift-note.md)"),
+        "a custom-layout category move must rewrite the inbound link: {text}"
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &inbound)).is_empty(),
+        "the inbound file must lint clean: {:?}",
+        lint_doc(&vault, &inbound)
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("notes/research/projects/drift-note.md")
+            .contains(&"notes/adr/ADR-0002-path-drift-adr.md".to_string()),
+        "the rewritten inbound link must resolve to the moved doc"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_preserves_an_unmanaged_inbound_files_bytes() {
+    // A plain-Markdown file (no nask frontmatter — the vault's
+    // `unimported` state) is not nask's to manage: the inbound rewrite
+    // must repoint its link WITHOUT injecting managed frontmatter or a
+    // managed History block. Only the URI bytes may change.
+    let vault = init_vault("rename-unmanaged-inbound");
+    let target =
+        doc::create_doc(&vault, "doc", "Target Doc", Some("# Target Doc\n\nbody\n")).unwrap();
+    let plain = vault.docs_dir().join("plain/notes.md");
+    fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    fs::write(
+        &plain,
+        "# Plain notes\n\n[Target](docs/target-doc.md)\n\n- keep me\n",
+    )
+    .unwrap();
+    let before = fs::read_to_string(&plain).unwrap();
+
+    doc::doc_rename_checked(
+        &vault,
+        &target.path.display().to_string(),
+        "target-renamed",
+        &file_version(&target.path),
+    )
+    .expect("rename must succeed");
+
+    let after = fs::read_to_string(&plain).unwrap();
+    assert_eq!(
+        after,
+        before.replace("docs/target-doc.md", "../target-renamed.md"),
+        "the unmanaged file must be byte-identical apart from the rewritten URI"
+    );
+    assert!(
+        !after.contains("updated:"),
+        "no managed frontmatter may be injected: {after}"
+    );
+    assert!(
+        !after.contains("<details>"),
+        "no managed History block may be injected: {after}"
+    );
+
+    // A foreign file that DOES carry its own frontmatter (another tool's
+    // metadata, no nask fields) is equally unmanaged: the frontmatter
+    // block must survive byte-for-byte and only the URI may change.
+    let foreign = vault.docs_dir().join("plain/foreign.md");
+    fs::write(
+        &foreign,
+        "---\ntitle: Foreign tool metadata\n---\n\n# Foreign\n\n[Target](../target-renamed.md)\n",
+    )
+    .unwrap();
+    doc::doc_rename_checked(
+        &vault,
+        &vault
+            .docs_dir()
+            .join("target-renamed.md")
+            .display()
+            .to_string(),
+        "target-renamed-again",
+        &file_version(&vault.docs_dir().join("target-renamed.md")),
+    )
+    .expect("second rename must succeed");
+    assert_eq!(
+        fs::read_to_string(&foreign).unwrap(),
+        "---\ntitle: Foreign tool metadata\n---\n\n# Foreign\n\n[Target](../target-renamed-again.md)\n",
+        "a foreign frontmatter block must survive byte-for-byte"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unmanaged_inbound_rewrite_aborts_on_a_stale_token() {
+    // The byte-preserving raw writer takes the same all-or-nothing
+    // contract as the doc writer: a stale token on an unmanaged inbound
+    // file writes nothing.
+    let vault = init_vault("unmanaged-inbound-stale");
+    let plain = vault.docs_dir().join("plain/notes.md");
+    fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    fs::write(&plain, "# Plain notes\n\n[Target](docs/target-doc.md)\n").unwrap();
+    let before = fs::read_to_string(&plain).unwrap();
+
+    let rewrites = vec![(
+        doc::InboundRewrite::PlainMarkdown(plain.clone()),
+        "sha256:stale-token".to_string(),
+        "# Plain notes\n\n[Target](../target-renamed.md)\n".to_string(),
+    )];
+    let err = doc::apply_inbound_rewrites_for_test(&vault, &rewrites)
+        .expect_err("a stale unmanaged inbound token must block the batch");
+    assert!(
+        matches!(err, DocError::Precondition(_)),
+        "expected the precondition class, got: {err:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&plain).unwrap(),
+        before,
+        "an unmanaged inbound file must not be written when the batch aborts"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn inbound_rewrite_batch_writes_nothing_when_an_inbound_token_is_stale() {
+    // The rewrite batch must be all-or-nothing: committing per file would
+    // leave the FIRST inbound file rewritten when the SECOND file's token
+    // is stale — the caller is told the move was blocked while one inbound
+    // link is already repointed at a path that does not exist.
+    let vault = init_vault("inbound-abort-atomic");
+    let first = doc::create_doc(&vault, "doc", "Inbound A", Some("# Inbound A\n\nbody\n")).unwrap();
+    let second =
+        doc::create_doc(&vault, "doc", "Inbound B", Some("# Inbound B\n\nbody\n")).unwrap();
+    let first_before = fs::read_to_string(&first.path).unwrap();
+    let second_before = fs::read_to_string(&second.path).unwrap();
+
+    let plan = vec![
+        (
+            doc::InboundRewrite::Doc(first.path.clone()),
+            file_version(&first.path),
+            "# Inbound A\n\nrewritten\n".to_string(),
+        ),
+        (
+            doc::InboundRewrite::Doc(second.path.clone()),
+            file_version(&second.path),
+            "# Inbound B\n\nrewritten\n".to_string(),
+        ),
+    ];
+    // An external mutation of the SECOND file invalidates its captured
+    // token between the snapshot and the commit.
+    fs::write(&second.path, second_before.replace("body", "external edit")).unwrap();
+
+    let err = doc::apply_inbound_rewrites_for_test(&vault, &plan)
+        .expect_err("a stale inbound token must block the batch");
+    assert!(
+        matches!(err, DocError::Precondition(_)),
+        "expected the precondition class, got: {err:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&first.path).unwrap(),
+        first_before,
+        "no inbound file may be written when the batch aborts"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_aborts_on_a_stale_inbound_token_and_writes_nothing() {
+    // The category move runs the same all-or-nothing rewrite cycle as the
+    // rename: a stale inbound token blocks the move with NO inbound file
+    // written and the doc left where it was.
+    let vault = init_vault("category-inbound-abort");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/drift-note.md",
+        "NASK-drift1",
+        "Drift Note",
+        "tooling",
+        None,
+    );
+    let inbound_a = write_doc_at(
+        &vault,
+        "docs/notes/a.md",
+        "NASK-ina001",
+        "Inbound A",
+        Some("[Drift Note](docs/research/tooling/drift-note.md)"),
+    );
+    let inbound_b = write_doc_at(
+        &vault,
+        "docs/notes/b.md",
+        "NASK-inb001",
+        "Inbound B",
+        Some("[Drift Note](docs/research/tooling/drift-note.md)"),
+    );
+    let a_before = fs::read_to_string(&inbound_a).unwrap();
+
+    // The plan the move builds, captured before an external mutation of
+    // the second inbound file invalidates its token.
+    let plan = doc::plan_inbound_rewrites_for_test(
+        &vault,
+        "docs/research/tooling/drift-note.md",
+        "docs/research/projects/drift-note.md",
+    )
+    .expect("plan must build");
+    assert_eq!(plan.len(), 2, "both inbound files must be planned");
+    let b_before = fs::read_to_string(&inbound_b).unwrap();
+    fs::write(&inbound_b, b_before.replace("Drift Note", "edited")).unwrap();
+
+    let err = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        "drift-note",
+        &file_version(&note),
+        "projects",
+        plan,
+    )
+    .expect_err("a stale inbound token must block the move");
+    assert!(
+        matches!(err, DocError::Precondition(_)),
+        "expected the precondition class, got: {err:?}"
+    );
+
+    // No inbound file was written — the first one included.
+    assert_eq!(
+        fs::read_to_string(&inbound_a).unwrap(),
+        a_before,
+        "no inbound file may be written when the move aborts"
+    );
+    // The doc never moved and its category is unchanged.
+    assert!(note.is_file(), "the doc must stay at its original path");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/projects/drift-note.md")
+            .exists(),
+        "the destination must not exist on abort"
+    );
+    assert_eq!(doc::doc_category(&vault, "drift-note").unwrap(), "tooling");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// doc import overwrite path caller version + graph-aware doc_rename seam.
+//
+// Contract:
+// - doc_import requires a caller-supplied --version ONLY when the
+//   overwrite path rewrites an existing nask doc (frontmatter drift
+//   detected). The fresh-conversion path (foreign md → nask doc) needs
+//   no caller version because the freshly generated artifact IS the
+//   version. No force-style bypass exists for new creation.
+// - doc_rename requires a caller-supplied --version (same read-then-edit
+//   loop), resolves all inbound wikilinks/markdown_links atomically,
+//   rewrites them in a single per-file versioned batch, and verifies
+//   every rewritten link still resolves. Duplicate-stem docs bind the
+//   rename to the exact path the caller named.
+//
+// Cases covered:
+// - import overwrite rejects missing version.
+// - import overwrite rejects stale version before write.
+// - import overwrite with fresh version succeeds + advances version.
+// - import fresh-conversion path needs no caller version.
+// - doc_rename rejects missing version.
+// - doc_rename rejects stale version before write.
+// - doc_rename succeeds, rewrites every inbound link atomically,
+//   verifies every rewritten link resolves.
+// - doc_rename binds to exact path under duplicate stems.
+// - doc_rename with no inbound links succeeds and returns the new path.

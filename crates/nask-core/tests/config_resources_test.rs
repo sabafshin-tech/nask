@@ -1,0 +1,75 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Config wiki pages: the `nask://config/*`
+//! page set is served through the one read dispatch, the generated
+//! reference covers the whole registry, and the page registry is the
+//! same table the dispatch and the listing share.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use nask_core::config;
+use nask_core::guide;
+use nask_core::resources::{self, ResourceCaching};
+use nask_core::vault::Vault;
+
+fn temp_vault(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-config-res-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Vault::init(&dir, "TEST").unwrap();
+    dir
+}
+
+#[test]
+fn reference_page_covers_every_registry_key() {
+    let page = config::reference_page();
+    for entry in config::REGISTRY {
+        assert!(
+            page.contains(entry.key),
+            "reference page omits registry key {}",
+            entry.key
+        );
+    }
+    // The page carries the set-ability vocabulary so readers can decode
+    // each row.
+    assert!(page.contains("set-list"), "{page}");
+    assert!(page.contains("read-only"), "{page}");
+}
+
+#[test]
+fn every_config_page_is_served_static_and_nonempty() {
+    let root = temp_vault("pages");
+    let vault = Vault::discover(&root).unwrap();
+    let uris: Vec<&str> = guide::config_pages().map(|page| page.uri).collect();
+    assert_eq!(uris.len(), 9, "8 authored pages + 1 runtime-rendered");
+    for uri in uris {
+        let (body, caching) = resources::read_resource_uri(&vault, uri)
+            .unwrap_or_else(|error| panic!("{uri} must be served: {error}"));
+        assert!(!body.trim().is_empty(), "{uri} serves an empty body");
+        assert!(
+            body.starts_with("# "),
+            "{uri} must start with a markdown H1: {}",
+            &body[..body.len().min(80)]
+        );
+        assert_eq!(
+            caching,
+            ResourceCaching::Static,
+            "{uri} is a static reference (identical for every vault)"
+        );
+    }
+}
+
+#[test]
+fn unknown_uri_message_names_the_config_family() {
+    let root = temp_vault("unknown");
+    let vault = Vault::discover(&root).unwrap();
+    let error = resources::read_resource_uri(&vault, "nask://config/nope").unwrap_err();
+    let rendered = error.to_string();
+    assert!(rendered.contains("nask://config/reference"), "{rendered}");
+}

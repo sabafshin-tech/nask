@@ -1,0 +1,16 @@
+---
+source: crates/nask-core/tests/insta_serialize_goldens.rs
+expression: out
+---
+---
+type: doc
+title: Room Capacities
+---
+
+# Room Capacities
+
+| Room | Seats | Projector |
+| ---- | ----- | --------- |
+| A-101 | 24 | yes |
+| B-204 | 12 | no |
+| C-310 | 48 | yes |

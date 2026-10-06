@@ -1,0 +1,5090 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! The unified read/edit surface over doc, issue, archived, and plain
+//! Markdown targets.
+//!
+//! Contract under test:
+//! - [`unified::read`] resolves any target reference (doc id/stem/path,
+//!   issue id, archived id, plain path) and returns the numbered read
+//!   surface with its version token (the `Snapshot::numbered_read`
+//!   contract, decorated with the target kind and identity).
+//! - [`unified::edit`] applies a versioned batch through the protected
+//!   range machinery and can dry-run without writing.
+//! - [`unified::line_edit`] converts context-anchored line edits
+//!   (anchor/line syntax) into protected-range-aware operations that
+//!   cannot touch managed History entries or managed frontmatter
+//!   fields.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use nask_core::target::TargetKind;
+use nask_core::unified::{
+    self, LineEditOp, ReadView, ReadViewOptions, ReadViewResult, UnifiedEditError, UnifiedEditOp,
+    UnifiedReadOptions,
+};
+use nask_core::vault::Vault;
+
+fn temp_vault(name: &str) -> Vault {
+    let root = std::env::temp_dir().join(format!("nask-unified-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").expect("vault init")
+}
+
+fn write_doc(vault: &Vault, stem: &str, text: &str) -> PathBuf {
+    let path = vault.docs_dir().join(format!("{stem}.md"));
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// A schema-conformant doc (type `doc` requires Summary/Context/Details/
+/// Related sections) with an editable body and a managed History tail
+/// (30 lines, full-document coordinates):
+///
+/// ```text
+///  1: ---
+///  2: id: NASK-aaaaaa
+///  3: type: doc
+///  4: title: Example
+///  5: created: now
+///  6: updated: now
+///  7: owner: alice
+///  8: ---
+///  9: (blank)
+/// 10: # Example
+/// 11: (blank)
+/// 12: ## Details
+/// 13: (blank)
+/// 14: body
+/// 15: (blank)
+/// 16: ## Summary
+/// 17: (blank)
+/// 18: summary
+/// 19: (blank)
+/// 20: ## Context
+/// 21: (blank)
+/// 22: context
+/// 23: (blank)
+/// 24: ## Related
+/// 25: (blank)
+/// 26: related
+/// 27: (blank)
+/// 28: ## History
+/// 29: (blank)
+/// 30: - 2026-08-01T10:00:00Z created
+/// ```
+fn doc_text() -> String {
+    "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Details\n\nbody\n\n## Summary\n\nsummary\n\n## Context\n\ncontext\n\n## Related\n\nrelated\n\n## History\n\n- 2026-08-01T10:00:00Z created\n".to_string()
+}
+
+#[test]
+fn unified_read_resolves_doc_issue_plain_and_archived_targets() {
+    let vault = temp_vault("read-targets");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let doc_path = write_doc(&vault, "example", &doc_text());
+
+    // Imported doc by stem.
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("doc read");
+    assert_eq!(read.target, TargetKind::ImportedDoc);
+    assert_eq!(read.id.as_deref(), Some("NASK-aaaaaa"));
+    assert!(read.version.starts_with("sha256:"));
+    assert_eq!(
+        read.lines.len(),
+        18,
+        "default read hides the managed tail and managed frontmatter fields"
+    );
+    assert_eq!(read.path, doc_path);
+
+    // Plain Markdown by path: no identity, no hidden lines.
+    let plain = write_doc(&vault, "plain-note", "# Plain\n\nbody\n");
+    let read = unified::read(&vault, "docs/plain-note.md", UnifiedReadOptions::default())
+        .expect("plain read");
+    assert_eq!(read.target, TargetKind::PlainMarkdown);
+    assert_eq!(read.id, None);
+    assert_eq!(read.lines.len(), 3, "plain markdown shows everything");
+    assert_eq!(read.path, plain);
+
+    // Issue by id.
+    let issue = create_issue(&vault, "issue-one");
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+    assert_eq!(read.target, TargetKind::LiveIssue);
+    assert_eq!(read.id.as_deref(), Some(issue.id.as_str()));
+
+    // Archived issue: the id resolves through the archive.
+    let archived = archive_an_issue(&vault, &issue.id);
+    let read = unified::read(
+        &vault,
+        &archived,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("archived read");
+    assert_eq!(read.target, TargetKind::ArchivedIssue);
+    assert_eq!(read.id.as_deref(), Some(archived.as_str()));
+}
+
+#[test]
+fn unified_edit_applies_versioned_batch_and_dry_run_does_not_write() {
+    let vault = temp_vault("edit-batch");
+    write_doc(&vault, "example", &doc_text());
+
+    let before = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let version = read.version.clone();
+
+    // Dry-run: the batch is validated but nothing is written.
+    let op = UnifiedEditOp::update_lines(14, 14, "changed body".to_string());
+    let dry = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: version.clone(),
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry run");
+    assert!(dry.changed);
+    assert_eq!(
+        fs::read_to_string(vault.docs_dir().join("example.md")).unwrap(),
+        before
+    );
+
+    // Real application persists the change (with the canonical write
+    // path refreshing the doc).
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert!(applied.changed);
+    let after = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(after.contains("changed body"), "{after}");
+    assert_ne!(after, before);
+}
+
+#[test]
+fn unified_line_edit_roundtrip_preserves_protection() {
+    let vault = temp_vault("line-edit");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let version = read.version.clone();
+
+    // Insert after the anchor line "body".
+    let op = LineEditOp::insert_after(Some("body".to_string()), None, "mid");
+    let applied = unified::line_edit(&vault, "example", &version, &[op]).expect("line edit");
+    assert!(applied.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("body\nmid"), "{text}");
+
+    // The same anchor/line syntax must NOT reach into the managed
+    // History tail. Resolve the History entry's current line from an
+    // `--all` re-read (the write appended a history entry, so the line
+    // number is dynamic) and target it by line number.
+    let read2 = unified::read(
+        &vault,
+        "example",
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("re-read with all");
+    let v2 = read2.version.clone();
+    let history_line = read2
+        .lines
+        .iter()
+        .find(|line| line.text.starts_with("- 2026-08-01T10:00:00Z"))
+        .map(|line| line.number)
+        .expect("history entry visible with --all");
+    let bad = LineEditOp::replace(None, Some(history_line), "HACKED");
+    let err = unified::line_edit(&vault, "example", &v2, &[bad]).unwrap_err();
+    assert!(
+        err.to_string().contains("protected"),
+        "managed History line must be protected: {err}"
+    );
+    // and the file is untouched.
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(!text.contains("HACKED"), "{text}");
+    assert!(text.contains("2026-08-01T10:00:00Z created"));
+}
+
+#[test]
+fn unified_line_edit_with_op_rejects_stale_caller_snapshot() {
+    let vault = temp_vault("line-edit-stale-helper");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    fs::write(
+        vault.docs_dir().join("example.md"),
+        doc_text().replace("body", "changed outside caller snapshot"),
+    )
+    .unwrap();
+
+    let op = LineEditOp::replace(Some("changed outside".to_string()), None, "replacement");
+    let err = unified::line_edit_with_op(&vault, "example", &read.version, op).unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+    assert!(
+        fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("changed outside caller snapshot")
+    );
+    assert!(
+        !fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("replacement")
+    );
+}
+
+#[test]
+fn unified_line_edit_resolves_whitespace_tier_with_verify_findings() {
+    let vault = temp_vault("line-tolerant-ws");
+    // A plain markdown target (no import): the tolerate tiers are for
+    // prose/code-like fallback content. Two lines carry multiple
+    // consecutive spaces (MD064 findings); the tolerant edit replaces
+    // only the anchor line, leaving the other finding in place — so the
+    // HEJ-Robust `verify` re-lint of the result returns that finding.
+    write_doc(
+        &vault,
+        "notes",
+        "# Notes\n\nintro  line   with   spacing\n\nkeep  spaced   line\n",
+    );
+    let read = unified::read(&vault, "docs/notes.md", UnifiedReadOptions::default()).expect("read");
+    assert_eq!(read.target, TargetKind::PlainMarkdown);
+
+    // The anchor drifts from the stored line only in interior
+    // whitespace: the tolerant cascade resolves the whitespace tier.
+    let op = LineEditOp::replace(
+        Some("intro line with spacing".to_string()),
+        None,
+        "intro fixed",
+    );
+    let applied =
+        unified::line_edit(&vault, "docs/notes.md", &read.version, &[op]).expect("line edit");
+    assert!(
+        applied.changed,
+        "the tolerant edit must apply, not fail on anchor drift"
+    );
+    assert_eq!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Whitespace
+    );
+    assert!(
+        applied.similarity.is_none(),
+        "whitespace match carries no similarity score"
+    );
+    assert!(
+        applied.verify_hint.is_some(),
+        "tolerant match carries the verification hint"
+    );
+    // HEJ-Robust: a tolerant apply returns deterministic re-parse/lint
+    // findings (the `verify` field), not just a confidence score. The
+    // surviving `keep  spaced   line` finding is the evidence.
+    assert!(
+        !applied.verify.is_empty(),
+        "verify findings must be present after a tolerant apply"
+    );
+    assert!(
+        applied.verify.iter().any(|finding| finding.rule == "MD064"),
+        "the surviving MD064 finding is surfaced: {:?}",
+        applied.verify
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("notes.md")).unwrap();
+    assert!(text.contains("intro fixed"), "{text}");
+}
+
+#[test]
+fn unified_line_edit_resolves_similarity_tier_with_score_and_verify_findings() {
+    let vault = temp_vault("line-tolerant-sim");
+    // Plain markdown target; the code line is the similarity anchor, and
+    // a second line carries a surviving MD064 finding so the HEJ-Robust
+    // `verify` re-lint of the result is non-empty.
+    write_doc(
+        &vault,
+        "notes",
+        "# Notes\n\npub fn compute_value(source: &str) -> u64 {\n\nkeep  spaced   line\n",
+    );
+    let read = unified::read(&vault, "docs/notes.md", UnifiedReadOptions::default()).expect("read");
+
+    // One character drifted: similarity close to 1.0, above 0.95.
+    let op = LineEditOp::replace(
+        Some("pub fn compute_value(source: &str) -> u65 {".to_string()),
+        None,
+        "pub fn compute_value(source: &str) -> u64 {",
+    );
+    let applied =
+        unified::line_edit(&vault, "docs/notes.md", &read.version, &[op]).expect("line edit");
+    assert_eq!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Similarity
+    );
+    let score = applied.similarity.expect("similarity score");
+    assert!(
+        (0.95..=1.0).contains(&score),
+        "similarity score at threshold: {score}"
+    );
+    assert!(
+        applied.verify_hint.is_some(),
+        "similarity match carries the verification hint"
+    );
+    assert!(
+        !applied.verify.is_empty(),
+        "verify findings must be present after a similarity apply"
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("notes.md")).unwrap();
+    assert!(
+        text.contains("pub fn compute_value(source: &str) -> u64 {"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unified_line_edit_exact_match_carries_no_confidence_fields() {
+    let vault = temp_vault("line-exact-flags");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    let op = LineEditOp::replace(Some("body".to_string()), None, "replaced");
+    let applied = unified::line_edit(&vault, "example", &read.version, &[op]).expect("line edit");
+    assert_eq!(applied.match_kind, nask_core::line_edit::MatchKind::Exact);
+    assert!(applied.similarity.is_none());
+    assert!(applied.verify_hint.is_none());
+    assert!(
+        applied.verify.is_empty(),
+        "exact apply carries no verify findings"
+    );
+}
+
+#[test]
+fn unified_line_edit_rejects_stale_version_before_missing_anchor() {
+    let vault = temp_vault("line-edit-stale-anchor");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let current_text = doc_text().replace("body", "changed outside caller snapshot");
+    let current_version = nask_core::edit_batch::version_for(&current_text);
+    fs::write(vault.docs_dir().join("example.md"), &current_text).unwrap();
+
+    let op = LineEditOp::replace(Some("body".to_string()), None, "replacement");
+    let err = unified::line_edit(&vault, "example", &read.version, &[op]).unwrap_err();
+    // Staleness is diagnosed per operation with a re-read suggestion;
+    // the anchor is not resolved (the version gate fires first), so no
+    // anchor noise appears.
+    let UnifiedEditError::Rejected(rejection) = err else {
+        panic!("expected a structured rejection for the stale line edit");
+    };
+    assert_eq!(rejection.ops.len(), 1);
+    assert!(!rejection.ops[0].ok);
+    let reason = rejection.ops[0].reason.as_deref().expect("stale reason");
+    assert!(reason.contains("stale"), "{reason}");
+    assert!(reason.contains(&current_version), "{reason}");
+    assert!(
+        rejection.ops[0]
+            .suggestion
+            .as_deref()
+            .is_some_and(|hint| hint.contains("re-read")),
+        "{rejection:?}"
+    );
+    assert!(
+        !rejection.ops[0]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("matches no line")),
+        "the anchor must not be resolved on a stale token"
+    );
+    assert!(
+        fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("changed outside caller snapshot")
+    );
+}
+
+#[test]
+fn unified_line_edit_empty_edits_with_stale_token_reports_precondition_failed() {
+    // An empty edits vec cannot attribute staleness to any operation;
+    // the error must fall back to the typed whole-batch precondition
+    // failure instead of a nonsensical "batch rejected: 0 of 0
+    // operation(s) failed" rejection.
+    let vault = temp_vault("line-edit-empty-stale");
+    write_doc(&vault, "example", &doc_text());
+    let err = unified::line_edit(&vault, "example", "sha256:stale", &[]).unwrap_err();
+    match err {
+        UnifiedEditError::Precondition(nask_core::mutation::PreconditionError::Failed {
+            sent,
+            current,
+            ..
+        }) => {
+            assert_eq!(sent, "sha256:stale");
+            assert!(current.starts_with("sha256:"), "{current}");
+        }
+        other => {
+            panic!("expected the failed precondition for the empty stale batch, got {other:?}")
+        }
+    }
+}
+
+#[test]
+fn unified_line_edit_resolves_anchor_ambiguity_loudly() {
+    let vault = temp_vault("line-ambiguity");
+    write_doc(
+        &vault,
+        "example",
+        "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\n---\n\n# Example\n\n## Notes\n\nnote one\n\nnote two\n",
+    );
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let op = LineEditOp::remove(Some("note".to_string()), None);
+    let err = unified::line_edit(&vault, "example", &read.version, &[op]).unwrap_err();
+    // The ambiguity is diagnosed on the op's verdict with the candidate
+    // line numbers and content, plus a disambiguation hint.
+    assert!(err.to_string().contains("ambiguous anchor"), "{err}");
+    assert!(err.to_string().contains("note one"), "{err}");
+    assert!(err.to_string().contains("note two"), "{err}");
+    assert!(err.to_string().contains("disambiguate"), "{err}");
+}
+
+#[test]
+fn ambiguous_verdict_recovery_does_not_duplicate_the_candidate_list() {
+    // The reason half lists the candidates once — "(candidates: …)".
+    // The recovery half carries ONLY the disambiguation hint; appending
+    // the list again renders every candidate twice in one verdict.
+    let vault = temp_vault("line-ambiguity-no-dup");
+    write_doc(
+        &vault,
+        "example",
+        "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\n---\n\n# Example\n\n## Notes\n\nnote one\n\nnote two\n",
+    );
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let op = LineEditOp::remove(Some("note".to_string()), None);
+    let err = unified::line_edit(&vault, "example", &read.version, &[op]).unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = err else {
+        panic!("expected a structured rejection for the ambiguous anchor");
+    };
+    let verdict = &rejection.ops[0];
+    assert!(!verdict.ok);
+    let reason = verdict.reason.as_deref().expect("reason half");
+    assert!(
+        reason.contains("(candidates: "),
+        "candidates listed once: {reason}"
+    );
+    let suggestion = verdict.suggestion.as_deref().expect("recovery half");
+    assert_eq!(
+        suggestion,
+        nask_core::line_edit::AMBIGUOUS_NEXT_ACTION,
+        "the recovery half must be the bare hint — candidates render exactly once"
+    );
+}
+
+#[test]
+fn anchor_miss_verdict_suggestion_carries_closest_lines_and_next_action() {
+    // The failing op's verdict suggestion embeds the scored closest
+    // lines and the --line N recovery action. The verdict SHAPE stays
+    // unchanged — only the text gains candidates.
+    let vault = temp_vault("line-miss-suggestions");
+    write_doc(
+        &vault,
+        "example",
+        "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\n---\n\n# Example\n\n## Notes\n\nbravo line\n",
+    );
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let op = LineEditOp::remove(Some("brvo line".to_string()), None);
+    let err = unified::line_edit(&vault, "example", &read.version, &[op]).unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = err else {
+        panic!("expected a structured rejection for the anchor miss");
+    };
+    assert!(!rejection.applied);
+    assert_eq!(rejection.ops.len(), 1);
+    let verdict = &rejection.ops[0];
+    assert!(!verdict.ok);
+    let reason = verdict.reason.as_deref().expect("reason");
+    assert!(reason.contains("matches no line"), "{reason}");
+    let suggestion = verdict.suggestion.as_deref().expect("recovery suggestion");
+    assert!(suggestion.contains("closest:"), "{suggestion}");
+    assert!(
+        suggestion.contains("line 11"),
+        "numbered candidate: {suggestion}"
+    );
+    assert!(
+        suggestion.contains("similarity"),
+        "score surfaced: {suggestion}"
+    );
+    assert!(
+        suggestion.contains("pass --line N"),
+        "next action present: {suggestion}"
+    );
+    // Nothing was written.
+    assert!(
+        fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("bravo line")
+    );
+}
+
+#[test]
+fn unified_stale_version_is_loud() {
+    let vault = temp_vault("stale");
+    write_doc(&vault, "example", &doc_text());
+    // Use a wildly wrong version.
+    let op = UnifiedEditOp::update_lines(14, 14, "x".to_string());
+    let err = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: "sha256:0000".to_string(),
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+    // The stale rejection is typed — the whole-batch `Precondition`
+    // outcome through the ONE policy seam (the class-mandatory splice
+    // surface), carrying the sent/current tokens and the named recovery
+    // call; the rejection envelope the transports render stamps the
+    // pre-edit snapshot version on it.
+    let UnifiedEditError::Precondition(precondition) = err else {
+        panic!("expected the typed precondition, got {err:?}");
+    };
+    assert_eq!(precondition.class(), "precondition_failed");
+    assert_eq!(precondition.sent(), Some("sha256:0000"));
+    assert_eq!(precondition.recovery().read, "read");
+}
+
+/// A batch with a malformed op (range and section together) is rejected
+/// with per-operation verdicts where every surviving op is still fully
+/// classified against the snapshot coordinates — here op 2 hits a
+/// protected managed section in the same report.
+#[test]
+fn unified_edit_classifies_shape_errors_per_operation() {
+    let vault = temp_vault("verdict-shape");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let before = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+
+    let malformed = UnifiedEditOp {
+        kind: nask_core::unified::UnifiedEditKind::Update,
+        text: "x".to_string(),
+        range: Some((14, 14)),
+        section: Some(vec!["Example".to_string(), "Details".to_string()]),
+    };
+    let err = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: read.version.clone(),
+            operations: vec![
+                UnifiedEditOp::update_lines(14, 14, "changed body".to_string()),
+                malformed,
+                // Line 28 is the managed `## History` heading.
+                UnifiedEditOp::update_lines(28, 28, "HACKED".to_string()),
+            ],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = err else {
+        panic!("expected a structured rejection");
+    };
+    let ops = &rejection.ops;
+    assert_eq!(ops.len(), 3, "one verdict per input operation");
+    assert!(ops[0].ok, "the valid op is classified against coordinates");
+    assert!(!ops[1].ok, "the malformed op fails its own verdict");
+    let reason = ops[1].reason.as_deref().expect("shape failure reason");
+    assert!(
+        reason.contains("range") && reason.contains("section"),
+        "reason names both contradictory selectors: {reason}"
+    );
+    assert!(
+        !ops[2].ok,
+        "the protected hit is diagnosed in the same report"
+    );
+    let protected_reason = ops[2].reason.as_deref().expect("protected reason");
+    assert!(protected_reason.contains("protected"), "{protected_reason}");
+    // Nothing was written.
+    assert_eq!(
+        fs::read_to_string(vault.docs_dir().join("example.md")).unwrap(),
+        before,
+        "a failed batch writes zero bytes"
+    );
+    // Serializable, documented shape: pass verdicts omit empty fields.
+    let json = serde_json::to_value(&rejection).expect("rejection serializes");
+    assert_eq!(json["applied"], serde_json::json!(false));
+    assert_eq!(json["ops"][0]["op"], 0);
+    assert_eq!(json["ops"][0]["ok"], serde_json::json!(true));
+    assert!(json["ops"][0].get("reason").is_none(), "{json}");
+    assert!(json["ops"][1].get("suggestion").is_some(), "{json}");
+}
+
+/// Anchor misses are diagnosed per operation through the legacy line
+/// seam too.
+#[test]
+fn unified_line_edit_classifies_anchor_failures_per_operation() {
+    let vault = temp_vault("anchor-verdicts");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    let edits = vec![
+        LineEditOp::replace(Some("body".to_string()), None, "replaced"),
+        LineEditOp::replace(Some("zzz-no-such-anchor".to_string()), None, "never"),
+    ];
+    let err = unified::line_edit(&vault, "example", &read.version, &edits).unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = err else {
+        panic!("expected a structured rejection for the mixed anchor batch");
+    };
+    assert_eq!(rejection.ops.len(), 2);
+    assert!(rejection.ops[0].ok, "the resolvable anchor passes");
+    assert!(
+        !rejection.ops[1].ok,
+        "the anchor miss fails its own verdict"
+    );
+    let reason = rejection.ops[1].reason.as_deref().expect("anchor reason");
+    assert!(
+        reason.contains("zzz-no-such-anchor"),
+        "reason names the missing anchor: {reason}"
+    );
+    assert!(
+        !fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("replaced"),
+        "a failed batch writes zero bytes"
+    );
+}
+
+fn create_issue(vault: &Vault, title: &str) -> nask_core::issue::Issue {
+    nask_core::issue::create_issue(vault, title, None).expect("create issue")
+}
+
+fn archive_an_issue(vault: &Vault, id: &str) -> String {
+    let mut issue = nask_core::issue::read_issue(vault, id).expect("read issue");
+    issue
+        .close("archived for test", "2026-08-04T10:00:00Z", false)
+        .expect("close issue");
+    // The canonical close-write path compacts closed issues into
+    // `issues/.archive/closed.jsonl` and removes the markdown file —
+    // leaving the id resolvable only through the archive.
+    nask_core::issue::write_issue(vault, &issue).expect("write closed issue");
+    id.to_string()
+}
+
+#[test]
+fn unified_read_supports_ranges_and_all_flag() {
+    let vault = temp_vault("read-range-all");
+    write_doc(&vault, "example", &doc_text());
+
+    // A range slices in full-document coordinates and disables the cap.
+    let read = unified::read(
+        &vault,
+        "example",
+        UnifiedReadOptions {
+            range: Some((12, 14)),
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("ranged read");
+    assert_eq!(read.range, Some((12, 14)));
+    assert_eq!(read.lines.len(), 3, "range slice");
+    assert!(
+        read.lines
+            .iter()
+            .all(|line| (12..=14).contains(&line.number)),
+        "range contains the requested lines"
+    );
+
+    // `all` reveals the hidden managed History tail and managed
+    // frontmatter fields, each flagged protected.
+    let all = unified::read(
+        &vault,
+        "example",
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("all read");
+    assert_eq!(all.lines.len(), 30, "all reveals every line");
+    let history_entry = all
+        .lines
+        .iter()
+        .find(|line| line.text.starts_with("- 2026-08-01T10:00:00Z"))
+        .expect("history entry revealed");
+    assert!(history_entry.protected, "history entry is protected");
+    let id_field = all
+        .lines
+        .iter()
+        .find(|line| line.text.starts_with("id: NASK-aaaaaa"))
+        .expect("managed id field revealed");
+    assert!(id_field.protected, "managed field is protected");
+}
+
+#[test]
+fn unified_edit_supports_section_selector_sugar() {
+    let vault = temp_vault("section-selector");
+    write_doc(&vault, "example", &doc_text());
+
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    // A section selector replaces the section range (heading included,
+    // up to the next same-or-higher heading), so the payload must carry
+    // the heading line and the trailing separator blank.
+    let op = UnifiedEditOp::section(
+        vec!["Example".to_string(), "Summary".to_string()],
+        "## Summary\n\nnew summary\n\n".to_string(),
+    );
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: read.version.clone(),
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("section edit");
+    assert!(applied.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("new summary"), "{text}");
+    assert!(text.contains("## Summary"), "{text}");
+}
+
+#[test]
+fn unified_edit_rejects_section_selector_into_managed_section() {
+    let vault = temp_vault("section-protected");
+    write_doc(&vault, "example", &doc_text());
+
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let op = UnifiedEditOp::section(
+        vec!["Example".to_string(), "History".to_string()],
+        "HACKED".to_string(),
+    );
+    let err = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: read.version.clone(),
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("protected"), "{err}");
+    assert!(
+        !fs::read_to_string(vault.docs_dir().join("example.md"))
+            .unwrap()
+            .contains("HACKED")
+    );
+}
+
+#[test]
+fn unified_edit_plain_markdown_target_roundtrips() {
+    let vault = temp_vault("plain-edit");
+    write_doc(&vault, "plain-note", "# Plain\n\nold body\n");
+
+    let read = unified::read(&vault, "docs/plain-note.md", UnifiedReadOptions::default())
+        .expect("plain read");
+    assert_eq!(read.target, TargetKind::PlainMarkdown);
+    let op = UnifiedEditOp::update_lines(3, 3, "new body".to_string());
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "docs/plain-note.md".to_string(),
+            version: read.version.clone(),
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("plain edit");
+    assert!(applied.changed);
+    assert_eq!(
+        fs::read_to_string(vault.docs_dir().join("plain-note.md")).unwrap(),
+        "# Plain\n\nnew body\n"
+    );
+}
+
+#[test]
+fn unified_read_and_edit_json_shapes_are_stable() {
+    let vault = temp_vault("json-shape");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let json = serde_json::to_value(&read).expect("read serializes");
+    // The flattened shape: target kind + the numbered-read fields.
+    assert_eq!(json["target"], "doc");
+    assert_eq!(json["mode"], "lines");
+    assert_eq!(json["id"], "NASK-aaaaaa");
+    assert!(json["version"].is_string());
+    assert!(json["lines"].is_array());
+
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: read.version.clone(),
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "changed body")],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("edit");
+    let result_json = serde_json::to_value(&applied).expect("result serializes");
+    assert_eq!(result_json["target"], "doc");
+    assert_eq!(result_json["kinds"], serde_json::json!(["Update"]));
+    assert_eq!(result_json["operation_count"], 1);
+    assert_eq!(result_json["dry_run"], false);
+    // The success shape carries per-operation pass verdicts.
+    assert_eq!(
+        result_json["ops"],
+        serde_json::json!([{ "op": 0, "kind": "Update", "ok": true }])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The line trio as ElementOp variants of the unified `edit` surface. The
+// retired `doc_line_*` MCP tools' semantics (tolerant cascade,
+// protected-range rejection, match-class reporting) route through the SAME
+// line seam, reached as delegated element ops.
+// ---------------------------------------------------------------------------
+
+use nask_core::element_ops::{ElementOp, LineInsertOp, LineRemoveOp, LineReplaceOp};
+
+fn read_doc_version(vault: &Vault, reference: &str) -> String {
+    unified::read(vault, reference, UnifiedReadOptions::default())
+        .expect("read for version")
+        .version
+        .clone()
+}
+
+fn line_insert(anchor: &str, content: &str) -> ElementOp {
+    ElementOp::LineInsert(LineInsertOp {
+        anchor: Some(anchor.to_string()),
+        line: None,
+        content: content.to_string(),
+        before: false,
+    })
+}
+
+#[test]
+fn line_op_variants_carry_routes_delegation_and_ir_conversion() {
+    let insert = ElementOp::LineInsert(LineInsertOp {
+        anchor: Some("a".into()),
+        line: None,
+        content: "text".into(),
+        before: true,
+    });
+    let replace = ElementOp::LineReplace(LineReplaceOp {
+        anchor: None,
+        line: Some(3),
+        content: "text".into(),
+    });
+    let remove = ElementOp::LineRemove(LineRemoveOp {
+        anchor: Some("a".into()),
+        line: None,
+    });
+
+    // The discriminator convention: stable snake_case tags.
+    assert_eq!(insert.tag(), "line_insert");
+    assert_eq!(replace.tag(), "line_replace");
+    assert_eq!(remove.tag(), "line_remove");
+
+    // Verdict kinds mirror the retired tools' batch kinds.
+    assert_eq!(insert.edit_kind(), nask_core::edit_batch::EditKind::Insert);
+    assert_eq!(replace.edit_kind(), nask_core::edit_batch::EditKind::Update);
+    assert_eq!(remove.edit_kind(), nask_core::edit_batch::EditKind::Delete);
+
+    // Delegated: each executes alone through the unified line seam.
+    assert!(insert.delegated() && replace.delegated() && remove.delegated());
+    assert!(!insert.file_move());
+    assert!(!insert.needs_targets());
+
+    // The retired tools were entity-agnostic (the snapshot machinery
+    // handled docs AND issues); the fold preserves both.
+    for kind in [
+        nask_core::target::TargetKind::ImportedDoc,
+        nask_core::target::TargetKind::LiveIssue,
+        nask_core::target::TargetKind::ArchivedIssue,
+    ] {
+        assert!(
+            insert.supports(kind) && replace.supports(kind) && remove.supports(kind),
+            "line ops support {kind:?}"
+        );
+    }
+    assert!(!insert.supports(nask_core::target::TargetKind::PlainMarkdown));
+
+    // IR conversion: the payload maps onto the EXISTING LineEditOp.
+    let ir = insert.line_edit_op().expect("line op converts");
+    assert!(matches!(
+        ir.kind,
+        unified::LineEditKind::Insert { before: true, .. }
+    ));
+    assert_eq!(ir.text, "text");
+    let ir = replace.line_edit_op().expect("line op converts");
+    assert!(matches!(
+        ir.kind,
+        unified::LineEditKind::Replace { line: Some(3), .. }
+    ));
+    let ir = remove.line_edit_op().expect("line op converts");
+    assert!(matches!(ir.kind, unified::LineEditKind::Remove { .. }));
+    assert!(ir.text.is_empty(), "remove carries no payload");
+    assert!(
+        ElementOp::FrontmatterRemove(nask_core::element_ops::FrontmatterRemoveOp {
+            field: "f".into()
+        })
+        .line_edit_op()
+        .is_none(),
+        "non-line ops carry no line-edit payload"
+    );
+}
+
+#[test]
+fn edit_elements_line_insert_applies_through_the_line_seam() {
+    let vault = temp_vault("line-insert-op");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[line_insert("body", "inserted line")],
+        false,
+        false,
+    )
+    .expect("line op applies");
+
+    assert!(outcome.result.changed);
+    assert_eq!(outcome.result.operation_count, 1);
+    assert!(
+        outcome.result.ops.iter().all(|verdict| verdict.ok),
+        "one passing verdict"
+    );
+    // The tolerant cascade ran with an exact anchor: no confidence flag.
+    assert_eq!(
+        outcome.result.match_kind,
+        nask_core::line_edit::MatchKind::Exact
+    );
+    // The per-op report names the op tag (the route surface).
+    let report = &outcome.result.elements[0];
+    assert_eq!(report.op, "line_insert");
+    assert!(report.changed);
+
+    let reread = fs::read_to_string(vault.docs_dir().join("example.md")).expect("reread");
+    assert!(
+        reread.contains("body\ninserted line\n"),
+        "inserted after the anchor: {reread}"
+    );
+    assert!(
+        reread.contains("## History"),
+        "the rest of the doc is intact"
+    );
+}
+
+#[test]
+fn edit_elements_line_replace_and_remove_roundtrip_byte_stably() {
+    let vault = temp_vault("line-replace-remove-op");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("body".into()),
+            line: None,
+            content: "replaced body".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("replace applies");
+    let replaced = fs::read_to_string(vault.docs_dir().join("example.md")).expect("reread");
+    assert!(replaced.contains("replaced body"));
+    assert!(!replaced.contains("\nbody\n"), "the old line is gone");
+
+    // Everything outside the target line stays byte-identical; the doc
+    // write path canonicalizes the frontmatter (quote-all).
+    assert!(replaced.contains("## Summary\n\nsummary\n"));
+    assert!(
+        replaced.starts_with("---\nid: \"NASK-aaaaaa\"\ntype: \"doc\"\n"),
+        "{replaced}"
+    );
+
+    let version = read_doc_version(&vault, "example");
+    unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::LineRemove(LineRemoveOp {
+            anchor: Some("replaced body".into()),
+            line: None,
+        })],
+        false,
+        false,
+    )
+    .expect("remove applies");
+    let removed = fs::read_to_string(vault.docs_dir().join("example.md")).expect("reread");
+    assert!(!removed.contains("replaced body"), "the line is gone");
+    assert!(removed.contains("## Summary"), "the rest is intact");
+}
+
+#[test]
+fn edit_elements_line_ops_run_alone_in_their_batch() {
+    let vault = temp_vault("line-op-alone");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let ops = vec![
+        ElementOp::FrontmatterSet(nask_core::element_ops::FrontmatterSetOp {
+            field: "owner".into(),
+            value: "bob".into(),
+            string: None,
+        }),
+        line_insert("body", "composed"),
+    ];
+    let error =
+        unified::edit_elements(&vault, "example", &version, &ops, false, false).unwrap_err();
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            assert!(!rejection.applied);
+            assert_eq!(rejection.ops.len(), 2);
+            for verdict in &rejection.ops {
+                assert!(!verdict.ok);
+                let reason = verdict.reason.as_deref().unwrap_or_default();
+                assert!(
+                    reason.contains("run alone") && reason.contains("re-reads"),
+                    "the runs-alone gate names the delegation reason: {reason}"
+                );
+            }
+        }
+        other => panic!("expected a structured rejection, got {other:?}"),
+    }
+    // Nothing was written.
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert_eq!(text, doc_text(), "a rejected batch writes zero bytes");
+}
+
+#[test]
+fn edit_elements_line_ops_reject_stale_tokens_per_op() {
+    let vault = temp_vault("line-op-stale");
+    write_doc(&vault, "example", &doc_text());
+
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "sha256:stale",
+        &[line_insert("body", "x")],
+        false,
+        false,
+    )
+    .unwrap_err();
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("you sent sha256:stale") && reason.contains("current is"),
+                "stale reason carries BOTH tokens: {reason}"
+            );
+        }
+        other => panic!("expected per-op stale rejection, got {other:?}"),
+    }
+}
+
+#[test]
+fn edit_elements_line_ops_reject_protected_lines_loudly() {
+    let vault = temp_vault("line-op-protected");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    // The managed History entry line: the retired tools' protection
+    // must survive the fold.
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("2026-08-01T10:00:00Z created".into()),
+            line: None,
+            content: "HACKED".into(),
+        })],
+        false,
+        false,
+    )
+    .unwrap_err();
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("protected"),
+                "the protected range is named: {reason}"
+            );
+        }
+        other => panic!("expected a protected-range rejection, got {other:?}"),
+    }
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert_eq!(text, doc_text(), "nothing was written");
+}
+
+#[test]
+fn related_remove_element_op_applies_over_an_annotated_entry() {
+    // End-to-end: the element-op seam's lint gate must accept the
+    // removal of a trailing-annotated related entry — a span-only
+    // removal leaves `-  — annotation` (MD030) and rejects the whole
+    // batch, so the entry could never be removed.
+    let vault = temp_vault("element-related-remove");
+    let text = concat!(
+        "---\nid: NASK-dddddd\ntype: doc\ntitle: Annotated\ncreated: now\nupdated: now\n---\n",
+        "\n# Annotated\n\n## Summary\n\nsummary\n\n## Context\n\ncontext\n\n## Details\n\ndetails\n\n",
+        "## Related\n\n- [[NASK-aaaaaa]] — annotated entry\n- [[NASK-bbbbbb]]\n\n",
+        "## History\n\n- 2026-08-01T10:00:00Z created\n"
+    );
+    write_doc(&vault, "annotated", text);
+    let version = read_doc_version(&vault, "annotated");
+    let outcome = unified::edit_elements(
+        &vault,
+        "annotated",
+        &version,
+        &[ElementOp::RelatedRemove(
+            nask_core::element_ops::RelatedRemoveOp {
+                issue: Some("NASK-aaaaaa".to_string()),
+                doc: None,
+                uri: None,
+            },
+        )],
+        false,
+        false,
+    )
+    .expect("the annotated entry must be removable");
+    assert!(outcome.result.changed);
+    let reread = fs::read_to_string(vault.docs_dir().join("annotated.md")).expect("reread");
+    assert!(
+        !reread.contains("annotated entry"),
+        "the annotation goes with its item: {reread}"
+    );
+    assert!(
+        reread.contains("- [[NASK-bbbbbb]]"),
+        "the neighboring entry is intact: {reread}"
+    );
+}
+
+#[test]
+fn edit_elements_line_op_tolerant_match_surfaces_confidence() {
+    let vault = temp_vault("line-op-tolerant");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    // The whitespace tier: the anchor matches after normalization.
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("  body  ".into()),
+            line: None,
+            content: "replaced body".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("tolerant replace applies");
+    assert_eq!(
+        outcome.result.match_kind,
+        nask_core::line_edit::MatchKind::Whitespace,
+        "the match class rides the unified result"
+    );
+    assert!(
+        outcome.result.verify_hint.is_some(),
+        "approximate matches carry the verify hint"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// the element seam runs the schema/conformance DELTA gate
+// ---------------------------------------------------------------------------
+
+/// Declare an extra `owner: mandatory` field on the `doc` type — the
+/// finding's repro config. The shallow-replace drops the built-in section
+/// skeleton, so this contract is frontmatter-only.
+fn set_mandatory_doc_field_config(vault: &Vault) {
+    fs::write(
+        vault.root.join(".nask").join("nask.yaml"),
+        "version: \"1\"\nprefix: NASK\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\n",
+    )
+    .unwrap();
+}
+
+fn frontmatter_remove(field: &str) -> ElementOp {
+    ElementOp::FrontmatterRemove(nask_core::element_ops::FrontmatterRemoveOp {
+        field: field.to_string(),
+    })
+}
+
+fn frontmatter_set(field: &str, value: &str) -> ElementOp {
+    ElementOp::FrontmatterSet(nask_core::element_ops::FrontmatterSetOp {
+        field: field.to_string(),
+        value: value.to_string(),
+        string: None,
+    })
+}
+
+#[test]
+fn edit_elements_warns_on_a_new_mandatory_field_error_and_writes() {
+    // A newly missing mandatory field with NO path role is an artifact
+    // finding — the write lands and the SCHEMA warning rides
+    // the payload, repairable with `frontmatter_set`. `conformance.writes:
+    // block` restores the refusal (the sibling test below).
+    let vault = temp_vault("element-schema-new-error");
+    set_mandatory_doc_field_config(&vault);
+    let path = write_doc(&vault, "schema-delta", &doc_text());
+    let version = read_doc_version(&vault, "schema-delta");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "schema-delta",
+        &version,
+        &[frontmatter_remove("owner")],
+        false,
+        false,
+    )
+    .expect("the demoted schema finding must not refuse the element batch");
+    assert!(
+        outcome
+            .result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule == "SCHEMA" && warning.message.contains("owner")),
+        "the introduced schema finding rides the payload: {:?}",
+        outcome.result.warnings
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        !after.contains("owner:"),
+        "the demoted write lands: {after}"
+    );
+}
+
+#[test]
+fn block_mode_restores_the_mandatory_field_refusal_on_the_element_seam() {
+    // The strict opt-in: with `conformance.writes: block`, the newly
+    // introduced schema error refuses the element batch whole-batch
+    // with zero bytes written.
+    let vault = temp_vault("element-schema-new-error-block");
+    set_mandatory_doc_field_config(&vault);
+    fs::write(
+        vault.root.join(".nask").join("nask.yaml"),
+        "version: \"1\"\nprefix: NASK\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\nconformance:\n  writes: block\n",
+    )
+    .unwrap();
+    let path = write_doc(&vault, "schema-delta", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "schema-delta");
+
+    let error = unified::edit_elements(
+        &vault,
+        "schema-delta",
+        &version,
+        &[frontmatter_remove("owner")],
+        false,
+        false,
+    )
+    .expect_err("block mode refuses the new mandatory-field error");
+    assert!(
+        matches!(error, UnifiedEditError::Batch(_)),
+        "whole-batch InvalidOutput shape: {error:?}"
+    );
+    assert!(error.to_string().contains("owner"), "{error:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused element batch writes zero bytes"
+    );
+}
+
+#[test]
+fn edit_elements_tolerates_a_pre_existing_error_without_re_reporting() {
+    // A doc that already carries a CONFORMANCE error stays editable
+    // through the element seam; delta-only reporting keeps the
+    // pre-existing debt out of the payload (it stays `validate`'s job).
+    // (A pre-existing SCHEMA error cannot reach this seam: the resolver
+    // classifies schema-invalid docs as plain Markdown, so the finding's
+    // schema half is the NEW-error case above.)
+    let vault = temp_vault("element-schema-tolerated");
+    let text = doc_text().replace("\n## Summary\n\nsummary\n", "");
+    let path = write_doc(&vault, "schema-predirty", &text);
+    let version = read_doc_version(&vault, "schema-predirty");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "schema-predirty",
+        &version,
+        &[frontmatter_set("status", "draft")],
+        false,
+        false,
+    )
+    .expect("a pre-existing conformance error must not lock the element seam");
+    // Delta-only reporting: the edit reports the findings it
+    // newly introduces; pre-existing debt stays `validate`'s job, so the
+    // tolerated finding does not ride this payload.
+    assert!(
+        outcome.result.warnings.is_empty(),
+        "the pre-existing finding is not re-reported on edit: {:?}",
+        outcome.result.warnings
+    );
+    let reread = fs::read_to_string(&path).unwrap();
+    assert!(reread.contains("status"), "the edit is persisted: {reread}");
+}
+
+#[test]
+fn edit_elements_dry_run_reports_schema_verdicts_and_writes_nothing() {
+    // NEW error under dry_run: the same delta-only warning, zero bytes.
+    let vault = temp_vault("element-schema-dry-run");
+    set_mandatory_doc_field_config(&vault);
+    let path = write_doc(&vault, "schema-delta", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "schema-delta");
+    let outcome = unified::edit_elements(
+        &vault,
+        "schema-delta",
+        &version,
+        &[frontmatter_remove("owner")],
+        true,
+        false,
+    )
+    .expect("dry run reports the delta-only warning, never a rejection");
+    assert!(outcome.result.dry_run);
+    assert!(
+        outcome
+            .result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule == "SCHEMA" && warning.message.contains("owner")),
+        "dry run reports the introduced schema finding: {:?}",
+        outcome.result.warnings
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a dry run writes nothing"
+    );
+
+    // Pre-existing conformance error under dry_run: success + the
+    // tolerated warning, still zero bytes. A second vault keeps the
+    // default section manifest (the first vault's override drops it).
+    let tolerated_vault = temp_vault("element-schema-dry-run-tolerated");
+    let tolerated = doc_text().replace("\n## Summary\n\nsummary\n", "");
+    let tolerated_path = write_doc(&tolerated_vault, "schema-predirty", &tolerated);
+    let tolerated_before = fs::read_to_string(&tolerated_path).unwrap();
+    let version = read_doc_version(&tolerated_vault, "schema-predirty");
+    let outcome = unified::edit_elements(
+        &tolerated_vault,
+        "schema-predirty",
+        &version,
+        &[frontmatter_set("status", "draft")],
+        true,
+        false,
+    )
+    .expect("dry run tolerates pre-existing findings");
+    assert!(outcome.result.dry_run);
+    // Delta-only reporting: the dry run simulates the same gate, so the
+    // pre-existing finding stays out of the payload here too.
+    assert!(
+        outcome.result.warnings.is_empty(),
+        "dry run reports the same delta-only set: {:?}",
+        outcome.result.warnings
+    );
+    assert_eq!(
+        fs::read_to_string(&tolerated_path).unwrap(),
+        tolerated_before,
+        "dry run writes nothing"
+    );
+}
+
+#[test]
+fn edit_elements_line_ops_on_issue_targets_preserve_retired_semantics() {
+    let vault = temp_vault("line-op-issue");
+    // The line seam persists through the issue parser: the target must
+    // be a valid issue document (the retired tools' contract).
+    let issue = nask_core::issue::create_issue(&vault, "issue-one", Some("first paragraph\n"))
+        .expect("create issue");
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+
+    // A Description-body line: the only unprotected prose on an issue
+    // (frontmatter fields and the managed sections are protected).
+    let outcome = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &read.version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("first paragraph".into()),
+            line: None,
+            content: "replaced via edit".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("line op applies to the issue target");
+    assert!(outcome.result.changed);
+    assert_eq!(outcome.result.target, TargetKind::LiveIssue);
+
+    let reread = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("reread");
+    assert!(
+        reread
+            .lines
+            .iter()
+            .any(|line| line.text == "replaced via edit"),
+        "the issue body changed"
+    );
+}
+
+#[test]
+fn edit_elements_line_ops_dry_run_is_not_simulated() {
+    let vault = temp_vault("line-op-dry-run");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[line_insert("body", "dry line")],
+        true,
+        false,
+    )
+    .expect("dry run reports");
+    assert!(!outcome.result.changed);
+    assert!(outcome.result.dry_run);
+    let report = &outcome.result.elements[0];
+    assert!(
+        report
+            .details
+            .iter()
+            .any(|detail| detail.contains("not simulated")),
+        "the report says the delegated op was not simulated: {:?}",
+        report.details
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert_eq!(text, doc_text(), "dry runs write nothing");
+}
+
+// ---------------------------------------------------------------------------
+// One wire contract for the edit family.
+//
+// The rejection envelope carries the pre-edit snapshot version on both
+// outcomes when a snapshot exists. Result text is omitted by default
+// (`include_text`, `text_omitted`). Splice edits on lint-dirty docs
+// succeed when they introduce no NEW findings. Stale wording names the
+// caller's token. Suggestions are transport-neutral.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn edit_result_omits_text_by_default_and_reports_text_omitted() {
+    let vault = temp_vault("text-policy-default");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let request = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version,
+        operations: vec![UnifiedEditOp::update_lines(14, 14, "body edited")],
+        dry_run: false,
+        include_text: false,
+    };
+    let result = unified::edit(&vault, &request).expect("edit");
+    assert_eq!(result.text, None, "text is omitted by default");
+    assert!(result.text_omitted, "the omission is reported on the wire");
+    assert!(result.changed);
+    assert!(
+        result.version.starts_with("sha256:"),
+        "the version token is still computed: {}",
+        result.version
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert!(text.contains("body edited"), "the edit was written: {text}");
+}
+
+#[test]
+fn edit_result_include_text_restores_full_document() {
+    let vault = temp_vault("text-policy-opt-in");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let request = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version,
+        operations: vec![UnifiedEditOp::update_lines(14, 14, "body edited")],
+        dry_run: false,
+        include_text: true,
+    };
+    let result = unified::edit(&vault, &request).expect("edit");
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert_eq!(result.text.as_deref(), Some(text.as_str()));
+    assert!(!result.text_omitted);
+}
+
+#[test]
+fn dry_run_honors_the_text_policy() {
+    let vault = temp_vault("text-policy-dry-run");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let request = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version,
+        operations: vec![UnifiedEditOp::update_lines(14, 14, "would be")],
+        dry_run: true,
+        include_text: false,
+    };
+    let result = unified::edit(&vault, &request).expect("dry run");
+    assert_eq!(result.text, None, "dry run omits text by default too");
+    assert!(result.text_omitted);
+}
+
+#[test]
+fn rejection_envelope_carries_the_current_version_token() {
+    let vault = temp_vault("envelope-version");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let request = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version: version.clone(),
+        operations: vec![
+            UnifiedEditOp::update_lines(14, 14, "fine"),
+            UnifiedEditOp::delete_lines(9999, 9999),
+        ],
+        dry_run: false,
+        include_text: false,
+    };
+    let error = unified::edit(&vault, &request).unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    assert!(!rejection.applied);
+    assert_eq!(
+        rejection.version.as_deref(),
+        Some(version.as_str()),
+        "the pre-edit snapshot version rides the envelope so the agent can re-read"
+    );
+    assert_eq!(rejection.ops.len(), 2);
+}
+
+#[test]
+fn stale_version_wording_names_the_sender_token_and_the_current_one() {
+    let vault = temp_vault("stale-wording");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let op = LineEditOp::replace(None, Some(14), "x");
+    let error = unified::line_edit(&vault, "example", "sha256:stale", std::slice::from_ref(&op))
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("you sent"), "{text}");
+    assert!(text.contains("current is"), "{text}");
+    assert!(!text.contains("expected"), "{text}");
+
+    // The per-op verdict reason carries the same vocabulary.
+    let error = unified::line_edit(&vault, "example", "sha256:stale", std::slice::from_ref(&op))
+        .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    let reason = rejection.ops[0].reason.as_deref().expect("reason");
+    assert!(reason.contains("you sent sha256:stale"), "{reason}");
+    assert!(reason.contains("current is"), "{reason}");
+    assert_eq!(rejection.version.as_deref(), Some(version.as_str()));
+}
+
+#[test]
+fn line_edit_porcelain_seam_keeps_the_full_text() {
+    // The CLI porcelain (doc line) prints --json results whose text IS
+    // the primary output: the public line seam passes include_text: true
+    // by default (transport-appropriate default, one seam).
+    let vault = temp_vault("porcelain-text");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let result = unified::line_edit_with_op(
+        &vault,
+        "example",
+        &version,
+        LineEditOp::replace(None, Some(14), "body edited"),
+    )
+    .expect("line edit");
+    assert_eq!(
+        result.text.as_deref(),
+        Some(
+            fs::read_to_string(vault.docs_dir().join("example.md"))
+                .expect("read")
+                .as_str()
+        ),
+        "the porcelain seam keeps the full document"
+    );
+    assert!(!result.text_omitted);
+}
+
+#[test]
+fn element_edit_result_honors_include_text() {
+    let vault = temp_vault("element-text-policy");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[nask_core::element_ops::ElementOp::FrontmatterSet(
+            nask_core::element_ops::FrontmatterSetOp {
+                field: "owner".to_string(),
+                value: "bob".to_string(),
+                string: None,
+            },
+        )],
+        false,
+        false,
+    )
+    .expect("element edit");
+    assert_eq!(outcome.result.text, None);
+    assert!(outcome.result.text_omitted);
+}
+
+// Splice edits on lint-dirty docs succeed when they introduce no NEW
+// findings (pre-existing findings tolerated, new findings rejected); the
+// splice-path deadlock — create mints a dirty doc its own line editor
+// refuses to touch — dies.
+
+#[test]
+fn splice_edit_fixing_preexisting_lint_findings_succeeds() {
+    // MD022-dirty doc (no blank lines above headings): every heading
+    // finding is PRE-EXISTING. The blank-line fix introduces none.
+    let dirty = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Dirty\ncreated: now\nupdated: now\n---\n# Dirty\n## Summary\nsummary text\n## Context\ncontext text\n## Details\ndetails text\n## Related\nrelated text\n## History\n- 2026-08-01T10:00:00Z created\n";
+    let vault = temp_vault("er2f-dirty-fix");
+    write_doc(&vault, "dirty", dirty);
+    let version = read_doc_version(&vault, "dirty");
+
+    // Insert the blank line above `## Summary` (after the `# Dirty` line).
+    let result = unified::line_edit_with_op(
+        &vault,
+        "dirty",
+        &version,
+        LineEditOp::insert_after(Some("# Dirty".to_string()), None, "\n"),
+    )
+    .expect("the lint-fixing splice edit must succeed on a pre-dirty doc");
+    assert!(result.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("dirty.md")).expect("read");
+    assert!(
+        text.contains("# Dirty\n\n## Summary"),
+        "the blank-line fix landed: {text}"
+    );
+}
+
+#[test]
+fn splice_edit_introducing_new_lint_findings_lands_with_a_warning() {
+    // The splice seam's markdown gate is delta-based and its default
+    // disposition is a warning — the introduced finding rides the
+    // payload and the write lands.
+    let vault = temp_vault("er2f-new-findings");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    // A CLEAN doc: deleting the blank line between `# Example` and
+    // `## Details` INTRODUCES an MD022 finding — reported, not refused.
+    let result = unified::line_edit_with_op(
+        &vault,
+        "example",
+        &version,
+        LineEditOp::remove(None, Some(11)),
+    )
+    .expect("the demoted lint finding must not refuse the splice edit");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule.starts_with("MD")),
+        "the introduced finding rides the payload: {:?}",
+        result.warnings
+    );
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
+    assert!(
+        on_disk.contains("# Example\n## Details"),
+        "the demoted write lands: {on_disk}"
+    );
+}
+
+// Suggestions name the read views, never CLI verbs.
+
+#[test]
+fn element_op_suggestions_are_transport_neutral() {
+    let vault = temp_vault("u2c0-views");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    // table_insert_row into a section without a table → the suggestion
+    // names the read views (`view: section` / `view: table`), not the
+    // CLI verbs.
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[nask_core::element_ops::ElementOp::TableInsertRow(
+            nask_core::element_ops::TableInsertRowOp {
+                path: vec!["Example".to_string(), "Summary".to_string()],
+                row: vec!["1".to_string()],
+            },
+        )],
+        false,
+        false,
+    )
+    .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    let suggestion = rejection.ops[0]
+        .suggestion
+        .as_deref()
+        .expect("recovery suggestion");
+    assert!(suggestion.contains("view: section"), "{suggestion}");
+    assert!(suggestion.contains("view: table"), "{suggestion}");
+    assert!(!suggestion.contains("nask doc "), "{suggestion}");
+}
+
+// Element ops stand on the SAME new-findings-vs-baseline lint gate as
+// splice ops — equal footing, not skipped. By default a newly introduced
+// rumdl finding rides the payload as a warning (the write lands); under
+// `conformance.writes: block` both seams refuse it. Pre-existing
+// findings pass through either way, so element edits on a pre-dirty
+// (MD022) doc that introduce nothing new succeed.
+
+#[test]
+fn element_op_introducing_a_new_lint_finding_lands_with_a_warning() {
+    let listy = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Listy\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Listy\n\n## Notes\n\n- alpha\n";
+    let vault = temp_vault("er2f-element-new-finding");
+    write_doc(&vault, "listy", listy);
+    let version = read_doc_version(&vault, "listy");
+
+    // A `*` marker against an established `-` list introduces MD004
+    // (inconsistent unordered list marker style) — a NEW finding, so it
+    // is reported on the payload and the element edit lands.
+    let outcome = unified::edit_elements(
+        &vault,
+        "listy",
+        &version,
+        &[nask_core::element_ops::ElementOp::ItemAdd(
+            nask_core::element_ops::ItemAddOp {
+                path: vec!["Listy".to_string(), "Notes".to_string()],
+                item: "beta".to_string(),
+                bullet: Some("*".to_string()),
+            },
+        )],
+        false,
+        false,
+    )
+    .expect("the demoted lint finding must not refuse the element edit");
+    assert!(
+        outcome
+            .result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule == "MD004"),
+        "the introduced finding rides the payload: {:?}",
+        outcome.result.warnings
+    );
+    let on_disk = fs::read_to_string(vault.docs_dir().join("listy.md")).unwrap();
+    assert!(
+        on_disk.contains("* beta"),
+        "the demoted element write lands: {on_disk}"
+    );
+}
+
+#[test]
+fn element_edit_on_a_predirty_doc_with_consistent_marker_succeeds() {
+    // The MD022-dirty doc (every finding pre-existing). The element op
+    // keeps the established `-` marker, so it introduces nothing new —
+    // the baseline rule passes it through. The element family must not
+    // grow its own create-side deadlock.
+    let dirty = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Dirty\ncreated: now\nupdated: now\n---\n# Dirty\n## Notes\n- alpha\n## History\n- 2026-08-01T10:00:00Z created\n";
+    let vault = temp_vault("er2f-element-dirty-ok");
+    write_doc(&vault, "dirty", dirty);
+    let version = read_doc_version(&vault, "dirty");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "dirty",
+        &version,
+        &[nask_core::element_ops::ElementOp::ItemAdd(
+            nask_core::element_ops::ItemAddOp {
+                path: vec!["Dirty".to_string(), "Notes".to_string()],
+                item: "beta".to_string(),
+                bullet: None,
+            },
+        )],
+        false,
+        false,
+    )
+    .expect("the equal-footing baseline rule must pass pre-existing findings through");
+    assert!(outcome.result.changed);
+    // Delta-only reporting: the pre-dirty findings do not ride the
+    // payload — the element op introduced nothing new.
+    assert!(
+        outcome.result.warnings.is_empty(),
+        "no finding was introduced, so the payload carries none: {:?}",
+        outcome.result.warnings
+    );
+}
+
+// EVERY element-op failure suggestion is transport-neutral — the CLI
+// porcelain verbs never leak into a wire-facing suggestion. Listed reads
+// are named by their `element:` vocabulary (list_elements) or the read
+// views.
+
+#[test]
+fn codeblock_and_details_index_suggestions_are_transport_neutral() {
+    let vault = temp_vault("u2c0-block-indices");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[nask_core::element_ops::ElementOp::CodeblockEdit(
+            nask_core::element_ops::CodeblockEditOp {
+                index: 99,
+                lang: None,
+                content: Some("x".to_string()),
+            },
+        )],
+        false,
+        false,
+    )
+    .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
+    assert!(suggestion.contains("element: codeblock"), "{suggestion}");
+    assert!(
+        !suggestion.contains("nask doc"),
+        "CLI verbs must not leak: {suggestion}"
+    );
+
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[nask_core::element_ops::ElementOp::DetailsEdit(
+            nask_core::element_ops::DetailsEditOp {
+                index: 99,
+                summary: None,
+                content: Some("x".to_string()),
+            },
+        )],
+        false,
+        false,
+    )
+    .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
+    assert!(suggestion.contains("element: details"), "{suggestion}");
+    assert!(!suggestion.contains("nask doc"), "{suggestion}");
+}
+
+#[test]
+fn link_and_relations_suggestions_are_transport_neutral() {
+    let vault = temp_vault("u2c0-link-fallbacks");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    // Link-edit index failure: the LINK_FALLBACK names the element:
+    // link / element: wikilink listings, never CLI verbs.
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[nask_core::element_ops::ElementOp::LinkEdit(
+            nask_core::element_ops::LinkEditOp {
+                index: 99,
+                label: None,
+                uri: None,
+                path: vec!["Example".to_string(), "Related".to_string()],
+            },
+        )],
+        false,
+        false,
+    )
+    .unwrap_err();
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected a rejection, got {error}");
+    };
+    let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
+    assert!(suggestion.contains("element:"), "{suggestion}");
+    assert!(!suggestion.contains("nask doc"), "{suggestion}");
+}
+
+// ---------------------------------------------------------------------------
+// edit-outcome classification + local telemetry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_match_taxonomy_reserves_healed_for_stage_c() {
+    // The taxonomy carries the reserved `healed` arm on the wire, but
+    // the current cascade never produces it.
+    use nask_core::line_edit::MatchKind;
+    assert_eq!(MatchKind::Healed.as_str(), "healed");
+    assert!(
+        MatchKind::Healed.is_approximate(),
+        "healed results must be verified"
+    );
+    assert_eq!(
+        serde_json::to_value(MatchKind::Healed).unwrap(),
+        serde_json::Value::String("healed".to_string())
+    );
+
+    // The tolerant cascade never yields the reserved arm.
+    let vault = temp_vault("telemetry-healed");
+    let doc = vault.root.join("docs").join("t.md");
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    fs::write(&doc, "# T\n\nalpha beta\n").unwrap();
+    for anchor in ["alpha beta", "alpha  beta", "alpha beta!", "zzz"] {
+        let Ok(resolved) =
+            nask_core::line_edit::resolve_line_tolerant("# T\n\nalpha beta\n", Some(anchor), None)
+        else {
+            continue;
+        };
+        assert_ne!(
+            resolved.kind,
+            MatchKind::Healed,
+            "the Stage A/B cascade must never produce the reserved arm"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_results_carry_the_did_heal_slot() {
+    let vault = temp_vault("telemetry-did-heal");
+    let doc = vault.root.join("docs").join("t.md");
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    fs::write(&doc, "# T\n\nalpha beta\n").unwrap();
+
+    let request = unified::UnifiedEditRequest {
+        target: "t".to_string(),
+        version: unified::read(&vault, "t", UnifiedReadOptions::default())
+            .unwrap()
+            .read
+            .version,
+        operations: vec![UnifiedEditOp {
+            kind: unified::UnifiedEditKind::Update,
+            text: "alpha gamma".to_string(),
+            range: Some((3, 3)),
+            section: None,
+        }],
+        dry_run: false,
+        include_text: false,
+    };
+    let result = unified::edit(&vault, &request).expect("edit");
+    assert!(
+        !result.did_heal,
+        "Stage A/B never heals — the slot is reserved"
+    );
+    let json = serde_json::to_value(&result).unwrap();
+    // Absent-when-false keeps the wire shape unchanged for the default
+    // flow.
+    assert!(json.get("did_heal").is_none() || json["did_heal"] == false);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_edit_seam_emits_a_bounded_local_telemetry_event() {
+    let vault = temp_vault("telemetry-event");
+    let doc = vault.root.join("docs").join("t.md");
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    fs::write(&doc, "# T\n\nalpha beta\n").unwrap();
+    let version = unified::read(&vault, "t", UnifiedReadOptions::default())
+        .unwrap()
+        .read
+        .version;
+
+    // Success: the event classifies the match.
+    let request = unified::UnifiedEditRequest {
+        target: "t".to_string(),
+        version,
+        operations: vec![UnifiedEditOp {
+            kind: unified::UnifiedEditKind::Update,
+            text: "alpha gamma".to_string(),
+            range: Some((3, 3)),
+            section: None,
+        }],
+        dry_run: false,
+        include_text: false,
+    };
+    let event =
+        nask_core::telemetry::edit_outcome("edit", &unified::edit(&vault, &request).expect("edit"));
+    let parsed: serde_json::Value = serde_json::from_str(&event).expect("one JSON line");
+    assert_eq!(parsed["event"], "editToolOutcome");
+    assert_eq!(parsed["tool"], "edit");
+    assert_eq!(parsed["match_kind"], "exact");
+    assert_eq!(parsed["did_heal"], false);
+    // The file has no frontmatter id — it classifies as `plain` (the
+    // bounded target-kind token).
+    assert_eq!(parsed["doc_type"], "plain");
+    let fields: Vec<_> = parsed.as_object().unwrap().keys().collect();
+    assert_eq!(
+        fields,
+        vec![
+            "event",
+            "tool",
+            "match_kind",
+            "did_heal",
+            "doc_type",
+            "class"
+        ],
+        "the event schema is bounded — exactly the six metadata fields: {fields:?}"
+    );
+    assert_eq!(
+        parsed["class"], "none",
+        "success carries no precondition class"
+    );
+
+    // Failure: the rejection classifies as match_kind "none".
+    let stale = unified::UnifiedEditRequest {
+        target: "t".to_string(),
+        version: "sha256:stale".to_string(),
+        operations: vec![UnifiedEditOp {
+            kind: unified::UnifiedEditKind::Update,
+            text: "x".to_string(),
+            range: Some((3, 3)),
+            section: None,
+        }],
+        dry_run: false,
+        include_text: false,
+    };
+    let _ = unified::edit(&vault, &stale).expect_err("stale token must reject");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// edit results as verification reports
+// ---------------------------------------------------------------------------
+
+#[test]
+fn edit_result_reports_reparse_and_zero_new_lint_findings() {
+    // A successful mutation returns the verification report — the result
+    // re-parses and the post-edit lint count is zero on a clean
+    // structural edit.
+    let vault = temp_vault("verify-clean");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let version = read.version.clone();
+
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "edited body".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert!(applied.changed);
+    assert!(applied.reparse_ok, "the result must re-parse");
+    assert_eq!(
+        applied.new_lint_findings, 0,
+        "clean edit: no new lint findings ({})",
+        applied.new_lint_findings
+    );
+    assert!(
+        applied.version.starts_with("sha256:"),
+        "new version reported"
+    );
+    assert!(
+        applied.history_entry.is_some(),
+        "history appended for a doc edit"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_result_reports_resolved_and_broken_links() {
+    // The report classifies the edited document's forward links through
+    // the post-edit graph.
+    let vault = temp_vault("verify-links");
+    // A target doc the edited doc will link.
+    write_doc(&vault, "other", "# Other\n\nbody\n");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let version = read.version.clone();
+
+    // Replace the Details body to introduce one resolved + one broken
+    // wikilink.
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "see [[other]] and [[no-such-target]]".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert!(applied.changed);
+    assert!(
+        applied.links_resolved >= 1,
+        "the resolving wikilink counts ({})",
+        applied.links_resolved
+    );
+    assert!(
+        applied.links_broken >= 1,
+        "the dangling wikilink counts ({})",
+        applied.links_broken
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn line_edit_tolerant_result_carries_verification_report() {
+    // The tolerant line seam's result carries the same verification
+    // report (reparse/lint/links) as the batch seam.
+    let vault = temp_vault("verify-tolerant");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let version = read.version.clone();
+
+    // A whitespace-variant anchor resolve through the tolerant tier
+    // (whitespace-normalized match).
+    let op = LineEditOp::replace(Some("  body".to_string()), None, "replaced-prose");
+    let applied = unified::line_edit(&vault, "example", &version, &[op]).expect("line edit");
+    assert!(applied.changed);
+    assert_ne!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Exact,
+        "the whitespace-variant anchor is a tolerant match"
+    );
+    assert!(applied.reparse_ok, "tolerant result re-parses");
+    assert!(
+        applied.links_resolved == 0 && applied.links_broken == 0,
+        "no links in the replaced prose ({},{})",
+        applied.links_resolved,
+        applied.links_broken
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn failed_edit_reports_diagnostics_without_partial_writes() {
+    // A rejected batch reports diagnostics (the one envelope) and writes
+    // zero bytes — the "failed mutations report diagnostics without
+    // partial writes" contract.
+    let vault = temp_vault("verify-rejected");
+    write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+
+    // A stale token rejects with a per-op verdict carrying the tokens.
+    let err = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: "sha256:stale".to_string(),
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "boom".to_string())],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("stale version must reject");
+    let message = err.to_string();
+    assert!(
+        message.contains("stale") && message.contains("re-read"),
+        "diagnostic names the stale token and recovery: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.docs_dir().join("example.md")).unwrap(),
+        before,
+        "no partial write on rejection"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// one token/CAS rule on both transports — any current token applies,
+// only a CAS-stale token rejects; no session read state exists.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn current_token_applies_to_a_splice_without_session_state() {
+    // A current token from a bare `unified::read` (which never enters
+    // session state) applies at the write boundary; the mutation result's
+    // own token continues the edit->edit chain.
+    let vault = temp_vault("cas-current");
+    write_doc(&vault, "example", &doc_text());
+    let first = read_doc_version(&vault, "example");
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: first,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "changed once".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("a current token applies");
+    assert!(applied.changed);
+
+    let second = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: applied.version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "changed twice".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("the mutation result token continues the edit->edit chain");
+    assert!(second.changed, "the second edit must change the file");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn stale_token_rejects_at_the_write_boundary() {
+    // Staleness is the only rejection class — the verdict carries both
+    // tokens and nothing is written.
+    let vault = temp_vault("cas-stale");
+    write_doc(&vault, "example", &doc_text());
+    let stale = read_doc_version(&vault, "example");
+    // The file advances without the token being consumed.
+    let path = vault.docs_dir().join("example.md");
+    let advanced = fs::read_to_string(&path)
+        .unwrap()
+        .replace("body", "advanced");
+    fs::write(&path, &advanced).unwrap();
+
+    let err = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: stale,
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "boom".to_string())],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("a stale token must reject");
+    let message = err.to_string();
+    assert!(
+        message.contains("stale"),
+        "the verdict names staleness: {message}"
+    );
+    assert!(
+        message.contains("re-read"),
+        "the verdict carries the recovery: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        advanced,
+        "no partial write on the stale rejection"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_applies_with_a_current_token_without_session_state() {
+    // The prose fast-follow keeps its own CAS — a current token applies
+    // with no session read behind it, and the pre-edit token rejects once
+    // stale.
+    let vault = temp_vault("cas-search-replace");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let applied = unified::search_replace(&vault, "example", &version, "body", "replaced body")
+        .expect("a current token applies");
+    assert!(applied.changed);
+    let reread = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(reread.contains("replaced body"), "{reread}");
+
+    let err = unified::search_replace(&vault, "example", &version, "replaced body", "again")
+        .expect_err("a stale token must reject");
+    assert!(err.to_string().contains("stale"), "{err}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_applies_with_a_current_token_without_session_state() {
+    // The element-op seam keeps its own CAS — a current token applies
+    // with no session read behind it, and a stale token rejects per op.
+    let vault = temp_vault("cas-elements");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let ops = [ElementOp::FrontmatterSet(
+        nask_core::element_ops::FrontmatterSetOp {
+            field: "owner".into(),
+            value: "bob".into(),
+            string: None,
+        },
+    )];
+    let applied = unified::edit_elements(&vault, "example", &version, &ops, false, false)
+        .expect("a current token applies");
+    assert!(applied.result.changed);
+    let err = unified::edit_elements(&vault, "example", &version, &ops, false, false)
+        .expect_err("a stale token must reject");
+    assert!(err.to_string().contains("stale"), "{err}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn every_version_returning_view_token_applies_without_session_state() {
+    // A token served by ANY version-returning read view is a valid
+    // freshness proof — the write boundary CASes it and no session state
+    // is involved.
+    let doc = concat!(
+        "---\nid: NASK-cccccc\ntype: doc\ntitle: Views\ncreated: now\nupdated: now\n---\n",
+        "\n# Views\n\n## Summary\n\nsummary text\n\n",
+        "## Data\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n",
+        "## History\n\n- 2026-08-01T10:00:00Z created\n"
+    );
+    let section = |title: &str| nask_core::unified::ReadViewOptions {
+        section: vec![title.to_string()],
+        ..nask_core::unified::ReadViewOptions::default()
+    };
+    let cases: Vec<(&str, ReadView, ReadViewOptions)> = vec![
+        ("full", ReadView::Full, ReadViewOptions::default()),
+        (
+            "full-range",
+            ReadView::Full,
+            ReadViewOptions {
+                range: Some((1, 4)),
+                ..ReadViewOptions::default()
+            },
+        ),
+        ("map", ReadView::Map, ReadViewOptions::default()),
+        (
+            "slice",
+            ReadView::Slice,
+            ReadViewOptions {
+                range: Some((1, 4)),
+                ..ReadViewOptions::default()
+            },
+        ),
+        ("markdown", ReadView::Markdown, ReadViewOptions::default()),
+        ("version", ReadView::Version, ReadViewOptions::default()),
+        ("meta", ReadView::Meta, ReadViewOptions::default()),
+        ("section", ReadView::Section, section("Summary")),
+        ("table", ReadView::Table, section("Data")),
+        ("toc", ReadView::Toc, ReadViewOptions::default()),
+        ("links", ReadView::Links, ReadViewOptions::default()),
+        ("integrity", ReadView::Integrity, ReadViewOptions::default()),
+    ];
+    for (name, view, options) in cases {
+        let vault = temp_vault(&format!("cas-view-{name}"));
+        write_doc(&vault, "views", doc);
+        let result = unified::read_view(&vault, "views", view, &options)
+            .unwrap_or_else(|error| panic!("{name} view read: {error}"));
+        let version = match &result {
+            ReadViewResult::Full(payload) => payload.version.clone(),
+            ReadViewResult::Map(payload) => payload.version.clone(),
+            ReadViewResult::Slice(payload) => payload.version.clone(),
+            ReadViewResult::Markdown(payload) => payload.version.clone(),
+            ReadViewResult::Version(payload) => payload.version.clone(),
+            ReadViewResult::Meta(payload) => payload.version.clone(),
+            ReadViewResult::Section(payload) => payload.version.clone(),
+            ReadViewResult::Table(payload) => payload.version.clone(),
+            ReadViewResult::Toc(payload) => payload.version.clone(),
+            ReadViewResult::Links(payload) => payload.version.clone(),
+            ReadViewResult::Integrity(payload) => payload.version.clone(),
+            other => panic!("{name}: unexpected result {other:?}"),
+        };
+        let text = fs::read_to_string(vault.docs_dir().join("views.md")).unwrap();
+        let probe = text
+            .lines()
+            .position(|line| line == "summary text")
+            .expect("probe line")
+            + 1;
+        let applied = unified::edit(
+            &vault,
+            &unified::UnifiedEditRequest {
+                target: "views".to_string(),
+                version,
+                operations: vec![UnifiedEditOp::update_lines(
+                    probe,
+                    probe,
+                    format!("changed by {name}"),
+                )],
+                dry_run: false,
+                include_text: true,
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: its served token must apply: {error}"));
+        assert!(applied.changed, "{name}: the edit must change the file");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn issue_read_token_applies_without_session_state() {
+    // Issue targets obey the same rule — a read token applies at the
+    // write boundary with no session state involved.
+    let vault = temp_vault("cas-issue");
+    let issue =
+        nask_core::issue::create_issue(&vault, "cas issue", Some("body")).expect("create issue");
+    let read = unified::read(&vault, &issue.id, UnifiedReadOptions::default()).expect("issue read");
+    let applied = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &read.version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("body".into()),
+            line: None,
+            content: "changed issue body".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("a current issue token applies");
+    assert!(
+        applied.result.changed,
+        "the edit must change the issue file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn issue_section_splice_that_would_demote_the_next_heading_is_refused() {
+    // The splice hazard on an issue target: a section-scoped `update`
+    // whose payload drops the range's trailing separator would glue the
+    // following heading onto the payload's last line, demote it to body
+    // text, and report zero new lint findings. Refused loudly with the
+    // fix named; the separator-carrying payload stays valid.
+    let vault = temp_vault("issue-splice-demotion");
+    let issue = nask_core::issue::create_issue(
+        &vault,
+        "splice demotion",
+        Some("## Context\n\nCONTEXT-MARKER\n\n## Evidence\n\nEVIDENCE-MARKER"),
+    )
+    .expect("create issue");
+    let path = nask_core::issue::find_issue_path(&vault, &issue.id).expect("issue path");
+    let before = fs::read_to_string(&path).expect("read");
+    let read = unified::read(&vault, &issue.id, UnifiedReadOptions::default()).expect("issue read");
+
+    let demoting = UnifiedEditOp {
+        kind: nask_core::unified::UnifiedEditKind::Update,
+        text: "## Context\n\nCONTEXT-VIA-EDIT-NONL".to_string(),
+        range: None,
+        section: Some(vec!["Context".to_string()]),
+    };
+    let error = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: issue.id.clone(),
+            version: read.version.clone(),
+            operations: vec![demoting],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("the demotion must be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("merges the following heading") && message.contains("separator"),
+        "the refusal names the merge and the separator contract: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("re-read"),
+        before,
+        "nothing written by the refusal"
+    );
+
+    // The separator-carrying payload stays valid and keeps `## Evidence`
+    // a heading.
+    let read = unified::read(&vault, &issue.id, UnifiedReadOptions::default()).expect("re-read");
+    let valid = UnifiedEditOp {
+        kind: nask_core::unified::UnifiedEditKind::Update,
+        text: "## Context\n\nCONTEXT-VIA-EDIT\n\n".to_string(),
+        range: None,
+        section: Some(vec!["Context".to_string()]),
+    };
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: issue.id,
+            version: read.version.clone(),
+            operations: vec![valid],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("the separator-carrying payload stays valid");
+    assert!(applied.changed);
+    let after = fs::read_to_string(&path).expect("read after");
+    assert!(after.contains("## Evidence"), "{after}");
+    assert!(after.contains("CONTEXT-VIA-EDIT"), "{after}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the scenario reads as one sequence; splitting would scatter the fixtures and assertions"
+)]
+#[test]
+fn replace_drops_the_trailing_separator_with_a_warning_while_update_preserves_it() {
+    // `replace` writes the payload exactly as supplied — a payload
+    // without the selected range's trailing separator drops it, the
+    // following line joins the payload's last line, and later line
+    // numbers shift. A loud advisory names the class; `update` preserves
+    // the termination and warns nothing.
+    // The probe region is plain prose so the separator drop stays
+    // lint-clean (a heading below the consumed blank would trip MD022).
+    let probe_doc = concat!(
+        "---\nid: NASK-eeeeee\ntype: doc\ntitle: Probe\ncreated: now\nupdated: now\n---\n",
+        "\n# Probe\n\n## Summary\n\nP1\n\nMID\n\nP2\n\nTAIL\n\n",
+        "## Context\n\nctx\n\n## Details\n\ndet\n\n## Related\n\nrel\n\n",
+        "## History\n\n- 2026-08-01T10:00:00Z created\n"
+    );
+    let vault = temp_vault("replace-separator-warn");
+    write_doc(&vault, "probe", probe_doc);
+    let version = read_doc_version(&vault, "probe");
+    let replace_op = UnifiedEditOp {
+        kind: nask_core::unified::UnifiedEditKind::Replace,
+        text: "r1\nr2".to_string(),
+        range: Some((15, 15)),
+        section: None,
+    };
+    // Dry run: the advisory rides the simulated result.
+    let dry = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version: version.clone(),
+            operations: vec![replace_op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry-run replace");
+    assert_eq!(
+        dry.advisories.len(),
+        1,
+        "one advisory: {:?}",
+        dry.advisories
+    );
+    assert!(
+        dry.advisories[0].contains("drops the trailing line separator"),
+        "the class is named: {}",
+        dry.advisories[0]
+    );
+    assert!(
+        dry.advisories[0].contains("kind=update"),
+        "the alternative is named: {}",
+        dry.advisories[0]
+    );
+    // The following line stays put (the payload's missing newline is
+    // absorbed by the consumed blank separator) — the advisory must not
+    // claim a phantom +1 shift.
+    assert!(
+        !dry.advisories[0].contains("shift by +1"),
+        "the drop-class shift is not overstated: {}",
+        dry.advisories[0]
+    );
+    assert!(
+        dry.advisories[0].contains("no following line-number shift"),
+        "the real (zero) shift is reported: {}",
+        dry.advisories[0]
+    );
+    assert!(
+        dry.advisories[0].contains("blank separator is consumed"),
+        "the consumed blank class is named when a blank follows: {}",
+        dry.advisories[0]
+    );
+
+    // Apply the replace: the following blank separator is consumed.
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version,
+            operations: vec![replace_op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("apply replace");
+    assert_eq!(applied.advisories.len(), 1);
+    let text = fs::read_to_string(vault.docs_dir().join("probe.md")).expect("reread");
+    assert!(
+        text.contains("\n\nr1\nr2\nP2"),
+        "the following blank is consumed by the exact payload: {text}"
+    );
+
+    // `update` on the same shape preserves the following blank line and
+    // carries no advisory.
+    let vault2 = temp_vault("update-separator-preserve");
+    write_doc(&vault2, "probe", probe_doc);
+    let version2 = read_doc_version(&vault2, "probe");
+    let updated = unified::edit(
+        &vault2,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version: version2,
+            operations: vec![UnifiedEditOp {
+                kind: nask_core::unified::UnifiedEditKind::Update,
+                text: "u1\nu2".to_string(),
+                range: Some((15, 15)),
+                section: None,
+            }],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("apply update");
+    assert!(
+        updated.advisories.is_empty(),
+        "update preserves the separation, no advisory: {:?}",
+        updated.advisories
+    );
+    let text2 = fs::read_to_string(vault2.docs_dir().join("probe.md")).expect("reread");
+    assert!(
+        text2.contains("u1\nu2\n\nP2"),
+        "update preserves the following blank line: {text2}"
+    );
+}
+
+#[test]
+fn replace_line_count_change_carries_the_advisory_too() {
+    // A terminated 1-line -> 2-line replace keeps every separator but
+    // still shifts the following line numbers; the advisory names the
+    // count change.
+    let probe_doc = concat!(
+        "---\nid: NASK-eeeeee\ntype: doc\ntitle: Probe\ncreated: now\nupdated: now\n---\n",
+        "\n# Probe\n\n## Summary\n\nP1\n\nMID\n\nP2\n\nTAIL\n\n",
+        "## Context\n\nctx\n\n## Details\n\ndet\n\n## Related\n\nrel\n\n",
+        "## History\n\n- 2026-08-01T10:00:00Z created\n"
+    );
+    let vault = temp_vault("replace-line-count-warn");
+    write_doc(&vault, "probe", probe_doc);
+    let version = read_doc_version(&vault, "probe");
+    let result = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version,
+            operations: vec![UnifiedEditOp {
+                kind: nask_core::unified::UnifiedEditKind::Replace,
+                text: "r1\nr2\n".to_string(),
+                range: Some((15, 15)),
+                section: None,
+            }],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry-run line-count replace");
+    assert_eq!(result.advisories.len(), 1, "{:?}", result.advisories);
+    assert!(
+        result.advisories[0].contains("changes the following line count"),
+        "the line-count class is named: {}",
+        result.advisories[0]
+    );
+}
+
+#[test]
+fn replace_without_a_line_structure_change_carries_no_advisory() {
+    // A byte-exact no-op replace and a same-structure content replacement
+    // change nothing about the line structure — neither may carry the
+    // "1 selected line(s) become 1; shift by +0" false positive.
+    let probe_doc = concat!(
+        "---\nid: NASK-eeeeee\ntype: doc\ntitle: Probe\ncreated: now\nupdated: now\n---\n",
+        "\n# Probe\n\n## Summary\n\nP1\n\nMID\n\nP2\n\nTAIL\n\n",
+        "## Context\n\nctx\n\n## Details\n\ndet\n\n## Related\n\nrel\n\n",
+        "## History\n\n- 2026-08-01T10:00:00Z created\n"
+    );
+    let vault = temp_vault("replace-structure-noop");
+    write_doc(&vault, "probe", probe_doc);
+    let version = read_doc_version(&vault, "probe");
+    let replace = |text: &str| UnifiedEditOp {
+        kind: nask_core::unified::UnifiedEditKind::Replace,
+        text: text.to_string(),
+        range: Some((15, 15)),
+        section: None,
+    };
+    // Byte-exact no-op: the selected line is `MID\n`.
+    let noop = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version: version.clone(),
+            operations: vec![replace("MID\n")],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry-run no-op replace");
+    assert!(
+        noop.advisories.is_empty(),
+        "a byte-exact no-op must not warn: {:?}",
+        noop.advisories
+    );
+    // Same-structure content change: one terminated line for one
+    // terminated line — no advisory either.
+    let same_structure = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "probe".to_string(),
+            version,
+            operations: vec![replace("Other\n")],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry-run same-structure replace");
+    assert!(
+        same_structure.advisories.is_empty(),
+        "a same-structure replacement must not warn: {:?}",
+        same_structure.advisories
+    );
+}
+
+#[test]
+fn coordinate_edit_refuses_a_trashed_issue() {
+    // A body splice on a trashed target must not materialize a live file
+    // over the deletion.
+    let vault = temp_vault("trash-coord-edit");
+    let issue =
+        nask_core::issue::create_issue(&vault, "Trash coord", Some("body")).expect("create issue");
+    let token = issue.version();
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &token).expect("delete");
+    let trashed = nask_core::archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+    assert_eq!(trashed.version(), token, "the delete preserves the fold");
+    let error = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: issue.id.clone(),
+            version: trashed.version(),
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "rewritten".to_string())],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("a body splice on a trashed issue must refuse");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id).is_err(),
+        "no live file may be resurrected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn element_edit_refuses_a_trashed_issue() {
+    // The element-op archived path refuses a trash record — a
+    // comment_add must not mutate the deleted record in place.
+    let vault = temp_vault("trash-element-edit");
+    let issue = nask_core::issue::create_issue(&vault, "Trash element", Some("body"))
+        .expect("create issue");
+    let token = issue.version();
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &token).expect("delete");
+    let trashed = nask_core::archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+    let error = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &trashed.version(),
+        &[ElementOp::CommentAdd(
+            nask_core::element_ops::CommentAddOp {
+                body: "comment on trash".to_string(),
+                reply_to: None,
+            },
+        )],
+        false,
+        false,
+    )
+    .expect_err("an element edit on a trashed issue must refuse");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id).is_err(),
+        "no live file may be resurrected"
+    );
+    let after = nask_core::archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+    assert!(
+        after.comments.is_empty(),
+        "the deleted record is untouched: {:?}",
+        after.comments
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// search_replace fast-follow (exact-first + tolerant)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn search_replace_exact_replaces_a_unique_anchor() {
+    // The prose fast-follow replaces a unique anchor through the
+    // versioned snapshot and returns the verification report.
+    let vault = temp_vault("sreplace-exact");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let applied =
+        unified::search_replace(&vault, "example", &read.version, "body", "replaced prose")
+            .expect("exact search_replace");
+    assert!(applied.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("replaced prose"), "{text}");
+    assert!(!text.contains("body"), "{text}");
+    // The verification report rides the result.
+    assert!(applied.reparse_ok);
+    assert_eq!(applied.links_broken, 0);
+    assert_eq!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Exact,
+        "an exact anchor is an exact match"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_tolerant_tier_matches_with_whitespace() {
+    // Exact-first, then the tolerant tier — a whitespace-variant anchor
+    // still resolves and replaces, classified as a tolerant match with
+    // the verify hint.
+    let vault = temp_vault("sreplace-tolerant");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let applied = unified::search_replace(
+        &vault,
+        "example",
+        &read.version,
+        "  body",
+        "tolerant result",
+    )
+    .expect("tolerant search_replace");
+    assert!(applied.changed);
+    assert_ne!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Exact,
+        "the whitespace-variant anchor is a tolerant match"
+    );
+    assert!(
+        applied.verify_hint.is_some(),
+        "tolerant matches carry the verify hint"
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("tolerant result"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_ambiguous_anchor_rejects_without_a_write() {
+    // A non-unique anchor is a loud rejection with candidates, never a
+    // silent or partial write.
+    let vault = temp_vault("sreplace-ambiguous");
+    // Two identical "body" lines from creation (the doc body + a
+    // duplicated copy) so the fixture's version already covers them.
+    let mut text = doc_text();
+    text.push_str("\nbody\n");
+    write_doc(&vault, "example", &text);
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    let err = unified::search_replace(&vault, "example", &read.version, "body", "x")
+        .expect_err("ambiguous anchor must reject");
+    let message = err.to_string();
+    assert!(message.contains("ambiguous"), "{message}");
+    let path = vault.docs_dir().join("example.md");
+    let on_disk = fs::read_to_string(&path).unwrap();
+    assert!(on_disk.contains("body"), "no partial write on ambiguity");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_unmatched_anchor_rejects_with_suggestion() {
+    // An unmatched anchor fails loudly with closest-line recovery and
+    // nothing written.
+    let vault = temp_vault("sreplace-unmatched");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let err = unified::search_replace(
+        &vault,
+        "example",
+        &read.version,
+        "no such prose anywhere",
+        "x",
+    )
+    .expect_err("unmatched anchor must reject");
+    let message = err.to_string();
+    assert!(
+        message.contains("suggest") || message.contains("closest"),
+        "recovery guidance: {message}"
+    );
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(!on_disk.contains("\nx"), "nothing written");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_rejects_stale_version() {
+    // The mandatory version token is validated; a stale token rejects
+    // before any anchor resolution.
+    let vault = temp_vault("sreplace-stale");
+    write_doc(&vault, "example", &doc_text());
+    let err = unified::search_replace(&vault, "example", "sha256:stale", "body", "x")
+        .expect_err("stale version must reject");
+    assert!(err.to_string().contains("stale"), "{}", err);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_rejects_managed_protected_range() {
+    // A protected-range guard — an anchor inside the managed History
+    // tail is rejected loudly, never edited.
+    let vault = temp_vault("sreplace-protected");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let err = unified::search_replace(
+        &vault,
+        "example",
+        &read.version,
+        "2026-08-01T10:00:00Z",
+        "2020-01-01T00:00:00Z",
+    )
+    .expect_err("protected History anchor must reject");
+    let message = err.to_string();
+    assert!(
+        message.contains("protected") || message.contains("History"),
+        "{message}"
+    );
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(
+        on_disk.contains("2026-08-01T10:00:00Z"),
+        "the managed History entry is untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_empty_anchor_is_a_loud_error() {
+    // An empty anchor is a caller error, not a sweep.
+    let vault = temp_vault("sreplace-empty");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let err = unified::search_replace(&vault, "example", &read.version, "", "x")
+        .expect_err("empty anchor must reject");
+    assert!(err.to_string().contains("non-empty anchor"), "{}", err);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// search_replace anchor-only opt-out pilot
+// ---------------------------------------------------------------------------
+
+#[test]
+fn search_replace_anchor_only_applies_with_no_token() {
+    // With the opt-out set and no token, the live unique anchor is the
+    // ONLY freshness carrier — the call applies without a read-then-edit
+    // ceremony, exact-first.
+    let vault = temp_vault("sreplace-anchor-only");
+    write_doc(&vault, "example", &doc_text());
+    let applied = unified::search_replace_anchor_only(&vault, "example", "", "body", "opted in")
+        .expect("anchor-only applies without a token");
+    assert!(applied.changed, "{applied:?}");
+    assert_eq!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Exact,
+        "exact-first matching stays"
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("opted in"), "{text}");
+    assert!(!text.contains("\nbody\n"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_anchor_only_supplied_token_is_still_enforced() {
+    // When a token IS supplied it is still compared and enforced,
+    // whatever the opt-out — a stale token rejects loudly, a current one
+    // passes.
+    let vault = temp_vault("sreplace-anchor-only-token");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    let stale = unified::search_replace_anchor_only(
+        &vault,
+        "example",
+        "sha256:stale",
+        "body",
+        "must not land",
+    )
+    .expect_err("a stale supplied token rejects on the anchor-only path too");
+    assert!(stale.to_string().contains("stale"), "{stale}");
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(
+        !on_disk.contains("must not land"),
+        "zero bytes on the stale rejection"
+    );
+
+    let current =
+        unified::search_replace_anchor_only(&vault, "example", &read.version, "body", "current ok")
+            .expect("a current supplied token applies");
+    assert!(current.changed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_anchor_only_ambiguous_anchor_rejects_with_candidates() {
+    // Ambiguity is a hard reject on the opt-out path too — with the
+    // numbered candidates and nothing written.
+    let vault = temp_vault("sreplace-anchor-only-ambiguous");
+    let mut text = doc_text();
+    text.push_str("\nbody\n");
+    write_doc(&vault, "example", &text);
+
+    let err = unified::search_replace_anchor_only(&vault, "example", "", "body", "x")
+        .expect_err("ambiguous anchor must reject");
+    let message = err.to_string();
+    assert!(message.contains("ambiguous"), "{message}");
+    assert!(message.contains("candidates"), "{message}");
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert_eq!(on_disk, text, "zero bytes on the ambiguity rejection");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_anchor_only_miss_rejects_with_named_recovery() {
+    // An anchor miss rejects with the closest-line recovery on the
+    // opt-out path too, and writes nothing.
+    let vault = temp_vault("sreplace-anchor-only-miss");
+    write_doc(&vault, "example", &doc_text());
+    let err = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x")
+        .expect_err("anchor miss must reject");
+    let message = err.to_string();
+    assert!(
+        message.contains("closest") || message.contains("suggest"),
+        "the named recovery survives: {message}"
+    );
+    let on_disk = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(!on_disk.contains("\nx"), "zero bytes on the miss rejection");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_anchor_only_is_region_blind_to_unrelated_drift() {
+    // The anchor-only contract: whole-file freshness is knowingly given
+    // up for the opted-in call. Drift OUTSIDE the anchor does not
+    // reject; the token-bound default (same stale base) still does.
+    let vault = temp_vault("sreplace-anchor-only-drift");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    // Unrelated drift: replace another line with the token-bound seam.
+    let op = LineEditOp::replace(Some("summary".to_string()), None, "summary moved on");
+    unified::line_edit(&vault, "example", &read.version, &[op]).expect("unrelated drift lands");
+
+    // Token-bound default with the now-stale base: rejected (the
+    // whole-file false-reject class the opt-out removes).
+    let stale = unified::search_replace(&vault, "example", &read.version, "body", "default x")
+        .expect_err("the default is still whole-file token-bound");
+    assert!(stale.to_string().contains("stale"), "{stale}");
+
+    // Anchor-only with the same stale base and NO token: applies,
+    // replaces only the matched region.
+    let applied = unified::search_replace_anchor_only(&vault, "example", "", "body", "region edit")
+        .expect("anchor-only ignores unrelated drift");
+    assert!(applied.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("region edit"), "{text}");
+    assert!(
+        text.contains("summary moved on"),
+        "the concurrent region survives: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_default_still_rejects_without_a_token() {
+    // The default behaviour is unchanged: the token-bound default still
+    // produces the typed `precondition_required` class with no token.
+    let vault = temp_vault("sreplace-default-token");
+    write_doc(&vault, "example", &doc_text());
+    let err = unified::search_replace(&vault, "example", "", "body", "x")
+        .expect_err("the default requires a token");
+    let message = err.to_string();
+    assert!(message.contains("missing version token"), "{message}");
+    let UnifiedEditError::Rejected(rejection) = &err else {
+        panic!("expected the per-op rejection envelope, got {err:?}");
+    };
+    assert_eq!(
+        rejection.class.as_deref(),
+        Some("precondition_required"),
+        "the typed class rides the envelope"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_anchor_only_pilot_counters_are_per_class() {
+    // The counters are process-global statics, so the EXACT per-class
+    // deltas are proven in the dedicated `search_replace_counters_test.rs`
+    // binary (isolation); this shared binary proves the direction of each
+    // fault class.
+    use nask_core::telemetry::{SearchReplaceClass, search_replace_counters};
+    let vault = temp_vault("sreplace-counters");
+    write_doc(&vault, "example", &doc_text());
+
+    let before = search_replace_counters(SearchReplaceClass::AnchorOnly);
+
+    // Success: calls bump, no fault.
+    unified::search_replace_anchor_only(&vault, "example", "", "body", "counter one")
+        .expect("anchor-only applies");
+    let after_success = search_replace_counters(SearchReplaceClass::AnchorOnly);
+    assert!(after_success.calls > before.calls, "calls bump per class");
+
+    // Miss: the anchor-miss fault bumps.
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x")
+        .expect_err("miss rejects");
+    let after_miss = search_replace_counters(SearchReplaceClass::AnchorOnly);
+    assert!(
+        after_miss.anchor_miss > before.anchor_miss,
+        "anchor-miss counted for the anchor-only class"
+    );
+
+    // Ambiguity: the ambiguity fault bumps (two identical anchors).
+    let mut text = doc_text();
+    text.push_str("\nbody\n");
+    write_doc(&vault, "example", &text);
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "body", "x")
+        .expect_err("ambiguity rejects");
+    let after_ambiguous = search_replace_counters(SearchReplaceClass::AnchorOnly);
+    assert!(
+        after_ambiguous.ambiguity > before.ambiguity,
+        "ambiguity counted for the anchor-only class"
+    );
+
+    // Stale + false reject on the token-bound class: the rejection is
+    // stale AND its unique anchor still resolves clean against the live
+    // bytes — the friction the opt-out exists to remove.
+    let token_bound_before = search_replace_counters(SearchReplaceClass::TokenBound);
+    let _ = unified::search_replace(&vault, "example", "sha256:stale", "summary", "x")
+        .expect_err("stale token-bound rejects");
+    let token_bound_after = search_replace_counters(SearchReplaceClass::TokenBound);
+    assert!(
+        token_bound_after.stale > token_bound_before.stale,
+        "stale counted for the token-bound class"
+    );
+    assert!(
+        token_bound_after.false_reject > token_bound_before.false_reject,
+        "a stale rejection whose anchor still applies is the false-reject class"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// verification link counts ride a FRESH graph, flagged on failure
+// ---------------------------------------------------------------------------
+
+#[test]
+fn edit_verification_rides_fresh_post_edit_graph_under_notify_policy() {
+    // with_edit_verification must not compute link counts from the CACHED
+    // vault graph: under `graph.stale_policy = notify` a persisted edit's
+    // counts would ride the PRE-edit graph, so a link to a node created
+    // after the cache prime would be reported broken (the stale graph
+    // lacks it). The report rides a FRESH post-mutation graph like
+    // `rename_report` does.
+    let root =
+        std::env::temp_dir().join(format!("nask-unified-verify-notify-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        root.join(".nask").join("nask.yaml"),
+        "version: 1\nprefix: NASK\ngraph:\n  stale_policy: notify\n",
+    )
+    .unwrap();
+    write_doc(&vault, "example", &doc_text());
+    // Prime the cache with example-only state (before `other` exists).
+    nask_core::graph::build_vault_graph_cached(&vault).expect("cache prime");
+    // Create the linked node AFTER the prime: the stale cached graph
+    // has no `other` node.
+    write_doc(&vault, "other", "# Other\n\nbody\n");
+    let version = read_doc_version(&vault, "example");
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "see [[other]]".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert_eq!(
+        applied.links_resolved, 1,
+        "the FRESH post-edit graph resolves the new `other` node ({},{})",
+        applied.links_resolved, applied.links_broken
+    );
+    assert_eq!(
+        applied.links_broken, 0,
+        "the post-edit link must not be reported broken against a stale graph"
+    );
+    assert!(applied.links_verified, "a successful fresh build verifies");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn edit_verification_flags_skipped_link_check_when_graph_build_fails() {
+    // A graph-build failure must not leave `links_resolved`/`links_broken`
+    // at their 0/0 initialization unflagged — a failed link verification
+    // would be indistinguishable from "no forward links present". The
+    // report FLAGS the skipped verification.
+    let vault = temp_vault("verify-graph-fail");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    // A non-UTF-8 `.md` file breaks the vault graph build (NotUtf8).
+    fs::write(
+        vault.docs_dir().join("garbage.md"),
+        [0xFFu8, 0xFE, 0x00, 0x01],
+    )
+    .unwrap();
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "see [[other]]".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert!(
+        !applied.links_verified,
+        "a failed graph build must flag the skipped link check"
+    );
+    assert_eq!(
+        applied.links_resolved, 0,
+        "counts sit at 0/0 but are FLAGGED unreliable"
+    );
+    assert_eq!(applied.links_broken, 0);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_verification_counts_markdown_links_source_relative() {
+    // The edit-verification surface classifies forward markdown links
+    // through the same strict source-relative resolver: a link that only
+    // resolves at the vault root is reported BROKEN, and the canonical
+    // relative form resolves.
+    let vault = temp_vault("verify-source-relative");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    write_doc(&vault, "other", "# Other\n\nbody\n");
+    let text = doc_text().replace("## Details\n\nbody", "## Details\n\n[o](./other.md)");
+    write_doc(&vault, "example", &text);
+
+    // The canonical relative form resolves.
+    let version = read_doc_version(&vault, "example");
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "[o](./other.md)".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert_eq!(
+        (applied.links_resolved, applied.links_broken),
+        (1, 0),
+        "the canonical source-relative form resolves against the source file"
+    );
+
+    // The vault-root form does not resolve relative to the source file.
+    let version = read_doc_version(&vault, "example");
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                14,
+                14,
+                "[o](docs/other.md)".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert_eq!(
+        (applied.links_resolved, applied.links_broken),
+        (0, 1),
+        "the vault-root form is broken relative to its source file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// new_lint_findings is the TRUE delta vs the pre-edit lint state
+// ---------------------------------------------------------------------------
+
+#[test]
+fn edit_result_new_lint_findings_is_the_delta_not_the_absolute_count() {
+    // `new_lint_findings` must be the delta the mutation introduced vs
+    // the pre-edit lint state, not the ABSOLUTE lint count of the
+    // resulting text: a doc that starts dirty (imported or pre-gate
+    // content) would otherwise report its pre-existing findings as "new"
+    // on every later edit, falsifying the "0 new" gate.
+    let vault = temp_vault("verify-lint-delta");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // A PRE-EXISTING-DIRTY doc (MD022: no blank before `## Details`),
+    // written directly — a dirty import, not a mutation introducing it.
+    let dirty = doc_text().replacen("\n# Example\n\n## Details", "\n# Example\n## Details", 1);
+    write_doc(&vault, "example", &dirty);
+    let version = read_doc_version(&vault, "example");
+    // A clean structural edit of the body: it introduces NO new lint
+    // finding (the MD022 predates the edit).
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                13,
+                13,
+                "edited body".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("applied");
+    assert_eq!(
+        applied.new_lint_findings, 0,
+        "a mutation of an already-dirty doc introduces no NEW findings ({})",
+        applied.new_lint_findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The unified issue element-edit path derives the
+/// issue's CONFIGURED self path — a `related_add` doc link to the
+/// issue's own real path under a custom `paths.issues` layout rejects as
+/// a self-link.
+#[test]
+fn edit_elements_related_add_rejects_configured_self_path() {
+    let dir = std::env::temp_dir().join(format!("nask-unified-custom-self-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _seeded = Vault::init(&dir, "NASK").expect("vault init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let issue = nask_core::issue::create_issue(&vault, "Anchor", None).unwrap();
+    let self_file = format!("board/open/{}-{}.md", issue.id, issue.slug);
+    let version = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+
+    let ops = vec![nask_core::element_ops::ElementOp::RelatedAdd(
+        nask_core::element_ops::RelatedAddOp {
+            issue: Some(self_file),
+            doc: None,
+            uri: None,
+            label: None,
+        },
+    )];
+    let error = unified::edit_elements(&vault, &issue.id, &version, &ops, false, false)
+        .expect_err("a wikilink to the issue's own configured path must reject as a self-link");
+    assert!(error.to_string().contains("self-link"), "{error}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A `related_add` of a TRASHED issue under a custom
+/// `paths.issues` layout names the CONFIGURED trash archive in the
+/// rejection — the element-op path threads the vault's real archive
+/// through `LinkTargets`, never the default literal.
+#[test]
+fn edit_elements_related_add_names_configured_trash_archive() {
+    let dir =
+        std::env::temp_dir().join(format!("nask-unified-trash-custom-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _seeded = Vault::init(&dir, "NASK").expect("vault init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let issue = nask_core::issue::create_issue(&vault, "Doomed", None).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+
+    let body = Some("# Probe\n\nbody\n");
+    let probe = nask_core::doc::create_doc_with(&vault, "doc", "Probe", body, None::<&str>)
+        .expect("probe doc");
+    let probe_id = probe.field_str("id").expect("doc id");
+    let version = nask_core::doc::read_doc(&vault, &probe_id)
+        .expect("read probe")
+        .version();
+    let ops = vec![nask_core::element_ops::ElementOp::RelatedAdd(
+        nask_core::element_ops::RelatedAddOp {
+            issue: Some(issue.id),
+            doc: None,
+            uri: None,
+            label: None,
+        },
+    )];
+    let error = unified::edit_elements(&vault, &probe_id, &version, &ops, false, false)
+        .expect_err("a related_add of a trashed issue must reject");
+    let message = error.to_string();
+    assert!(
+        message.contains("board/.archive/trash.jsonl"),
+        "the configured trash archive is named: {message}"
+    );
+    assert!(
+        !message.contains("issues/.archive/trash.jsonl"),
+        "the default literal must not leak: {message}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// section ops around a non-canonical managed Related must keep
+// the folded managed tail intact, and the edit output gate must reject fold
+// damage (stray `</details>` closers) as an error.
+// ---------------------------------------------------------------------------
+
+use nask_core::element_ops::{CommentAddOp, RelatedAddOp, SectionAddOp, SectionDeleteOp};
+use nask_core::target::ManagedSection;
+
+/// The finding's precondition: a doc whose managed `### Related` was
+/// imported at H3 (directly under the H1 title), with a canonical folded
+/// History tail.
+const H3_RELATED_DOC: &str = "---\nid: \"NASK-aaaaaa\"\ntype: \"doc\"\ntitle: \"Example\"\ncreated: \"2026-08-01T10:00:00Z\"\nupdated: \"2026-08-01T10:00:00Z\"\n---\n\n# Example\n\nIntro.\n\n### Related\n\n- [[NASK-bbbbbb]] — note\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T10:00:00Z created\n\n</details>\n";
+
+/// Assert the doc body carries exactly one well-formed folded managed
+/// History block, last in the body, with no stray closers and no orphaned
+/// entry after the fold; return the block's entry count.
+fn assert_single_folded_history_tail(text: &str) -> usize {
+    let body = nask_core::parse::Document::parse(text)
+        .expect("output parses")
+        .body;
+    let scan = nask_core::details::details_blocks(&body);
+    assert!(
+        scan.stray_closes.is_empty(),
+        "stray closers: {scan:?}\n{text}"
+    );
+    assert_eq!(scan.blocks.len(), 1, "one details block: {scan:?}\n{text}");
+    assert!(scan.blocks[0].closed, "fold closed: {scan:?}\n{text}");
+    let folded = nask_core::fold::folded_managed_sections(&body);
+    assert_eq!(
+        folded.len(),
+        1,
+        "one folded managed block: {folded:?}\n{text}"
+    );
+    assert_eq!(folded[0].section, ManagedSection::History, "{text}");
+    // The fold is the last content: nothing (no orphaned History entry,
+    // no second closer) trails it.
+    let block = &scan.blocks[0];
+    assert!(
+        body[block.end..].trim().is_empty(),
+        "nothing trails the fold: {:?}\n{text}",
+        &body[block.end..]
+    );
+    // Exactly one opener/closer pair and one History heading in the body.
+    assert_eq!(body.matches("<details>").count(), 1, "{text}");
+    assert_eq!(body.matches("</details>").count(), 1, "{text}");
+    assert_eq!(body.matches("## History").count(), 1, "{text}");
+    // The summary's count agrees with the entries actually inside the fold.
+    let entries = block
+        .content
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- "))
+        .count();
+    assert_eq!(folded[0].count, entries, "summary count vs entries\n{text}");
+    assert!(
+        folded[0]
+            .summary
+            .contains(&format!("History ({entries} entries)")),
+        "summary carries the count\n{text}"
+    );
+    entries
+}
+
+#[test]
+fn section_ops_on_h3_managed_related_keep_folded_tail_intact_across_writes() {
+    let vault = temp_vault("h3-related-fold");
+    write_doc(&vault, "example", H3_RELATED_DOC);
+    let path = vault.docs_dir().join("example.md");
+
+    // The op sequence: delete the non-canonical H3 Related and re-add it
+    // at the end, in one batch. A delete swallowing the fold's opener
+    // would leave every later write re-folding a stray closer.
+    let version = read_doc_version(&vault, "example");
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[
+            ElementOp::SectionDelete(SectionDeleteOp {
+                path: vec!["Example".into(), "Related".into()],
+            }),
+            ElementOp::SectionAdd(SectionAddOp {
+                content: "## Related\n".into(),
+                position: Some("end".into()),
+                path: Vec::new(),
+            }),
+        ],
+        false,
+        false,
+    )
+    .expect("delete + re-add batch applies");
+    assert!(outcome.result.changed, "the batch changed the doc");
+
+    let after_batch = fs::read_to_string(&path).unwrap();
+    let count_after_batch = assert_single_folded_history_tail(&after_batch);
+    // The re-added Related is canonical (H2, before the fold).
+    // `find("## Related")` would also match the H3 form, so the
+    // assertion checks the heading LEVEL, not the byte substring.
+    let related = nask_core::parse::flat_headings(&after_batch)
+        .into_iter()
+        .find(|heading| heading.title == "Related")
+        .expect("related re-added");
+    assert_eq!(
+        related.level, 2,
+        "the re-added Related is canonical H2\n{after_batch}"
+    );
+    let details_at = after_batch.find("<details>").expect("fold");
+    assert!(related.start < details_at, "{after_batch}");
+
+    // Write 2: a related entry — a second write against the same tail.
+    let version = read_doc_version(&vault, "example");
+    unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::RelatedAdd(RelatedAddOp {
+            issue: None,
+            doc: None,
+            uri: Some("https://example.com".into()),
+            label: None,
+        })],
+        false,
+        false,
+    )
+    .expect("related add applies");
+    let after_add = fs::read_to_string(&path).unwrap();
+    let count_after_add = assert_single_folded_history_tail(&after_add);
+    assert_eq!(
+        count_after_add,
+        count_after_batch + 1,
+        "a changed write appends exactly one History entry\n{after_add}"
+    );
+
+    // Write 3: another section op at the end — the repeated-write loop.
+    let version = read_doc_version(&vault, "example");
+    unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::SectionAdd(SectionAddOp {
+            content: "## Notes\n\nn\n".into(),
+            position: Some("end".into()),
+            path: Vec::new(),
+        })],
+        false,
+        false,
+    )
+    .expect("second section add applies");
+    let after_notes = fs::read_to_string(&path).unwrap();
+    let count_after_notes = assert_single_folded_history_tail(&after_notes);
+    assert_eq!(
+        count_after_notes,
+        count_after_add + 1,
+        "each changed write appends exactly one entry\n{after_notes}"
+    );
+
+    // Surrounding content is byte-stable: the leading title + intro (and
+    // every byte outside the fold except changes the ops themselves made)
+    // survives repeated fold cycles untouched.
+    for text in [&after_batch, &after_add, &after_notes] {
+        assert!(
+            text.contains("# Example\n\nIntro.\n"),
+            "leading content untouched:\n{text}"
+        );
+    }
+    let notes_at = after_notes.find("## Notes").expect("notes added");
+    assert!(
+        notes_at < after_notes.find("<details>").unwrap(),
+        "{after_notes}"
+    );
+}
+
+#[test]
+fn edit_gate_rejects_new_stray_details_closer() {
+    // DoD item 3: a mutation that introduces a stray `</details>` closer
+    // (fold damage) is rejected as an error by the shared edit output
+    // gate — zero bytes written — never accepted with a warning.
+    let vault = temp_vault("stray-gate");
+    write_doc(&vault, "example", &doc_text());
+    let path = vault.docs_dir().join("example.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let version = read_doc_version(&vault, "example");
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[line_insert("body", "</details>")],
+        false,
+        false,
+    )
+    .expect_err("an output that introduces a stray closer must be rejected");
+    let message = error.to_string();
+    assert!(
+        message.contains("stray") && message.contains("</details>"),
+        "the rejection names the fold damage: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a rejected batch writes zero bytes"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A write on a PRE-DAMAGED tail — a folded
+// History, an orphaned entry and a stray `</details>` after it — must heal
+// the tail. A count-only delta gate would tolerate damage RELOCATION (the
+// new entry lands outside the fold, strays 1->1, `new_lint_findings: 0`),
+// so the input is normalised at the fold boundary instead.
+// ---------------------------------------------------------------------------
+
+/// A canonically folded History plus an orphaned
+/// `- … updated` entry and a stray `</details>` after the fold.
+const DAMAGED_TAIL_DOC: &str = "---\nid: \"NASK-cccccc\"\ntype: \"doc\"\ntitle: \"Damaged\"\ncreated: \"2026-08-01T10:00:00Z\"\nupdated: \"2026-08-01T10:00:00Z\"\n---\n\n# Damaged\n\nIntro.\n\n## Probe\n\np\n\n<details>\n<summary>History (4 entries) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T10:00:00Z created\n- 2026-08-01T11:00:00Z updated\n- 2026-09-16T20:26:08Z updated\n\n</details>\n\n- 2026-09-16T20:30:04Z updated\n\n</details>\n";
+
+#[test]
+fn write_on_pre_damaged_folded_tail_heals_it_without_relocating_damage() {
+    // Precondition: the fixture carries one pre-existing stray closer
+    // inside the tail region.
+    let vault = temp_vault("damaged-tail-heal");
+    write_doc(&vault, "damaged", DAMAGED_TAIL_DOC);
+    let path = vault.docs_dir().join("damaged.md");
+    let before = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        nask_core::details::details_blocks(&before)
+            .stray_closes
+            .len(),
+        1,
+        "fixture precondition: one pre-existing stray\n{before}"
+    );
+
+    // A legitimate `section_add(position: end)` on the damaged doc.
+    let version = read_doc_version(&vault, "damaged");
+    let outcome = unified::edit_elements(
+        &vault,
+        "damaged",
+        &version,
+        &[ElementOp::SectionAdd(SectionAddOp {
+            content: "## ProbeTwo\n\nbody\n".into(),
+            position: Some("end".into()),
+            path: Vec::new(),
+        })],
+        false,
+        false,
+    )
+    .expect("the write on a damaged doc applies");
+    assert!(outcome.result.changed, "the write changed the doc");
+
+    // The output is healed, not merely relocated: no strays, one closed
+    // fold, every History entry (including the write's appended one)
+    // inside it, nothing trailing the fold.
+    let after = fs::read_to_string(&path).unwrap();
+    let entries = assert_single_folded_history_tail(&after);
+    // 3 fixture entries + the orphan + the write's appended entry.
+    assert_eq!(entries, 5, "every entry lives inside the fold\n{after}");
+    assert!(after.contains("## ProbeTwo"), "the write landed\n{after}");
+    let probe_at = after.find("## ProbeTwo").expect("new section present");
+    assert!(
+        probe_at < after.find("<details>").expect("fold present"),
+        "the new section stays before the fold\n{after}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// a balanced user `<details>` whose opener lies
+// OUTSIDE the managed section slice must survive a write — the normaliser
+// only deletes DOCUMENT-level strays; the shared gate must also reject an
+// introduced UNCLOSED details block, not only new stray closers.
+// ---------------------------------------------------------------------------
+
+/// The user's `<details>` opens in `## Foo` and
+/// closes inside the managed History slice — balanced at document level.
+const CROSS_SECTION_USER_BLOCK_DOC: &str = "---\nid: \"NASK-dddddd\"\ntype: \"doc\"\ntitle: \"Crossing\"\ncreated: \"2026-08-01T10:00:00Z\"\nupdated: \"2026-08-01T10:00:00Z\"\n---\n\n# Crossing\n\nIntro.\n\n## Foo\n\n<details>\n<summary>user block</summary>\n\n## History\n\n- 2026-08-01T10:00:00Z created\n\n</details>\n";
+
+/// Assert the crossing fixture's user block is intact: one opener and one
+/// closer, no strays, every block closed.
+fn assert_crossing_block_intact(text: &str) {
+    let body = nask_core::parse::Document::parse(text)
+        .expect("output parses")
+        .body;
+    let scan = nask_core::details::details_blocks(&body);
+    assert!(
+        scan.stray_closes.is_empty(),
+        "no stray closers: {scan:?}\n{text}"
+    );
+    assert!(
+        scan.blocks.iter().all(|block| block.closed),
+        "every block stays closed: {scan:?}\n{text}"
+    );
+    assert_eq!(body.matches("<details>").count(), 1, "{text}");
+    assert_eq!(
+        body.matches("</details>").count(),
+        1,
+        "the document-matched closer survives: {text}"
+    );
+    assert!(body.contains("<summary>user block</summary>"), "{text}");
+}
+
+#[test]
+fn cross_section_user_block_survives_writes_on_both_seams() {
+    // The write must not delete the closer: dropping the whole line would
+    // leave the user's block unclosed on an accepted write, on both
+    // seams. A second write across the other seam stays stable — no
+    // nested managed fold churn.
+    let vault = temp_vault("crossing-block");
+    write_doc(&vault, "crossing", CROSS_SECTION_USER_BLOCK_DOC);
+    let path = vault.docs_dir().join("crossing.md");
+
+    // Write 1 — the element seam.
+    let version = read_doc_version(&vault, "crossing");
+    unified::edit_elements(
+        &vault,
+        "crossing",
+        &version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("Intro.".into()),
+            line: None,
+            content: "Intro one.".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("the element write applies");
+    let after_element = fs::read_to_string(&path).unwrap();
+    assert_crossing_block_intact(&after_element);
+    assert!(after_element.contains("Intro one."), "{after_element}");
+
+    // Write 2 — the splice seam (stability across seams).
+    let version = read_doc_version(&vault, "crossing");
+    unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "crossing".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::update_lines(
+                11,
+                11,
+                "Intro two.".to_string(),
+            )],
+            dry_run: false,
+            include_text: false,
+        },
+    )
+    .expect("the splice write applies");
+    let after_splice = fs::read_to_string(&path).unwrap();
+    assert_crossing_block_intact(&after_splice);
+    assert!(after_splice.contains("Intro two."), "{after_splice}");
+}
+
+#[test]
+fn edit_gate_rejects_new_unclosed_details_block() {
+    // The fold-integrity delta must count introduced UNCLOSED
+    // `<details>` openers too: counting new stray CLOSERS only would pass
+    // the mirror-image corruption through the gate on both seams while
+    // `vault lint` reports the new native DETAILS error.
+    let vault = temp_vault("unclosed-gate");
+    write_doc(&vault, "example", &doc_text());
+    let path = vault.docs_dir().join("example.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let version = read_doc_version(&vault, "example");
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[line_insert("body", "<details>")],
+        false,
+        false,
+    )
+    .expect_err("an introduced unclosed details block must be rejected");
+    let message = error.to_string();
+    assert!(
+        message.contains("</details>"),
+        "the rejection names the details structure: {message}"
+    );
+    assert!(
+        message.contains("unclosed"),
+        "the rejection names the unclosed block: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a rejected batch writes zero bytes"
+    );
+}
+
+#[test]
+fn comment_reply_is_validated_after_managed_tail_canonicalization() {
+    // Full-suite regression: `comment_add` replaces the inner `## Comments`
+    // section of an already folded comment block. The op-chain text is
+    // temporarily unclosed because the old outer `</details>` lies beyond
+    // the replaced section range; `prepare_doc_text` canonically unfolds
+    // and refolds it before persistence. Gate the canonical candidate, not
+    // that temporary intermediate, while genuine introduced damage remains
+    // covered by `edit_gate_rejects_new_unclosed_details_block` above.
+    let vault = temp_vault("comment-reply-details-gate");
+    write_doc(&vault, "commented", &doc_text());
+
+    let version = read_doc_version(&vault, "commented");
+    let added = unified::edit_elements(
+        &vault,
+        "commented",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "First question".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("first comment applies");
+
+    let replied = unified::edit_elements(
+        &vault,
+        "commented",
+        &added.result.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "Good answer".into(),
+            reply_to: Some("c1".into()),
+        })],
+        false,
+        false,
+    )
+    .expect("valid reply applies after canonical details validation");
+    assert!(replied.result.changed);
+
+    let text = fs::read_to_string(vault.docs_dir().join("commented.md")).unwrap();
+    let scan = nask_core::details::details_blocks(&text);
+    assert!(
+        scan.stray_closes.is_empty(),
+        "no stray closers: {scan:?}\n{text}"
+    );
+    assert!(
+        scan.blocks.iter().all(|block| block.closed),
+        "every persisted block is closed: {scan:?}\n{text}"
+    );
+    assert_eq!(text.matches("<details>").count(), 2, "{text}");
+    assert_eq!(text.matches("</details>").count(), 2, "{text}");
+    assert!(text.contains("c1-r1"), "reply persisted: {text}");
+}
+
+// ---------------------------------------------------------------------------
+// the relaxed/mandatory class policy on the element seam.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn b1_relaxed_class_applies_without_a_token_through_the_in_call_cas() {
+    // A relaxed append class with NO token
+    // applies through the internal in-call CAS read-modify-write — the
+    // seam binds the write to the token of the bytes it read, so the
+    // checked writer's lock-held re-check is the CAS.
+    let vault = temp_vault("b1-relaxed");
+    write_doc(&vault, "example", &doc_text());
+    let before = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "tokenless append".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("a relaxed class applies without a token");
+    assert!(outcome.result.changed, "the comment landed: {outcome:?}");
+
+    let after = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    assert_ne!(
+        before.version, after.version,
+        "the in-call CAS-RMW advanced the token"
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("tokenless append"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn b1_relaxed_class_still_enforces_a_supplied_stale_token() {
+    // A SUPPLIED token on a relaxed class is still compared
+    // and enforced — a stale one rejects with the typed failed class.
+    let vault = temp_vault("b1-stale-supplied");
+    write_doc(&vault, "example", &doc_text());
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "sha256:stale",
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "stale token".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect_err("a stale supplied token rejects even on a relaxed class");
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected the structured stale rejection, got {error:?}");
+    };
+    assert!(!rejection.applied);
+    assert!(rejection.error.contains("stale"), "{rejection:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn b1_mandatory_class_with_no_token_is_typed_precondition_required() {
+    // A missing token on a MANDATORY class is the typed
+    // `precondition_required` outcome through the ONE policy seam —
+    // never a transport error — carrying the current token and the
+    // named recovery call.
+    let vault = temp_vault("b1-mandatory-required");
+    write_doc(&vault, "example", &doc_text());
+    let before = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[ElementOp::FrontmatterSet(
+            nask_core::element_ops::FrontmatterSetOp {
+                field: "owner".into(),
+                value: "agent".into(),
+                string: Some(true),
+            },
+        )],
+        false,
+        false,
+    )
+    .expect_err("a mandatory class with no token rejects");
+    let precondition = match error {
+        UnifiedEditError::Precondition(precondition) => precondition,
+        UnifiedEditError::Rejected(rejection) => {
+            // The per-op verdict shape carries the same typed outcome.
+            assert!(!rejection.applied);
+            assert_eq!(
+                rejection.version.as_deref(),
+                Some(before.version.as_str()),
+                "the rejection carries the current token for the re-read: {rejection:?}"
+            );
+            assert!(
+                rejection.error.contains("missing version token"),
+                "{rejection:?}"
+            );
+            fs::remove_dir_all(&vault.root).ok();
+            return;
+        }
+        other => panic!("expected the typed precondition_required, got {other:?}"),
+    };
+    assert_eq!(precondition.class(), "precondition_required");
+    assert_eq!(
+        precondition.current().map(str::to_string).as_deref(),
+        Some(before.version.as_str()),
+        "the rejection carries the current token for the re-read"
+    );
+    assert_eq!(precondition.recovery().read, "read");
+    // Nothing was written.
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(!text.contains("owner:"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn b1_mixed_mandatory_batch_with_no_token_rejects_per_op() {
+    // A tokenless batch mixing a relaxed op with a mandatory one is
+    // rejected per operation — the relaxed op cannot smuggle a
+    // mandatory op past the guard.
+    let vault = temp_vault("b1-mixed");
+    write_doc(&vault, "example", &doc_text());
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[
+            ElementOp::CommentAdd(CommentAddOp {
+                body: "relaxed".into(),
+                reply_to: None,
+            }),
+            ElementOp::FrontmatterRemove(nask_core::element_ops::FrontmatterRemoveOp {
+                field: "owner".into(),
+            }),
+        ],
+        false,
+        false,
+    )
+    .expect_err("a mixed batch with no token rejects");
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected the structured rejection, got {error:?}");
+    };
+    assert_eq!(rejection.ops.len(), 2);
+    assert!(
+        rejection.ops.iter().all(|verdict| !verdict.ok),
+        "the mandatory op fails the batch: {rejection:?}"
+    );
+    assert!(
+        rejection.error.contains("missing version token"),
+        "{rejection:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn b1_index_addressed_add_stays_mandatory_without_a_token() {
+    // The append-mode-only relaxation: an INDEX-addressed add stays
+    // mandatory.
+    let vault = temp_vault("b1-index-add");
+    write_doc(&vault, "example", &doc_text());
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[ElementOp::DetailsAdd(
+            nask_core::element_ops::DetailsAddOp {
+                index: Some(1),
+                summary: "why?".into(),
+                content: "because".into(),
+            },
+        )],
+        false,
+        false,
+    )
+    .expect_err("an index-addressed add with no token rejects");
+    // A single-op batch rejects as the structured per-op verdict (the
+    // whole-batch precondition shape is the EMPTY-batch form); the
+    // verdict carries the seam's typed reason either way.
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("expected the structured rejection, got {error:?}");
+    };
+    assert!(!rejection.applied);
+    assert!(
+        rejection.error.contains("missing version token"),
+        "{rejection:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn b1_line_insert_relaxes_only_when_anchored() {
+    // The anchored-only relaxation: an anchored line_insert is relaxed,
+    // a line-number-only address stays mandatory (the address is the
+    // coordinate-splice form).
+    let vault = temp_vault("b1-anchored-insert");
+    write_doc(&vault, "example", &doc_text());
+    // Anchor INSIDE the body (never the blank line below a heading —
+    // the MD022 output gate would reject a splice touching it).
+    let anchored = ElementOp::LineInsert(LineInsertOp {
+        anchor: Some("body".into()),
+        line: None,
+        content: "inserted via anchor".into(),
+        before: false,
+    });
+    let outcome = unified::edit_elements(&vault, "example", "", &[anchored], false, false)
+        .expect("an anchored line_insert applies without a token");
+    assert!(outcome.result.changed, "{outcome:?}");
+
+    let numbered = ElementOp::LineInsert(LineInsertOp {
+        anchor: None,
+        line: Some(7),
+        content: "inserted via line".into(),
+        before: false,
+    });
+    let error = unified::edit_elements(&vault, "example", "", &[numbered], false, false)
+        .expect_err("a line-number insert with no token rejects");
+    assert!(
+        error.to_string().contains("missing version token"),
+        "{error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_precondition_rejection_emits_the_typed_class_event() {
+    // A precondition rejection carries its bounded class on
+    // the editToolOutcome event and bumps the per-class counter.
+    let vault = temp_vault("telemetry-class");
+    write_doc(&vault, "example", &doc_text());
+    let required_before = nask_core::telemetry::class_required_count();
+
+    let request = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version: String::new(),
+        operations: vec![UnifiedEditOp::update_lines(14, 14, "x".to_string())],
+        dry_run: false,
+        include_text: false,
+    };
+    let _ = unified::edit(&vault, &request).expect_err("missing token rejects");
+    // The counters are process-global and other tests in this binary run
+    // concurrently (and now emit through the element seam too), so the
+    // evidence is a strict increase, not an exact delta.
+    assert!(
+        nask_core::telemetry::class_required_count() > required_before,
+        "the required-class counter bumped"
+    );
+
+    let failed_before = nask_core::telemetry::class_failed_count();
+    let stale = unified::UnifiedEditRequest {
+        target: "example".to_string(),
+        version: "sha256:stale".to_string(),
+        operations: vec![UnifiedEditOp::update_lines(14, 14, "x".to_string())],
+        dry_run: false,
+        include_text: false,
+    };
+    let _ = unified::edit(&vault, &stale).expect_err("stale token rejects");
+    assert!(
+        nask_core::telemetry::class_failed_count() > failed_before,
+        "the failed-class counter bumped"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_element_seam_emits_the_typed_class_event() {
+    // The element seam is the primary mutation path
+    // for agents — its precondition rejections must reach the class
+    // counters, exactly like the splice seam.
+    let vault = temp_vault("element-telemetry");
+    write_doc(&vault, "example", &doc_text());
+    let before = nask_core::telemetry::class_required_count();
+
+    let error = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[ElementOp::FrontmatterSet(
+            nask_core::element_ops::FrontmatterSetOp {
+                field: "owner".into(),
+                value: "agent".into(),
+                string: Some(true),
+            },
+        )],
+        false,
+        false,
+    )
+    .expect_err("a guarded class with no token rejects");
+    assert!(matches!(error, UnifiedEditError::Rejected(_)), "{error:?}");
+    assert!(
+        nask_core::telemetry::class_required_count() > before,
+        "the element seam bumped the required-class counter"
+    );
+
+    // A stale supplied token on the element seam bumps the failed class.
+    let failed_before = nask_core::telemetry::class_failed_count();
+    let _ = unified::edit_elements(
+        &vault,
+        "example",
+        "sha256:stale",
+        &[ElementOp::FrontmatterSet(
+            nask_core::element_ops::FrontmatterSetOp {
+                field: "owner".into(),
+                value: "agent".into(),
+                string: Some(true),
+            },
+        )],
+        false,
+        false,
+    )
+    .expect_err("a stale token rejects");
+    assert!(
+        nask_core::telemetry::class_failed_count() > failed_before,
+        "the element seam bumped the failed-class counter"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_text_policy_omits_by_default_and_restores_on_opt_in() {
+    // The fast-follow seam honours the caller's response text
+    // policy — the MCP `edit` tool threads its `include_text` here,
+    // while the CLI porcelain keeps the text (`search_replace`'s own
+    // default: the full document IS its primary output).
+    let vault = temp_vault("sreplace-text-policy");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+
+    let omitted = unified::search_replace_with_text_policy(
+        &vault,
+        "example",
+        &version,
+        "body",
+        "replaced body",
+        false,
+    )
+    .expect("the policy-taking seam applies");
+    assert!(omitted.text_omitted, "the text is omitted by policy");
+    assert!(omitted.text.is_none(), "no document rides the payload");
+    assert!(
+        omitted.version.starts_with("sha256:"),
+        "the resulting version token still rides: {}",
+        omitted.version
+    );
+    assert_eq!(
+        omitted.ops,
+        vec![nask_core::edit_batch::OpVerdict::pass(
+            0,
+            nask_core::edit_batch::EditKind::Update
+        )],
+        "the per-op verdicts survive the omission"
+    );
+
+    // The anchor-only opt-out threads the same policy.
+    let anchor_only = unified::search_replace_anchor_only_with_text_policy(
+        &vault,
+        "example",
+        "",
+        "replaced body",
+        "anchor-only body",
+        false,
+    )
+    .expect("the anchor-only policy seam applies");
+    assert!(anchor_only.text_omitted);
+    assert!(anchor_only.text.is_none());
+
+    // The CLI-default entry points keep the text (transport default,
+    // unchanged by the policy-taking variants).
+    let version = read_doc_version(&vault, "example");
+    let kept = unified::search_replace(&vault, "example", &version, "anchor-only body", "body")
+        .expect("the default seam applies");
+    assert!(!kept.text_omitted);
+    assert!(kept.text.is_some(), "the porcelain default keeps the text");
+}
+
+// ---------------------------------------------------------------------------
+// The body-content and link families on live issue targets — the ops route
+// through the issue pipeline (single-site constructor), sibling sections
+// survive, and a changed batch records exactly one semantic `body: updated`
+// History entry. Archived records stay out of the families; the splice route
+// keeps its own `batch edit: N operation(s)` vocabulary.
+// ---------------------------------------------------------------------------
+
+use nask_core::element_ops::{
+    CalloutAddOp, CodeblockAddOp, CodeblockEditOp, CodeblockRemoveOp, DetailsAddOp, DetailsEditOp,
+    DetailsRemoveOp, ItemAddOp, LinkAddOp, LinkEditOp, LinkRemoveOp, SectionMoveOp,
+    TableInsertColumnOp, TableInsertRowOp, WikilinkAddOp, WikilinkEditOp, WikilinkRemoveOp,
+};
+
+/// The seeded live-issue body: sibling sections (the live-probe shape)
+/// plus the table / list / code-block / details fixtures the content ops
+/// address.
+const CONTENT_ISSUE_BODY: &str = "## Context\n\nintro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```text\nold code\n```\n\n<details>\n<summary>More</summary>\n\nold details\n</details>\n\n## Acceptance\n\n- [ ] pending\n\n## Notes\n\nnotes\n";
+
+fn content_issue(vault: &Vault, title: &str) -> nask_core::issue::Issue {
+    nask_core::issue::create_issue(vault, title, Some(CONTENT_ISSUE_BODY)).expect("seed issue")
+}
+
+/// One row per content-op variant: the tag and the op that changes the
+/// seeded body.
+fn content_op_cases() -> Vec<(&'static str, ElementOp)> {
+    vec![
+        (
+            "section_add",
+            ElementOp::SectionAdd(SectionAddOp {
+                content: "## Added\n\nnew\n".into(),
+                position: Some("end".into()),
+                path: Vec::new(),
+            }),
+        ),
+        (
+            "section_move",
+            ElementOp::SectionMove(SectionMoveOp {
+                from: vec!["Notes".into()],
+                to: vec!["Context".into()],
+            }),
+        ),
+        (
+            "section_delete",
+            ElementOp::SectionDelete(SectionDeleteOp {
+                path: vec!["Notes".into()],
+            }),
+        ),
+        (
+            "table_insert_row",
+            ElementOp::TableInsertRow(TableInsertRowOp {
+                row: vec!["3".into(), "4".into()],
+                path: vec!["Context".into()],
+            }),
+        ),
+        (
+            "table_insert_column",
+            ElementOp::TableInsertColumn(TableInsertColumnOp {
+                header: "C".into(),
+                values: vec!["5".into()],
+                path: vec!["Context".into()],
+            }),
+        ),
+        (
+            "item_add",
+            ElementOp::ItemAdd(ItemAddOp {
+                item: "more".into(),
+                bullet: None,
+                path: vec!["Acceptance".into()],
+            }),
+        ),
+        (
+            "callout_add",
+            ElementOp::CalloutAdd(CalloutAddOp {
+                kind: "note".into(),
+                text: "careful".into(),
+                path: vec!["Context".into()],
+            }),
+        ),
+        (
+            "codeblock_add",
+            ElementOp::CodeblockAdd(CodeblockAddOp {
+                index: None,
+                lang: Some("text".into()),
+                content: "new code".into(),
+                path: Vec::new(),
+            }),
+        ),
+        (
+            "codeblock_edit",
+            ElementOp::CodeblockEdit(CodeblockEditOp {
+                index: 1,
+                lang: None,
+                content: Some("new code".into()),
+            }),
+        ),
+        (
+            "codeblock_remove",
+            ElementOp::CodeblockRemove(CodeblockRemoveOp { index: 1 }),
+        ),
+        (
+            "details_add",
+            ElementOp::DetailsAdd(DetailsAddOp {
+                index: None,
+                summary: "Extra".into(),
+                content: "x".into(),
+            }),
+        ),
+        (
+            "details_edit",
+            ElementOp::DetailsEdit(DetailsEditOp {
+                index: 1,
+                summary: None,
+                content: Some("new details".into()),
+            }),
+        ),
+        (
+            "details_remove",
+            ElementOp::DetailsRemove(DetailsRemoveOp { index: 1 }),
+        ),
+    ]
+}
+
+#[test]
+fn every_content_op_applies_to_live_issue_targets_with_one_body_updated_entry() {
+    for (tag, op) in content_op_cases() {
+        let vault = temp_vault(&format!("content-op-{tag}"));
+        let issue = content_issue(&vault, "content ops");
+        let version = read_doc_version(&vault, &issue.id);
+        let outcome = unified::edit_elements(&vault, &issue.id, &version, &[op], false, false)
+            .unwrap_or_else(|error| panic!("{tag} must apply at a live issue target: {error}"));
+        assert!(outcome.result.changed, "{tag}: the batch reports a change");
+        assert_eq!(outcome.result.target, TargetKind::LiveIssue, "{tag}");
+        let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+        assert_eq!(
+            after
+                .history
+                .iter()
+                .filter(|entry| entry.ends_with("body: updated"))
+                .count(),
+            1,
+            "{tag}: exactly one `body: updated` entry — {:?}",
+            after.history
+        );
+        assert!(
+            !after
+                .history
+                .iter()
+                .any(|entry| entry.contains("batch edit:")),
+            "{tag}: the element route never records the splice vocabulary — {:?}",
+            after.history
+        );
+    }
+}
+
+#[test]
+fn section_add_on_live_issue_preserves_sibling_sections() {
+    // A section-scoped write through `edit` must not replace the whole
+    // body container; siblings must survive.
+    let vault = temp_vault("content-op-siblings");
+    let issue = content_issue(&vault, "siblings");
+    let version = read_doc_version(&vault, &issue.id);
+    let ops = vec![ElementOp::SectionAdd(SectionAddOp {
+        content: "### Notes\n\nmore\n".into(),
+        position: None,
+        path: vec!["Context".into()],
+    })];
+    let outcome = unified::edit_elements(&vault, &issue.id, &version, &ops, false, false)
+        .expect("section add applies to the issue target");
+    assert!(outcome.result.changed);
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        after.body.contains("### Notes"),
+        "the added section landed: {:?}",
+        after.body
+    );
+    for sibling in ["## Context", "## Acceptance", "- [ ] pending", "## Notes"] {
+        assert!(
+            after.body.contains(sibling),
+            "sibling {sibling:?} survives: {:?}",
+            after.body
+        );
+    }
+}
+
+#[test]
+fn section_move_on_a_live_issue_keeps_the_output_lint_clean() {
+    // The moved section is the body's last, so the issue body ends with
+    // a single newline: the move must keep the blank line before the
+    // heading that follows (MD022) — otherwise the produced-text gate
+    // reports the finding, and a strict vault refuses the batch.
+    let vault = temp_vault("issue-section-move");
+    let issue = nask_core::issue::create_issue(
+        &vault,
+        "move last section",
+        Some("## Context\n\nintro\n\n## Acceptance\n\n- [ ] pending\n\n## Notes\n\nnotes\n"),
+    )
+    .expect("seed issue");
+    let version = read_doc_version(&vault, &issue.id);
+    let outcome = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::SectionMove(SectionMoveOp {
+            from: vec!["Notes".into()],
+            to: vec!["Context".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("the move applies at the issue target");
+    assert!(outcome.result.changed);
+    assert!(
+        outcome.result.warnings.is_empty(),
+        "no produced-text finding rides the payload: {:?}",
+        outcome.result.warnings
+    );
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        after.body.contains("notes\n\n## Acceptance"),
+        "the blank line before the following heading survives: {:?}",
+        after.body
+    );
+}
+
+#[test]
+fn section_move_on_a_live_issue_lands_under_block_mode() {
+    // The strict vault opt-in: the same move must not be refused
+    // whole-batch by a produced-text finding (the single-newline body
+    // must keep its MD022 blank line).
+    let vault = temp_vault("issue-section-move-block");
+    fs::write(
+        vault.root.join(".nask").join("nask.yaml"),
+        "version: \"1\"\nprefix: NASK\nconformance:\n  writes: block\n",
+    )
+    .unwrap();
+    let issue = nask_core::issue::create_issue(
+        &vault,
+        "move under block",
+        Some("## Context\n\nintro\n\n## Acceptance\n\n- [ ] pending\n\n## Notes\n\nnotes\n"),
+    )
+    .expect("seed issue");
+    let version = read_doc_version(&vault, &issue.id);
+    let outcome = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::SectionMove(SectionMoveOp {
+            from: vec!["Notes".into()],
+            to: vec!["Context".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("block mode accepts the clean output");
+    assert!(outcome.result.changed);
+    assert!(outcome.result.warnings.is_empty());
+}
+
+#[test]
+fn content_op_batch_records_exactly_one_body_updated_entry() {
+    let vault = temp_vault("content-op-batch-history");
+    let issue = content_issue(&vault, "batch history");
+    let version = read_doc_version(&vault, &issue.id);
+    // Two body-changing ops in ONE batch: the semantic entry is the
+    // batch's, not the op's — exactly one `body: updated`.
+    let ops = vec![
+        ElementOp::ItemAdd(ItemAddOp {
+            item: "first".into(),
+            bullet: None,
+            path: vec!["Acceptance".into()],
+        }),
+        ElementOp::ItemAdd(ItemAddOp {
+            item: "second".into(),
+            bullet: None,
+            path: vec!["Acceptance".into()],
+        }),
+    ];
+    let outcome = unified::edit_elements(&vault, &issue.id, &version, &ops, false, false)
+        .expect("the two-op batch applies");
+    assert!(outcome.result.changed);
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert_eq!(
+        after
+            .history
+            .iter()
+            .filter(|entry| entry.ends_with("body: updated"))
+            .count(),
+        1,
+        "one entry for the batch — {:?}",
+        after.history
+    );
+    assert!(
+        after.body.contains("first") && after.body.contains("second"),
+        "both ops applied: {:?}",
+        after.body
+    );
+}
+
+#[test]
+fn content_ops_reject_on_archived_issue_records() {
+    let vault = temp_vault("content-op-archived");
+    let issue = content_issue(&vault, "archived content");
+    let id = archive_an_issue(&vault, &issue.id);
+    let version = read_doc_version(&vault, &id);
+    let ops = vec![ElementOp::SectionAdd(SectionAddOp {
+        content: "## Added\n\nnew\n".into(),
+        position: Some("end".into()),
+        path: Vec::new(),
+    })];
+    let error = unified::edit_elements(&vault, &id, &version, &ops, false, false)
+        .expect_err("archived records stay out of the body-content family");
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            assert!(!rejection.applied);
+            assert_eq!(rejection.ops.len(), 1, "one verdict per input op");
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("live issue"),
+                "the verdict names the live-issue boundary: {reason}"
+            );
+        }
+        other => panic!("expected a structured rejection: {other:?}"),
+    }
+}
+
+#[test]
+fn related_batches_keep_their_own_history_entries_without_a_generic_body_entry() {
+    // The relationships family records its own semantic entry; the
+    // batch-level `body: updated` fact is the content family's (its ops
+    // carry no entry of their own). Pinned so a change to this
+    // division is deliberate, not drift.
+    let vault = temp_vault("content-op-related-history");
+    let issue = content_issue(&vault, "related history");
+    write_doc(&vault, "history-target", &doc_text());
+    let version = read_doc_version(&vault, &issue.id);
+    let ops = vec![ElementOp::RelatedAdd(RelatedAddOp {
+        issue: None,
+        doc: Some("docs/history-target.md".into()),
+        uri: None,
+        label: Some("target".into()),
+    })];
+    let outcome = unified::edit_elements(&vault, &issue.id, &version, &ops, false, false)
+        .expect("related add applies");
+    assert!(outcome.result.changed);
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        after
+            .history
+            .iter()
+            .any(|entry| entry.contains("related: doc")),
+        "the family's own entry is recorded: {:?}",
+        after.history
+    );
+    assert_eq!(
+        after
+            .history
+            .iter()
+            .filter(|entry| entry.ends_with("body: updated"))
+            .count(),
+        0,
+        "the generic entry is for ops that carry no entry of their own: {:?}",
+        after.history
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the resolution matrix reads as one sequence over one seeded issue; \
+              splitting would scatter the version tokens and body assertions"
+)]
+#[test]
+fn link_and_wikilink_ops_apply_to_live_issue_targets() {
+    let vault = temp_vault("link-issue-success");
+    let issue = content_issue(&vault, "link targets");
+    let peer_doc = write_doc(&vault, "peer", &doc_text());
+    let peer_issue =
+        nask_core::issue::create_issue(&vault, "Peer issue", None).expect("peer issue");
+    let archived_id = {
+        let other =
+            nask_core::issue::create_issue(&vault, "Archived peer", None).expect("archived peer");
+        archive_an_issue(&vault, &other.id)
+    };
+
+    // link_add into a body section; the destination resolves and is
+    // written in the canonical source-relative form.
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::LinkAdd(LinkAddOp {
+            label: "Peer".into(),
+            uri: "docs/peer.md".into(),
+            related: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("link_add applies at the issue target");
+
+    // link_edit then link_remove round-trip on the same indexed link.
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::LinkEdit(LinkEditOp {
+            index: 1,
+            label: Some("Renamed".into()),
+            uri: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("link_edit applies");
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        after.body.contains("[Renamed]")
+            && after
+                .body
+                .contains(&peer_doc.file_name().unwrap().to_string_lossy().to_string()),
+        "the edited label and emitted destination landed: {:?}",
+        after.body
+    );
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::LinkRemove(LinkRemoveOp {
+            index: 1,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("link_remove applies");
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        !after.body.contains("[Renamed]"),
+        "the link was removed: {:?}",
+        after.body
+    );
+
+    // wikilink_add to a live issue id, alias edit, then a closed-archived
+    // id (archive-aware resolution).
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::WikilinkAdd(WikilinkAddOp {
+            target: peer_issue.id.clone(),
+            alias: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("wikilink_add to a live issue id");
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::WikilinkEdit(WikilinkEditOp {
+            index: 1,
+            target: None,
+            alias: Some("buddy".into()),
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("wikilink_edit applies");
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::WikilinkAdd(WikilinkAddOp {
+            target: archived_id.clone(),
+            alias: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("wikilink_add to a closed-archived id");
+    let version = read_doc_version(&vault, &issue.id);
+    unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::WikilinkRemove(WikilinkRemoveOp {
+            index: 1,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("wikilink_remove applies");
+
+    let after = nask_core::issue::read_issue(&vault, &issue.id).expect("reread");
+    assert!(
+        after.body.contains(&format!("[[{archived_id}]]")),
+        "the archived wikilink remains: {:?}",
+        after.body
+    );
+    assert!(
+        !after.body.contains(&format!("[[{}|buddy]]", peer_issue.id)),
+        "the aliased wikilink was removed: {:?}",
+        after.body
+    );
+    // The changed batches record the semantic `body: updated` fact. The
+    // issue History's identical-last-entry rule (the same-second
+    // duplicate-write signature) may collapse repeated identical
+    // entries, so the count is a lower bound here; the single-batch
+    // count is pinned by the dedicated content-op test.
+    assert!(
+        after
+            .history
+            .iter()
+            .any(|entry| entry.ends_with("body: updated")),
+        "the semantic entry is recorded: {:?}",
+        after.history
+    );
+    assert!(
+        !after
+            .history
+            .iter()
+            .any(|entry| entry.contains("batch edit:")),
+        "the element route never records the splice vocabulary: {:?}",
+        after.history
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refusal matrix: the cases share the seeded vault and the \
+              verdict-shape assertions"
+)]
+#[test]
+fn link_family_o2_refusals_on_issue_targets() {
+    let vault = temp_vault("link-issue-refusals");
+    let issue = content_issue(&vault, "o2 refusals");
+    write_doc(&vault, "peer", &doc_text());
+
+    let cases: Vec<(&str, ElementOp, &str)> = vec![
+        (
+            "related placement",
+            ElementOp::LinkAdd(LinkAddOp {
+                label: "P".into(),
+                uri: "https://example.com/x".into(),
+                related: Some(true),
+                path: Vec::new(),
+            }),
+            "related_add",
+        ),
+        (
+            "Related path",
+            ElementOp::LinkAdd(LinkAddOp {
+                label: "P".into(),
+                uri: "https://example.com/x".into(),
+                related: None,
+                path: vec!["Related".into()],
+            }),
+            "related_add",
+        ),
+        (
+            "Wikilink Related path",
+            ElementOp::WikilinkAdd(WikilinkAddOp {
+                target: "docs/peer.md".into(),
+                alias: None,
+                path: vec!["Related".into()],
+            }),
+            "related_add",
+        ),
+        (
+            "Subtasks path",
+            ElementOp::LinkAdd(LinkAddOp {
+                label: "P".into(),
+                uri: "https://example.com/x".into(),
+                related: None,
+                path: vec!["Subtasks".into()],
+            }),
+            "subtask",
+        ),
+        (
+            "Wikilink Subtasks path",
+            ElementOp::WikilinkAdd(WikilinkAddOp {
+                target: "docs/peer.md".into(),
+                alias: None,
+                path: vec!["Subtasks".into()],
+            }),
+            "subtask",
+        ),
+    ];
+    for (label, op, pointer) in cases {
+        let version = read_doc_version(&vault, &issue.id);
+        let error = unified::edit_elements(&vault, &issue.id, &version, &[op], false, false)
+            .expect_err("the O2-managed placement must reject on issues");
+        match error {
+            UnifiedEditError::Rejected(rejection) => {
+                assert!(!rejection.applied, "{label}: nothing written");
+                let verdict = &rejection.ops[0];
+                let reason = verdict.reason.as_deref().unwrap_or_default();
+                let suggestion = verdict.suggestion.as_deref().unwrap_or_default();
+                assert!(
+                    reason.contains(pointer) || suggestion.contains(pointer),
+                    "{label}: the recovery names {pointer}: {reason} / {suggestion}"
+                );
+            }
+            other => panic!("{label}: expected a structured rejection: {other:?}"),
+        }
+    }
+
+    // A wikilink to the issue's own id is a self-link, rejected through
+    // the shared resolution trio.
+    let version = read_doc_version(&vault, &issue.id);
+    let error = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::WikilinkAdd(WikilinkAddOp {
+            target: issue.id.clone(),
+            alias: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("a self-link must reject");
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("self-link") || reason.contains("self"),
+                "self-link rejection: {reason}"
+            );
+        }
+        other => panic!("expected a structured rejection: {other:?}"),
+    }
+
+    // Archived issue records reject the link family (live issues only).
+    let archived_id = archive_an_issue(&vault, &issue.id);
+    let version = read_doc_version(&vault, &archived_id);
+    let error = unified::edit_elements(
+        &vault,
+        &archived_id,
+        &version,
+        &[ElementOp::LinkAdd(LinkAddOp {
+            label: "P".into(),
+            uri: "https://example.com/x".into(),
+            related: None,
+            path: vec!["Notes".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("archived records stay out of the link family");
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("live issue"),
+                "the verdict names the live-issue boundary: {reason}"
+            );
+        }
+        other => panic!("expected a structured rejection: {other:?}"),
+    }
+}
+
+#[test]
+fn issue_gate_rejection_enumerates_the_supported_families() {
+    let vault = temp_vault("issue-gate-message");
+    let issue = content_issue(&vault, "gate message");
+    let version = read_doc_version(&vault, &issue.id);
+    let error = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[frontmatter_set("owner", "alice")],
+        false,
+        false,
+    )
+    .expect_err("frontmatter stays doc-only");
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let verdict = &rejection.ops[0];
+            assert!(!verdict.ok);
+            let reason = verdict.reason.as_deref().unwrap_or_default();
+            for family in [
+                "links",
+                "wikilinks",
+                "sections",
+                "tables",
+                "items",
+                "callouts",
+                "code blocks",
+                "details",
+                "lines",
+                "related",
+                "supersedes",
+                "comments",
+            ] {
+                assert!(
+                    reason.contains(family),
+                    "the reason enumerates {family}: {reason}"
+                );
+            }
+            assert!(
+                reason.contains("frontmatter") && reason.contains("category"),
+                "the reason names the doc-only exclusions: {reason}"
+            );
+            let suggestion = verdict.suggestion.as_deref().unwrap_or_default();
+            assert!(
+                suggestion.contains("issue_update"),
+                "the suggestion points at the issue tool: {suggestion}"
+            );
+            assert!(
+                suggestion.contains("subtask"),
+                "the suggestion keeps the subtask pointer: {suggestion}"
+            );
+            assert!(
+                !reason.contains("  ") && !suggestion.contains("  "),
+                "wire strings carry no interior whitespace runs: {reason:?} / {suggestion:?}"
+            );
+        }
+        other => panic!("expected a structured rejection: {other:?}"),
+    }
+}

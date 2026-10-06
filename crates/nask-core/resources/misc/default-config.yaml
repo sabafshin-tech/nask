@@ -1,0 +1,33 @@
+# The built-in default issue type map. A vault without a `types:` key
+# behaves as if this block were present; `nask init --write-full` writes
+# it into `.nask/nask.yaml`.
+#
+# `task`, `bug`, and `feature` are flat types. The leaf type `sub-issue`
+# requires a parent and may not parent. The `epic` rollup is a non-leaf
+# container: progress rolls up from children (`done_when_children_done`)
+# and `vault doctor` suggests closing once every child is closed — computed at
+# read, never auto-transitioned.
+#
+# Custom types and per-type overrides are configured in this block:
+#   - initial:     the status a new issue of the type starts in
+#   - sequence:    the type's transition sequence (comma-separated)
+#   - exit_rules:  allowed targets per source status
+#   - leaf:        child-only (requires a parent, may not be a parent)
+#   - done_when_children_done: progress rolls up from children
+types:
+  task: {}
+  bug: {}
+  feature: {}
+  sub-issue:
+    leaf: true # leaf types may not be parents
+  epic:
+    done_when_children_done: true # progress rolls up from children
+# Archive policy (config-driven): archive_statuses compact on write;
+# protected_statuses are never evicted by the hard cap; hydrate_statuses
+# may materialize to markdown on edit.
+archive:
+  format: jsonl
+  archive_statuses: [closed]
+  protected_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate]
+  hydrate_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed]
+  hard_limit: 1000

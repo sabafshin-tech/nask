@@ -1,0 +1,3581 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Typed doc CRUD: create from template, read, list, soft delete.
+//!
+//! Contract: docs are Markdown files with YAML frontmatter under
+//! `<root>/docs/`. `create_doc` renders a template (or a body override),
+//! fills the auto fields (`id`, `type`, `title`, `created`, `updated`),
+//! validates against the vault schema, and writes to a slugged path;
+//! `read_doc` / `list_docs` resolve and read existing docs;
+//! `delete_doc` soft-deletes into `<docs>/.trash/`.
+//!
+//! Listing is per-file resilient: [`list_docs`] returns every nask doc
+//! plus unimported docs (parsed but not nask docs, with an ephemeral
+//! index-only id) and per-file errors for docs that do not parse — one
+//! malformed file never aborts the listing.
+//!
+//! Integrity is git-native: docs carry
+//! no per-file content hash — git content addressing, history, and diff
+//! cover modification detection, and external formatters never get
+//! flagged. The JSONL archive keeps its own write-side canonical-line
+//! hash (see [`crate::archive`]).
+
+use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde_yaml::{Mapping, Value};
+use thiserror::Error;
+
+use crate::conformance;
+use crate::issue;
+use crate::parse::{self, Document, ParseError};
+use crate::schema::{self, AUTO_FIELDS, DocSchema, FieldKind, SchemaError};
+use crate::template::{self, TemplateError};
+use crate::vault::Vault;
+
+/// A doc: its file path and parsed document.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct Doc {
+    /// Absolute path of the doc file under the vault's `docs/` tree.
+    pub path: PathBuf,
+    /// The parsed markdown document (frontmatter mapping + body).
+    pub doc: Document,
+}
+
+impl Doc {
+    /// The string value of a frontmatter field, if present.
+    #[must_use]
+    pub fn field_str(&self, name: &str) -> Option<String> {
+        self.doc
+            .frontmatter
+            .as_ref()
+            .and_then(|fm| fm.get(Value::String(name.to_string())))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// Return the SHA-256 version token for the document's current bytes.
+    #[must_use]
+    pub fn version(&self) -> String {
+        crate::edit_batch::version_for(&self.doc.to_markdown())
+    }
+}
+
+/// Errors from doc operations.
+#[derive(Debug, Error)]
+#[allow(clippy::module_name_repetitions)]
+pub enum DocError {
+    /// An I/O error occurred.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// The doc text failed to parse.
+    #[error("parse error: {0}")]
+    Parse(#[from] ParseError),
+    /// The doc violates the vault schema.
+    #[error("schema error: {0}")]
+    Schema(#[from] SchemaError),
+    /// Template resolution or rendering failed.
+    #[error("template error: {0}")]
+    Template(#[from] TemplateError),
+    /// A doc already exists at the target path.
+    #[error("doc already exists: {0}")]
+    Exists(PathBuf),
+    /// No collision-free id could be generated for a new doc
+    /// (the vault was scanned and every candidate id was
+    /// already in use).
+    #[error("could not generate a collision-free id after {0} attempts")]
+    IdGeneration(usize),
+    /// No doc matches the id or path.
+    #[error("doc not found: {0}")]
+    NotFound(String),
+    /// A mutation precondition failed (the ONE policy seam,
+    /// [`crate::mutation`]): the caller's version token was required and
+    /// absent (`precondition_required`) or supplied and stale
+    /// (`precondition_failed`). Carries the current token and the named
+    /// recovery call; the message wording ("you sent" names the
+    /// CALLER's token first, never the inverted `expected` phrasing)
+    /// lives in the seam.
+    #[error(transparent)]
+    Precondition(#[from] crate::mutation::PreconditionError),
+    /// The caller supplied a new doc stem that is not a safe slug
+    /// (lowercase ASCII alnum + hyphens, no leading dot, no path
+    /// separators, non-empty). `Precondition` is reserved for the
+    /// caller-token vs current-doc mismatch; unsafe stems are a
+    /// caller-input error so the agent corrects the input rather than
+    /// re-reading the doc.
+    #[error("invalid new stem {stem:?}: {reason}")]
+    InvalidStem {
+        /// The offending stem supplied by the caller.
+        stem: String,
+        /// Human-readable reason the stem was rejected.
+        reason: String,
+    },
+    /// Category operations are only supported on research-note docs
+    /// (the only type with a `category` field in the default schema;
+    /// the category convention is research-note's).
+    #[error("category is only supported for research-note docs (this doc's type is `{0}`)")]
+    CategoryType(String),
+    /// The category is not a safe `docs/research/<category>/` subdir
+    /// name: empty, whitespace, path separators, `..`, or a leading
+    /// dot are rejected.
+    #[error("invalid category: {0}")]
+    InvalidCategory(String),
+    /// The requested doc type is not declared by the vault's effective
+    /// doc-type manifest. The message lists the valid types (the loud
+    /// `list(kind: doc)` gate — the retired `doc_list --type`
+    /// silent-empty behavior now resolves loudly, never an empty result).
+    #[error("unknown doc type {0:?} (valid types: {1})")]
+    UnknownType(String, String),
+    /// The vault config (`nask.yaml`) `doc_sections:` block is
+    /// malformed (unknown section key, non-boolean toggle, or a
+    /// non-mapping value).
+    #[error("config error: {0}")]
+    Config(String),
+    /// A built-in section is disabled for this doc type in the
+    /// `doc_sections:` config — the operation would manage a section
+    /// the vault disabled.
+    #[error("the `{1}` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
+    SectionDisabled(String, String),
+}
+
+/// Create a typed doc from a template (or `body_override`) and write it.
+///
+/// See [`create_doc_with`] for the full contract; this is the no-category
+/// wrapper.
+///
+/// # Errors
+///
+/// Same as [`create_doc_with`].
+pub fn create_doc(
+    vault: &Vault,
+    doc_type: &str,
+    title: &str,
+    body_override: Option<&str>,
+) -> Result<Doc, DocError> {
+    create_doc_with(vault, doc_type, title, body_override, None)
+}
+
+/// Create a typed doc from a template (or `body_override`) and write it.
+///
+/// See [`create_doc_with_fields`] for the full contract; this is the
+/// no-fields wrapper.
+///
+/// # Errors
+///
+/// Same as [`create_doc_with_fields`].
+pub fn create_doc_with(
+    vault: &Vault,
+    doc_type: &str,
+    title: &str,
+    body_override: Option<&str>,
+    category: Option<&str>,
+) -> Result<Doc, DocError> {
+    create_doc_with_fields(vault, doc_type, title, body_override, category, &[])
+}
+
+/// Create a typed doc from a template (or `body_override`) with `--field`
+/// values and write it.
+///
+/// The doc type must be declared in the effective schema (a built-in
+/// type, or a NEW type registered via `doc_types:` in nask.yaml);
+/// `title` is mandatory. Mandatory fields the user did
+/// not provide are filled from the `--field` values, then from the
+/// template's frontmatter block
+/// (rendered with the base context and parsed as YAML — never leaked
+/// into the body), then from built-in defaults (`status` starts at
+/// `draft`), then, when no value exists anywhere, produce an error
+/// listing every missing field. `--field` values WIN over template
+/// frontmatter defaults (user intent beats the template), and the merged
+/// context feeds the template body render (`{{ }}` sees the fields).
+///
+/// Template policy: a custom-registered type's template at
+/// `.nask/templates/docs/<type>/<type>.md` is MANDATORY for
+/// template-driven create — a missing template is a loud,
+/// actionable error (the `--body-file` escape hatch creates without a
+/// template, but mandatory fields still must be satisfied via
+/// `--field`).
+///
+/// `--field` semantics (house style, Heroku RFC 000282 — repeatable
+/// `key=value`):
+///
+/// - A reserved key (`AUTO_FIELDS` + `type` + `title`) is rejected
+///   loudly — the tool-managed names are never settable via `--field`.
+/// - A declared `field_type` is enforced on the value at write time
+///   (the same check as the FRONTMATTER lint rule), and so is a
+///   declared closed value set (`enum_values`): a value outside the set
+///   is rejected — a non-string value included, since only a member
+///   string satisfies the set.
+/// - Undeclared keys pass through unconstrained (the manifest model says
+///   undeclared = custom, matching `doc frontmatter set`).
+///
+/// ADR docs follow the `docs/adr/ADR-NNNN-<slug>.md` convention: the
+/// number is the max existing ADR number + 1 (first is 0001), the slug
+/// derives from the title, and the doc frontmatter carries
+/// `adr: "ADR-NNNN"`. A second ADR with the same title errors with
+/// [`DocError::Exists`].
+///
+/// Research-note docs follow the category convention: they land at
+/// `docs/research/<category>/<slug>.md` with the frontmatter `category:`
+/// set to the subdir. `category` (the explicit value, or `projects` when
+/// absent) is derived from the target subdir — the `--category` flag's
+/// fallback. Other doc types ignore `category` and keep the flat `docs/`
+/// layout.
+///
+/// # Errors
+///
+/// - [`DocError::Schema`] when the type is unknown, `title` is empty, a
+///   `--field` key is reserved or its value mismatches a declared
+///   `field_type` or closed value set, or mandatory fields are missing
+///   with no field value, no template frontmatter value, and no default.
+/// - [`DocError::Template`] when no template exists for the type (for a
+///   custom-registered type the error names the template to create and
+///   the `--body-file` escape hatch), the render fails, or the template
+///   frontmatter is malformed.
+/// - [`DocError::Exists`] when the slugged target path already exists.
+/// - [`DocError::IdGeneration`] when no collision-free id could be
+///   derived.
+/// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
+///   failures — [`DocError::Parse`] also carries the pre-write refusal
+///   of a canonical render the parser refuses: a refused create writes
+///   nothing.
+#[expect(
+    clippy::too_many_lines,
+    reason = "create pipeline (template render, field merge, id derivation, write) reads as one narrative; splitting would scatter the invariants"
+)]
+pub fn create_doc_with_fields(
+    vault: &Vault,
+    doc_type: &str,
+    title: &str,
+    body_override: Option<&str>,
+    category: Option<&str>,
+    fields: &[(String, serde_yaml::Value)],
+) -> Result<Doc, DocError> {
+    if title.is_empty() {
+        return Err(DocError::Schema(SchemaError::MissingMandatory(
+            "title".to_string(),
+        )));
+    }
+    let schema = load_schema(vault)?;
+    let schema_type = schema.doc_types.get(doc_type).ok_or_else(|| {
+        let mut valid: Vec<String> = schema.doc_types.keys().cloned().collect();
+        valid.sort();
+        SchemaError::UnknownDocType {
+            requested: doc_type.to_string(),
+            valid,
+        }
+    })?;
+
+    // `--field` validation (D): reserved keys rejected loudly, declared
+    // field_types and closed value sets enforced at write time,
+    // undeclared keys pass through. The values are already-parsed YAML
+    // scalars; the CLI/MCP layer owns the `key=value` → `Value` parsing.
+    let mut user_fields: Mapping = Mapping::new();
+    for (name, value) in fields {
+        if is_reserved_key(&Value::String(name.clone())) {
+            return Err(DocError::Schema(SchemaError::Config(format!(
+                "field {name:?} is reserved (tool-managed) — cannot be set via --field"
+            ))));
+        }
+        if let Some(expected) = schema_type
+            .fields
+            .get(name)
+            .and_then(|spec| spec.field_type)
+            && !crate::conformance::value_matches_type(value, expected)
+        {
+            return Err(DocError::Schema(SchemaError::Config(format!(
+                "field {name:?} must be a {expected}, got {}",
+                crate::conformance::scalar_kind(value)
+            ))));
+        }
+        if let Some(allowed) = schema_type
+            .fields
+            .get(name)
+            .and_then(|spec| spec.enum_values.as_deref())
+            && !crate::conformance::value_matches_enum(value, allowed)
+        {
+            let found = match value.as_str() {
+                Some(text) => format!("`{text}`"),
+                None => crate::conformance::scalar_kind(value).to_string(),
+            };
+            return Err(DocError::Schema(SchemaError::Config(format!(
+                "field {name:?} must be one of: {} (found {found})",
+                allowed.join(", ")
+            ))));
+        }
+        user_fields.insert(Value::String(name.clone()), value.clone());
+    }
+
+    let now = issue::now_rfc3339();
+    let id = crate::ids::generate_unique_id(
+        vault,
+        &format!("{doc_type}:{title}:{now}:{}", crate::ids::fresh_salt()),
+    )?;
+    let mut base_ctx = template::ctx_for(title, &id, &now);
+    // Research-note docs follow the category convention: the explicit
+    // `category` parameter wins, an explicit `fields.category` value is
+    // the equivalent alternative (user intent), and `projects` is the
+    // fallback subdir. The effective value renders the template's
+    // `category: "{{ category }}"` frontmatter AND satisfies the
+    // mandatory field on every route — including the body-override
+    // route, where template resolution (and with it the rendered
+    // frontmatter) is skipped.
+    // The category runs the same loud validation as
+    // `doc category set` — an unsafe name never reaches the filesystem.
+    let research_category = if doc_type == "research-note" {
+        let explicit_field = user_fields
+            .get(string("category"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let category = category
+            .map(str::to_string)
+            .or(explicit_field)
+            .unwrap_or_else(|| "projects".to_string());
+        validate_category(&category)?;
+        Some(category)
+    } else {
+        None
+    };
+    if let Some(category) = &research_category {
+        base_ctx.insert(string("category"), string(category));
+    }
+    // ADRs are documents with a sequential number: derive the next
+    // number from the existing `docs/adr/ADR-NNNN-*` files and reject
+    // duplicate titles. The number is exposed to the template as `adr` so
+    // the bundled template's `adr: "{{ adr }}"` frontmatter renders the
+    // real value.
+    let adr_number = if doc_type == "adr" {
+        let (next, collision) = adr_sequence(vault, title)?;
+        if let Some(existing) = collision {
+            return Err(DocError::Exists(existing));
+        }
+        let number = format!("ADR-{next:04}");
+        base_ctx.insert(string("adr"), string(&number));
+        Some(number)
+    } else {
+        None
+    };
+
+    // Resolve the template: its frontmatter block (rendered with the base
+    // context, then parsed as YAML) supplies default values for mandatory
+    // fields. A missing template is deferred so that a missing-mandatory
+    // error wins when no template could have supplied values anyway. For
+    // a custom-registered doc type the template is
+    // MANDATORY: a NotFound becomes a loud, actionable error naming the
+    // template to create (or the `--body-file` escape hatch); built-in
+    // types keep the plain template-not-found message (a disabled
+    // template is a different failure).
+    let mut template_fm: Mapping = Mapping::new();
+    let mut template_body = String::new();
+    let mut template_error: Option<TemplateError> = None;
+    if body_override.is_none() {
+        match template::resolve_template(vault, doc_type) {
+            Ok(source) => {
+                let (fm_source, body_source) = match template::split_frontmatter(&source)? {
+                    Some((fm, body)) => (fm.to_string(), body.to_string()),
+                    None => (String::new(), source),
+                };
+                if !fm_source.trim().is_empty() {
+                    let rendered = template::render(&fm_source, &base_ctx)?;
+                    template_fm = if rendered.trim().is_empty() {
+                        Mapping::new()
+                    } else {
+                        serde_yaml::from_str(&rendered)
+                            .map_err(TemplateError::InvalidFrontmatter)?
+                    };
+                }
+                template_body = body_source;
+            }
+            Err(TemplateError::NotFound(name))
+                if !crate::schema::builtin_schema()
+                    .doc_types
+                    .contains_key(doc_type) =>
+            {
+                template_error = Some(TemplateError::MissingTemplateForCustomType { name });
+            }
+            Err(error) => template_error = Some(error),
+        }
+    }
+    // Template placeholders are never persisted in the doc's
+    // frontmatter. A value the context substituted is real; anything
+    // still placeholder-shaped (angle-bracket tokens, pipe-separated
+    // choice lists) is dropped here — before the mandatory-field chain,
+    // so a mandatory field whose only default is a placeholder errors
+    // loudly instead of writing a non-conformant doc. User `--field`
+    // values are merged later and always persist (intent-respecting).
+    // The PRE-strip values stay in the body context: body placeholders
+    // are the user-fillable scaffold (they keep rendering).
+    let template_fm_for_body = template_fm.clone();
+    strip_frontmatter_placeholders(&mut template_fm);
+
+    // Mandatory fields the user did not provide: `--field` values win
+    // (user intent beats the template), then template frontmatter, then
+    // built-in defaults, then a loud error listing everything that is
+    // still missing.
+    let mut defaults: Mapping = Mapping::new();
+    let mut missing: Vec<String> = Vec::new();
+    for (name, spec) in &schema_type.fields {
+        if spec.kind != FieldKind::Mandatory
+            || AUTO_FIELDS.contains(&name.as_str())
+            || name == "title"
+        {
+            continue;
+        }
+        let key = Value::String(name.clone());
+        if let Some(value) = user_fields.get(&key) {
+            defaults.insert(key, value.clone());
+        } else if let Some(value) = template_fm.get(&key) {
+            defaults.insert(key, value.clone());
+        } else if name == "category"
+            && let Some(category) = &research_category
+        {
+            // The derived category (param or explicit
+            // field, defaulted to `projects`) is a real value — on the
+            // body-override route the template cannot supply it.
+            defaults.insert(key, string(category));
+        } else if let Some(value) = default_field_value(name) {
+            defaults.insert(key, Value::String(value.to_string()));
+        } else {
+            missing.push(name.clone());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(DocError::Schema(SchemaError::MissingMandatory(
+            missing.join(", "),
+        )));
+    }
+    if let Some(error) = template_error {
+        return Err(DocError::Template(error));
+    }
+
+    // Render the body with the full context: auto fields plus any template
+    // frontmatter values and `--field` values, so bodies can reference
+    // them too.
+    let mut body = if let Some(text) = body_override {
+        normalize_body(text)
+    } else {
+        let mut body_ctx = base_ctx.clone();
+        // The pre-strip template values feed the body render: body
+        // placeholders are the user-fillable scaffold.
+        for (key, value) in template_fm_for_body
+            .iter()
+            .chain(defaults.iter())
+            .chain(user_fields.iter())
+        {
+            body_ctx.insert(key.clone(), value.clone());
+        }
+        normalize_body(&template::render(&template_body, &body_ctx)?)
+    };
+
+    // Auto-managed `## History` (fixed at END, mirroring the issue
+    // History convention `- <ts> <description>`): appended when the
+    // doc type's `doc_sections:` config enables it (the doc_sections
+    // config — the template-detection skip heuristic is gone; a type
+    // with its own revision history declares `history: false` in
+    // nask.yaml).
+    let doc_sections = vault
+        .doc_sections_config()
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    if doc_sections.enabled(doc_type, crate::doc_sections::Section::History) {
+        body = append_history_entry(&body, &format!("{now} created"));
+    }
+    // Doc-format toggles (opt-in): renumber headings, then insert the
+    // auto TOC — same order and semantics as the write path.
+    if doc_sections.numbering_enabled(doc_type) {
+        body = crate::heading::renumber_headings(&body);
+    }
+    if doc_sections.enabled(doc_type, crate::doc_sections::Section::Toc)
+        && let Some(with_toc) = crate::heading::insert_toc(&body)
+    {
+        body = with_toc;
+    }
+    body = crate::fold::fold_managed_tail(&body);
+
+    let mut frontmatter = Mapping::new();
+    frontmatter.insert(string("id"), string(&id));
+    frontmatter.insert(string("type"), string(doc_type));
+    frontmatter.insert(string("title"), string(title));
+    frontmatter.insert(string("created"), string(&now));
+    frontmatter.insert(string("updated"), string(&now));
+    for (key, value) in template_fm
+        .iter()
+        .chain(defaults.iter())
+        .chain(user_fields.iter())
+    {
+        if is_reserved_key(key) {
+            continue;
+        }
+        frontmatter.insert(key.clone(), value.clone());
+    }
+    if let Some(number) = &adr_number {
+        // The derived ADR number wins over any template placeholder, and
+        // is present even with a body override or a user template.
+        frontmatter.insert(string("adr"), string(number));
+    }
+    if let Some(category) = &research_category {
+        // The derived category wins over the template placeholder.
+        frontmatter.insert(string("category"), string(category));
+    }
+    let text = render_doc_text(&frontmatter, &body);
+
+    let slug = slugify(title);
+    let file_stem = if slug.is_empty() {
+        id.as_str()
+    } else {
+        slug.as_str()
+    };
+    let mut path = match &adr_number {
+        Some(number) => vault
+            .docs_dir()
+            .join("adr")
+            .join(format!("{number}-{file_stem}.md")),
+        None => match &research_category {
+            Some(category) => vault
+                .docs_dir()
+                .join("research")
+                .join(category)
+                .join(format!("{file_stem}.md")),
+            None => vault.docs_dir().join(format!("{file_stem}.md")),
+        },
+    };
+    if path.exists() {
+        // A slug collision with a DIFFERENT title must not be reported as a
+        // duplicate (e.g. "hello world" vs "hello 中文 world"): fall back to
+        // the id-based name, which is unique per title + timestamp.
+        let same_title = match fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| Document::parse(&text).ok())
+        {
+            Some(doc) => doc
+                .frontmatter
+                .as_ref()
+                .and_then(|fm| fm.get(Value::String("title".to_string())))
+                .and_then(Value::as_str)
+                .is_some_and(|existing| existing == title),
+            None => false,
+        };
+        if same_title {
+            return Err(DocError::Exists(path));
+        }
+        path = match &adr_number {
+            Some(number) => vault
+                .docs_dir()
+                .join("adr")
+                .join(format!("{number}-{id}.md")),
+            None => match &research_category {
+                Some(category) => vault
+                    .docs_dir()
+                    .join("research")
+                    .join(category)
+                    .join(format!("{id}.md")),
+                None => vault.docs_dir().join(format!("{id}.md")),
+            },
+        };
+        if path.exists() {
+            return Err(DocError::Exists(path));
+        }
+    }
+    // The render gate runs before the layout is scaffolded and before any
+    // byte lands: a refused create leaves the vault untouched. The gate
+    // is parseability PLUS the equality contract — on the create path the
+    // constructed mapping is the source, so the render must re-parse to
+    // it exactly; a parseable-but-lossy render (a nested non-scalar key)
+    // is refused instead of stored restructured.
+    parse::refuse_lossy_render(
+        &path.display().to_string(),
+        &frontmatter,
+        Document::parse(&text).map(|parsed| parsed.frontmatter.unwrap_or_default()),
+    )?;
+    fs::create_dir_all(match &adr_number {
+        Some(_) => vault.docs_dir().join("adr"),
+        None => match &research_category {
+            Some(category) => vault.docs_dir().join("research").join(category),
+            None => vault.docs_dir(),
+        },
+    })?;
+    // The create path writes through the shared atomic writer, so a
+    // crash mid-write cannot truncate the new doc.
+    crate::edit_batch::write_atomic(&path, &text)?;
+
+    // The post-write read-back is the round-trip assertion: the bytes on
+    // disk parse back to the doc just rendered.
+    let doc = Document::parse(&fs::read_to_string(&path)?)?;
+    Ok(Doc { path, doc })
+}
+
+impl From<crate::ids::IdsError> for DocError {
+    fn from(error: crate::ids::IdsError) -> Self {
+        match error {
+            crate::ids::IdsError::Io(io) => DocError::Io(io),
+            crate::ids::IdsError::Exhausted(attempts) => DocError::IdGeneration(attempts),
+            // A rejected config key is a configuration failure; the
+            // doc write path surfaces it verbatim (loud, no guessing).
+            crate::ids::IdsError::Config(message) => DocError::Config(message),
+        }
+    }
+}
+
+/// Read a doc by full path (under `docs_dir`), file stem, or frontmatter
+/// id.
+///
+/// Paths outside `docs_dir` and parent-traversal paths are rejected.
+///
+/// # Errors
+///
+/// [`DocError::NotFound`] when nothing matches; [`DocError::Parse`] when
+/// a matching file does not parse; [`DocError::Io`] on filesystem errors.
+pub fn read_doc(vault: &Vault, id_or_path: &str) -> Result<Doc, DocError> {
+    let path = resolve_doc_path(vault, id_or_path)?;
+    read_doc_file(&path)
+}
+
+/// Validate a caller-provided version against a document snapshot.
+///
+/// The comparison is the ONE policy seam ([`crate::mutation::check`]):
+/// absence is the typed `precondition_required` class; a mismatch is
+/// `precondition_failed` naming the sent and the current token.
+///
+/// # Errors
+///
+/// Returns [`DocError::Precondition`] with the typed class and the named
+/// recovery call when the versions do not match.
+pub fn validate_version(doc: &Doc, expected_version: &str) -> Result<(), DocError> {
+    let target = doc_recovery_target(doc);
+    crate::mutation::check(&doc.version(), Some(expected_version), &target).map_err(DocError::from)
+}
+
+/// The recovery target of a doc: the frontmatter id when present (the
+/// canonical address), else the doc's path — what a rejected caller can
+/// pass back to `read` (the seam's [`crate::mutation::RecoveryCall`]).
+fn doc_recovery_target(doc: &Doc) -> String {
+    doc.field_str("id")
+        .unwrap_or_else(|| doc.path.display().to_string())
+}
+
+/// One parsed-but-not-nask doc: listed with an ephemeral index-only id
+/// and the reason it is not a nask doc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct UnimportedDoc {
+    /// Absolute path of the file under the vault's `docs/` tree.
+    pub path: PathBuf,
+    /// Ephemeral id derived from the vault-relative path. It exists only
+    /// in listing output — never written into the file — so it cannot
+    /// collide with generated ids (distinct `idx-` prefix) and is stable
+    /// across runs.
+    pub id: String,
+    /// Title from the first heading, falling back to the file stem.
+    pub title: String,
+    /// Why the file is not a nask doc (missing frontmatter, missing
+    /// mandatory or auto fields, or failing schema validation).
+    pub reason: String,
+}
+
+/// The result of a doc listing: every nask doc, every unimported doc,
+/// and per-file errors — one malformed file never aborts the listing.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct DocListReport {
+    /// Nask docs (parse + conformant), sorted by path, filtered by
+    /// `doc_type` when one was requested.
+    pub docs: Vec<Doc>,
+    /// Parsed docs that are not nask docs, with an ephemeral index-only
+    /// id and the reason. Listed whenever no `doc_type` filter is active
+    /// (they have no valid type to filter on — a typed listing is about
+    /// typed docs; unimported docs surface through the unfiltered list,
+    /// `nask doctor`, and `nask doc import`).
+    pub unimported: Vec<UnimportedDoc>,
+    /// Files that did not parse (or could not be read), with the error —
+    /// the listing continues past a bad file. The error names the file.
+    pub errors: Vec<(PathBuf, String)>,
+}
+
+/// Validate a doc-side type filter against the vault's effective
+/// doc-type manifest — the loud gate of the unified `list(kind: doc)`
+/// tool: an unknown type is a
+/// [`DocError::UnknownType`] naming the valid types, never a silent
+/// empty result (the retired `doc_list --type`
+/// silently matched nothing).
+///
+/// # Errors
+///
+/// [`DocError::UnknownType`] when `doc_type` is not declared by the
+/// effective manifest; [`DocError::Schema`] when the manifest cannot
+/// load.
+pub fn validate_doc_type(vault: &Vault, doc_type: &str) -> Result<(), DocError> {
+    let schema = load_schema(vault)?;
+    if schema.doc_types.contains_key(doc_type) {
+        return Ok(());
+    }
+    let mut valid: Vec<&str> = schema.doc_types.keys().map(String::as_str).collect();
+    valid.sort_unstable();
+    Err(DocError::UnknownType(
+        doc_type.to_string(),
+        valid.join(", "),
+    ))
+}
+
+/// List all docs, optionally filtered by frontmatter `type`.
+///
+/// Trashed docs (under `docs/.trash/`) are excluded. Results are sorted
+/// by path. Listing is per-file resilient: a doc that does not parse is
+/// reported in [`DocListReport::errors`] (path + reason) and the rest of
+/// the vault still lists; a parsed doc that is not a nask doc (missing
+/// frontmatter, mandatory fields, or auto fields) is reported in
+/// [`DocListReport::unimported`] with an ephemeral index-only id.
+///
+/// # Errors
+///
+/// [`DocError::Io`] when the docs directory walk itself fails; per-file
+/// read and parse failures never abort the listing.
+pub fn list_docs(vault: &Vault, doc_type: Option<&str>) -> Result<DocListReport, DocError> {
+    let schema = load_schema(vault)?;
+    let mut report = DocListReport::default();
+    for path in doc_paths(vault)? {
+        let doc = match read_doc_file(&path) {
+            Ok(doc) => doc,
+            // Parse AND read failures are per-file: the listing continues
+            // past a bad file and reports it by path.
+            Err(error) => {
+                report.errors.push((path, error.to_string()));
+                continue;
+            }
+        };
+        if doc_type.is_some_and(|wanted| doc.field_str("type").as_deref() != Some(wanted)) {
+            continue;
+        }
+        // Classification is filter-independent: a doc with a MATCHING
+        // declared type but missing auto fields is still not a nask doc
+        // and must never surface as a typed doc with a blank id (list
+        // filter P2). Only the rendering hides unimported entries when a
+        // type filter is active.
+        if let Ok(Some(reason)) = nask_doc_problem(&schema, &path) {
+            if doc_type.is_none() {
+                report.unimported.push(UnimportedDoc {
+                    title: first_heading(&doc.doc.body).unwrap_or_else(|| {
+                        path.file_stem()
+                            .and_then(OsStr::to_str)
+                            .unwrap_or("doc")
+                            .to_string()
+                    }),
+                    id: ephemeral_id(vault, &path),
+                    path,
+                    reason,
+                });
+            }
+            continue;
+        }
+        report.docs.push(doc);
+    }
+    report.docs.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(report)
+}
+
+/// The ephemeral index-only id of an unimported doc: `idx-` plus the
+/// first 8 hex chars of the sha256 of the vault-relative path. Stable
+/// across runs, path-unique, and never colliding with generated ids
+/// (different prefix).
+#[must_use]
+fn ephemeral_id(vault: &Vault, path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let relative = path.strip_prefix(&vault.root).unwrap_or(path);
+    let digest = Sha256::digest(relative.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(8);
+    for byte in digest.iter().take(4) {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("idx-{hex}")
+}
+
+/// Soft-delete a doc: move it to `<docs_dir>/.trash/`.
+///
+/// Returns the destination path. A name collision in the trash gets a
+/// timestamp suffix instead of being clobbered.
+///
+/// The tokenless building block: the CLI surface requires the
+/// version-checked [`delete_doc_checked`].
+///
+/// # Errors
+///
+/// [`DocError::NotFound`] when nothing matches; [`DocError::Io`] on
+/// filesystem errors.
+pub fn delete_doc(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
+    let path = resolve_doc_path(vault, id_or_path)?;
+    let trash = vault.docs_dir().join(".trash");
+    fs::create_dir_all(&trash)?;
+    let target = trash_target_for(&path, &trash);
+    fs::rename(&path, &target)?;
+    Ok(target)
+}
+
+/// Version-checked soft-delete: the caller MUST
+/// supply the target's current version token. The token is validated
+/// before and re-validated under the per-target cross-process lock (the
+/// same bind-under-lock shape as [`doc_rename_checked`]), so a
+/// concurrent write between the token being served and this delete
+/// lands as a loud [`DocError::Precondition`] instead of a
+/// silently-trashed newer state.
+///
+/// # Errors
+///
+/// [`DocError::Precondition`] on an absent token (the typed
+/// `precondition_required` class) or when the token does not match the
+/// current doc; [`DocError::NotFound`] when nothing matches;
+/// [`DocError::Io`] on filesystem errors.
+pub fn delete_doc_checked(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+) -> Result<PathBuf, DocError> {
+    if expected_version.is_empty() {
+        return Err(DocError::Precondition(
+            crate::mutation::PreconditionError::required(id_or_path),
+        ));
+    }
+    let current = read_doc(vault, id_or_path)?;
+    validate_version(&current, expected_version)?;
+    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
+    let current = read_doc(vault, &current.path.display().to_string())?;
+    validate_version(&current, expected_version)?;
+    let path = current.path;
+    let trash = vault.docs_dir().join(".trash");
+    fs::create_dir_all(&trash)?;
+    let target = trash_target_for(&path, &trash);
+    fs::rename(&path, &target)?;
+    Ok(target)
+}
+
+/// The trash destination for `path`: same name, or a timestamp suffix on
+/// collision (never clobbered).
+fn trash_target_for(path: &Path, trash: &Path) -> PathBuf {
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
+    let mut target = trash.join(file_name);
+    if target.exists() {
+        let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
+        let extension = path.extension().and_then(OsStr::to_str).unwrap_or("md");
+        let stamp = issue::now_rfc3339().replace(':', "-");
+        target = trash.join(format!("{stem}-{stamp}.{extension}"));
+    }
+    target
+}
+
+/// The original stem of a trashed doc file: the `-<RFC3339-stamp>`
+/// collision suffix that [`trash_target_for`] appends is stripped, so
+/// `collision-2026-09-08T00-12-34Z` matches the caller's `collision`.
+/// The strip is END-anchored and matches the EXACT stamp shape
+/// (`-YYYY-MM-DDTHH-MM-SSZ`, the `now_rfc3339().replace(':', "-")` form
+/// the trash path appends): a legit stem containing a `-20xx` yearish
+/// token (`changelog-2023-notes`) is never mis-stripped.
+fn trashed_base_stem(stem: &str) -> &str {
+    // The stamp suffix appended by `trash_target_for`:
+    // `-` + `YYYY-MM-DDTHH-MM-SS` + `Z` (21 chars).
+    const STAMP_LEN: usize = 21;
+    let Some(cut) = stem.len().checked_sub(STAMP_LEN) else {
+        return stem;
+    };
+    let suffix = &stem[cut..];
+    let bytes = suffix.as_bytes();
+    let digits = |from: usize, to: usize| (from..to).all(|i| bytes[i].is_ascii_digit());
+    let is_stamp = bytes[0] == b'-'
+        && digits(1, 5)
+        && bytes[5] == b'-'
+        && digits(6, 8)
+        && bytes[8] == b'-'
+        && digits(9, 11)
+        && bytes[11] == b'T'
+        && digits(12, 14)
+        && bytes[14] == b'-'
+        && digits(15, 17)
+        && bytes[17] == b'-'
+        && digits(18, 20)
+        && bytes[20] == b'Z';
+    if is_stamp { &stem[..cut] } else { stem }
+}
+
+/// Restore a trashed doc: find the matching file under
+/// `<docs_dir>/.trash/` and move it back to `docs/`. The primary address
+/// is the frontmatter `id` (unique, stable across timestamp suffixes);
+/// the fallback is the original stem (a collision suffix is stripped
+/// from the trashed file name). Ambiguity and no-match are loud errors
+/// that list the trashed candidates (with their ids) so the caller can
+/// re-address by id. The restored file keeps its name; a live-file name
+/// collision in `docs/` gets the same timestamp suffix the trash path
+/// uses (never clobbered).
+///
+/// # Errors
+///
+/// [`DocError::NotFound`] when nothing matches (the message lists the
+/// mismatching trashed candidates); [`DocError::Io`] on filesystem
+/// errors.
+pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
+    let trash = vault.docs_dir().join(".trash");
+    if !trash.is_dir() {
+        return Err(DocError::NotFound(id_or_stem.to_string()));
+    }
+    let wanted = id_or_stem.trim().trim_end_matches(".md");
+    let mut id_matches: Vec<PathBuf> = Vec::new();
+    let mut stem_matches: Vec<PathBuf> = Vec::new();
+    let mut candidates: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&trash)? {
+        let path = entry?.path();
+        if path.extension().and_then(OsStr::to_str) != Some("md") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
+        let text = fs::read_to_string(&path)?;
+        let id = Document::parse(&text)
+            .ok()
+            .and_then(|doc| doc.frontmatter)
+            .and_then(|fm| fm.get(Value::String("id".to_string())).cloned())
+            .and_then(|v| v.as_str().map(str::to_string));
+        let label = format!("{stem} (id: {})", id.as_deref().unwrap_or("<none>"));
+        candidates.push(label);
+        if id.as_deref() == Some(wanted) {
+            id_matches.push(path.clone());
+        } else if trashed_base_stem(stem) == wanted {
+            stem_matches.push(path.clone());
+        }
+    }
+    let path = if id_matches.len() == 1 {
+        id_matches.remove(0)
+    } else if id_matches.len() > 1 {
+        return Err(DocError::NotFound(format!(
+            "restore {wanted:?}: {} trashed docs share the id ({})",
+            id_matches.len(),
+            id_matches
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    } else if stem_matches.len() == 1 {
+        stem_matches.remove(0)
+    } else if !stem_matches.is_empty() {
+        return Err(DocError::NotFound(format!(
+            "restore {wanted:?} is ambiguous: {}",
+            stem_matches
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    } else {
+        return Err(DocError::NotFound(format!(
+            "no trashed doc matches {wanted:?} (trashed: {})",
+            if candidates.is_empty() {
+                "none".to_string()
+            } else {
+                candidates.join(", ")
+            }
+        )));
+    };
+    let docs = vault.docs_dir();
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
+    let mut target = docs.join(file_name);
+    if target.exists() {
+        let stem = trashed_base_stem(path.file_stem().and_then(OsStr::to_str).unwrap_or("doc"));
+        let stamp = issue::now_rfc3339().replace(':', "-");
+        target = docs.join(format!("{stem}-{stamp}.md"));
+    }
+    fs::rename(&path, &target)?;
+    Ok(target)
+}
+
+/// Recompute the auto fields after body edits: bump `updated` and strip
+/// the obsolete derived keys (`content_hash`, `word_count`). Keys
+/// written by earlier versions are cleaned on the next write. Pure —
+/// does not write the file.
+///
+/// A field rewrite the canonical re-render cannot perform faithfully (a
+/// frontmatter entry with a non-scalar key) steps aside: the input
+/// frontmatter text is kept verbatim and only that field update is
+/// skipped, so the enclosing write still lands without restructuring the
+/// entry.
+#[must_use]
+pub fn update_doc_auto_fields(doc: &Doc) -> Doc {
+    update_doc_auto_fields_at(doc, &issue::now_rfc3339())
+}
+
+/// The [`update_doc_auto_fields`] rewrite with a caller-supplied `updated`
+/// stamp — the shared stamp of a paired write: the auto History entry and
+/// the `updated` field carry the same timestamp, so the managed pair is
+/// exact by construction.
+#[must_use]
+fn update_doc_auto_fields_at(doc: &Doc, updated: &str) -> Doc {
+    let text = doc.doc.to_markdown();
+
+    let with_updated = set_key(&text, "updated", string(updated), &text);
+    let without_hash = remove_key(&with_updated, "content_hash", &with_updated);
+    let final_text = remove_key(&without_hash, "word_count", &without_hash);
+
+    // A refused rewrite steps aside: `set_key`/`remove_key` keep their
+    // input text when the canonical re-render is lossy (a non-scalar
+    // frontmatter key the mapping renderer cannot carry faithfully), so
+    // the entry survives byte-identically and only that field update is
+    // skipped. The final parse guard keeps the input doc when the text
+    // still fails to parse — a broken doc is never persisted silently.
+    match Document::parse(&final_text) {
+        Ok(parsed) => Doc {
+            path: doc.path.clone(),
+            doc: parsed,
+        },
+        Err(_) => doc.clone(),
+    }
+}
+
+/// Replace a doc's full text and persist it, recomputing the auto fields
+/// (`updated`; `content_hash`/`word_count` are dropped) exactly like
+/// `doc edit`.
+///
+/// The new text must parse as markdown + frontmatter — the write path
+/// never persists an unparseable document. The auto-field recomputation
+/// steps aside for a frontmatter the canonical re-render cannot represent
+/// faithfully (an entry with a non-scalar key): the supplied frontmatter
+/// block is written byte-identically and only the auto-field bump is
+/// skipped. Returns the persisted doc.
+///
+/// `id_or_path` resolves like [`read_doc`]: step 1 matches an exact path
+/// (deterministic when absolute and under `docs/`), step 2 the file
+/// stem, step 3 the frontmatter id. Callers that already hold the exact
+/// target path MUST pass it (step 1) instead of a stem: a stem is
+/// ambiguous when another doc shares the filename, and a stem
+/// re-resolution after a move writes through the arbitrary first match
+/// in readdir order (the duplicate-stem data-loss bug).
+///
+/// # Errors
+///
+/// - [`DocError::NotFound`] when nothing matches `id_or_path`.
+/// - [`DocError::Parse`] when the new text does not parse.
+/// - [`DocError::Io`] on filesystem errors.
+pub fn write_doc_text(vault: &Vault, id_or_path: &str, text: &str) -> Result<Doc, DocError> {
+    write_doc_text_with_version(vault, id_or_path, None, text)
+}
+
+/// Replace a doc's full text only when its current bytes match a caller
+/// version token.
+///
+/// The version is checked after acquiring the target lock and immediately
+/// before preparation and atomic replacement, so a concurrent writer cannot
+/// turn a validated read-modify-write into a lost update.
+///
+/// # Errors
+///
+/// Same as [`write_doc_text`], plus [`DocError::Precondition`] when the
+/// caller's token is absent or not current.
+pub fn write_doc_text_checked(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+    text: &str,
+) -> Result<Doc, DocError> {
+    write_doc_text_with_version(vault, id_or_path, Some(expected_version), text)
+}
+
+fn write_doc_text_with_version(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: Option<&str>,
+    text: &str,
+) -> Result<Doc, DocError> {
+    let current = read_doc(vault, id_or_path)?;
+    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
+    let current = read_doc(vault, &current.path.display().to_string())?;
+    if let Some(expected_version) = expected_version {
+        validate_version(&current, expected_version)?;
+    }
+    let current_text = current.doc.to_markdown();
+    let updated = prepare_doc_text(vault, &current.path, &current_text, text)?;
+    match crate::edit_batch::write_atomic_checked(
+        &updated.path,
+        &current_text,
+        &updated.doc.to_markdown(),
+    ) {
+        Ok(()) => Ok(updated),
+        Err(crate::edit_batch::AtomicWriteError::Io(error)) => Err(DocError::Io(error)),
+        Err(crate::edit_batch::AtomicWriteError::Stale { actual }) => {
+            if let Some(expected) = expected_version {
+                // The lock-held re-check is the guard form of the one
+                // check: the caller's token against the bytes
+                // that won the race.
+                if let Err(precondition) =
+                    crate::mutation::check(&actual, Some(expected), id_or_path)
+                {
+                    return Err(DocError::Precondition(precondition));
+                }
+            }
+            Err(DocError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("doc changed before atomic write; current version is {actual}"),
+            )))
+        }
+    }
+}
+
+/// Prepare a full doc replacement without writing it.
+///
+/// This is the canonical doc transformation used by both ordinary writes and
+/// the batch editor. It recomputes configured auto sections and fields in
+/// memory so callers can validate the complete result before replacement.
+///
+/// Pairing contract: the auto History entry and the `updated` field move
+/// together — from ONE shared stamp — and only when the write changes the
+/// body (a frontmatter-only write moves neither), so `updated` equals the
+/// last History entry on any history-enabled doc the tool has written.
+/// That equality is the invariant the doctor pairing check asserts. A
+/// write that changes nothing returns the current document untouched: no
+/// entry and no re-stamp.
+///
+/// # Errors
+///
+/// Returns the same parse and configuration errors as [`write_doc_text`].
+pub(crate) fn prepare_doc_text(
+    vault: &Vault,
+    path: &Path,
+    current_text: &str,
+    text: &str,
+) -> Result<Doc, DocError> {
+    let current = Document::parse(current_text)?;
+    let current_doc = Doc {
+        path: path.to_path_buf(),
+        doc: current,
+    };
+    let current_logical_body = crate::fold::unfold_managed_tail(&current_doc.doc.body);
+    let mut parsed = Document::parse(text)?;
+    // Managed tails are a render concern. Work on the logical body while
+    // appending history or applying formatting, then fold them again at the
+    // canonical write boundary below.
+    parsed.body = crate::fold::unfold_managed_tail(&parsed.body);
+    // Normalize over-long GFM table delimiter cells (more
+    // than three hyphens, e.g. `|-----|`) to exactly `---` (alignment
+    // colons preserved) on every doc write — rumdl's compact formatter
+    // preserves over-long separators verbatim, so nask fixes them
+    // itself. Byte-identical when nothing is over-long.
+    parsed.body = crate::edit_ops::normalize_table_delimiters(&parsed.body);
+    // The canonical body tail is exactly one trailing newline —
+    // trailing whitespace and blank lines never survive a write, so a
+    // hand-edited dirty tail is normalized on the next write and the
+    // managed-tail fold never wraps garbage.
+    parsed.body = ensure_single_trailing_newline(&parsed.body);
+    // The auto History list serializes tight — legacy loose
+    // lists normalize on the next changed write.
+    parsed.body = normalize_history_list(&parsed.body);
+    let doc_sections = vault
+        .doc_sections_config()
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    let doc_type = current_doc
+        .field_str("type")
+        .unwrap_or_else(|| "doc".to_string());
+    // Doc-format toggles (opt-in, `doc_sections:` config), in the same
+    // order as create: heading renumbering first (the TOC reflects the
+    // numbered titles), then the auto `## History` append, then the auto
+    // `## Table of Contents` refresh — a section first created by this
+    // write (the auto History on a doc that had none) is already indexed
+    // by the TOC it regenerates, so consecutive writes cannot churn the
+    // TOC. All three are no-op when the body is already in
+    // the canonical shape (renumber is byte-stable, the TOC is replaced
+    // in place), so a no-op write adds no history entry.
+    if doc_sections.numbering_enabled(&doc_type) {
+        parsed.body = crate::heading::renumber_headings(&parsed.body);
+    }
+    // A changed write appends an auto `## History` `- <ts> updated` entry
+    // when the doc type's `doc_sections:` config enables it and the BODY
+    // changed (same config-driven rule as create; a body-identical write
+    // touches only the frontmatter block it was given). A
+    // delimiter-normalization change counts as a body change.
+    //
+    // The entry's stamp and the `updated` field are the SAME stamp (the
+    // managed pair is exact by construction; `nask vault doctor` asserts
+    // it), so the two `now()` reads the earlier two-call pairing had are
+    // gone. A frontmatter-only write moves NEITHER: `updated` is the stamp
+    // of the last content revision, so the pair cannot drift on any
+    // tool-written doc.
+    //
+    // The appended timestamp is monotonic against the
+    // PRE-write body's own last History entry — never equal to it. The
+    // canonical write path runs under the per-target flock with the
+    // re-read current body (the seam's own guarantee), so serialized
+    // same-doc writes that land in the same second still produce
+    // distinct History timestamps; a duplicated same-second entry is
+    // the stale-reappend signature the server must never emit.
+    let body_changed = current_logical_body != parsed.body;
+    let changed = body_changed || current_doc.doc.frontmatter != parsed.frontmatter;
+    if !changed {
+        // A byte-level no-op: the caller's document and the current one
+        // agree, so the write path emits nothing — no re-stamp, no entry,
+        // no normalization rewrite.
+        return Ok(current_doc);
+    }
+    let mut stamp: Option<String> = None;
+    if body_changed && doc_sections.enabled(&doc_type, crate::doc_sections::Section::History) {
+        let at = next_history_timestamp(&current_logical_body);
+        parsed.body = append_history_entry(&parsed.body, &format!("{at} updated"));
+        stamp = Some(at);
+    }
+    if doc_sections.enabled(&doc_type, crate::doc_sections::Section::Toc)
+        && let Some(with_toc) = crate::heading::insert_toc(&parsed.body)
+    {
+        parsed.body = with_toc;
+    }
+    parsed.body = crate::fold::fold_managed_tail(&parsed.body);
+    let updated = match (body_changed, stamp) {
+        // The auto History entry and the `updated` field ride one stamp.
+        (true, Some(stamp)) => update_doc_auto_fields_at(
+            &Doc {
+                path: current_doc.path,
+                doc: parsed,
+            },
+            &stamp,
+        ),
+        // A body change with history disabled still moves `updated` (the
+        // field tracks content revisions), but there is no entry to pair.
+        (true, None) => update_doc_auto_fields(&Doc {
+            path: current_doc.path,
+            doc: parsed,
+        }),
+        // A frontmatter-only write keeps `updated` where it was — equal to
+        // the last History entry — so the pair stays exact.
+        (false, _) => match current_doc.field_str("updated") {
+            Some(updated) => update_doc_auto_fields_at(
+                &Doc {
+                    path: current_doc.path,
+                    doc: parsed,
+                },
+                &updated,
+            ),
+            None => Doc {
+                path: current_doc.path,
+                doc: parsed,
+            },
+        },
+    };
+    Ok(updated)
+}
+
+/// Canonicalize an edited doc candidate in memory, without writing it.
+///
+/// The element-op gate uses this before persistence because some typed
+/// transforms deliberately produce a temporary managed-tail intermediate:
+/// replacing the inner `## Comments` section leaves the old enclosing
+/// `</details>` outside that section range. [`prepare_doc_text`] unfolds and
+/// refolds the complete tail, so validation must inspect this canonical
+/// candidate rather than reject the transient unclosed wrapper.
+///
+/// The returned text is exactly the candidate [`write_doc_text_checked`]
+/// prepares under its lock from the same current bytes. This helper performs
+/// no I/O and exists only to make the validation frame explicit.
+///
+/// # Errors
+///
+/// Returns the same parse and configuration errors as [`prepare_doc_text`].
+pub(crate) fn canonicalize_doc_text(
+    vault: &Vault,
+    path: &Path,
+    current_text: &str,
+    text: &str,
+) -> Result<String, DocError> {
+    prepare_doc_text(vault, path, current_text, text).map(|doc| doc.doc.to_markdown())
+}
+
+/// Replace a doc's body (everything after the frontmatter block) and
+/// persist it, recomputing the auto fields exactly like
+/// [`write_doc_text`]. The frontmatter block is preserved byte-for-byte;
+/// the new body must parse as markdown.
+///
+/// # Errors
+///
+/// Same as [`write_doc_text`].
+pub fn write_doc_body(vault: &Vault, id_or_path: &str, body: &str) -> Result<Doc, DocError> {
+    let mut parsed = read_doc(vault, id_or_path)?.doc;
+    parsed.body = body.to_string();
+    write_doc_text(vault, id_or_path, &parsed.to_markdown())
+}
+
+/// Replace a doc body only when its current bytes match a caller version
+/// token.
+///
+/// The outer read validates the caller's token, then the resolved
+/// `current.path` is threaded into the inner writer so the lock and the
+/// final version check bind to the same file the outer read inspected:
+/// re-resolving the alias inside the inner writer would let a duplicate
+/// stem or a concurrent rename bind the write to a different file (or
+/// surface a false stale error against the wrong sibling).
+///
+/// # Errors
+///
+/// Same as [`write_doc_body`], plus [`DocError::Precondition`] when the
+/// caller's token is absent or not current.
+pub fn write_doc_body_checked(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+    body: &str,
+) -> Result<Doc, DocError> {
+    let current = read_doc(vault, id_or_path)?;
+    validate_version(&current, expected_version)?;
+    let mut parsed = current.doc.clone();
+    parsed.body = body.to_string();
+    write_doc_text_checked(
+        vault,
+        &current.path.display().to_string(),
+        expected_version,
+        &parsed.to_markdown(),
+    )
+}
+
+/// The result of converting one foreign doc into a nask doc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::module_name_repetitions)]
+pub enum ImportOutcome {
+    /// The file was converted (or would be, under dry-run).
+    Converted {
+        /// Frontmatter keys added or recomputed by the import.
+        added: Vec<String>,
+        /// Required body section headings inserted by the skeleton-only
+        /// backfill (`--skeleton-only`) — never template prose; empty
+        /// when none were added.
+        sections_added: Vec<String>,
+        /// The doc type the file was imported as: the declared type when
+        /// it is known, else the schema default.
+        doc_type: String,
+    },
+    /// The file was already a conformant nask doc; nothing to do.
+    AlreadyNote,
+}
+
+/// Options of a doc import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::module_name_repetitions)]
+pub struct ImportOptions {
+    /// Print what would change without writing (nothing is written).
+    pub dry_run: bool,
+    /// Backfill the missing required sections of the doc type as bare
+    /// HEADINGS — skeleton-only, never the template's placeholder prose
+    /// (opt-in; the default preserves the body byte-for-byte). Only
+    /// fires when the doc type is declared in the schema and its
+    /// template resolves; required sections the template lacks stay
+    /// missing (reported by lint/doctor).
+    pub skeleton_only: bool,
+    /// Import as the shape-free `raw` caliber: the file is managed
+    /// without template conformance (no required sections, title
+    /// optional). A different declared type is preserved verbatim as
+    /// `original_type`; sections are never backfilled.
+    pub raw: bool,
+}
+
+/// Why `path` (a markdown file under `docs/`) is not a nask doc, or
+/// `None` when it is one. A nask doc parses, carries the required fields
+/// and every auto field, and validates against the schema. Shared by
+/// `nask doctor` (report-only finding) and `nask doc import` (no-op
+/// detection).
+///
+/// # Errors
+///
+/// [`DocError::Io`] when the file cannot be read. Parse failures are
+/// returned as a problem description so doctor can report them without
+/// rewriting the foreign file.
+/// The cheap field-presence checks of [`nask_doc_problem`] run on an
+/// already-parsed document: why the frontmatter is not nask-shaped
+/// (no frontmatter, missing mandatory `type`/`title`, missing auto
+/// fields), or `None` when the checks pass. The schema validation
+/// (declared type known, mandatory custom fields, issue value
+/// constraints) is deliberately NOT part of this check — it stays in
+/// [`nask_doc_problem`] for doctor/list and gates the convert path of
+/// [`import_doc_opts`] (validate-on-convert). Pure in-memory: no disk
+/// read, no re-parse.
+///
+/// `title` is required for classification iff the effective manifest of
+/// the declared type requires it: an override declaring
+/// `title: {kind: optional}` — or omitting `title` entirely
+/// (shallow-replace) — classifies a title-less doc, consistent with
+/// `validate_doc`. An unknown declared type stays title-required (it
+/// fails schema validation anyway). `type` and the auto fields are hard
+/// requirements (the invariant layer).
+fn frontmatter_field_problem(doc: &Document, schema: &DocSchema) -> Option<String> {
+    let Some(frontmatter) = doc.frontmatter.as_ref() else {
+        return Some("no frontmatter".to_string());
+    };
+
+    if !non_empty_str(frontmatter, "type") {
+        return Some("missing mandatory field: type".to_string());
+    }
+    let declared = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let title_required = schema.doc_types.get(declared).is_none_or(|doc_type| {
+        doc_type
+            .fields
+            .get("title")
+            .is_none_or(|spec| spec.kind == FieldKind::Mandatory)
+    });
+    if title_required && !non_empty_str(frontmatter, "title") {
+        return Some("missing mandatory field: title".to_string());
+    }
+    let missing: Vec<&str> = AUTO_FIELDS
+        .iter()
+        .filter(|name| !auto_field_present(frontmatter, name))
+        .copied()
+        .collect();
+    if !missing.is_empty() {
+        return Some(format!("missing auto field(s): {}", missing.join(", ")));
+    }
+    None
+}
+
+/// Whether a frontmatter string field is present and non-empty.
+fn non_empty_str(frontmatter: &Mapping, key: &str) -> bool {
+    frontmatter
+        .get(Value::String(key.to_string()))
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+/// The first conformance problem of the markdown file at `path`
+/// (parse, frontmatter-field, or schema validation), as a human-readable
+/// reason — [`None`] when the doc conforms. Used by `nask validate` and
+/// import screening.
+///
+/// # Errors
+///
+/// [`DocError`] when the file cannot be read or a schema lookup fails.
+pub fn nask_doc_problem(schema: &DocSchema, path: &Path) -> Result<Option<String>, DocError> {
+    let text = fs::read_to_string(path)?;
+    let doc = match Document::parse(&text) {
+        Ok(doc) => doc,
+        Err(error) => return Ok(Some(format!("parse error: {error}"))),
+    };
+    if let Some(problem) = frontmatter_field_problem(&doc, schema) {
+        return Ok(Some(problem));
+    }
+    // The field checks above passed, so frontmatter is present and
+    // `type` is a non-empty string — the lookups below cannot fail. The
+    // re-check mirrors the helper's contract without panicking.
+    let Some(frontmatter) = doc.frontmatter.as_ref() else {
+        return Ok(Some("no frontmatter".to_string()));
+    };
+    let declared = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .ok_or_else(|| SchemaError::InvalidValue {
+            field: "type".to_string(),
+            value: "not a string".to_string(),
+        })?;
+    if let Err(error) = schema::validate_doc(schema, declared, frontmatter) {
+        return Ok(Some(format!("schema error: {error}")));
+    }
+    Ok(None)
+}
+
+/// Whether a [`nask_doc_problem`] reason describes a genuinely foreign
+/// doc that `nask doc import` can convert. `false` for a nask-shaped
+/// doc that only fails schema validation (e.g. a mandatory custom field
+/// added to the schema after the doc was written): import no-ops on it
+/// ([`ImportOutcome::AlreadyNote`] when the doc is hash-consistent) —
+/// the fix is a frontmatter edit, which doctor surfaces.
+#[must_use]
+pub fn import_can_convert(reason: &str) -> bool {
+    !reason.starts_with("schema error:")
+}
+
+/// Convert a foreign markdown file under `docs/` into a nask doc, in
+/// place: add the missing auto fields (`id` via the ids generator, `type`
+/// from the schema default, `title` from the first heading or file name,
+/// `created`/`updated`; a filled `updated` takes the body's last auto
+/// `## History` entry stamp when the type enables History, so the managed
+/// pair stays exact), preserve every existing frontmatter key and
+/// value (round-trip), and keep the body byte-identical. Only
+/// frontmatter changes — the body is never rewritten unless
+/// `--skeleton-only` opts into the skeleton-only section backfill (or
+/// `--raw` switches the doc to the shape-free caliber). The
+/// obsolete derived keys (`content_hash`, `word_count`) written by
+/// earlier nask versions are stripped; any other unknown key is
+/// preserved.
+///
+/// Conversion is an explicit opt-in — `doctor --fix` never auto-converts.
+/// With `dry_run`, nothing is written. Re-importing a conformant doc is a
+/// no-op ([`ImportOutcome::AlreadyNote`]). See [`import_doc_opts`] for
+/// the full option set.
+///
+/// # Errors
+///
+/// Same as [`import_doc_opts`].
+pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOutcome, DocError> {
+    import_doc_opts(
+        vault,
+        path,
+        ImportOptions {
+            dry_run,
+            skeleton_only: false,
+            raw: false,
+        },
+    )
+}
+
+/// Convert a foreign markdown file under `docs/` into a nask doc, in
+/// place, honoring [`ImportOptions`].
+///
+/// The default never touches the body (byte-for-byte preservation); with
+/// `skeleton_only`, the missing required sections of the resolved doc
+/// type are backfilled as bare headings (no template placeholder prose)
+/// before the remaining auto fields are set and reported in
+/// [`ImportOutcome::Converted::sections_added`]. With `raw`, the doc is
+/// converted to the shape-free `raw` caliber instead (no sections).
+///
+/// # Errors
+///
+/// - [`DocError::NotFound`] when `path` is outside `docs/` or not a
+///   `*.md` file.
+/// - [`DocError::Io`] when the file cannot be read or written.
+/// - [`DocError::Parse`] when the document does not parse (malformed
+///   frontmatter cannot be safely merged).
+/// - [`DocError::Schema`] when the document declares an unknown doc
+///   type, no default type exists, or the converted document still fails
+///   validation.
+pub fn import_doc_opts(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+) -> Result<ImportOutcome, DocError> {
+    let schema = load_schema(vault)?;
+    import_doc_opts_with_schema(vault, path, opts, &schema)
+}
+
+/// Convert one foreign markdown file under `docs/` into a nask doc with
+/// an already-loaded schema. The per-run schema cache: a batch loop
+/// (CLI `doc import`, MCP `doc_import`) parses `.nask/schema.yaml` once
+/// and reuses it for every file instead of re-reading/re-parsing it per
+/// file. Semantics identical to [`import_doc_opts`]; see there for the
+/// option and error contract.
+///
+/// # Errors
+///
+/// Same as [`import_doc_opts`], minus the schema-load failure (the
+/// caller owns it).
+#[expect(
+    clippy::too_many_lines,
+    reason = "import pipeline (classify, frontmatter merge, section checks, write) is one narrative; splitting would scatter the invariants"
+)]
+pub fn import_doc_opts_with_schema(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    schema: &DocSchema,
+) -> Result<ImportOutcome, DocError> {
+    if !is_importable_path(vault, path) {
+        return Err(DocError::NotFound(format!(
+            "path is not an importable markdown file under docs/: {}",
+            path.display()
+        )));
+    }
+    // A missing file is NotFound, named — not a bare I/O error (the
+    // per-file import report and the MCP tool both surface the error
+    // without the CLI's path wrapper).
+    if !path.is_file() {
+        return Err(DocError::NotFound(path.display().to_string()));
+    }
+    let text = fs::read_to_string(path)?;
+    let doc = Document::parse(&text)?;
+
+    // The frontmatter of the original file: foreign keys are preserved
+    // verbatim; only missing/recomputed keys are written.
+    let frontmatter = doc.frontmatter.as_ref();
+    let existing_string = |fm: Option<&Mapping>, key: &str| {
+        fm.and_then(|fm| fm.get(Value::String(key.to_string())))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+    };
+
+    // The doc type: `raw` (the explicit shape-free caliber) wins when
+    // requested; otherwise a declared type wins when it is in the
+    // schema, and a missing or UNKNOWN declared type falls back to the
+    // schema default (`doc` in the default schema) so foreign docs with
+    // partial frontmatter always import. A declared type that differs
+    // from the target is preserved verbatim under `original_type` (see
+    // below) instead of being discarded.
+    let declared_type = existing_string(frontmatter, "type");
+    let doc_type = if opts.raw {
+        "raw".to_string()
+    } else {
+        match declared_type.as_deref() {
+            Some(declared) if schema.doc_types.contains_key(declared) => declared.to_string(),
+            _ => default_doc_type(schema)?,
+        }
+    };
+
+    let mut current = text;
+    let mut added: Vec<String> = Vec::new();
+    let mut sections_added: Vec<String> = Vec::new();
+
+    // Optional section backfill: the default preserves the body
+    // byte-for-byte; `--skeleton-only` inserts the missing required
+    // sections as bare headings — never the template's placeholder prose.
+    // Runs before the auto-field pass. Sections the template lacks are
+    // not fabricated.
+    if opts.skeleton_only && schema.doc_types.contains_key(&doc_type) {
+        let old_headings: Vec<String> = parse::flat_headings(&doc.body)
+            .iter()
+            .map(|heading| heading.title.clone())
+            .collect();
+        if let Ok(source) = template::resolve_template(vault, &doc_type)
+            && let Some(backfilled) =
+                conformance::backfill_missing_sections(schema, &doc_type, &current, &source)
+        {
+            current = backfilled;
+            let parsed = Document::parse(&current)?;
+            sections_added = parse::flat_headings(&parsed.body)
+                .iter()
+                .map(|heading| heading.title.clone())
+                .filter(|title| {
+                    !old_headings
+                        .iter()
+                        .any(|old| old.eq_ignore_ascii_case(title))
+                })
+                .collect();
+        }
+    }
+
+    // No-op detection on the *original* state, cheap-first: the
+    // field-presence checks run on the in-hand document — no second
+    // disk read, no re-parse (the old path re-read the file inside
+    // `nask_doc_problem`). Full schema validation is deferred to the
+    // convert path below (validate-on-convert): a doc whose cheap checks
+    // pass is AlreadyNote even when a mandatory custom field is missing
+    // (schema drift after the doc was written) — `nask lint`/`nask
+    // doctor` surface that. (A conformant doc whose required sections
+    // were missing — e.g. created with a body override — proceeds when
+    // the backfill actually added them.)
+    // A pending `--raw` caliber switch also forces the convert path: an
+    // otherwise-conformant doc of another type is not a no-op when the
+    // caller explicitly asked for shape-free management.
+    let raw_type_change = opts.raw && declared_type.as_deref() != Some("raw");
+    if sections_added.is_empty()
+        && !raw_type_change
+        && frontmatter_field_problem(&doc, schema).is_none()
+    {
+        return Ok(ImportOutcome::AlreadyNote);
+    }
+
+    // Re-parse the working text (the backfill may have extended it) and
+    // fill the missing frontmatter keys.
+    let working = Document::parse(&current)?;
+    let working_fm = working.frontmatter.as_ref();
+    let now = issue::now_rfc3339();
+
+    let title = existing_string(working_fm, "title").unwrap_or_else(|| {
+        first_heading(&working.body).unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("doc")
+                .to_string()
+        })
+    });
+    if existing_string(working_fm, "title").is_none() {
+        set_import_key(&mut current, "title", string(&title), &mut added)?;
+    }
+    if existing_string(working_fm, "type").is_none() {
+        set_import_key(&mut current, "type", string(&doc_type), &mut added)?;
+    } else if declared_type.as_deref() != Some(doc_type.as_str()) {
+        // The declared type differs from the target (an unknown type's
+        // fallback, or a `--raw` caliber switch): the target type is
+        // written in place and the original value survives verbatim as
+        // `original_type` (a custom key — schema validation ignores
+        // unknown keys), so no information is lost. The rewrite is
+        // reported in `added`.
+        if existing_string(working_fm, "original_type").is_none()
+            && let Some(original) = declared_type.as_deref()
+        {
+            set_import_key(&mut current, "original_type", string(original), &mut added)?;
+        }
+        current = parse::set_frontmatter_key(&current, "type", string(&doc_type))?;
+        if !added.iter().any(|key| key == "type") {
+            added.push("type".to_string());
+        }
+    }
+    // research-note category fallback: a research note with
+    // a type but no category lands in the default category
+    // (`projects`, the create convention). The file itself does NOT
+    // move — `doc category set` is the tool that relocates docs.
+    if doc_type == "research-note" && existing_string(working_fm, "category").is_none() {
+        set_import_key(&mut current, "category", string("projects"), &mut added)?;
+    }
+    if existing_string(working_fm, "id").is_none() {
+        let id = crate::ids::generate_unique_id(
+            vault,
+            &format!("{doc_type}:{title}:{now}:{}", crate::ids::fresh_salt()),
+        )?;
+        set_import_key(&mut current, "id", string(&id), &mut added)?;
+    }
+    if existing_string(working_fm, "created").is_none() {
+        set_import_key(&mut current, "created", string(&now), &mut added)?;
+    }
+    if existing_string(working_fm, "updated").is_none() {
+        // A filled `updated` pairs with the doc's own last auto History
+        // entry when the type manages one: the import keeps the body
+        // byte-for-byte, so the last entry's stamp IS the last content
+        // revision's — and `nask vault doctor` asserts that equality. A
+        // type without the History toggle, or a body with no parseable
+        // entry, keeps the `now` fallback (outside the check's scope).
+        let history_enabled = vault
+            .doc_sections_config()
+            .map_err(|error| DocError::Config(error.to_string()))?
+            .enabled(&doc_type, crate::doc_sections::Section::History);
+        let filled = if history_enabled {
+            let logical_body = crate::fold::unfold_managed_tail(&working.body);
+            last_history_timestamp(&logical_body).unwrap_or(now)
+        } else {
+            now
+        };
+        set_import_key(&mut current, "updated", string(&filled), &mut added)?;
+    }
+
+    // Strip the obsolete derived keys (content_hash, word_count) that
+    // earlier nask versions wrote. Any other unknown key survives
+    // untouched.
+    let mut final_text = current;
+    final_text = parse::remove_frontmatter_key(&final_text, "content_hash")?;
+    final_text = parse::remove_frontmatter_key(&final_text, "word_count")?;
+    // The body is preserved byte-for-byte EXCEPT the tail —
+    // the serializer owns it, so a foreign file ending with blank lines
+    // or whitespace is normalized on import.
+    final_text = ensure_single_trailing_newline(&final_text);
+
+    // The converted document must be a valid nask doc.
+    let final_doc = Document::parse(&final_text)?;
+    let final_fm = final_doc
+        .frontmatter
+        .as_ref()
+        .ok_or_else(|| SchemaError::MissingMandatory("frontmatter".to_string()))?;
+    schema::validate_doc(schema, &doc_type, final_fm).map_err(DocError::Schema)?;
+
+    if !opts.dry_run {
+        // The converted document is written through the shared
+        // atomic writer (same-dir temp → sync_all → rename) — a direct
+        // `fs::write` would bypass the write_atomic class.
+        crate::edit_batch::write_atomic(path, &final_text)?;
+    }
+    Ok(ImportOutcome::Converted {
+        added,
+        sections_added,
+        doc_type,
+    })
+}
+
+/// Convert one foreign markdown file under `docs/` into a nask doc,
+/// enforcing the caller-supplied `expected_version` ONLY when the
+/// conversion rewrites an existing nask doc (frontmatter drift detected
+/// or required-section backfill triggered). The fresh-conversion path —
+/// a foreign file with no frontmatter / not a nask doc — needs no caller
+/// version because the freshly generated artifact IS the version; an
+/// empty token is allowed there (an explicit force-style bypass is
+/// forbidden for new creation).
+///
+/// The version preflight reads the file in its current state and
+/// validates the caller token against [`Doc::version`]; the inner
+/// [`import_doc_opts_with_schema`] runs unchanged. The preflight is
+/// redundant on the `dry_run` path (no byte on disk is touched) but
+/// still applied so the CLI/MCP error model is uniform — a stale caller
+/// fails the same way whether or not it would have written.
+///
+/// An empty `expected_version` on the overwrite path is rejected as
+/// the typed `precondition_required` class ([`DocError::Precondition`])
+/// — the same loud shape as [`crate::issue::IssueError::Precondition`].
+///
+/// # Errors
+///
+/// Same as [`import_doc_opts_with_schema`], plus
+/// [`DocError::Precondition`] with the typed `precondition_required`
+/// class when `expected_version` is empty on the overwrite path, or the
+/// `precondition_failed` class when the caller's token does not match
+/// the current on-disk doc.
+pub fn import_doc_opts_with_schema_checked(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    expected_version: &str,
+) -> Result<ImportOutcome, DocError> {
+    // Foreign-file fresh conversion: the artifact IS the version, so an
+    // empty caller token is allowed. A truly foreign file (no frontmatter
+    // or no `type`) needs no caller version because the freshly
+    // generated artifact IS the version.
+    //
+    // The version is required ONLY on the overwrite path — a file that
+    // already parses as a conformant nask doc AND has detected drift
+    // (cheap frontmatter field problem). A conformant re-import is a
+    // no-op (`AlreadyNote`) and needs no caller version (no write
+    // happens); a force-style bypass is forbidden for new creation,
+    // and an `AlreadyNote` is the no-creation case.
+    if path.is_file() {
+        let on_disk = fs::read_to_string(path)?;
+        let schema = load_schema(vault)?;
+        // Detect the convert path: a file with frontmatter whose
+        // `type` is set AND that has a cheap frontmatter field
+        // problem is the existing-nask-doc-with-drift overwrite path.
+        // A truly foreign file (no `type` field, parse failure) goes
+        // through fresh conversion and needs no version. A
+        // conformant doc (no cheap problem) is `AlreadyNote` and needs
+        // no version.
+        let needs_caller_version = match Document::parse(&on_disk) {
+            Ok(parsed) => {
+                let has_type = parsed.frontmatter.as_ref().is_some_and(|fm| {
+                    fm.get(Value::String("type".to_string()))
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.trim().is_empty())
+                });
+                // The convert path needs caller version only when the
+                // doc is an existing nask doc AND has detected drift.
+                has_type && frontmatter_field_problem(&parsed, &schema).is_some()
+            }
+            // A parse failure is foreign; the convert path will
+            // surface the parse error with the usual loud message.
+            Err(_) => false,
+        };
+        if needs_caller_version {
+            let current = read_doc(vault, &path.display().to_string())?;
+            if expected_version.is_empty() {
+                return Err(DocError::Precondition(
+                    crate::mutation::PreconditionError::required(&path.display().to_string()),
+                ));
+            }
+            validate_version(&current, expected_version)?;
+        }
+    }
+    // Delegate to the canonical writer.
+    let schema = load_schema(vault)?;
+    import_doc_opts_with_schema(vault, path, opts, &schema)
+}
+
+/// The result of a category change: the file's path before and after the
+/// move. `from == to` when the doc already lived in the requested
+/// category (a no-op).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct CategoryChange {
+    /// The file's path before the move.
+    pub from: PathBuf,
+    /// The file's path after the move.
+    pub to: PathBuf,
+}
+
+/// Read the frontmatter `category` of a research-note doc.
+///
+/// # Errors
+///
+/// - [`DocError::NotFound`] when nothing matches `id_or_path`.
+/// - [`DocError::CategoryType`] when the doc is not a research-note.
+/// - [`DocError::Schema`] when the doc has no `category` value (the
+///   field is mandatory for research-note docs).
+pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError> {
+    let doc = read_doc(vault, id_or_path)?;
+    let doc_type = doc.field_str("type").unwrap_or_default();
+    if doc_type != "research-note" {
+        return Err(DocError::CategoryType(doc_type));
+    }
+    doc.field_str("category")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| DocError::Schema(SchemaError::MissingMandatory("category".to_string())))
+}
+
+/// Set the frontmatter `category` of a research-note doc and move the
+/// file into `docs/research/<category>/` (keeping the filename).
+///
+/// The move is the point of the operation: the category subdir IS the
+/// category, so a category change relocates the doc. The frontmatter is
+/// updated through the canonical write path (auto fields refreshed,
+/// auto History entry per the type rule). Links to the doc keep resolving —
+/// graph resolution is stem-based and the filename does not change, so
+/// both wikilinks and path-form links resolve at the new location (the
+/// old path text still resolves through the stem fallback; only the
+/// human-readable path is stale).
+///
+/// Category names must be a single safe path segment: non-empty, no
+/// whitespace, no `/` or `\`, no `..`, no leading dot. Any safe name is
+/// allowed (parity with `doc create --category`, which accepts new
+/// categories freely; `projects` is the default when unset).
+///
+/// A refusal leaves zero side effects: the category-updated bytes are
+/// computed before the inbound-link rewrites and the move, so a
+/// frontmatter the canonical re-render cannot represent faithfully is
+/// refused with the file untouched. A doc already at the target path is
+/// completed (the frontmatter category written) — only a doc whose path
+/// AND frontmatter already agree is a no-op.
+///
+/// # Errors
+///
+/// - [`DocError::NotFound`] when nothing matches `id_or_path`.
+/// - [`DocError::CategoryType`] when the doc is not a research-note.
+/// - [`DocError::InvalidCategory`] when `category` is not a safe subdir
+///   name.
+/// - [`DocError::Exists`] when the target path already holds a file.
+/// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
+///   failures.
+pub fn set_doc_category(
+    vault: &Vault,
+    id_or_path: &str,
+    category: &str,
+) -> Result<CategoryChange, DocError> {
+    let doc = read_doc(vault, id_or_path)?;
+    let doc_type = doc.field_str("type").unwrap_or_default();
+    if doc_type != "research-note" {
+        return Err(DocError::CategoryType(doc_type));
+    }
+    validate_category(category)?;
+    let file_name = doc
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
+    let target = vault
+        .docs_dir()
+        .join("research")
+        .join(category)
+        .join(file_name);
+    // Compute the category-updated candidate BEFORE any side effect: the
+    // frontmatter rewrite can be refused (a lossy render), and a refusal
+    // must leave the vault untouched — no inbound rewrite, no move. The
+    // bytes are the same the post-move read would take.
+    let text = fs::read_to_string(&doc.path)?;
+    let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
+    if target == doc.path {
+        // The file already sits at the category's home: the op is
+        // complete only when the frontmatter agrees. A stale or absent
+        // category must still be written (the retry completes the
+        // operation) — the path alone must never short-circuit to Ok.
+        if doc.field_str("category").as_deref() == Some(category) {
+            return Ok(CategoryChange {
+                from: doc.path.clone(),
+                to: doc.path,
+            });
+        }
+        write_doc_text(vault, &target.display().to_string(), &with_category)?;
+        return Ok(CategoryChange {
+            from: doc.path.clone(),
+            to: doc.path,
+        });
+    }
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
+    let target_parent = target
+        .parent()
+        .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+    // Rewrite the inbound links BEFORE the move, through the same
+    // all-or-nothing cycle the rename uses: every file that names the
+    // old path (in any accepted form) is repointed at the moved file's
+    // own relative destination. A stale inbound token blocks the move
+    // with nothing written, so the doc never relocates with a stale
+    // inbound link behind it.
+    let rewrites = plan_inbound_rewrites(
+        vault,
+        &graph_normalize_path(vault, &doc.path),
+        &graph_normalize_path(vault, &target),
+    )?;
+    apply_inbound_rewrites(vault, &rewrites)?;
+    // Move next, then write the category-updated candidate through the
+    // canonical write path, writing through the RESOLVED TARGET PATH.
+    // Resolution step 1 (the exact path, absolute under docs/) is
+    // deterministic; re-resolving by stem would race with a
+    // same-filename doc in another category and overwrite the WRONG
+    // file. If the write fails the doc is still at the right place with
+    // the error surfaced loudly.
+    fs::create_dir_all(target_parent)?;
+    fs::rename(&doc.path, &target)?;
+    write_doc_text(vault, &target.display().to_string(), &with_category)?;
+    Ok(CategoryChange {
+        from: doc.path,
+        to: target,
+    })
+}
+
+/// Same as [`set_doc_category`], plus [`DocError::Precondition`] when
+/// the caller's `expected_version` is absent or not current. The version
+/// is checked against the doc the function resolves, before any move
+/// or write — a stale token never relocates the file. The final
+/// frontmatter write goes through [`write_doc_text_checked`] so a
+/// concurrent mutation that lands between the outer validation and the
+/// inner write cannot produce a lost update (the inner write holds the
+/// target lock and re-checks the token).
+///
+/// The inbound-link rewrite cycle runs inside the same lock, with the
+/// same all-or-nothing semantics as the rename: a stale inbound token
+/// blocks the move with no inbound file written.
+///
+/// # Errors
+///
+/// Same as [`set_doc_category`], plus [`DocError::Precondition`] when
+/// the caller's token is absent or not current, or when an inbound
+/// file's captured token is stale (the move is aborted and the file is
+/// left at its original path).
+pub fn set_doc_category_checked(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+    category: &str,
+) -> Result<CategoryChange, DocError> {
+    set_doc_category_checked_inner(vault, id_or_path, expected_version, category, None)
+}
+
+/// Test-only seam for the category move's abort contract: runs the real
+/// move with a caller-supplied inbound plan, so a stale inbound token can
+/// be injected against the seam's own ordering (the plan is otherwise
+/// built internally from a fresh graph).
+#[doc(hidden)]
+pub fn set_doc_category_checked_with_plan_for_test(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+    category: &str,
+    plan: InboundPlan,
+) -> Result<CategoryChange, DocError> {
+    set_doc_category_checked_inner(vault, id_or_path, expected_version, category, Some(plan))
+}
+
+fn set_doc_category_checked_inner(
+    vault: &Vault,
+    id_or_path: &str,
+    expected_version: &str,
+    category: &str,
+    plan: Option<InboundPlan>,
+) -> Result<CategoryChange, DocError> {
+    let doc = read_doc(vault, id_or_path)?;
+    validate_version(&doc, expected_version)?;
+    let lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
+    // Re-read under the lock so the version check and the move bind to
+    // the same file the lock is held for; re-resolution would otherwise
+    // let a concurrent rename bind the move to a different file.
+    let doc = read_doc(vault, &doc.path.display().to_string())?;
+    validate_version(&doc, expected_version)?;
+    let doc_type = doc.field_str("type").unwrap_or_default();
+    if doc_type != "research-note" {
+        return Err(DocError::CategoryType(doc_type));
+    }
+    validate_category(category)?;
+    let file_name = doc
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
+    let target = vault
+        .docs_dir()
+        .join("research")
+        .join(category)
+        .join(file_name);
+    // Compute the category-updated candidate BEFORE any side effect: the
+    // frontmatter rewrite can be refused (a lossy render), and a refusal
+    // must leave the vault untouched — no inbound rewrite, no move, no
+    // write. The bytes are the same the post-move read would take.
+    let text = fs::read_to_string(&doc.path)?;
+    let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
+    if target == doc.path {
+        // The file already sits at the category's home: the op is
+        // complete only when the frontmatter agrees. A stale or absent
+        // category must still be written under the caller's token (the
+        // retry completes the operation) — the path alone must never
+        // short-circuit to Ok. The checked writer re-acquires this
+        // path's lock, so release ours first: a second flock on the
+        // same key from this process would deadlock.
+        if doc.field_str("category").as_deref() == Some(category) {
+            return Ok(CategoryChange {
+                from: doc.path.clone(),
+                to: doc.path,
+            });
+        }
+        drop(lock);
+        write_doc_text_checked(
+            vault,
+            &doc.path.display().to_string(),
+            expected_version,
+            &with_category,
+        )?;
+        return Ok(CategoryChange {
+            from: doc.path.clone(),
+            to: doc.path,
+        });
+    }
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
+    let target_parent = target
+        .parent()
+        .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+    // Rewrite the inbound links first, through the same all-or-nothing
+    // cycle the rename uses: every file that names the old path (in any
+    // accepted form) is repointed at the moved file's own relative
+    // destination, so the move never leaves a stale inbound link behind.
+    let rewrites = match plan {
+        Some(plan) => plan,
+        None => plan_inbound_rewrites(
+            vault,
+            &graph_normalize_path(vault, &doc.path),
+            &graph_normalize_path(vault, &target),
+        )?,
+    };
+    apply_inbound_rewrites(vault, &rewrites)?;
+    // Move next, then write the category-updated candidate through the
+    // canonical write path. The inner write is version-checked against
+    // the resolved target path; a concurrent mutation that lands between
+    // the outer validation and the inner write surfaces a stale error
+    // instead of a lost update.
+    fs::create_dir_all(target_parent)?;
+    fs::rename(&doc.path, &target)?;
+    write_doc_text_checked(
+        vault,
+        &target.display().to_string(),
+        expected_version,
+        &with_category,
+    )?;
+    Ok(CategoryChange {
+        from: doc.path,
+        to: target,
+    })
+}
+
+/// Rename a doc to `new_stem` (the file stem, sans `.md`) and rewrite
+/// every inbound `wikilink/markdown_link` in the vault atomically.
+///
+/// This is the canonical "graph-aware rename" seam: the caller's
+/// `expected_version` is validated against the
+/// resolved current doc before any rename or rewrite happens. Every
+/// inbound-link file is rewritten via the per-file
+/// [`write_doc_body_checked`] seam so each rewrite carries its own
+/// caller-version check (the inbound-link rewrites are computed from a
+/// single snapshot, so the versions captured in that snapshot still
+/// match when the per-file writes happen — a stale token surfaces
+/// loudly and the rename does not happen). The rename itself is a
+/// filesystem-level atomic move; the inbound-link rewrites are
+/// committed BEFORE the move so a partial failure leaves the doc at
+/// its original path with the inbound links unchanged (the rewrite
+/// batch is all-or-nothing per inbound file; one stale inbound file
+/// blocks the move).
+///
+/// Duplicate-stem aliasing (the exact-path contract): the
+/// rename binds to the resolved `current.path` (exact path under
+/// `docs/`), not the caller's `id_or_path`. Two docs with the same
+/// stem resolve by the path the caller named; the unrelated sibling
+/// is untouched.
+///
+/// # Errors
+///
+/// - [`DocError::NotFound`] when `id_or_path` resolves to no doc.
+/// - [`DocError::Exists`] when the new path is already occupied.
+/// - [`DocError::Precondition`] with the `precondition_failed` class
+///   when `expected_version` does not match the current on-disk doc, OR
+///   when an inbound-link rewrite's captured version is stale (the rename
+///   is aborted and the file is left at its original path); with the
+///   `precondition_required` class when `expected_version` is empty.
+/// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
+///   failures.
+pub fn doc_rename_checked(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: &str,
+    expected_version: &str,
+) -> Result<PathBuf, DocError> {
+    // Step 1: validate the caller's version against the resolved doc.
+    // The read uses step-1 exact-path resolution so duplicate-stem
+    // aliasing binds to the file the caller named.
+    let current = read_doc(vault, id_or_path)?;
+    if expected_version.is_empty() {
+        return Err(DocError::Precondition(
+            crate::mutation::PreconditionError::required(id_or_path),
+        ));
+    }
+    validate_version(&current, expected_version)?;
+    // Acquire the per-target lock and re-read so the rename and the
+    // final version check bind to the same file the lock is held for.
+    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
+    let current = read_doc(vault, &current.path.display().to_string())?;
+    validate_version(&current, expected_version)?;
+
+    // Step 2: compute the new path. The new stem is sanitized through
+    // the same slugify the create surface uses (lowercase ASCII, alnum +
+    // hyphens) — a stem with whitespace or path separators is a loud
+    // caller error. The dedicated `DocError::InvalidStem` variant keeps
+    // the error in the caller-input family so the agent corrects the
+    // input rather than re-reading the doc;
+    // `DocError::Precondition` is reserved for the caller-token vs
+    // current-doc mismatch.
+    let new_stem_clean = crate::ids::slugify(new_stem);
+    if new_stem_clean.is_empty() {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: "empty after slugify (must contain lowercase alnum or hyphens)".to_string(),
+        });
+    }
+    if new_stem_clean != new_stem {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: "must be lowercase ASCII alnum + hyphens (no whitespace, no uppercase)"
+                .to_string(),
+        });
+    }
+    if new_stem_clean.starts_with('.') {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: "must not start with a dot (hidden file)".to_string(),
+        });
+    }
+    if new_stem_clean.contains('/')
+        || new_stem_clean.contains('\\')
+        || new_stem_clean.contains("..")
+    {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: "must not contain path separators or `..`".to_string(),
+        });
+    }
+    let new_path = vault.docs_dir().join(format!("{new_stem_clean}.md"));
+
+    // No-op: same path. Return the unchanged path and the unchanged
+    // version (no-op mutators return the unchanged current version).
+    if new_path == current.path {
+        return Ok(current.path);
+    }
+    // Exists check (loud, exact-path): a different file at the target
+    // path blocks the rename.
+    if new_path.exists() {
+        return Err(DocError::Exists(new_path));
+    }
+
+    // Step 3: plan the inbound-link rewrites from a FRESH graph. The
+    // inbound set spans the canonical relative form, the vault-root form,
+    // and the unambiguous stem form; each file's rewritten body carries
+    // the destination computed from that file's OWN directory through the
+    // one writer formatter, with its fragment and label preserved.
+    let old_rel = graph_normalize_path(vault, &current.path);
+    let new_rel = graph_normalize_path(vault, &new_path);
+    let rewrites = plan_inbound_rewrites(vault, &old_rel, &new_rel)?;
+
+    // Step 4: commit the inbound-link rewrites first (each through the
+    // per-file checked writer). The batch is all-or-nothing: a stale token
+    // on any inbound file blocks the rename with NO inbound file written,
+    // so the doc stays at its original path with every inbound link
+    // unchanged.
+    apply_inbound_rewrites(vault, &rewrites)?;
+
+    // Step 5: rename the target doc. This is a single filesystem
+    // rename, atomic on the same filesystem.
+    fs::rename(&current.path, &new_path)?;
+
+    // Step 6: re-read the moved doc to compute its new version. The
+    // version of the new path is the SHA-256 of its current bytes
+    // (which differ from the original — the path changed, so the
+    // version advances). We do NOT auto-edit the body here: the
+    // rename moves the file and rewrites inbound links; the body is
+    // untouched.
+    let after = read_doc(vault, &new_path.display().to_string())?;
+    let _ = after; // version is read on demand by the caller.
+
+    Ok(new_path)
+}
+
+/// Convert an absolute path to the vault-relative, `/`-separated form
+/// `build_vault_graph` uses for node paths. Symlinks are not resolved
+/// (the rename seam works on the canonical paths already).
+fn graph_normalize_path(vault: &Vault, path: &Path) -> String {
+    path.strip_prefix(&vault.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// The kind-aware address of one planned inbound-link rewrite: HOW the
+/// rewrite is read and written back depends on the
+/// resolved target kind — docs ride the doc reader/writer, live issues
+/// ride the issue reader/writer (canonical render, so managed
+/// frontmatter/sections come from the issue struct, never a raw
+/// re-serialization), and plain-Markdown files ride a byte-preserving
+/// raw writer, because a file nask does not manage must not gain managed
+/// frontmatter or a managed History block.
+#[derive(Debug)]
+pub enum InboundRewrite {
+    /// A nask doc under `docs/`; write back via
+    /// [`write_doc_body_checked`].
+    Doc(PathBuf),
+    /// A live issue, by id; write back via
+    /// [`crate::issue::write_issue_checked`].
+    Issue(String),
+    /// A plain-Markdown file under the docs root that is not a nask doc
+    /// (no frontmatter — the vault's unimported state); the rewrite is
+    /// applied to its whole text and written back byte-for-byte, so only
+    /// the link bytes change. The arm reads through the docs resolver, so
+    /// an unimported inbound file under another content root aborts the
+    /// rename loudly instead of being rewritten.
+    PlainMarkdown(PathBuf),
+}
+
+/// One planned inbound rewrite: the kind-aware address, the version token
+/// captured for that file, and its rewritten body.
+pub type InboundPlan = Vec<(InboundRewrite, String, String)>;
+
+/// Plan the inbound-link rewrites for a move of `old_rel` to `new_rel`
+/// (both vault-relative, `/`-separated).
+///
+/// The inbound set comes from a FRESH graph ([`crate::graph::Graph::inbound_files`])
+/// — the canonical source-relative form, the vault-root form, and the
+/// unambiguous stem form all count. Each rewritten body carries the
+/// destination computed from that file's OWN directory through the one
+/// writer formatter ([`crate::link_form::emit`]), so two inbound files in
+/// different directories receive different strings, and the fragment and
+/// the label are preserved.
+///
+/// The read is KIND-AWARE: a live issue backlinker rides the issue reader
+/// (its writer re-renders canonically), a nask doc rides the doc reader
+/// and writer, and a plain-Markdown file (no nask frontmatter) rides the
+/// doc reader for its text but is written back verbatim — only the link
+/// bytes change, so a file nask does not manage gains no managed
+/// frontmatter and no managed History block. Paths the graph reports that
+/// are not live files (archived records) are skipped.
+///
+/// # Errors
+///
+/// [`DocError::Io`] when the graph scan fails, plus the read errors of the
+/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]).
+fn plan_inbound_rewrites(
+    vault: &Vault,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<InboundPlan, DocError> {
+    let graph = crate::graph::build_vault_graph(vault)
+        .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
+    let mut plan: InboundPlan = Vec::new();
+    for source_rel in graph.inbound_files(old_rel) {
+        // The graph returns vault-relative paths with `/` separators;
+        // convert back to an OS-native path for the kind-aware read.
+        let source_os = vault
+            .root
+            .join(source_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !source_os.is_file() {
+            continue;
+        }
+        let (address, body, version) =
+            match crate::target::resolve(vault, &source_os.display().to_string()) {
+                Ok(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
+                    let id = target.identifier().unwrap_or_default().to_string();
+                    let issue = crate::issue::read_issue(vault, &id).map_err(map_issue_error)?;
+                    (
+                        InboundRewrite::Issue(id),
+                        issue.body.clone(),
+                        issue.version(),
+                    )
+                }
+                Ok(target) if target.kind() == crate::target::TargetKind::PlainMarkdown => {
+                    // A file nask does not manage: repoint the link in its
+                    // text and write the whole text back verbatim. The doc
+                    // writer would recompute auto fields and append a
+                    // managed History entry, injecting managed blocks into
+                    // a file nask does not own.
+                    let source_doc = read_doc(vault, &source_os.display().to_string())?;
+                    let body = source_doc.doc.body.clone();
+                    let rewritten_body =
+                        rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph);
+                    if rewritten_body == body {
+                        continue;
+                    }
+                    let mut parsed = source_doc.doc.clone();
+                    parsed.body = rewritten_body;
+                    plan.push((
+                        InboundRewrite::PlainMarkdown(source_os.clone()),
+                        source_doc.version(),
+                        parsed.to_markdown(),
+                    ));
+                    continue;
+                }
+                _ => {
+                    let source_doc = read_doc(vault, &source_os.display().to_string())?;
+                    // The rewrite operates on the BODY: the per-file
+                    // checked writer replaces the body and re-renders the
+                    // file, so handing it the whole document would emit a
+                    // second frontmatter block.
+                    (
+                        InboundRewrite::Doc(source_os.clone()),
+                        source_doc.doc.body.clone(),
+                        source_doc.version(),
+                    )
+                }
+            };
+        let rewritten = rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph);
+        if rewritten == body {
+            // No link in this file actually named the moved doc (the
+            // graph may report a backlink from a code-fenced block its
+            // scanner skips). Skip the rewrite for this file.
+            continue;
+        }
+        plan.push((address, version, rewritten));
+    }
+    Ok(plan)
+}
+
+/// Commit precomputed inbound-link rewrites through the per-file checked
+/// writer, ALL OR NOTHING: every planned file is re-validated against its
+/// captured version first, and a single stale token aborts the batch with
+/// no inbound file written. Each rewrite carries its own precomputed
+/// version token; a stale token surfaces a [`DocError::Precondition`]
+/// error naming the offending file, and the move does NOT happen.
+///
+/// The preflight pass is what makes the abort atomic. Committing file by
+/// file would leave the earlier files rewritten to the new destination
+/// while the move itself was blocked — every one of those links would
+/// then point at a path that does not exist.
+///
+/// Use [`plan_inbound_rewrites`] plus the public [`doc_rename_checked`] /
+/// [`set_doc_category_checked`] seams for the full cycle; this helper is
+/// the per-batch commit step both seams share.
+pub(crate) fn apply_inbound_rewrites(
+    vault: &Vault,
+    rewrites: &[(InboundRewrite, String, String)],
+) -> Result<(), DocError> {
+    for (address, version, _body) in rewrites {
+        match address {
+            InboundRewrite::Doc(path) => {
+                // Use the exact-path alias so duplicate-stem inbound
+                // files bind to the right sibling.
+                let alias = path.display().to_string();
+                let current = read_doc(vault, &alias)?;
+                validate_version(&current, version)?;
+            }
+            InboundRewrite::PlainMarkdown(path) => {
+                let current_text = fs::read_to_string(path)?;
+                crate::mutation::check(
+                    &crate::edit_batch::version_for(&current_text),
+                    Some(version.as_str()),
+                    &path.display().to_string(),
+                )
+                .map_err(DocError::from)?;
+            }
+            InboundRewrite::Issue(id) => {
+                let current = crate::issue::read_issue(vault, id).map_err(map_issue_error)?;
+                crate::issue::validate_issue_version_on_disk(vault, &current, version)
+                    .map_err(map_issue_error)?;
+            }
+        }
+    }
+    for (address, version, body) in rewrites {
+        match address {
+            InboundRewrite::Doc(path) => {
+                let alias = path.display().to_string();
+                write_doc_body_checked(vault, &alias, version, body)?;
+            }
+            InboundRewrite::PlainMarkdown(path) => {
+                write_plain_markdown_checked(vault, path, version, body)?;
+            }
+            InboundRewrite::Issue(id) => {
+                // Re-read the issue so the write binds to the current
+                // bytes (the same preflight the issue writer runs); then
+                // rewrite the body in place and persist through the
+                // canonical issue writer.
+                let mut issue = crate::issue::read_issue(vault, id).map_err(map_issue_error)?;
+                issue.body.clone_from(body);
+                crate::issue::write_issue_checked(vault, &issue, version)
+                    .map_err(map_issue_error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replace a plain-Markdown file's whole text, byte-preserving, only when
+/// its current bytes match a caller version token.
+///
+/// A file nask does not manage must not ride the doc writer:
+/// [`prepare_doc_text`] recomputes auto fields and appends a managed
+/// History entry, so routing a plain file through it would inject managed
+/// blocks into a file nask does not own. This writer takes the same
+/// lock-held, version-checked atomic replacement and writes the caller's
+/// text verbatim — the planned rewrite changes only the link bytes.
+///
+/// # Errors
+///
+/// [`DocError::Io`] on filesystem errors; [`DocError::Precondition`] when
+/// the caller's token is absent or not current.
+fn write_plain_markdown_checked(
+    vault: &Vault,
+    path: &Path,
+    expected_version: &str,
+    text: &str,
+) -> Result<(), DocError> {
+    let _lock = crate::edit_batch::lock_target_path(vault, path)?;
+    let current_text = fs::read_to_string(path)?;
+    let target = path.display().to_string();
+    crate::mutation::check(
+        &crate::edit_batch::version_for(&current_text),
+        Some(expected_version),
+        &target,
+    )
+    .map_err(DocError::from)?;
+    match crate::edit_batch::write_atomic_checked(path, &current_text, text) {
+        Ok(()) => Ok(()),
+        Err(crate::edit_batch::AtomicWriteError::Stale { actual }) => Err(DocError::Precondition(
+            crate::mutation::PreconditionError::failed(&target, expected_version, &actual),
+        )),
+        Err(crate::edit_batch::AtomicWriteError::Io(error)) => Err(DocError::Io(error)),
+    }
+}
+
+/// Map an issue-reader/writer error onto the doc seam's error surface:
+/// a missing issue becomes [`DocError::NotFound`], a stale
+/// token becomes [`DocError::Precondition`], and everything else wraps
+/// as [`DocError::Io`] with the message preserved.
+fn map_issue_error(error: crate::issue::IssueError) -> DocError {
+    match error {
+        crate::issue::IssueError::NotFound(id) => DocError::NotFound(id),
+        crate::issue::IssueError::Precondition(precondition) => {
+            DocError::Precondition(precondition)
+        }
+        other => DocError::Io(std::io::Error::other(other.to_string())),
+    }
+}
+
+/// Test-only seam mirroring [`apply_inbound_rewrites`]; exposed for
+/// the inbound-file abort regression test.
+#[doc(hidden)]
+pub fn apply_inbound_rewrites_for_test(
+    vault: &Vault,
+    rewrites: &[(InboundRewrite, String, String)],
+) -> Result<(), DocError> {
+    apply_inbound_rewrites(vault, rewrites)
+}
+
+/// Test-only seam exposing the move seams' inbound plan
+/// ([`plan_inbound_rewrites`]) for the stale-token abort regression: the
+/// plan a rename or category move builds is otherwise internal, and the
+/// abort must be exercisable against a plan captured before an external
+/// mutation.
+#[doc(hidden)]
+pub fn plan_inbound_rewrites_for_test(
+    vault: &Vault,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<InboundPlan, DocError> {
+    plan_inbound_rewrites(vault, old_rel, new_rel)
+}
+
+/// Rewrite every wikilink and markdown link in `body` that names
+/// `old_path` so it now points at `new_path`. Returns the rewritten body
+/// (byte-for-byte identical when no link matched).
+///
+/// Rewrites:
+///
+/// - Wikilink `[[target]]` or `[[target|alias]]`: the `target` portion is
+///   replaced with the new file stem when it resolves to `old_path` under
+///   the graph's id/stem rules. The alias is preserved.
+/// - Markdown link `[label](uri)`: the `uri` portion is replaced with the
+///   destination [`crate::link_form::emit`] computes from `source_path`
+///   to `new_path` — the file's OWN relative destination, so two inbound
+///   files in different directories receive different strings — when
+///   `uri` names `old_path` in one of the three accepted forms (canonical
+///   relative, vault-root, unambiguous stem). External URLs are never
+///   rewritten, and a fragment carried by the URI is preserved.
+///
+/// `source_path` and `old_path`/`new_path` are vault-relative,
+/// `/`-separated paths; `graph` supplies the resolution the match uses,
+/// so a rewrite and a lint finding cannot disagree about which link names
+/// the target.
+///
+/// The replacement preserves byte offsets where possible: the rewrite is
+/// applied right-to-left so earlier offsets stay valid. The trimmed field
+/// lengths (`link.label.len()`, `link.uri.len()`, `link.target.len()`)
+/// are NOT used for offset arithmetic — the parser strips leading and
+/// trailing whitespace inside the field text, so trimmed lengths would
+/// corrupt the slice when the label, URI, or target contains internal
+/// whitespace. The boundary scan in [`markdown_uri_span`] and
+/// [`wikilink_target_span`] locates the trimmed URI / target substring
+/// inside the original body, preserving leading and trailing whitespace
+/// and any post-URI title byte-for-byte. A wikilink whose alias contains
+/// the old stem is left untouched (the alias is display text, not a
+/// resolution target — rewriting it would corrupt the rendered link).
+fn rewrite_inbound_links(
+    body: &str,
+    source_path: &str,
+    old_path: &str,
+    new_path: &str,
+    graph: &crate::graph::Graph,
+) -> String {
+    let new_stem = std::path::Path::new(new_path)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+        .to_string();
+    let mut out = body.to_string();
+    // Markdown links first (right-to-left to keep earlier offsets valid).
+    let md_links = parse::extract_markdown_links(&out);
+    for link in md_links.iter().rev() {
+        if !graph.md_link_names_path(&link.uri, source_path, old_path) {
+            continue;
+        }
+        // Locate the actual byte boundaries in the original body. The
+        // parser trims `label` and `uri`, so their `len()` does NOT
+        // match the byte span in the body. We must scan for the
+        // delimiters (`]`, `(`, `)`) directly — whitespace inside the
+        // label or URI must not change the slice position.
+        let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
+            continue;
+        };
+        // Replace only the URI bytes; the label, the brackets, and any
+        // post-URI title (e.g. `[x](uri "title")`) stay byte-stable. The
+        // destination comes from the shared writer formatter, with the
+        // input's fragment carried through it.
+        let new_uri = crate::link_form::emit(
+            source_path,
+            &format!("{new_path}{}", fragment_of(&link.uri)),
+        );
+        out.replace_range(uri_open..uri_close, &new_uri);
+    }
+    // Wikilinks (right-to-left).
+    let wikilinks = parse::extract_wikilinks(&out);
+    for link in wikilinks.iter().rev() {
+        if graph.resolve_target(&link.target) != Some(old_path) {
+            continue;
+        }
+        // Locate the target span inside `[[..]]` by scanning for `|`
+        // (alias separator) or `]]` (closer). The parser trims the
+        // target and alias, so their `len()` does NOT match the byte
+        // span — whitespace inside the target must not change the
+        // slice position.
+        let (target_open, target_close) = wikilink_target_span(&out, link.start, link.end);
+        // Replace only the target bytes; the `[[`, alias, and `]]`
+        // stay byte-stable. (If an alias is present, it lives between
+        // `target_close` and `]]`, untouched.)
+        out.replace_range(target_open..target_close, &new_stem);
+    }
+    out
+}
+
+/// The fragment of a markdown destination (`#section`, `""` when it
+/// carries none) — what [`crate::link_form::emit`] preserves across a
+/// rewrite.
+fn fragment_of(uri: &str) -> &str {
+    let trimmed = uri.trim();
+    match trimmed.find('#') {
+        Some(index) => &trimmed[index..],
+        None => "",
+    }
+}
+
+/// Find the byte span of the *trimmed* URI inside a markdown link —
+/// the bytes that the parser stores in `MarkdownLink::uri` (the
+/// first whitespace-separated token of the URI destination, with
+/// leading and trailing whitespace stripped). Returns
+/// `(uri_open, uri_close)` where both endpoints are byte offsets in
+/// `body`. Returns `None` when the link is malformed (no `]` /
+/// matching `)` found between `start` and `end`).
+///
+/// The delimiter search runs over the same code-span / HTML-comment
+/// mask the extractor used, so a masked `]`, `(`, or `)` inside the
+/// label or destination is content, not a delimiter (the mask
+/// preserves positions, so the located offsets are valid in the
+/// original body). Locating the delimiters by scan (rather than using
+/// trimmed `link.label.len()` / `link.uri.len()`) keeps the slice
+/// position stable when the label or URI contains internal
+/// whitespace. Leading whitespace between `(` and the URI, trailing
+/// whitespace before the next URI token, and any post-URI title
+/// (e.g. `"a title"`) are preserved byte-for-byte — only the trimmed
+/// URI substring is replaced.
+fn markdown_uri_span(body: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let masked = crate::parse::strip_html_comments(&crate::parse::strip_code(body));
+    let bytes = masked.as_bytes();
+    let close_bracket = bytes[start + 1..end].iter().position(|&b| b == b']')? + start + 1;
+    if bytes.get(close_bracket + 1) != Some(&b'(') {
+        return None;
+    }
+    let paren_open = close_bracket + 1; // byte of `(`
+    let uri_inner_open = paren_open + 1;
+    // Find the matching `)`, tracking balanced parens inside the URI.
+    let mut depth = 1usize;
+    let mut paren_close = None;
+    for (i, byte) in bytes.iter().enumerate().skip(uri_inner_open) {
+        if i >= end {
+            break;
+        }
+        match *byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    paren_close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let paren_close = paren_close?;
+    // Skip leading whitespace inside the parens — the parser strips
+    // this before extracting the URI.
+    let mut uri_open = uri_inner_open;
+    while uri_open < paren_close && bytes[uri_open].is_ascii_whitespace() {
+        uri_open += 1;
+    }
+    // Find the first whitespace after `uri_open` (the trimmed URI ends
+    // there, since the parser splits on whitespace). Any trailing
+    // whitespace, the rest of the URI tokens, and a post-URI title
+    // (e.g. `"a title"`) all live past this byte and must be
+    // preserved.
+    let mut uri_close = uri_open;
+    while uri_close < paren_close && !bytes[uri_close].is_ascii_whitespace() {
+        uri_close += 1;
+    }
+    Some((uri_open, uri_close))
+}
+
+/// Find the byte span of the *trimmed* target inside a wikilink — the
+/// bytes that the parser stores in `Wikilink::target`, accounting
+/// for the leading and trailing whitespace the parser strips. Returns
+/// `(target_open, target_close)` where both endpoints are byte offsets
+/// in `body`.
+///
+/// Scanning the original body for the delimiters (rather than using
+/// trimmed `link.target.len()`) keeps the slice position stable when
+/// the target contains internal whitespace. The leading
+/// and trailing whitespace inside the original wikilink is preserved
+/// byte-for-byte — only the trimmed substring is replaced.
+#[must_use]
+fn wikilink_target_span(body: &str, start: usize, end: usize) -> (usize, usize) {
+    let bytes = body.as_bytes();
+    // `start` points at `[[`; the inner span begins at `start + 2`.
+    let inner_open = start + 2;
+    // Find the first `|` (alias separator) or `]]` (closer) — the
+    // inner span is everything up to whichever comes first.
+    let inner_end = end.saturating_sub(2); // byte of the first `]` in `]]`
+    let mut span_end = inner_end;
+    for (i, &byte) in bytes.iter().enumerate().take(inner_end).skip(inner_open) {
+        if byte == b'|' {
+            span_end = i;
+            break;
+        }
+    }
+    // Skip leading whitespace inside `[[..]]`.
+    let mut target_open = inner_open;
+    while target_open < span_end && bytes[target_open].is_ascii_whitespace() {
+        target_open += 1;
+    }
+    // Skip trailing whitespace before `|` / `]]`.
+    let mut target_close = span_end;
+    while target_close > target_open && bytes[target_close - 1].is_ascii_whitespace() {
+        target_close -= 1;
+    }
+    (target_open, target_close)
+}
+
+/// Whether a string is a safe single `docs/research/<category>/` subdir
+/// name: non-empty, trimmed, no whitespace, no path separators, no `..`,
+/// no leading dot (hidden dirs and `.trash`-style names are rejected).
+fn validate_category(category: &str) -> Result<(), DocError> {
+    let safe = !category.is_empty()
+        && category == category.trim()
+        && !category.chars().any(char::is_whitespace)
+        && !category.contains(['/', '\\', '\0'])
+        && !category.contains("..")
+        && !category.starts_with('.');
+    if safe {
+        Ok(())
+    } else {
+        Err(DocError::InvalidCategory(category.to_string()))
+    }
+}
+
+/// Whether a path belongs to the importable doc tree. The lexical check
+/// protects missing paths; the canonical check also rejects symlinks that
+/// resolve outside the vault.
+#[must_use]
+pub fn is_importable_path(vault: &Vault, path: &Path) -> bool {
+    let docs = vault.docs_dir();
+    if !path.starts_with(&docs)
+        || has_parent_component(path)
+        || path.extension().is_none_or(|extension| extension != "md")
+    {
+        return false;
+    }
+    let Ok(relative) = path.strip_prefix(&docs) else {
+        return false;
+    };
+    if has_ignored_component(relative) {
+        return false;
+    }
+    let Ok(canonical_docs) = fs::canonicalize(&docs) else {
+        return false;
+    };
+    let Ok(canonical_path) = fs::canonicalize(path) else {
+        return true;
+    };
+    canonical_path.starts_with(canonical_docs)
+}
+
+fn auto_field_present(frontmatter: &Mapping, name: &str) -> bool {
+    frontmatter
+        .get(Value::String(name.to_string()))
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn default_doc_type(schema: &DocSchema) -> Result<String, DocError> {
+    schema
+        .doc_types
+        .get("doc")
+        .map(|_| "doc".to_string())
+        .or_else(|| schema.doc_types.keys().next().cloned())
+        .ok_or_else(|| {
+            DocError::Schema(SchemaError::UnknownDocType {
+                requested: "doc".to_string(),
+                valid: Vec::new(),
+            })
+        })
+}
+
+fn set_import_key(
+    current: &mut String,
+    key: &str,
+    value: Value,
+    added: &mut Vec<String>,
+) -> Result<(), DocError> {
+    *current = parse::set_frontmatter_key(current, key, value)?;
+    added.push(key.to_string());
+    Ok(())
+}
+
+/// The first parsed Markdown heading of a body, trimmed.
+fn first_heading(body: &str) -> Option<String> {
+    parse::headings(body)
+        .into_iter()
+        .next()
+        .map(|heading| heading.title)
+}
+
+/// The presentation title of a doc: frontmatter `title`,
+/// falling back to the first body H1, then the file stem — the same
+/// fallback order the graph nodes, the index, and the unimported
+/// listing use, so a manifest-title-optional doc never renders an empty
+/// title in `doc list` / `doc show` / `doc links` or the MCP `list`
+/// (kind: doc) and `read` results.
+#[must_use]
+pub fn display_title(doc: &Doc) -> String {
+    doc.field_str("title").unwrap_or_else(|| {
+        first_heading(&doc.doc.body).unwrap_or_else(|| {
+            doc.path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("doc")
+                .to_string()
+        })
+    })
+}
+
+/// Resolve an import target: `input` may be an absolute path under the
+/// docs root, or a relative path with or without the configured
+/// docs-root prefix (same convention as doc lookup). Parent traversal is
+/// rejected.
+///
+/// # Errors
+///
+/// [`DocError::NotFound`] when the resolved path escapes the docs dir.
+pub fn import_target(vault: &Vault, input: &str) -> Result<PathBuf, DocError> {
+    let normalized = strip_docs_prefix(vault, input);
+    let candidate = Path::new(normalized);
+    let path = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        vault.docs_dir().join(candidate)
+    };
+    if !path.starts_with(vault.docs_dir()) || has_parent_component(&path) {
+        return Err(DocError::NotFound(format!(
+            "path outside docs dir: {input}"
+        )));
+    }
+    Ok(path)
+}
+
+fn set_key(text: &str, key: &str, value: Value, fallback: &str) -> String {
+    parse::set_frontmatter_key(text, key, value).unwrap_or_else(|_| fallback.to_string())
+}
+
+/// Ensure a built-in section is enabled for a doc type per the
+/// `doc_sections:` config (nask.yaml). Used by the section-managing
+/// operations (comment add, related add) so a disabled section errors
+/// loudly instead of being created.
+///
+/// # Errors
+///
+/// - [`DocError::Config`] when the `doc_sections:` block is malformed.
+/// - [`DocError::SectionDisabled`] when the section is disabled for
+///   the doc type.
+pub fn ensure_section_enabled(
+    vault: &Vault,
+    doc_type: &str,
+    section: crate::doc_sections::Section,
+) -> Result<(), DocError> {
+    let config = vault
+        .doc_sections_config()
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    if config.enabled(doc_type, section) {
+        Ok(())
+    } else {
+        Err(DocError::SectionDisabled(
+            doc_type.to_string(),
+            section.key().to_string(),
+        ))
+    }
+}
+
+/// The next auto-History timestamp for a doc write: `now` at RFC 3339
+/// second resolution, bumped strictly past the body's own last History
+/// entry timestamp when it would collide (a duplicate
+/// same-second entry is the stale-reappend signature). The bump is a
+/// plain RFC 3339 second-increment, never a suffix hack, so every
+/// emitted stamp parses like any other nask timestamp.
+///
+/// The anchor (`last_history_timestamp`) is the PRE-write body: the
+/// canonical write path re-reads the current doc under the per-target
+/// flock, so two serialized same-doc writes in the same second each see
+/// the previous write's entry and emit a strictly later stamp.
+fn next_history_timestamp(body: &str) -> String {
+    let now = issue::now_rfc3339();
+    let Some(last) = last_history_timestamp(body) else {
+        return now;
+    };
+    let at = chrono::DateTime::parse_from_rfc3339(&last).ok();
+    let now_dt = chrono::DateTime::parse_from_rfc3339(&now).ok();
+    match (at, now_dt) {
+        (Some(last), Some(now)) if now <= last => {
+            (last + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        }
+        _ => now,
+    }
+}
+
+/// The timestamp of the body's last `- <ts> <action>` History entry
+/// (the issue History convention), when one parses as RFC 3339. Only
+/// bullet lines inside the `## History` section count; a malformed or
+/// non-RFC3339 stamp returns `None` so the caller falls back to `now`.
+/// The doctor pairing check reads the same extraction, so the write
+/// path's pairing anchor and the check's expectation cannot drift.
+pub(crate) fn last_history_timestamp(body: &str) -> Option<String> {
+    let heading = parse::flat_headings(body)
+        .into_iter()
+        .find(|heading| heading.level >= 2 && heading.title == "History")?;
+    body[heading.start..heading.end]
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(' ').map(|(at, _)| at))
+        .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .next_back()
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Append an RFC3339 history entry (`- <ts> <description>`, the issue
+/// History convention) to a doc body. The entry lands in the existing
+/// `## History` section when present; otherwise a new section is created
+/// before `## Comments` (when present) or at the very end — History is
+/// fixed at the end of the content sections, Comments last of all.
+fn append_history_entry(body: &str, entry: &str) -> String {
+    let headings = parse::flat_headings(body);
+    if let Some(history) = headings
+        .iter()
+        .find(|heading| heading.level >= 2 && heading.title == "History")
+    {
+        let content_end = body[history.start..history.end].trim_end().len() + history.start;
+        let mut out = String::with_capacity(body.len() + entry.len() + 8);
+        out.push_str(&body[..content_end]);
+        // The History list stays TIGHT — an entry appended
+        // after existing entries sits directly below the last one (no
+        // blank line); the blank line below the heading (MD032) is only
+        // inserted before the FIRST entry.
+        let section = &body[history.start..content_end];
+        let ends_with_entry = section
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .is_some_and(|line| line.starts_with("- "));
+        if ends_with_entry {
+            let _ = write!(out, "\n- {entry}");
+        } else {
+            // The bullet sits one blank line below the heading (or the
+            // section's last content line) — the same shape the issue
+            // renderer and the no-section branch emit, so MD032
+            // (blank-lines-around-lists) passes on tool-written docs.
+            let _ = write!(out, "\n\n- {entry}");
+        }
+        let rest = &body[history.end..];
+        if !rest.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(rest);
+        }
+        out.push('\n');
+        return out;
+    }
+    let section = format!("## History\n\n- {entry}\n");
+    let mut out = String::with_capacity(body.len() + section.len() + 8);
+    if let Some(comments) = headings
+        .iter()
+        .find(|heading| heading.level >= 2 && heading.title == "Comments")
+    {
+        out.push_str(body[..comments.start].trim_end());
+        out.push_str("\n\n");
+        out.push_str(&section);
+        out.push('\n');
+        out.push_str(&body[comments.start..]);
+    } else {
+        if !body.trim().is_empty() {
+            out.push_str(body.trim_end());
+            out.push_str("\n\n");
+        }
+        out.push_str(&section);
+    }
+    out
+}
+
+/// Tighten the auto `## History` list: blank lines between
+/// consecutive `- ` entry lines are collapsed so the list serializes
+/// tight. The blank line below the heading is kept (MD032); the section
+/// outside the entry block is untouched. Byte-identical when the list is
+/// already tight.
+#[must_use]
+fn normalize_history_list(body: &str) -> String {
+    let Some(history) = parse::flat_headings(body)
+        .into_iter()
+        .find(|heading| heading.level >= 2 && heading.title == "History")
+    else {
+        return body.to_string();
+    };
+    let section = &body[history.start..history.end];
+    let lines: Vec<&str> = section.lines().collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    for (index, line) in lines.iter().copied().enumerate() {
+        let blank = line.trim().is_empty();
+        let previous_entry = kept.last().is_some_and(|last| last.starts_with("- "));
+        let next_entry = lines
+            .iter()
+            .skip(index + 1)
+            .find(|next| !next.trim().is_empty())
+            .is_some_and(|next| next.starts_with("- "));
+        if blank && previous_entry && next_entry {
+            changed = true;
+            continue;
+        }
+        kept.push(line);
+    }
+    if !changed {
+        return body.to_string();
+    }
+    // Rebuild with the original line terminators of the section (all
+    // `\n` in the canonical form).
+    let mut out = String::with_capacity(body.len());
+    out.push_str(&body[..history.start]);
+    out.push_str(&kept.join("\n"));
+    if section.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&body[history.end..]);
+    out
+}
+
+fn remove_key(text: &str, key: &str, fallback: &str) -> String {
+    parse::remove_frontmatter_key(text, key).unwrap_or_else(|_| fallback.to_string())
+}
+
+/// Return the vault's doc schema — the EFFECTIVE schema: the base
+/// manifest (built-in `resources/schemas/default.yaml`, or a deprecated
+/// `.nask/schema.yaml` for vaults initialized before minimal-init) with
+/// the nask.yaml `doc_types:` manifests applied on top (a declared type
+/// REPLACES the base manifest for that type — no
+/// section-list merge; a name the base does not declare REGISTERS A NEW
+/// DOC TYPE — but a malformed manifest still errors
+/// loudly).
+///
+/// # Errors
+///
+/// [`DocError::Io`] when a legacy schema file exists but cannot be
+/// read; [`DocError::Schema`] when a legacy schema YAML does not parse;
+/// [`DocError::Config`] when the nask.yaml `doc_types:` block is
+/// malformed or names the tracker-owned `issue` type.
+pub fn load_schema(vault: &Vault) -> Result<DocSchema, DocError> {
+    let path = vault.schema_path();
+    let mut schema = if path.exists() {
+        let text = fs::read_to_string(&path)?;
+        schema::parse_schema(&text)?
+    } else {
+        schema::builtin_schema()
+    };
+    // nask.yaml `doc_types:` overrides — shallow-replace-by-name on the
+    // base manifest. Config errors are loud and name the problem.
+    let nask_yaml = vault.root.join(".nask").join("nask.yaml");
+    let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
+    let config = schema::SchemaConfig::load_from_config(&text)
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    schema::apply_doc_type_overrides(&mut schema, &config)
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    // nask.yaml `issue_fields:` block: declared user
+    // issue fields ride the schema so validate/lint enforce them through
+    // the synthesized issue spec. `validate_doc` merges them over the
+    // fixed core; they never enter `doc_types` (the tracker owns issue
+    // shape).
+    schema.issue_fields = config.issue_fields.clone();
+    Ok(schema)
+}
+
+fn read_doc_file(path: &Path) -> Result<Doc, DocError> {
+    let doc = Document::parse_file(path)?;
+    Ok(Doc {
+        path: path.to_path_buf(),
+        doc,
+    })
+}
+
+fn resolve_doc_path(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
+    let docs = vault.docs_dir();
+    let input = Path::new(id_or_path);
+
+    // The help text advertises "path under docs/": normalize a leading
+    // `./` and the configured docs-root prefix so `docs/hello-world.md`,
+    // `./docs/hello-world.md`, `./hello-world.md` and `docs/hello-world`
+    // all resolve relative to the docs dir (under a custom `paths.docs`
+    // the vault-relative spelling, e.g. `notes/hello-world.md`, resolves
+    // the same way).
+    let normalized = strip_docs_prefix(vault, id_or_path);
+
+    // 1. Direct path: absolute, or relative under docs_dir. Parent
+    //    traversal and absolute paths outside docs_dir are rejected.
+    if !has_parent_component(Path::new(normalized)) {
+        let direct = if input.is_absolute() {
+            input.to_path_buf()
+        } else {
+            docs.join(normalized)
+        };
+        if direct.is_absolute() && direct.starts_with(&docs) && direct.is_file() {
+            // The lexical `starts_with` above is not enough —
+            // a symlinked directory inside the vault can point outside, so
+            // a path that looks like a doc (`docs/escape/x.md`) could
+            // resolve through the link and escape the root on write or
+            // rename. Canonicalize both sides and enforce containment
+            // (mirrors `is_importable_path`).
+            if let (Ok(canonical_docs), Ok(canonical)) =
+                (fs::canonicalize(&docs), fs::canonicalize(&direct))
+            {
+                if canonical.starts_with(&canonical_docs) {
+                    return Ok(direct);
+                }
+                return Err(DocError::NotFound(id_or_path.to_string()));
+            }
+            return Ok(direct);
+        }
+    }
+
+    if !input.is_absolute() {
+        // 2. File stem match.
+        if let Some(path) = doc_paths(vault)?
+            .into_iter()
+            .find(|path| path.file_stem().is_some_and(|stem| stem == normalized))
+        {
+            return Ok(path);
+        }
+        // 3. Frontmatter id match.
+        for path in doc_paths(vault)? {
+            let doc = read_doc_file(&path)?;
+            if doc.field_str("id").as_deref() == Some(normalized) {
+                return Ok(path);
+            }
+        }
+    }
+
+    Err(DocError::NotFound(id_or_path.to_string()))
+}
+
+/// Strip a leading `./` and then the configured docs-root component from
+/// a doc reference, so the advertised "path under docs/" forms resolve
+/// onto the configured docs dir (`docs/` in the default layout, the
+/// `paths.docs` value otherwise).
+fn strip_docs_prefix<'a>(vault: &Vault, reference: &'a str) -> &'a str {
+    let stripped_dot = reference.strip_prefix("./").unwrap_or(reference);
+    stripped_dot
+        .strip_prefix(docs_root_prefix(vault).as_str())
+        .unwrap_or(stripped_dot)
+}
+
+/// The vault-relative, `/`-separated prefix of the configured docs tree,
+/// trailing `/` included (`docs/` in the default layout).
+fn docs_root_prefix(vault: &Vault) -> String {
+    let root = vault.docs_dir();
+    let relative = root.strip_prefix(&vault.root).unwrap_or(root.as_path());
+    format!(
+        "{}/",
+        relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .trim_end_matches('/')
+    )
+}
+
+fn has_parent_component(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::ParentDir))
+}
+
+fn has_ignored_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| matches!(name, ".trash" | ".archive" | "templates"))
+    })
+}
+
+fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
+    // The ONE shared recursive walk with the canonical exclusion rule:
+    // hidden entries (`.trash`, `.archive`,
+    // dot-directories and dot-files) are skipped; `templates/` is content.
+    crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
+}
+
+/// The built-in default for a mandatory field the user did not provide.
+/// `status` starts every new doc at `draft` (the built-in issue workflow
+/// auto-generates status on create; ADRs begin life as drafts).
+#[must_use]
+#[allow(clippy::missing_const_for_fn)] // str matching is not const-stable yet
+fn default_field_value(field: &str) -> Option<&'static str> {
+    match field {
+        "status" => Some("draft"),
+        _ => None,
+    }
+}
+
+/// Whether a frontmatter key is tool-managed and must never be supplied by
+/// a template: the auto fields plus `type` and `title`.
+fn is_reserved_key(key: &Value) -> bool {
+    key.as_str()
+        .is_some_and(|name| AUTO_FIELDS.contains(&name) || matches!(name, "type" | "title"))
+}
+
+/// Validate a `doc frontmatter set` / `set-json` key-value pair before
+/// the write: the same tool-managed guard as
+/// [`create_doc_with_fields`], also enforced on the frontmatter-set
+/// paths — rewriting `id` breaks doc
+/// identity (the file is resolved by id, so `doc show` / the MCP `read`
+/// tool fails until manual repair) and changing `type` silently alters
+/// schema validation.
+///
+/// An `id` value that is not `PREFIX-xxxxxx` (the vault prefix, a
+/// hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`] lowercase
+/// base36 chars) is rejected with an id-format error naming the
+/// expected shape — ids are tool-generated, so no other format is ever
+/// valid. The format check fires before the reserved check, so a
+/// malformed id is reported as a format problem, not a reserved-key
+/// one.
+///
+/// # Errors
+///
+/// [`DocError::Schema`] when the key is reserved or the id value does
+/// not match the vault's id shape.
+pub fn validate_frontmatter_set_key(
+    vault: &Vault,
+    key: &str,
+    value: &Value,
+) -> Result<(), DocError> {
+    if key == "id" {
+        validate_id_value(vault, value)?;
+    }
+    if is_reserved_key(&Value::String(key.to_string())) {
+        return Err(DocError::Schema(SchemaError::Config(format!(
+            "field {key:?} is reserved (tool-managed) — cannot be set via frontmatter set"
+        ))));
+    }
+    Ok(())
+}
+
+/// The id-format half of the frontmatter-set guard: a value for the
+/// `id` key must be a string matching `PREFIX-xxxxxx` — the vault
+/// prefix, a hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`]
+/// lowercase base36 characters.
+fn validate_id_value(vault: &Vault, value: &Value) -> Result<(), DocError> {
+    let Some(id) = value.as_str() else {
+        return Err(id_format_error(vault, value));
+    };
+    let Some(suffix) = id.strip_prefix(&format!("{}-", vault.prefix)) else {
+        return Err(id_format_error(vault, value));
+    };
+    if suffix.len() != crate::ids::DEFAULT_ID_LENGTH
+        || !suffix
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
+    {
+        return Err(id_format_error(vault, value));
+    }
+    Ok(())
+}
+
+/// The loud id-format error message: names the value, the expected
+/// `PREFIX-xxxxxx` shape, and the reason (ids are tool-generated).
+fn id_format_error(vault: &Vault, value: &Value) -> DocError {
+    DocError::Schema(SchemaError::Config(format!(
+        "invalid id format {:?}: expected {}-xxxxxx (the vault prefix, a hyphen, and exactly {} lowercase base36 chars) — ids are tool-generated",
+        parse::render_frontmatter_value(value),
+        vault.prefix,
+        crate::ids::DEFAULT_ID_LENGTH
+    )))
+}
+
+/// Scan `docs/adr/` for the next ADR number and for an existing ADR that
+/// already carries `title`.
+///
+/// Numbering follows the bundled adr template's convention
+/// (`docs/adr/ADR-NNNN-kebab-case-title.md`): sequential, never reused,
+/// first ADR is 0001 — the next number is the max existing `ADR-NNNN-*`
+/// number + 1. Files that do not match `ADR-<4 digits>-*.md` are ignored,
+/// so an index README can live next to the ADRs. Returns
+/// `(next_number, collision)` where `collision` is the path of an existing
+/// ADR doc with the same title, if any.
+fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), DocError> {
+    let dir = vault.docs_dir().join("adr");
+    let mut max: u32 = 0;
+    let mut collision: Option<PathBuf> = None;
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && let Some(rest) = name.strip_prefix("ADR-")
+                && let Some((digits, _)) = rest.split_once('-')
+                && digits.len() == 4
+                && let Ok(num) = digits.parse::<u32>()
+            {
+                max = max.max(num);
+            }
+            if collision.is_none()
+                && let Ok(text) = fs::read_to_string(&path)
+                && let Ok(doc) = Document::parse(&text)
+            {
+                let same = doc
+                    .frontmatter
+                    .as_ref()
+                    .and_then(|fm| fm.get(Value::String("title".to_string())))
+                    .and_then(Value::as_str)
+                    .is_some_and(|existing| existing == title);
+                if same {
+                    collision = Some(path);
+                }
+            }
+        }
+    }
+    Ok((max + 1, collision))
+}
+
+/// Slugify a title: lowercase ASCII alphanumerics, everything else a
+/// dash, consecutive dashes collapsed, leading/trailing dashes trimmed,
+/// and a stem that folds to a Windows-reserved device name guarded with
+/// the shared `-file` suffix (see
+/// [`crate::ids::guard_device_name`]).
+#[must_use]
+fn slugify(title: &str) -> String {
+    let mut slug = String::with_capacity(title.len());
+    let mut dash_pending = false;
+    for ch in title.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            if dash_pending && !slug.is_empty() {
+                slug.push('-');
+            }
+            slug.push(ch);
+            dash_pending = false;
+        } else {
+            dash_pending = true;
+        }
+    }
+    crate::ids::guard_device_name(slug.trim_matches('-').to_string())
+}
+
+/// Canonically serialize a frontmatter mapping into a full document,
+/// matching parse.rs's canonical block format exactly: the
+/// closing fence is followed by exactly one blank line. A single leading
+/// newline in the body is stripped (template bodies start with the blank
+/// line after the fence, which the serializer now owns) so the blank is
+/// never doubled.
+#[must_use]
+fn render_doc_text(frontmatter: &Mapping, body: &str) -> String {
+    let yaml = parse::render_canonical_frontmatter(frontmatter);
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    format!("---\n{}\n---\n\n{body}", yaml.trim_end())
+}
+
+/// Ensure a body ends with exactly one trailing newline.
+#[must_use]
+fn normalize_body(body: &str) -> String {
+    let trimmed = body.trim_end();
+    if trimmed.is_empty() {
+        "\n".to_string()
+    } else {
+        format!("{trimmed}\n")
+    }
+}
+
+/// Ensure a document's text ends with exactly one trailing newline:
+/// trailing whitespace and blank lines never survive a
+/// write. Byte-identical for text already in the canonical shape; an
+/// empty text stays empty.
+#[must_use]
+pub(crate) fn ensure_single_trailing_newline(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    format!("{}\n", text.trim_end())
+}
+
+/// Whether a rendered template value is still placeholder text: a full
+/// angle-bracket token (`<agent-handle-or-role>`), a pipe-separated
+/// choice list (`HIGH | MEDIUM | LOW`), an instructional-prose
+/// scaffold — a cardinal "N sentence(s)" opener
+/// (`One sentence: …`, `Two to three sentences summarizing …`) —
+/// or a date-scaffold fill-in (the literal `YYYY-MM-DD` shape). A
+/// single scalar (`HIGH`) is NOT a placeholder — the choice shape
+/// requires the pipe separator. The pipe-choice arm is case-insensitive:
+/// the pipe-separated SHAPE is the signature, not the case of the
+/// choices, so lowercase (`sev1 | sev2`) and digit-bearing (`P1 | P2`)
+/// choice scaffolds strip too. Angle tokens EMBEDDED in longer defaults
+/// strip too. Real dates are digit-bearing and never match the date
+/// scaffold.
+fn is_placeholder_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() >= 2 {
+        return true;
+    }
+    if contains_embedded_angle_token(trimmed) {
+        return true;
+    }
+    if trimmed.contains('|')
+        && trimmed.split('|').all(|choice| {
+            let choice = choice.trim();
+            !choice.is_empty()
+                && choice
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == ' ')
+                && choice.chars().any(|c| c.is_ascii_alphanumeric())
+        })
+    {
+        return true;
+    }
+    is_cardinal_sentence_scaffold(trimmed) || is_date_scaffold(trimmed)
+}
+
+/// `true` when the whole value is the literal date-scaffold fill-in
+/// `YYYY-MM-DD` (case-insensitive — the shape is the signature, the
+/// same rule as the pipe-choice class). Anchored as a whole value: a
+/// date pattern mid-prose is content, and a digit-bearing date
+/// (`2026-09-03`) never matches.
+fn is_date_scaffold(trimmed: &str) -> bool {
+    let upper = trimmed.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    bytes.len() == 10
+        && bytes[..4].iter().all(|byte| *byte == b'Y')
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(|byte| *byte == b'M')
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(|byte| *byte == b'D')
+}
+
+/// `true` when a tight lowercase fill-in token
+/// (`<situation>`, `<resource>`, `<hex>`) appears ANYWHERE in the
+/// value — not only as the whole value. The token content is ASCII
+/// lowercase letters, digits, hyphens, and underscores, so real prose
+/// containing `<` survives: comparisons (`a < b`) never close the
+/// bracket tightly and URL autolinks (`<https://…>`) break the token
+/// shape on the colon.
+fn contains_embedded_angle_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'<' {
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_lowercase()
+                || bytes[end].is_ascii_digit()
+                || bytes[end] == b'-'
+                || bytes[end] == b'_')
+        {
+            end += 1;
+        }
+        if end > index + 1 && end < bytes.len() && bytes[end] == b'>' {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// `true` when the value opens with an instructional
+/// cardinal sentence scaffold — a cardinal word, optionally joined by
+/// "or"/"to" to a second cardinal, followed by "sentence"/"sentences"
+/// (`One sentence: …`, `One or two sentences: …`, `One to three
+/// sentences summarizing …`). Anchored at the value start so real
+/// prose defaults (`template_source`, glossary descriptions, any value
+/// that merely contains a cardinal mid-prose) survive.
+fn is_cardinal_sentence_scaffold(trimmed: &str) -> bool {
+    const CARDINALS: [&str; 3] = ["one", "two", "three"];
+    const SENTENCE_UNITS: [&str; 2] = ["sentence", "sentences"];
+    let lowered = trimmed.to_ascii_lowercase();
+    let mut words = lowered.split_whitespace();
+    if !words.next().is_some_and(|first| CARDINALS.contains(&first)) {
+        return false;
+    }
+    match words.next() {
+        Some("or" | "to") => match words.next() {
+            Some(second) if CARDINALS.contains(&second) => words
+                .next()
+                .is_some_and(|unit| SENTENCE_UNITS.contains(&unit)),
+            _ => false,
+        },
+        Some(unit) => SENTENCE_UNITS.contains(&unit),
+        None => false,
+    }
+}
+
+/// Drop placeholder-shaped values from a rendered template frontmatter
+/// mapping: placeholder scalars remove their key; a
+/// sequence with placeholder items keeps the real items and drops the
+/// key only when nothing real remains. The tool-managed keys are never
+/// touched.
+fn strip_frontmatter_placeholders(frontmatter: &mut Mapping) {
+    const MANAGED: [&str; 5] = ["id", "type", "title", "created", "updated"];
+    let keys: Vec<Value> = frontmatter.keys().cloned().collect();
+    for key in keys {
+        let Some(name) = key.as_str() else { continue };
+        if MANAGED.contains(&name) {
+            continue;
+        }
+        let Some(value) = frontmatter.get(&key).cloned() else {
+            continue;
+        };
+        match value {
+            Value::String(text) if is_placeholder_text(&text) => {
+                frontmatter.remove(&key);
+            }
+            Value::Sequence(items) => {
+                let kept: Vec<Value> = items
+                    .iter()
+                    .filter(
+                        |item| !matches!(item, Value::String(text) if is_placeholder_text(text)),
+                    )
+                    .cloned()
+                    .collect();
+                if items.is_empty() {
+                    // An empty sequence is a real default (e.g. `consulted:
+                    // []`) — never a placeholder.
+                } else if kept.is_empty() {
+                    frontmatter.remove(&key);
+                } else if kept.len() != items.len() {
+                    frontmatter.insert(key.clone(), Value::Sequence(kept));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn string(value: &str) -> Value {
+    Value::String(value.to_string())
+}

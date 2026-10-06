@@ -1,0 +1,3 @@
+# Nask issue archive: closed.jsonl stays tracked for
+# git-diffable history; trash.jsonl is an ephemeral soft-delete log.
+issues/.archive/trash.jsonl

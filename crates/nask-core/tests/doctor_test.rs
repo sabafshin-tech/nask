@@ -1,0 +1,373 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Doctor `updated`/History pairing-check tests.
+//!
+//! Contract under test:
+//! - `nask vault doctor` reports a history-enabled doc whose frontmatter
+//!   `updated` does not match the last `## History` entry (the managed-pair
+//!   drift signature); the finding names the scope and is report-only.
+//! - The same invariant holds for live issues: an issue's `updated_at`
+//!   must match the last History entry, a hand-bumped `updated_at` is the
+//!   reported drift, and an issue with no History entry (a fresh create)
+//!   is skipped.
+//! - A doc or issue written through the canonical write path never trips
+//!   the check: the write path pairs one stamp across the auto History
+//!   entry and the frontmatter field.
+//! - The scope filter is the doc type's history toggle: a doc whose type
+//!   declares `history: false` is never checked. Archived records (the
+//!   compacted JSONL snapshots) stay out of scope — a drifted archived
+//!   record is never scanned or flagged.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use nask_core::archive;
+use nask_core::doc;
+use nask_core::doctor::{DoctorOptions, doctor_run};
+use nask_core::issue::{self, IssueStatus};
+use nask_core::parse;
+use nask_core::subtask;
+use nask_core::vault::Vault;
+use serde_yaml::Value;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-doctor-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn init_vault(name: &str) -> Vault {
+    let dir = temp_dir(name);
+    Vault::init(&dir, "NASK").unwrap()
+}
+
+fn write_doc_sections_config(vault: &Vault, block: &str) {
+    let text = format!(
+        "version: \"1\"\nprefix: {}\nstatus_fsm: false\n{block}\n",
+        vault.prefix
+    );
+    fs::write(vault.root.join(".nask").join("nask.yaml"), text).unwrap();
+}
+
+/// The rows of the pairing check's event (`ok` line when healthy, one
+/// finding row per drifting doc otherwise).
+fn pairing_rows(vault: &Vault) -> Vec<String> {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: false,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(vault, &options).unwrap();
+    run.events
+        .iter()
+        .find(|event| event.id == "updated-history")
+        .map(|event| event.lines.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn doctor_reports_a_hand_bumped_updated_without_a_history_entry() {
+    let vault = init_vault("pairing-drift");
+    let doc = doc::create_doc(&vault, "doc", "Drifting", None).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+
+    // The hand edit: bump `updated` alone; the History section keeps the
+    // stamps the tool wrote.
+    let bumped = parse::set_frontmatter_key(&text, "updated", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&doc.path, bumped).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        rows.iter().any(|row| row.contains("[PAIRING]")
+            && row.contains("2030-01-02T03:04:05Z")
+            && row.contains("postdates")),
+        "the drifted pair is reported: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("history-enabled doc types")),
+        "the finding documents its scope: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_passes_for_tool_written_docs() {
+    let vault = init_vault("pairing-clean");
+    let doc = doc::create_doc(&vault, "doc", "Clean", None).unwrap();
+    let id = doc.field_str("id").unwrap();
+
+    // A body edit, a frontmatter-only edit, and a no-op write — all
+    // through the canonical write path.
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let body_edit = format!("{text}\n\nAdditional paragraph.\n");
+    let written = doc::write_doc_text(&vault, &id, &body_edit).unwrap();
+
+    let text = fs::read_to_string(&written.path).unwrap();
+    let frontmatter_edit =
+        parse::set_frontmatter_key(&text, "description", "A revised description").unwrap();
+    let written = doc::write_doc_text(&vault, &id, &frontmatter_edit).unwrap();
+
+    let text = fs::read_to_string(&written.path).unwrap();
+    doc::write_doc_text(&vault, &id, &text).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "a tool-written doc must not trip the pairing check: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("history-enabled doc types")),
+        "the healthy line documents its scope: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_skips_docs_whose_type_disables_history() {
+    let vault = init_vault("pairing-history-disabled");
+    write_doc_sections_config(&vault, "doc_sections:\n  doc:\n    history: false\n");
+    let doc = doc::create_doc(&vault, "doc", "No history", None).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+
+    let bumped = parse::set_frontmatter_key(&text, "updated", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&doc.path, bumped).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "a history-disabled type is out of scope: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_passes_for_a_foreign_doc_converted_by_import() {
+    let vault = init_vault("pairing-import");
+    let path = vault.docs_dir().join("foreign.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // A foreign doc with a parseable last History entry and no `updated`:
+    // the import writes the auto fields and leaves the body
+    // byte-identical, so the filled `updated` must pair with that entry.
+    fs::write(
+        &path,
+        "---\ntitle: \"Foreign\"\n---\n\nBody text.\n\n## History\n\n- 2026-01-01T00:00:00Z created\n",
+    )
+    .unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "the foreign doc must convert: {outcome:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    let parsed = parse::Document::parse(&text).unwrap();
+    let Some(frontmatter) = parsed.frontmatter.as_ref() else {
+        panic!("the import must add frontmatter: {text}");
+    };
+    let updated = frontmatter
+        .get(Value::String("updated".to_string()))
+        .and_then(Value::as_str);
+    assert_eq!(
+        updated,
+        Some("2026-01-01T00:00:00Z"),
+        "the filled `updated` pairs with the body's last History entry: {text}"
+    );
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "an imported doc must not trip the pairing check: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_a_hand_bumped_updated_at_on_a_live_issue() {
+    let vault = init_vault("pairing-issue-drift");
+    let mut issue = issue::create_issue(&vault, "Drifting issue", None).unwrap();
+    let now = issue::now_rfc3339();
+    issue.set_status(IssueStatus::InProgress, &now).unwrap();
+    let path = issue::write_issue(&vault, &issue).unwrap();
+
+    // The hand edit: bump `updated_at` alone; the History section keeps
+    // the stamps the tool wrote.
+    let text = fs::read_to_string(&path).unwrap();
+    let bumped = parse::set_frontmatter_key(&text, "updated_at", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&path, bumped).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        rows.iter().any(|row| row.contains("[PAIRING]")
+            && row.contains(&issue.id)
+            && row.contains("2030-01-02T03:04:05Z")
+            && row.contains(&now)
+            && row.contains("postdates")),
+        "the drifted issue pair is reported: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_reports_but_never_repairs_a_drifting_issue() {
+    let vault = init_vault("pairing-issue-fix");
+    let mut issue = issue::create_issue(&vault, "Drifting issue", None).unwrap();
+    issue
+        .set_status(IssueStatus::InProgress, &issue::now_rfc3339())
+        .unwrap();
+    let path = issue::write_issue(&vault, &issue).unwrap();
+
+    let text = fs::read_to_string(&path).unwrap();
+    let bumped = parse::set_frontmatter_key(&text, "updated_at", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&path, &bumped).unwrap();
+
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: true,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(&vault, &options).unwrap();
+    let rows: Vec<String> = run
+        .events
+        .iter()
+        .find(|event| event.id == "updated-history")
+        .map(|event| event.lines.clone())
+        .unwrap_or_default();
+    assert!(
+        rows.iter().any(|row| row.contains("[PAIRING]")),
+        "a fix run still reports the drift: {rows:?}"
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        after, bumped,
+        "the pairing class is report-only: the fix run must not touch the issue bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_passes_for_tool_written_issues() {
+    let vault = init_vault("pairing-issue-clean");
+    let mut issue = issue::create_issue(&vault, "Clean issue", None).unwrap();
+
+    // create -> update -> subtask -> comment, every step through the
+    // canonical write path: each pairs `updated_at` with its History
+    // entry from one stamp.
+    issue
+        .set_status(IssueStatus::InProgress, &issue::now_rfc3339())
+        .unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    let mut issue = issue::read_issue(&vault, &issue.id).unwrap();
+    subtask::set_subtask(&mut issue, 1, true, None, &issue::now_rfc3339(), None).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    let mut issue = issue::read_issue(&vault, &issue.id).unwrap();
+    issue
+        .add_comment("Looks right.", "tester", &issue::now_rfc3339(), None)
+        .unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "a tool-written issue must not trip the pairing check: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("live issues")),
+        "the healthy line documents its scope: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_skips_issues_with_no_history_entry() {
+    let vault = init_vault("pairing-issue-no-entry");
+    let issue = issue::create_issue(&vault, "Fresh issue", None).unwrap();
+    let path = issue::find_issue_path(&vault, &issue.id).unwrap();
+
+    // The hand edit: bump `updated_at` on a fresh create. With no History
+    // entry the pair cannot be judged from the bytes — the issue is
+    // skipped, never flagged.
+    let text = fs::read_to_string(&path).unwrap();
+    let bumped = parse::set_frontmatter_key(&text, "updated_at", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&path, bumped).unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "an issue with no History entry is skipped: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_never_scans_archived_records() {
+    let vault = init_vault("pairing-issue-archive");
+    let mut issue = issue::create_issue(&vault, "Archived issue", None).unwrap();
+    issue
+        .set_status(IssueStatus::InProgress, &issue::now_rfc3339())
+        .unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    // Close: the canonical write compacts the record into the JSONL
+    // archive and removes the markdown.
+    let mut issue = issue::read_issue(&vault, &issue.id).unwrap();
+    issue
+        .set_status(IssueStatus::Closed, &issue::now_rfc3339())
+        .unwrap();
+    let stamp = issue.updated_at.clone();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    // Perturb the archived record: bump its `updated_at` alone, so the
+    // record would be flagged if the check ever scanned the archive.
+    let archive_path = archive::closed_archive_path(&vault);
+    let record = fs::read_to_string(&archive_path).unwrap();
+    let quoted = format!("\"updated_at\":\"{stamp}\"");
+    assert!(
+        record.contains(&quoted),
+        "fixture: the archived record carries its `updated_at`: {record}"
+    );
+    let bumped = record.replacen(&quoted, "\"updated_at\":\"2030-01-02T03:04:05Z\"", 1);
+    fs::write(&archive_path, bumped).unwrap();
+
+    // A judgeable markdown twin inside the archive directory: frontmatter
+    // `updated_at` plus a parseable `## History` entry whose stamps
+    // disagree. Unlike the JSONL record — which yields no row even when
+    // walked — this fixture would be flagged the moment the walk reaches
+    // the directory, so the no-row assertion below is sensitive to the
+    // hidden-entry exclusion rather than to the wording alone.
+    let twin_path = archive_path.parent().unwrap().join("archived-twin.md");
+    fs::write(
+        &twin_path,
+        "---\ntitle: \"Archived twin\"\nupdated_at: \"2030-01-02T03:04:05Z\"\n---\n\n\
+         Body text.\n\n## History\n\n- 2026-01-01T00:00:00Z created\n",
+    )
+    .unwrap();
+
+    let rows = pairing_rows(&vault);
+    assert!(
+        !rows.iter().any(|row| row.contains("[PAIRING]")),
+        "archived records stay out of scope: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("archived records are out of scope")),
+        "the healthy line documents the archived exclusion: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

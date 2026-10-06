@@ -1,0 +1,56 @@
+version: "1"
+prefix: {prefix_yaml}status_fsm: true
+status_custom: {}
+status_sequence: {}
+status_exit_rules: {}
+{}
+# Index policy: auto-indexing keeps the full-text index fresh before searches;
+# set auto: false to use the last built index with a staleness warning instead
+# (`nask vault doctor fix` rebuilds explicitly).
+index:
+  auto: true
+# Built-in doc sections (doc_sections:): which auto sections a doc type gets —
+# history, comments, related. `default` applies to every type not listed; a
+# per-type block overrides individual sections. Missing keys default to enabled;
+# unknown section keys error loudly. Types whose templates carry their own
+# revision history declare `history: false` (research-brief, protocol).
+doc_sections:
+  default: {{}}
+  research-brief:
+    history: false
+  protocol:
+    history: false
+# Doc-type overrides (doc_types:): SHALLOW-REPLACE-BY-NAME per doc type — a
+# declared type replaces the built-in manifest (fields AND sections) for that
+# type; there is no section-list merge.
+# An unknown type name REGISTERS A NEW DOC TYPE: template-driven
+# create then requires the matching template at .nask/templates/docs/<type>/<type>.md
+# — create fails loudly without it, with --body-file as the escape hatch, and
+# the `vault doctor` [TEMPLATE] pairing checks warn on gaps. A malformed manifest errors
+# loudly. Auto fields (id, created, updated) stay implicit.
+# Uncomment to override, e.g. a `doc` type with one required section:
+# doc_types:
+#   doc:
+#     fields:
+#       title:
+#         kind: mandatory
+#     sections:
+#       - name: "Summary"
+#         kind: required
+# Disabled built-in templates (disabled_templates:): a list of built-in
+# template names (doc AND issue templates) to turn off — missing = enabled.
+# A user template in .nask/templates/docs/<name>/<name>.md (doc side) or
+# .nask/templates/issues/<name>.md (issue side) still wins over a disabled
+# built-in (the shadow is a separate, user-owned template). Unknown template
+# names error loudly — validated eagerly, shadow or not.
+# Uncomment to disable, e.g.:
+# disabled_templates:
+#   - decision-log
+# Path overrides (paths:): custom locations for docs and issues. Absolute or
+# vault-relative paths. Env vars NASK_DOCS_DIR / NASK_ISSUES_DIR override these.
+# Precedence: env var > config > default (<root>/docs, <root>/issues).
+# Uncomment to set:
+# paths:
+#   docs: /path/to/docs
+#   issues: /path/to/issues
+# Nask vault configuration

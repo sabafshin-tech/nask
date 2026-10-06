@@ -1,0 +1,92 @@
+# Configuration overview
+
+`nask.yaml` lives at `.nask/nask.yaml` inside the vault and is the only
+configuration file nask reads for its own behaviour. Everything else is
+compiled into the binary as a default; the file is a delta on top of
+those defaults.
+
+## Mental model
+
+| Layer | What it is |
+| --- | --- |
+| Defaults | Compiled in. A missing key means "use the default"; a key you delete resumes the default. |
+| File | `.nask/nask.yaml` — tracked in git, comment-friendly, edited by hand or through `nask config`. |
+| Environment | A few keys have env shadows that WIN over the file: `NASK_DOCS_DIR`, `NASK_ISSUES_DIR` (paths), `NASK_ACTOR` (author), `NASK_VAULT` (discovery). |
+
+Precedence, per key: environment > file > default.
+
+## Inspecting the surface
+
+| Command | What it answers |
+| --- | --- |
+| `nask config list` | Every known key with its resolved value and source (`default`/`file`/`env`), plus unknown top-level keys as `unrecognized`. |
+| `nask config get <KEY>` | One key: value, raw YAML, default, source, type, strictness, and set-ability verdict. |
+| `nask config effective` | What nask actually enforces: the resolved status machine, archive policy, gating set, index/graph policy, and the effective schema type lists. |
+| `nask config where` | Discovery facts: vault root, config path, and the env overrides in effect. |
+| `nask config check` | Runs every loader against the current file; never writes. Exit 1 when a loader finds something. |
+| `nask config schema --print` | The editor JSON Schema (Draft 7) for `nask.yaml`, for `yaml-language-server`. |
+
+The same information is served over MCP: the `config` tool carries the
+`list`, `get`, `effective`, `where`, and `check` actions, and the
+[Configuration reference](nask://config/reference) page carries the complete key
+table.
+
+## Changing configuration
+
+Two paths, by key class:
+
+- **Scalars** — `nask config set <KEY> <VALUE>` (and `unset`, plus
+  `--add`/`--remove` for list-managed keys such as
+  `disabled_templates`). Writes validate the RESULT with every loader,
+  patch the YAML losslessly (comments and untouched bytes outside the
+  edited region survive), write atomically, and require the version token
+  a read returned.
+- **Structured or layout-affecting keys** — `doc_types:`,
+  `issue_fields:`, `types:`, `tools:`, `paths:`, `projects:`,
+  `git_links.prefixes:`. `config set` refuses these with the reason;
+  edit `.nask/nask.yaml` directly (or `nask config edit`).
+
+Write-safety properties, in order:
+
+1. **Validate the result, not the value.** Cross-key invariants — a
+   `status_*` key without `status_fsm`, a machine without a sequence, an
+   archive status outside the machine, an unknown tool name — are caught
+   before anything is written. A rejected write leaves zero bytes
+   changed.
+2. **Lossless patch.** Only the edited region is rewritten; comments,
+   key order, and style elsewhere are preserved byte-for-byte. One
+   corner: when an `--add` to a block sequence would fuse a comment
+   directly after the sequence into the new item, the sequence is
+   rewritten instead and that comment can be dropped — the sequence
+   values themselves stay exact.
+3. **Version-token CAS.** Every write takes the token a read served
+   (`nask config list` prints it). A stale token rejects loudly with the
+   current token; re-read and retry.
+4. **Atomic write.** Same-directory temp file + rename, the shared
+   writer every mutation uses.
+5. **No-op byte stability.** Setting a value to its current value writes
+   nothing and returns the same token.
+
+## Refusal classes
+
+| Verdict | Meaning | Recovery |
+| --- | --- | --- |
+| `set` | A scalar `config set` may write it. | — |
+| `set-list` | A list key managed with `--add`/`--remove`. | — |
+| `file` | File authoring only: structured manifests or layout-affecting values (a wrong `paths` value strands content roots; a wrong `tools` value can lock tools out). | Edit `.nask/nask.yaml` or `nask config edit`. |
+| `read-only` | Init-owned (`version`, `prefix`) — changing it splits identity. | Edit the file deliberately if you must. |
+| `rejected` | The loaders reject the key (`id_length`). | Remove it. |
+
+## Repair
+
+`nask vault doctor` reports config problems and `nask vault doctor fix` repairs
+what it can (including retired tool names in `tools:`). The `vault doctor`
+command itself is exempt from tool gating, so a bad gating edit is always
+repairable from the terminal, and the file remains the universal recovery
+surface.
+
+## See also
+
+- [Configuration reference](nask://config/reference) — the complete key table
+  (generated from the registry that also drives `config list`).
+- [Nask vault guide](nask://guide) — vault layout and tool usage.

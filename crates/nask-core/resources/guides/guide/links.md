@@ -1,0 +1,65 @@
+# Links and references
+
+Links connect docs, issues, and the graph around them. Two link forms
+exist, each with one job, and the tooling validates both sides — never
+hand-edit link text; mutate through the edit tool's link and wikilink
+ops.
+
+## Two link forms
+
+- **Issue references are wikilinks** — `[[PREFIX-xxxx]]`. They are
+  graph-resolvable and archive-aware: a closed issue compacted into the
+  archive still resolves. Use them anywhere an issue is referenced,
+  including doc `## Related` sections and issue bodies.
+- **Doc references are standard Markdown links written in the canonical
+  source-relative form** — `[label](./name.md)`,
+  `[label](../family/page.md)` — the form editors and code hosts
+  resolve from the containing file. Writers accept a vault-root-relative
+  `docs/...` path as input and emit the source-relative form. External
+  URLs (`https://`) are fine and are never reported dangling.
+  `issues/...` paths are rejected in doc links — issue references must
+  use wikilinks.
+
+## Related sections and supersedes
+
+A doc's `## Related` section carries its outbound entries; the
+`related_add` / `related_remove` element ops edit them. Supersede edges
+are frontmatter data: `supersedes` and its inverse `superseded_by` stay
+symmetric, and the graph checks reject cycles, orphans, self-references,
+and an ADR superseding a lower-numbered ADR.
+
+## Reading the graph
+
+`list_elements` returns a section's links and wikilinks in source order
+with the 1-based indexes the edit ops address. A wikilink target
+resolves by exact relative path first, then by file-stem fallback, plus
+closed-archived issue ids. When a stem matches several nodes, the
+ambiguity finding fires and the first path-sorted match wins — use a
+path-qualified target to disambiguate. Links inside fenced or indented
+code blocks are not extracted.
+
+`read`'s `neighbors` view traverses the typed graph with `depth`,
+`edge`, and `direction`; `path` takes `to` (and an optional `edge`) and
+returns the shortest typed path. Doc backlinks come from the same
+neighborhood read.
+
+## git-links
+
+A commit message that references an issue id links that commit to the
+issue: the walk reads the repository's history and caches per HEAD. The
+capture runs on issue close (best-effort, silent when there is no
+repository or no matching commits) and stores the commits in the
+issue's `linked_commits` frontmatter; they ride the archive record and
+survive reopen. `issue_links` lists the commits whose messages
+reference the issue, newest first, with a truncation flag when the walk
+cap is hit.
+
+## See also
+
+- [Unified edit — element-op reference](nask://reference/op) — the link
+  and wikilink ops.
+- [Docs: types, templates, and conformance](nask://guide/docs) — `## Related` in
+  the document workflow.
+- [Search and listing](nask://guide/search) — finding targets.
+- [Issues: statuses, transitions, and types](nask://guide/issues) — the archive
+  and reopen lifecycle behind issue links.

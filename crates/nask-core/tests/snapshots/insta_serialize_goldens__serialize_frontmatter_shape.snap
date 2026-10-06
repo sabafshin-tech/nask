@@ -1,0 +1,16 @@
+---
+source: crates/nask-core/tests/insta_serialize_goldens.rs
+expression: out
+---
+---
+type: doc
+title: Inventory of the East Wing
+status: active
+tags: [logistics, rooms, custodial]
+owner: main
+supersedes: NASK-0000
+---
+
+# East Wing Inventory
+
+Counts from the quarterly sweep on 2026-09-01.

@@ -1,0 +1,147 @@
+# Editing: batches, line surgery, and tokens
+
+Writes go through the versioned edit surface: read a target, hold its
+`version` token, and send one validated batch. This page covers the read
+surface's role, the token rules, batch shapes, line surgery, prose
+revisions, and the op token rules.
+
+## Read before you write
+
+`read` is the one read surface for any target — doc id/stem/path, issue
+id, archived issue id, or a plain Markdown path — switched by its
+`view` parameter. `full` is the numbered read: 1-based lines in
+full-document coordinates with byte-exact text and the SHA-256 `version`
+token for the next edit. `map` is the cheap token path — the same token
+in a fraction of the payload (the section map only, no body lines).
+Version-returning views (`full`, `map`, `slice`, `meta`, `section`,
+`table`, `toc`, `links`, `integrity`) serve the target's current token;
+the mutation's own result carries the new token, so an edit→edit chain
+needs no forced re-read. The full view matrix is [The read surface:
+views and parameters](nask://reference/read).
+
+## Version tokens
+
+The write boundary compares your `expect_version` token against the
+target's current content: a stale token rejects loudly naming the
+current one, and any current token works — the token is a freshness
+proof, not a capability. When managed content is hidden (a
+History/Comments tail or managed frontmatter fields), the payload's
+`hidden` manifest names each hidden span and `hidden_hint` points at
+the two ways to get it: re-read with `all: true`, or use
+`list_elements` for the structured inventories.
+
+## Edit batches
+
+`edit` applies a versioned batch of operations to any target:
+coordinate splices (insert/update/replace/delete by 1-based line range
+or root-anchored section path) and typed element ops — frontmatter,
+category, links, wikilinks, sections, tables, items, callouts,
+codeblocks, details, lines, related, supersedes, comments. Ops validate
+before any write; a rejected batch is one JSON envelope
+(`{"applied": false, "error": ..., "ops": [<per-op verdicts>],
+"version": ...}`) naming each failing op by index, token, field, and
+expected shape — diagnose, do not retry blind. `dry_run: true`
+validates and reports without writing.
+
+The guard is per-op-class: each operation belongs to one class, and the
+class fixes the rule. Coordinate splices, index-addressed ops
+(`link_edit`/`link_remove`, the codeblock/details edit/remove pair,
+`table_insert_column`, index-mode adds), the set/remove family,
+`delete`/`rename`, `supersedes_*`, and `search_replace` are
+token-mandatory (an absent token rejects with the typed
+`precondition_required` outcome). The append/insert classes
+(`comment_add`, `item_add`, `callout_add`, `related_add`, `link_add`,
+`wikilink_add`, `table_insert_row`, `section_add`, append-mode
+`codeblock_add`/`details_add`, anchored `line_insert`) are token-optional
+— without a token the write proceeds safely on its own bytes, and a
+supplied token is still enforced, so a stale one rejects loudly. Create
+paths, `restore`, `doc import`'s fresh conversion, and the bulk-repair
+surfaces (doctor repair, archive compaction, index rebuild) are exempt:
+no token applies.
+
+`search_replace` alone carries an explicit anchor-only opt-out:
+`anchor_only: true` drops the `expect_version` requirement for that call
+— the live unique anchor is the only freshness carrier. Whole-file
+freshness is knowingly given up (only the matched region is replaced;
+unrelated drift is invisible to the call), a supplied token is still
+enforced, and an ambiguous or missing anchor still rejects loudly. The
+default stays token-bound; `anchor_only` remains an explicit per-call
+opt-in, never an applied mode.
+
+## Line surgery
+
+For single-line changes, prefer the anchor-first pattern: the edit
+tool's `line_insert` / `line_replace` / `line_remove` ops address one
+line by a unique anchor substring (robust to line drift) or a 1-based
+line number. Resolution is loud by design: an anchor matching nothing
+errors; an anchor matching several lines errors listing the candidates
+(line number plus content) — narrow the anchor or use the line number.
+That loud resolution is the recovery path, not a failure mode.
+
+## Prose revisions
+
+Prose revisions use the same edit surface, no special block op:
+
+- **Paragraph rewrite** — a coordinate splice over a 1-based line
+  `range` (or an anchor-first `line_replace` when the paragraph is one
+  line). `kind: update` (the default) preserves the range's trailing
+  line termination; `kind: replace` writes the payload exactly as
+  supplied, so a payload that drops or adds the range's trailing
+  newline (or changes its line count) changes the following line
+  structure — the result carries a warning naming the class and the
+  real line-number shift.
+- **Section rewrite** — a splice with a `section` selector
+  (root-anchored heading path, exactly as the numbered read prints it).
+  The selected range starts at the section heading and runs through the
+  section end, and the payload is written exactly, so include the
+  section's heading and end it with the blank separator that follows
+  the section.
+- **Whole issue description** — `issue update --body-file <file>`
+  replaces the full `## Description` and records the body update in
+  history.
+
+Protected surfaces reject all of them: frontmatter fields, `## History`,
+`## Comments`, and a doc's `## Related` — mutate managed content through
+the element ops instead. An issue's `## Description` is unprotected
+prose; when its History is folded into the `<details>` tail, a section
+splice there rejects — use a range splice or `--body-file` for issue
+prose.
+
+The payload key is per op family, identical on both transports:
+coordinate splices carry `text` (the `{"kind", "range"|"section",
+"text"}` elements on the CLI `--batch` flag and the MCP `operations`
+array), while element ops carry `content`.
+
+## Rename a file stem
+
+`doc_rename` moves a doc to a new file stem under `docs/` and rewrites
+every inbound wikilink and markdown link in the vault atomically: the
+caller's version is validated before any change, and each inbound file
+is version-checked independently — a stale inbound-link file blocks the
+rename and leaves the doc at its original path. All inbound rewrites
+commit or none do. The new stem must be a safe slug (lowercase
+alphanumerics and hyphens, no leading dot, no path separators); a stem
+equal to the current one is a no-op (`changed: false`). Resolution is
+by exact path, so an unrelated sibling with the same stem is untouched.
+
+## Delete and restore
+
+`delete` soft-deletes a doc or issue into trash: a doc moves to the
+vault's trash directory, an issue compacts into the trash archive, and
+the round-trip through `restore` is lossless. Plain Markdown and
+already-archived targets are rejected loudly; only docs and issues can
+be soft-deleted. Delete is token-mandatory (an omitted `expect_version`
+is the typed `precondition_required` outcome); restore takes no token
+because it reverses an already-tokened delete and trash records are
+immutable snapshots.
+
+## See also
+
+- [The read surface: views and parameters](nask://reference/read) — the
+  read side of the contract.
+- [Unified edit — element-op reference](nask://reference/op) — every op's
+  wire shape.
+- [Docs: types, templates, and conformance](nask://guide/docs) — the document
+  workflow around edits.
+- [Troubleshooting and recovery](nask://guide/troubleshooting) — stale tokens and
+  anchors.

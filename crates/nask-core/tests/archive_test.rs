@@ -1,0 +1,4766 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! JSONL append-archive tests: compaction on close, hard-cap
+//! eviction, trash compaction, archive reads, doctor findings, config
+//! parsing, and canonical-line hash round-trips.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use nask_core::archive::{
+    self, ArchiveConfig, ArchiveFindingKind, ArchiveFormat, ArchiveLineKind, ArchiveListFilter,
+    ArchiveVerifyFindingKind, HydrateOptions,
+};
+use nask_core::issue::{IssueError, IssueStatus, Priority};
+use nask_core::vault::Vault;
+use std::fs;
+use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread::JoinHandle;
+
+fn temp_vault(name: &str) -> Vault {
+    let dir = std::env::temp_dir().join(format!("nask-archive-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Vault::init(&dir, "NASK").unwrap()
+}
+
+/// Replace the vault's nask.yaml with a minimal config plus the given
+/// `archive:` block (the vault is re-initialized from scratch;
+/// `Vault::init` writes an `archive:` block itself, so appending would
+/// duplicate the key).
+fn set_archive_config(vault: &Vault, archive_block: &str) {
+    let path = vault.root.join(".nask").join("nask.yaml");
+    let base = "version: \"1\"\nprefix: NASK\nstatus_fsm: true\nstatus_custom: review,needs_changes,fix,re_review,integrate\nstatus_sequence: open,in_progress,review,fix,re_review,integrate,closed\nstatus_exit_rules: 'review:fix,needs_changes,integrate,blocked,deferred;needs_changes:fix,in_progress,blocked;fix:review,re_review,blocked;re_review:integrate,needs_changes,blocked;integrate:closed,open,blocked;blocked:open,in_progress,review,deferred'\n";
+    fs::write(&path, format!("{base}\n{archive_block}\n")).unwrap();
+}
+
+fn archive_text(vault: &Vault, file: &str) -> String {
+    fs::read_to_string(vault.issues_dir().join(".archive").join(file)).unwrap()
+}
+
+fn archive_path(vault: &Vault, file: &str) -> std::path::PathBuf {
+    vault.issues_dir().join(".archive").join(file)
+}
+
+/// Create an issue, close it, and write it (the canonical close flow the
+/// CLI uses: `read → close → write_issue`, with compaction inside
+/// `write_issue`).
+fn create_and_close(vault: &Vault, title: &str, reason: &str) -> nask_core::issue::Issue {
+    let mut issue = nask_core::issue::create_issue(vault, title, Some("body text")).unwrap();
+    issue
+        .close(reason, "2026-08-04T10:00:00Z", false)
+        .expect("close should succeed");
+    nask_core::issue::write_issue(vault, &issue).unwrap();
+    issue
+}
+
+/// The keyed-lock helper keeps lock file names byte-identical: a live
+/// delete leaves the per-issue (`issue:{id}`) and per-trash-archive
+/// (`path:{abs path}`) digests under `.nask/locks/`.
+#[test]
+fn keyed_lock_files_keep_their_digest_names() {
+    use nask_core::edit_batch::version_for;
+
+    let vault = temp_vault("lock-keys");
+    let issue = nask_core::issue::create_issue(&vault, "Lock keys", Some("body")).unwrap();
+    // The checked delete holds the per-issue flock across its RMW, then
+    // appends under the per-archive-path flock — both keyed lock files
+    // must keep their names.
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &issue.version()).unwrap();
+
+    let locks = vault.root.join(".nask").join("locks");
+    let issue_lock = locks.join(format!(
+        "{}.lock",
+        version_for(&format!("issue:{}", issue.id))
+    ));
+    assert!(
+        issue_lock.is_file(),
+        "the per-issue lock file keeps its keyed name: {issue_lock:?}"
+    );
+    let trash = archive::trash_archive_path(&vault);
+    let trash_lock = locks.join(format!(
+        "{}.lock",
+        version_for(&format!("path:{}", trash.display()))
+    ));
+    assert!(
+        trash_lock.is_file(),
+        "the per-archive lock file keeps its keyed name: {trash_lock:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// close → archived: file removed, one JSONL line appended, content preserved
+// ---------------------------------------------------------------------------
+
+#[test]
+fn close_compacts_to_archive_and_preserves_content() {
+    let vault = temp_vault("close");
+    let issue = create_and_close(&vault, "Ship it", "resolved upstream");
+
+    let markdown = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(!markdown.exists(), "closed markdown must be archived away");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 1, "one archive line per close");
+    assert!(text.ends_with('\n'), "each record ends with a newline");
+
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).expect("archived read");
+    assert_eq!(read_back.id, issue.id);
+    assert_eq!(read_back.title, "Ship it");
+    assert_eq!(read_back.body, "body text");
+    assert_eq!(read_back.status, IssueStatus::Closed);
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|h| h.ends_with("closed: resolved upstream")),
+        "history must survive archiving: {:?}",
+        read_back.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn close_reason_round_trips_after_archive_materialization() {
+    let vault = temp_vault("close-materialize-reason");
+    let issue = create_and_close(&vault, "Materialize close reason", "resolved upstream");
+
+    assert!(nask_core::issue::find_issue_path(&vault, &issue.id).is_err());
+    let archived = nask_core::issue::read_issue(&vault, &issue.id).expect("archived read");
+    assert_eq!(
+        archived.history.last().unwrap(),
+        "2026-08-04T10:00:00Z closed: resolved upstream"
+    );
+
+    let materialized =
+        nask_core::issue::materialize_issue(&vault, &archived).expect("materialize archived issue");
+    assert!(materialized.is_file());
+    assert!(nask_core::issue::find_issue_path(&vault, &issue.id).is_ok());
+
+    let read_back =
+        nask_core::issue::read_issue(&vault, &issue.id).expect("read materialized issue");
+    assert_eq!(read_back.history, issue.history);
+    assert_eq!(
+        read_back.history.last().unwrap(),
+        "2026-08-04T10:00:00Z closed: resolved upstream"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn close_archives_to_issues_closed_subdirectory_path() {
+    let vault = temp_vault("close-path");
+    let issue = create_and_close(&vault, "Path check", "done");
+    assert!(
+        archive_path(&vault, "closed.jsonl").is_file(),
+        "closed.jsonl must live at issues/.archive/closed.jsonl"
+    );
+    assert!(!archive_path(&vault, "trash.jsonl").exists());
+    assert_eq!(issue.status, IssueStatus::Closed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// reopen: a closed issue read from the archive materializes back to markdown
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reopen_materializes_archived_issue_back_to_markdown() {
+    let vault = temp_vault("reopen");
+    let issue = create_and_close(&vault, "Reopen me", "done for now");
+
+    let mut archived = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(archived.status, IssueStatus::Closed);
+    archived.reopen("2026-08-04T11:00:00Z").unwrap();
+    nask_core::issue::write_issue(&vault, &archived).unwrap();
+
+    let path = vault
+        .issues_dir()
+        .join("open")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(path.is_file(), "reopen must materialize the markdown file");
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Open);
+    assert_eq!(read_back.title, "Reopen me");
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|h| h == "2026-08-04T11:00:00Z status: closed -> open"),
+        "reopen history entry must survive: {:?}",
+        read_back.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// hard cap: deferred compaction when the markdown count exceeds hard_limit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hard_limit_evicts_oldest_non_active_issue() {
+    let vault = temp_vault("limit");
+    set_archive_config(&vault, "archive:\n  hard_limit: 1\n");
+
+    // Oldest issue parks in deferred (evictable, non-active).
+    let mut old = nask_core::issue::create_issue(&vault, "Old parked", None).unwrap();
+    old.set_status(IssueStatus::Deferred, "2026-01-01T00:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &old).unwrap();
+
+    // Fresh issue stays in the working set (active, protected).
+    let fresh = nask_core::issue::create_issue(&vault, "Fresh active", None).unwrap();
+    nask_core::issue::write_issue(&vault, &fresh).unwrap();
+
+    // Trigger: closing a third issue compacts it, then the hard cap
+    // evicts the oldest non-active issue (2 markdown > limit 1).
+    let mut closer = nask_core::issue::create_issue(&vault, "Closer", None).unwrap();
+    closer.close("done", "2026-08-04T12:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &closer).unwrap();
+
+    assert!(
+        !vault
+            .issues_dir()
+            .join("deferred")
+            .join(format!("{}-{}.md", old.id, old.slug))
+            .exists(),
+        "oldest deferred issue must be evicted by the hard cap"
+    );
+    let evicted = nask_core::issue::read_issue(&vault, &old.id).unwrap();
+    assert_eq!(
+        evicted.status,
+        IssueStatus::Deferred,
+        "record keeps its true status"
+    );
+    assert_eq!(evicted.title, "Old parked");
+    assert!(
+        vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{}-{}.md", fresh.id, fresh.slug))
+            .is_file(),
+        "active issues are never evicted"
+    );
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", closer.id, closer.slug))
+            .exists(),
+        "closer must be archived too"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hard_limit_does_not_evict_when_under_limit() {
+    let vault = temp_vault("under-limit");
+    set_archive_config(&vault, "archive:\n  hard_limit: 100\n");
+
+    let mut old = nask_core::issue::create_issue(&vault, "Parked", None).unwrap();
+    old.set_status(IssueStatus::Deferred, "2026-01-01T00:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &old).unwrap();
+
+    let mut closer = nask_core::issue::create_issue(&vault, "Closer", None).unwrap();
+    closer.close("done", "2026-08-04T12:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &closer).unwrap();
+
+    assert!(
+        vault
+            .issues_dir()
+            .join("deferred")
+            .join(format!("{}-{}.md", old.id, old.slug))
+            .is_file(),
+        "no eviction below the hard limit"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 1, "only the closed issue is archived");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// trash compaction: delete appends to trash.jsonl and removes the file
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delete_compacts_issue_to_trash_archive() {
+    let vault = temp_vault("trash");
+    let issue = nask_core::issue::create_issue(&vault, "Trash me", None).unwrap();
+
+    let target = nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    assert!(
+        target.ends_with("trash.jsonl"),
+        "target: {}",
+        target.display()
+    );
+    assert!(
+        !vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists(),
+        "deleted markdown must be removed"
+    );
+    let text = archive_text(&vault, "trash.jsonl");
+    assert_eq!(text.lines().count(), 1, "one trash line per delete");
+
+    // Trash records stay readable (recoverable), but re-delete is NotFound.
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.id, issue.id);
+    assert_eq!(read_back.title, "Trash me");
+    assert!(matches!(
+        nask_core::issue::delete_issue(&vault, &issue.id),
+        Err(IssueError::NotFound(_))
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn deleting_an_archived_closed_issue_appends_to_trash() {
+    let vault = temp_vault("trash-closed");
+    let issue = create_and_close(&vault, "Close then delete", "obsolete");
+
+    let target = nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    assert!(
+        target.ends_with("trash.jsonl"),
+        "target: {}",
+        target.display()
+    );
+    let trash = archive_text(&vault, "trash.jsonl");
+    assert_eq!(trash.lines().count(), 1, "one trash line");
+    assert_eq!(archive_text(&vault, "closed.jsonl").lines().count(), 1);
+
+    // The trash record is the most recent event and wins resolution.
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.title, "Close then delete");
+    assert_eq!(read_back.status, IssueStatus::Closed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// trash read + record removal
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_trashed_surfaces_only_trash_records() {
+    let vault = temp_vault("read-trashed");
+    // A live-then-deleted issue IS trash-readable.
+    let live = nask_core::issue::create_issue(&vault, "Trash then read", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &live.id).unwrap();
+    let trashed = archive::read_trashed(&vault, &live.id)
+        .unwrap()
+        .expect("trash record");
+    assert_eq!(trashed.title, "Trash then read");
+
+    // A plain CLOSED archive record (never deleted) is NOT trash-readable.
+    let closed = create_and_close(&vault, "Closed only", "done");
+    assert!(
+        archive::read_trashed(&vault, &closed.id).unwrap().is_none(),
+        "a closed-archive-only issue must not resolve from trash"
+    );
+    // But read_archived still sees it (closed archive).
+    assert!(
+        archive::read_archived(&vault, &closed.id)
+            .unwrap()
+            .is_some()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn remove_trash_record_prunes_only_the_named_id() {
+    let vault = temp_vault("remove-trash-record");
+    let first = nask_core::issue::create_issue(&vault, "First", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &first.id).unwrap();
+    let second = nask_core::issue::create_issue(&vault, "Second", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &second.id).unwrap();
+    assert_eq!(archive_text(&vault, "trash.jsonl").lines().count(), 2);
+
+    archive::remove_trash_record(&vault, &first.id).unwrap();
+    assert!(
+        archive::read_trashed(&vault, &first.id).unwrap().is_none(),
+        "the removed id is gone from trash"
+    );
+    assert!(
+        archive::read_trashed(&vault, &second.id).unwrap().is_some(),
+        "the other id survives"
+    );
+    let text = archive_text(&vault, "trash.jsonl");
+    assert_eq!(text.lines().count(), 1, "one record remains: {text}");
+    assert!(
+        text.contains(&second.id),
+        "the surviving record is the other id: {text}"
+    );
+    assert!(!text.contains(&first.id), "the pruned id is absent: {text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// checked trash prune: the restore RMW must never silently
+// prune a CONCURRENT re-trash's record — only the record that matches the
+// resurrected state is removed, under the per-trash-log flock.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn remove_trash_record_checked_prunes_when_the_effective_record_matches() {
+    let vault = temp_vault("checked-prune-ok");
+    let issue = nask_core::issue::create_issue(&vault, "Checked prune", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    let record = archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+
+    archive::remove_trash_record_checked(&vault, &record).unwrap();
+    assert!(
+        archive::read_trashed(&vault, &issue.id).unwrap().is_none(),
+        "the matching record is pruned"
+    );
+    // Already-pruned is a no-op (another restore already removed it).
+    archive::remove_trash_record_checked(&vault, &record).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn remove_trash_record_checked_refuses_a_newer_retrash_record() {
+    let vault = temp_vault("checked-prune-race");
+    let issue = nask_core::issue::create_issue(&vault, "Race prune", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    let first = archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+
+    // Simulate a concurrent re-trash: append a NEWER snapshot for the
+    // same id (a fresh delete of a modified state), which becomes the
+    // effective record a later restore must NOT prune.
+    let mut newer = first.clone();
+    newer.set_priority(Priority::Low, "2026-09-08T00:00:00Z");
+    nask_core::archive::compact_to_trash(&vault, &newer).unwrap();
+
+    let err = archive::remove_trash_record_checked(&vault, &first).unwrap_err();
+    assert!(
+        matches!(err, archive::ArchiveError::StaleVersion { .. }),
+        "a changed effective record is a loud refusal: {err:?}"
+    );
+    // The newer (and older) records survive — the re-trash is not undone.
+    assert!(
+        archive::read_trashed(&vault, &issue.id).unwrap().is_some(),
+        "the re-trash record survives a refused prune"
+    );
+    let effective = archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("effective");
+    assert_eq!(
+        effective.priority,
+        Priority::Low,
+        "the new record is the surviving state"
+    );
+    // Pruning with the CURRENT effective record succeeds.
+    archive::remove_trash_record_checked(&vault, &effective).unwrap();
+    assert!(
+        archive::read_trashed(&vault, &issue.id).unwrap().is_none(),
+        "pruning the current effective record works"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// doctor/lint: corrupt lines are flagged (no repair exists)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn archive_findings_flag_corrupt_lines() {
+    let vault = temp_vault("corrupt");
+    let issue = create_and_close(&vault, "Healthy", "done");
+
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(archive_path(&vault, "closed.jsonl"))
+        .unwrap();
+    writeln!(file, "this is not json").unwrap();
+    drop(file);
+
+    let findings = archive::archive_findings(&vault).unwrap();
+    let corrupt: Vec<_> = findings
+        .iter()
+        .filter(|f| f.kind == ArchiveFindingKind::InvalidRecord)
+        .collect();
+    assert_eq!(corrupt.len(), 1, "findings: {findings:?}");
+    assert_eq!(
+        corrupt[0].line, 2,
+        "corrupt line is reported by line number"
+    );
+    assert!(corrupt[0].detail.contains("invalid archive record"));
+
+    // A corrupt line must not break reads of healthy records.
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.title, "Healthy");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// walks: markdown_files skips .archive; index build stays clean
+// ---------------------------------------------------------------------------
+
+#[test]
+fn markdown_files_skips_the_archive_directory() {
+    let vault = temp_vault("walk");
+    create_and_close(&vault, "Walk me", "done");
+    assert!(archive_path(&vault, "closed.jsonl").is_file());
+
+    let files = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    assert!(
+        files
+            .iter()
+            .all(|p| !p.to_string_lossy().contains(".archive")),
+        "markdown walk must skip .archive: {files:?}"
+    );
+    assert!(
+        !files.iter().any(|p| p.ends_with(".ndjson")),
+        "ndjson lines are not markdown files"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// canonical-line hash: sha256 of the canonical JSON line, appended as the
+// record's content_hash marker (write-side-only)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn canonical_line_hash_round_trips_through_the_archive() {
+    let vault = temp_vault("hash");
+    let issue = create_and_close(&vault, "Hash me", "done");
+
+    let line = archive_text(&vault, "closed.jsonl");
+    let parsed = archive::parse_archive_line(
+        &archive_path(&vault, "closed.jsonl").display().to_string(),
+        1,
+        line.trim(),
+    )
+    .unwrap();
+    assert_eq!(parsed.id, issue.id);
+    // The Issue struct does not carry content_hash (md files are
+    // hash-free); the marker lives in the raw line: its value is the
+    // sha256 of the canonical snapshot line (the record without the
+    // marker, kind discriminator included).
+    let json: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(
+        json["content_hash"].as_str().unwrap(),
+        nask_core::archive::content_hash(&archive::canonical_snapshot_line(&parsed)),
+        "stored marker must match the canonical line hash"
+    );
+    let canonical = archive::canonical_line(&parsed);
+    assert!(
+        !canonical.contains("content_hash"),
+        "the canonical line carries no marker: {canonical}"
+    );
+    // The line itself is valid JSON carrying every issue field.
+    assert_eq!(json["title"], "Hash me");
+    assert_eq!(json["status"], "closed");
+    assert_eq!(json["body"], "body text");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn content_hash_is_stable_sha256() {
+    let h = nask_core::archive::content_hash("hello world");
+    assert_eq!(nask_core::archive::content_hash("hello world"), h);
+    assert_ne!(nask_core::archive::content_hash("hello worl"), h);
+    assert_ne!(nask_core::archive::content_hash("hello worlds"), h);
+    assert!(h.starts_with("sha256:"));
+    assert_eq!(h.len(), "sha256:".len() + 64);
+    assert!(h["sha256:".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+// ---------------------------------------------------------------------------
+// resolution: markdown wins over stale archive records; last line wins
+// ---------------------------------------------------------------------------
+
+#[test]
+fn markdown_wins_over_a_stale_archive_record() {
+    let vault = temp_vault("stale");
+    create_and_close(&vault, "Archived title", "done");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    let id = serde_json::from_str::<serde_json::Value>(text.trim()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let read = nask_core::issue::read_issue(&vault, &id).unwrap();
+
+    // Simulate a hand-reopened issue: markdown with the same id, fresh title.
+    let mut fresh = read.clone();
+    fresh.title = "Reopened by hand".to_string();
+    fresh.status = IssueStatus::Open;
+    nask_core::issue::write_issue(&vault, &fresh).unwrap();
+
+    let read_back = nask_core::issue::read_issue(&vault, &read.id).unwrap();
+    assert_eq!(
+        read_back.title, "Reopened by hand",
+        "markdown wins over the archive"
+    );
+    assert_eq!(read_back.status, IssueStatus::Open);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn reclosed_issue_resolves_to_the_latest_archive_line() {
+    let vault = temp_vault("reclose");
+    let issue = create_and_close(&vault, "First title", "done");
+
+    let mut reopened = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    reopened.reopen("2026-08-04T12:00:00Z").unwrap();
+    reopened.title = "Second title".to_string();
+    reopened
+        .close("done again", "2026-08-04T13:00:00Z", false)
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &reopened).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "re-close appends a second line");
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.title, "Second title", "last line wins");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// write path: writing an archived closed issue re-appends and stays archived
+// ---------------------------------------------------------------------------
+
+#[test]
+fn writing_an_archived_closed_issue_reappends_and_stays_archived() {
+    let vault = temp_vault("rewrite");
+    let issue = create_and_close(&vault, "Label me", "done");
+
+    let mut archived = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    archived
+        .add_label("urgent", "2026-08-04T12:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &archived).unwrap();
+
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists(),
+        "closed issues never stay markdown"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "mutation appends a new record");
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert!(read_back.labels.contains(&"urgent".to_string()));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// config: defaults, explicit values, loud unknown-key errors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn archive_config_defaults_and_strict_parsing() {
+    // A keyless vault runs the simple machine, so its archive defaults are
+    // DERIVED from it — never a static FSM block.
+    let defaults = ArchiveConfig::load_from_config("version: \"1\"\nprefix: NASK\n").unwrap();
+    assert_eq!(defaults.format, ArchiveFormat::Jsonl);
+    assert_eq!(defaults.archive_statuses, vec![IssueStatus::Closed]);
+    assert_eq!(
+        defaults.protected_statuses,
+        vec![
+            IssueStatus::Open,
+            IssueStatus::InProgress,
+            IssueStatus::Blocked,
+            IssueStatus::Deferred,
+        ]
+    );
+    assert_eq!(
+        defaults.hydrate_statuses,
+        vec![
+            IssueStatus::Open,
+            IssueStatus::InProgress,
+            IssueStatus::Blocked,
+            IssueStatus::Deferred,
+            IssueStatus::Closed,
+        ]
+    );
+    assert_eq!(defaults.hard_limit, 1000);
+
+    let explicit = ArchiveConfig::load_from_config(
+        "archive:\n  format: jsonl\n  archive_statuses: [closed]\n  protected_statuses: [open, deferred]\n  hydrate_statuses: [closed]\n  hard_limit: 42\n",
+    )
+    .unwrap();
+    assert_eq!(explicit.format, ArchiveFormat::Jsonl);
+    assert_eq!(explicit.archive_statuses, vec![IssueStatus::Closed]);
+    assert_eq!(
+        explicit.protected_statuses,
+        vec![IssueStatus::Open, IssueStatus::Deferred]
+    );
+    assert_eq!(explicit.hydrate_statuses, vec![IssueStatus::Closed]);
+    assert_eq!(explicit.hard_limit, 42);
+
+    // Unknown keys and malformed values fail loudly (config strictness).
+    assert!(ArchiveConfig::load_from_config("archive:\n  bogus: 1\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  format: csv\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  archive_statuses: [nope]\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  protected_statuses: [nope]\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  hydrate_statuses: [nope]\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  hard_limit: 0\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  hard_limit: nope\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive: not-a-mapping\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n").is_err());
+}
+
+#[test]
+fn archive_defaults_derive_from_the_active_machine() {
+    // The full FSM derivation reproduces the static lists EXACTLY
+    // (`ArchiveConfig::default()`) — a byte-parity anchor.
+    let fsm_yaml = format!(
+        "version: \"1\"\nprefix: NASK\n{}",
+        nask_core::workflow::fsm_status_config_text()
+    );
+    let fsm = ArchiveConfig::load_from_config(&fsm_yaml).unwrap();
+    assert_eq!(
+        fsm,
+        ArchiveConfig::default(),
+        "the FSM derivation must equal the static block"
+    );
+
+    // A free-form machine can hold every status: every non-closed status
+    // is protected, and every status hydrates.
+    let free = ArchiveConfig::load_from_config("version: \"1\"\nprefix: NASK\nstatus_fsm: false\n")
+        .unwrap();
+    assert_eq!(
+        free.protected_statuses.len(),
+        9,
+        "{:?}",
+        free.protected_statuses
+    );
+    assert!(!free.protected_statuses.contains(&IssueStatus::Closed));
+    assert_eq!(free.hydrate_statuses.len(), 10);
+
+    // A PARTIAL explicit block wins on the keys it sets and keeps the
+    // derived defaults for the keys it omits.
+    let partial =
+        ArchiveConfig::load_from_config("archive:\n  protected_statuses: [open, deferred]\n")
+            .unwrap();
+    assert_eq!(
+        partial.protected_statuses,
+        vec![IssueStatus::Open, IssueStatus::Deferred]
+    );
+    assert_eq!(
+        partial.hydrate_statuses,
+        vec![
+            IssueStatus::Open,
+            IssueStatus::InProgress,
+            IssueStatus::Blocked,
+            IssueStatus::Deferred,
+            IssueStatus::Closed,
+        ],
+        "unset keys keep the derived default"
+    );
+}
+
+#[test]
+fn archive_config_parses_compaction_and_retention_keys() {
+    // `compact_dirty_ratio` (auto trigger, OFF by default) and `retention`
+    // (max_lines / max_age_days, unbounded by default) are accepted config
+    // keys.
+    let defaults = ArchiveConfig::load_from_config("version: \"1\"\nprefix: NASK\n").unwrap();
+    assert_eq!(
+        defaults.compact_dirty_ratio, None,
+        "auto dirty-ratio compaction is OFF until a measured need (RO-2)"
+    );
+    assert_eq!(
+        defaults.retention,
+        archive::ArchiveRetention::default(),
+        "retention is unbounded in v1 (RO-3)"
+    );
+
+    let configured = ArchiveConfig::load_from_config(
+        "archive:\n  compact_dirty_ratio: 0.5\n  retention:\n    max_lines: 1000\n    max_age_days: 90\n",
+    )
+    .unwrap();
+    assert_eq!(configured.compact_dirty_ratio, Some(0.5));
+    assert_eq!(configured.retention.max_lines, Some(1000));
+    assert_eq!(configured.retention.max_age_days, Some(90));
+
+    // A partial retention block is fine — unset keys stay unbounded.
+    let partial =
+        ArchiveConfig::load_from_config("archive:\n  retention:\n    max_lines: 50\n").unwrap();
+    assert_eq!(partial.retention.max_lines, Some(50));
+    assert_eq!(partial.retention.max_age_days, None);
+
+    // Strictness: malformed values fail loudly.
+    assert!(ArchiveConfig::load_from_config("archive:\n  compact_dirty_ratio: 1.5\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  compact_dirty_ratio: 0\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  compact_dirty_ratio: nope\n").is_err());
+    assert!(ArchiveConfig::load_from_config("archive:\n  retention:\n    max_lines: 0\n").is_err());
+    assert!(
+        ArchiveConfig::load_from_config("archive:\n  retention:\n    max_age_days: 0\n").is_err()
+    );
+    assert!(ArchiveConfig::load_from_config("archive:\n  retention: nope\n").is_err());
+}
+
+fn delta_fn(action: &archive::DeltaAction, id: &str, at: &str) -> String {
+    archive::delta_line(id, at, action).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// id-keyed log compaction + retention. Compaction keeps the
+// LAST snapshot per id and every delta after it (dropping superseded
+// records), preserves the append-log line order (the fold is order-
+// sensitive), and rewrites the whole file through the validated temp+rename
+// path under the per-archive-path flock. Retention (max_lines / max_age_days)
+// evicts whole retained chains (oldest effective ids first).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn compact_log_keeps_last_snapshot_and_post_deltas_drops_earlier_records() {
+    let vault = temp_vault("compact-chop");
+    let issue = create_and_close(&vault, "Chop base", "closed");
+    let id = issue.id.clone();
+
+    let s1 = archive::archive_line(&issue).unwrap();
+    let d1 = delta_fn(
+        &archive::DeltaAction::CommentAdd {
+            body: "superseded".to_string(),
+            author: "a".to_string(),
+            reply_to: None,
+        },
+        &id,
+        "2026-08-05T01:00:00Z",
+    );
+    // A later re-snapshot resets the chain (the base `issue` has no later
+    // uses, so it is moved).
+    let mut resnapped = issue;
+    resnapped.labels.push("post".to_string());
+    let s2 = archive::archive_line(&resnapped).unwrap();
+    let d_after = delta_fn(
+        &archive::DeltaAction::HistoryAppend {
+            text: "note: kept".to_string(),
+        },
+        &id,
+        "2026-08-05T02:00:00Z",
+    );
+    // A second id with a single snapshot + delta.
+    let other = create_and_close(&vault, "Other", "closed");
+    let s3 = archive::archive_line(&other).unwrap();
+    let d3 = delta_fn(
+        &archive::DeltaAction::CommentAdd {
+            body: "other note".to_string(),
+            author: "b".to_string(),
+            reply_to: None,
+        },
+        &other.id,
+        "2026-08-05T03:00:00Z",
+    );
+    write_archive_lines(&vault, "closed.jsonl", &[s1, d1, s2, d_after, s3, d3]);
+
+    let before = archive::dirty_ratio(&archive_path(&vault, "closed.jsonl")).unwrap();
+    // 3 deltas + 1 superseded snapshot (s1, before the re-snapshot) over
+    // 6 lines = 4/6 dirty.
+    assert!((before - (2.0 / 3.0)).abs() < 1e-9, "dirty ratio: {before}");
+
+    let report = archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &archive::ArchiveRetention::default(),
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(report.before_lines, 6);
+    assert_eq!(report.after_lines, 4, "{report:?}");
+    assert!(report.evicted_ids.is_empty());
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 4, "{text}");
+    // The retained lines are the re-snapshot + post delta for the first id
+    // and the snapshot + delta for the second — earlier records dropped.
+    assert!(text.contains("post"), "{text}");
+    assert!(
+        !text.contains("superseded"),
+        "superseded records must drop: {text}"
+    );
+    assert!(text.contains("other note"), "{text}");
+
+    // Effective records are byte-identical after compaction.
+    let folded_a = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert!(folded_a.labels.iter().any(|l| l == "post"), "{folded_a:?}");
+    assert!(
+        folded_a.history.iter().any(|h| h.ends_with("note: kept")),
+        "{folded_a:?}"
+    );
+    assert!(
+        !folded_a.comments.iter().any(|c| c.body == "superseded"),
+        "{folded_a:?}"
+    );
+    let folded_b = archive::read_archived(&vault, &other.id).unwrap().unwrap();
+    assert!(
+        folded_b.comments.iter().any(|c| c.body == "other note"),
+        "{folded_b:?}"
+    );
+
+    // No temp files may remain (validated temp+rename path).
+    let leftover = std::fs::read_dir(vault.issues_dir().join(".archive"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains("nask-archive"))
+        .count();
+    assert_eq!(leftover, 0, "no temp files after compaction");
+    // Cleaning pass: the archive_findings stay clean.
+    assert!(archive::archive_findings(&vault).unwrap().is_empty());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_retention_max_lines_evicts_oldest_effective_ids() {
+    let vault = temp_vault("compact-maxlines");
+    let mut ids = Vec::new();
+    let mut lines = Vec::new();
+    for i in 0..6 {
+        let issue = create_and_close(&vault, &format!("Retain {i}"), "closed");
+        ids.push(issue.id.clone());
+        lines.push(archive::archive_line(&issue).unwrap());
+    }
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+
+    let retention = archive::ArchiveRetention {
+        max_lines: Some(4),
+        max_age_days: None,
+    };
+    let report = archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &retention,
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(report.after_lines, 4);
+    assert_eq!(report.evicted_ids.len(), 2, "{report:?}");
+    // The two OLDEST effective ids (by first-seen order) go first.
+    assert_eq!(report.evicted_ids, vec![ids[0].clone(), ids[1].clone()]);
+    // The evicted ids do not resolve; the kept ones do.
+    assert_eq!(archive::read_archived(&vault, &ids[0]).unwrap(), None);
+    assert!(archive::read_archived(&vault, &ids[2]).unwrap().is_some());
+    assert_eq!(archive_text(&vault, "closed.jsonl").lines().count(), 4);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_retention_max_age_evicts_old_records() {
+    let vault = temp_vault("compact-maxage");
+    let old = create_and_close(&vault, "Old", "closed");
+    let fresh = create_and_close(&vault, "Fresh", "closed");
+    // Age the old record's updated_at down by writing a stale snapshot.
+    let mut aged = old.clone();
+    aged.updated_at = "2020-01-01T00:00:00Z".to_string();
+    let aged_line = archive::archive_line(&aged).unwrap();
+    let fresh_line = archive::archive_line(&fresh).unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[aged_line, fresh_line]);
+
+    let retention = archive::ArchiveRetention {
+        max_lines: None,
+        max_age_days: Some(30),
+    };
+    // "now" = 2026-08-06; the aged record (2020) is > 30 days old.
+    let report = archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &retention,
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(report.evicted_ids, vec![old.id.clone()]);
+    assert_eq!(archive::read_archived(&vault, &old.id).unwrap(), None);
+    assert!(archive::read_archived(&vault, &fresh.id).unwrap().is_some());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_rejects_corrupt_pre_existing_line_loudly() {
+    // The rewrite path keeps the validated-JSONL contract: a corrupt line
+    // is a loud error, never laundered away by a compaction.
+    let vault = temp_vault("compact-corrupt");
+    let issue = create_and_close(&vault, "Corrupt me", "closed");
+    let base = archive::archive_line(&issue).unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[base]);
+    let path = archive_path(&vault, "closed.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(b"{not json\n").unwrap();
+    drop(file);
+
+    let err = archive::compact_log(
+        &vault,
+        &path,
+        &archive::ArchiveRetention::default(),
+        "2026-08-06T00:00:00Z",
+    )
+    .expect_err("corrupt line must reject compaction");
+    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    let text = archive_text(&vault, "closed.jsonl");
+    assert!(text.contains("{not json"), "no silent corruption cleanup");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn custom_archive_statuses_archive_other_statuses() {
+    let vault = temp_vault("custom-statuses");
+    set_archive_config(&vault, "archive:\n  archive_statuses: [deferred]\n");
+
+    let mut issue = nask_core::issue::create_issue(&vault, "Park me", None).unwrap();
+    issue
+        .set_status(IssueStatus::Deferred, "2026-08-04T10:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    assert!(
+        !vault
+            .issues_dir()
+            .join("deferred")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists(),
+        "configured archive statuses compact on write"
+    );
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Deferred);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_statuses_add_review_compacts_review_too() {
+    let vault = temp_vault("review-compacts");
+    set_archive_config(&vault, "archive:\n  archive_statuses: [closed, review]\n");
+
+    // A closed issue compacts...
+    let mut closed = nask_core::issue::create_issue(&vault, "Closed one", None).unwrap();
+    closed.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &closed).unwrap();
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", closed.id, closed.slug))
+            .exists(),
+        "closed still compacts"
+    );
+
+    // ...and so does an issue moved to review.
+    let mut in_review = nask_core::issue::create_issue(&vault, "Under review", None).unwrap();
+    in_review
+        .set_status(IssueStatus::Review, "2026-08-04T11:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &in_review).unwrap();
+    assert!(
+        !vault
+            .issues_dir()
+            .join("review")
+            .join(format!("{}-{}.md", in_review.id, in_review.slug))
+            .exists(),
+        "a status added to archive_statuses compacts on write"
+    );
+    let read_back = nask_core::issue::read_issue(&vault, &in_review.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Review);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn status_removed_from_archive_list_stays_markdown() {
+    let vault = temp_vault("no-compact");
+    set_archive_config(&vault, "archive:\n  archive_statuses: []\n");
+
+    let mut issue = nask_core::issue::create_issue(&vault, "Keep me", None).unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let path = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(
+        path.is_file(),
+        "a status removed from archive_statuses stays markdown"
+    );
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Closed);
+    assert_eq!(read_back.title, "Keep me");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn eviction_protection_follows_config() {
+    let vault = temp_vault("protect-deferred");
+    set_archive_config(
+        &vault,
+        "archive:\n  hard_limit: 1\n  protected_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate, deferred]\n",
+    );
+
+    // Oldest issue parks in deferred — PROTECTED by the custom config.
+    let mut old = nask_core::issue::create_issue(&vault, "Protected parked", None).unwrap();
+    old.set_status(IssueStatus::Deferred, "2026-01-01T00:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &old).unwrap();
+
+    // A blocked issue is NOT protected — the eviction target.
+    let mut blocked = nask_core::issue::create_issue(&vault, "Blocked victim", None).unwrap();
+    blocked
+        .set_status(IssueStatus::Blocked, "2026-01-02T00:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &blocked).unwrap();
+
+    // Trigger: closing a third issue compacts it, then the hard cap
+    // evicts the oldest non-protected issue (2 markdown > limit 1).
+    let mut closer = nask_core::issue::create_issue(&vault, "Closer", None).unwrap();
+    closer.close("done", "2026-08-04T12:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &closer).unwrap();
+
+    assert!(
+        vault
+            .issues_dir()
+            .join("deferred")
+            .join(format!("{}-{}.md", old.id, old.slug))
+            .is_file(),
+        "config-protected deferred issue must survive the hard cap"
+    );
+    assert!(
+        !vault
+            .issues_dir()
+            .join("blocked")
+            .join(format!("{}-{}.md", blocked.id, blocked.slug))
+            .exists(),
+        "the oldest non-protected issue must be evicted"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ── minimal init ─────────────────────────────────────────────────────
+
+#[test]
+fn init_writes_minimal_config_no_archive_block() {
+    let dir = std::env::temp_dir().join(format!("nask-archive-minimal-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init(&dir, "NASK").unwrap();
+
+    let yaml = fs::read_to_string(dir.join(".nask").join("nask.yaml")).unwrap();
+    // Minimal init writes only version and prefix.
+    assert!(yaml.contains("version: \"1\""), "missing version in {yaml}");
+    assert!(yaml.contains("prefix: NASK"), "missing prefix in {yaml}");
+    // No archive block — defaults are compiled into the binary.
+    assert!(
+        !yaml.contains("archive:"),
+        "archive block must not be in minimal init: {yaml}"
+    );
+    // No schema.yaml — schema stays built-in-only.
+    assert!(
+        !dir.join(".nask").join("schema.yaml").exists(),
+        "schema.yaml must not be written"
+    );
+
+    // The compiled-in defaults apply — DERIVED from the simple machine the
+    // keyless vault runs: closing compacts, and the protections are the
+    // simple set.
+    let config = ArchiveConfig::load_from_config(&yaml).unwrap();
+    assert_eq!(
+        config.protected_statuses,
+        vec![
+            IssueStatus::Open,
+            IssueStatus::InProgress,
+            IssueStatus::Blocked,
+            IssueStatus::Deferred,
+        ]
+    );
+    let issue = create_and_close(&vault, "Minimal close", "done");
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists(),
+        "built-in default: closed compacts even without archive: block"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn init_write_full_writes_archive_block() {
+    let dir = std::env::temp_dir().join(format!("nask-archive-full-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init_full(&dir, "NASK").unwrap();
+    let _ = vault;
+
+    let yaml = fs::read_to_string(dir.join(".nask").join("nask.yaml")).unwrap();
+    for fragment in [
+        "archive:",
+        "archive_statuses: [closed]",
+        "protected_statuses:",
+        "hydrate_statuses:",
+        "hard_limit: 1000",
+    ] {
+        assert!(
+            yaml.contains(fragment),
+            "missing {fragment:?} in --write-full: {yaml}"
+        );
+    }
+    // Still no schema.yaml even with --write-full.
+    assert!(
+        !dir.join(".nask").join("schema.yaml").exists(),
+        "schema.yaml must not be written even with --write-full"
+    );
+
+    // The written block is the DERIVED reality for the simple workflow:
+    // the FSM chain never lands in a fresh simple vault.
+    assert!(
+        yaml.contains("protected_statuses: [open, in_progress, blocked, deferred]\n"),
+        "--write-full must write the derived simple protections: {yaml}"
+    );
+    assert!(
+        yaml.contains("hydrate_statuses: [open, in_progress, blocked, deferred, closed]\n"),
+        "--write-full must write the derived simple hydrate set: {yaml}"
+    );
+    assert!(
+        !yaml.contains("needs_changes"),
+        "the full-FSM chain must not surface: {yaml}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn init_write_full_fsm_writes_the_static_equivalent_block() {
+    // The explicit-FSM full write is byte-identical to the static block
+    // (the derivation reproduces the static lists exactly).
+    let dir = std::env::temp_dir().join(format!("nask-archive-full-fsm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vault =
+        Vault::init_with_workflow(&dir, "NASK", nask_core::workflow::InitWorkflow::Fsm, true)
+            .unwrap();
+    let _ = vault;
+    let yaml = fs::read_to_string(dir.join(".nask").join("nask.yaml")).unwrap();
+    assert!(
+        yaml.contains(
+            "protected_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate]\n"
+        ),
+        "{yaml}"
+    );
+    assert!(
+        yaml.contains(
+            "hydrate_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed]\n"
+        ),
+        "{yaml}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// resolution: unknown ids still fail with NotFound
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_issue_unknown_id_stays_not_found() {
+    let vault = temp_vault("not-found");
+    create_and_close(&vault, "Present", "done");
+    assert!(matches!(
+        nask_core::issue::read_issue(&vault, "NASK-zzzzzz"),
+        Err(IssueError::NotFound(_))
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// scoped archive ignore file: trash.jsonl ignored in the issues tree's
+// `.gitignore`, closed.jsonl stays tracked, and the repository root is
+// never touched.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn init_writes_scoped_archive_gitignore_ignoring_trash_keeping_closed() {
+    let dir = std::env::temp_dir().join(format!("nask-gitignore-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("issues")).unwrap();
+    Vault::init(&dir, "NASK").unwrap();
+
+    // The archive rules live in `issues/.gitignore`; init never writes
+    // the repository-root `.gitignore`.
+    assert!(
+        !dir.join(".gitignore").exists(),
+        "init must never write the repository-root .gitignore"
+    );
+    let gitignore = fs::read_to_string(dir.join("issues/.gitignore")).unwrap();
+    assert!(
+        gitignore.contains(nask_core::hygiene::TRASH_ARCHIVE_PATTERN),
+        "trash.jsonl must be ignored: {gitignore}"
+    );
+    // No *pattern* may target closed.jsonl (comments may mention it).
+    assert!(
+        gitignore
+            .lines()
+            .all(|line| !line.trim_start().starts_with("closed.jsonl")),
+        "closed.jsonl must stay trackable: {gitignore}"
+    );
+
+    // Idempotent: re-init does not duplicate the section.
+    Vault::init(&dir, "NASK").unwrap();
+    let again = fs::read_to_string(dir.join("issues/.gitignore")).unwrap();
+    assert_eq!(
+        again, gitignore,
+        "re-init must not duplicate the scoped gitignore section"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn git_check_ignore_trash_ignored_closed_tracked() {
+    let dir = std::env::temp_dir().join(format!("nask-gitignore-check-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("issues/.archive")).unwrap();
+    fs::create_dir_all(dir.join("issues/proj/.archive")).unwrap();
+    Vault::init(&dir, "NASK").unwrap();
+
+    // A real git repository: the archive files exist as nask would write
+    // them; `git check-ignore` must say trash is ignored and closed is not.
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    if !git(&["--version"]).status.success() {
+        eprintln!("git unavailable — skipping check-ignore semantics");
+        fs::remove_dir_all(&dir).ok();
+        return;
+    }
+    assert!(git(&["init", "-q"]).status.success());
+    let archive_dir = dir.join("issues/.archive");
+    fs::write(archive_dir.join("trash.jsonl"), "{}\n").unwrap();
+    fs::write(archive_dir.join("closed.jsonl"), "{}\n").unwrap();
+    fs::write(dir.join("issues/proj/.archive/trash.jsonl"), "{}\n").unwrap();
+    fs::write(dir.join("issues/proj/.archive/closed.jsonl"), "{}\n").unwrap();
+
+    // The scoped `**/.archive/trash.jsonl` covers the global and every
+    // per-project delete log; `closed.jsonl` stays trackable in both.
+    for (path, ignored) in [
+        ("issues/.archive/trash.jsonl", true),
+        ("issues/.archive/closed.jsonl", false),
+        ("issues/proj/.archive/trash.jsonl", true),
+        ("issues/proj/.archive/closed.jsonl", false),
+    ] {
+        let output = git(&["check-ignore", "-q", "--", path]);
+        let verdict = output.status.success();
+        assert_eq!(
+            verdict,
+            ignored,
+            "check-ignore verdict for {path}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    // And git add accepts closed.jsonl while refusing trash.jsonl.
+    let add_closed = git(&["add", "-n", "issues/.archive/closed.jsonl"]);
+    assert!(
+        add_closed.status.success()
+            && String::from_utf8_lossy(&add_closed.stdout).contains("closed.jsonl"),
+        "closed.jsonl must be addable"
+    );
+    let add_trash = git(&["add", "-n", "issues/.archive/trash.jsonl"]);
+    let trash_out = String::from_utf8_lossy(&add_trash.stdout);
+    assert!(
+        !trash_out.contains("trash.jsonl"),
+        "trash.jsonl must be invisible to git add: {trash_out}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// markdown_files walk: .archive/ holds JSONL, not markdown, and must be
+// skipped by every markdown walk
+// ---------------------------------------------------------------------------
+
+#[test]
+fn markdown_files_skips_archive_directory() {
+    let vault = temp_vault("walk-skips-archive");
+    let issue = nask_core::issue::create_issue(&vault, "Walked", None).unwrap();
+    fs::create_dir_all(vault.issues_dir().join(".archive")).unwrap();
+    fs::write(
+        vault.issues_dir().join(".archive").join("stray.md"),
+        "not a real archive markdown\n",
+    )
+    .unwrap();
+
+    let files = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    assert!(
+        files
+            .iter()
+            .all(|p| !p.to_string_lossy().contains(".archive")),
+        ".archive must be skipped by markdown_files: {files:?}"
+    );
+    assert!(
+        files.iter().any(|p| p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&issue.id))),
+        "the real issue file must still be listed (id prefix: {})",
+        issue.id
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Archive v2: structured history/subtasks fields, direct JSON mutation,
+// and serde-default missing-field handling.
+// ---------------------------------------------------------------------------
+
+/// The archived record's raw JSON line parses to an Issue whose
+/// `history` carries structured `{at, action}` objects and whose
+/// `subtasks` carries the checklist state — and both round-trip.
+#[test]
+fn archive_v2_records_carry_structured_history_and_subtasks() {
+    let vault = temp_vault("v2-structured");
+    let mut issue = nask_core::issue::create_issue(
+        &vault,
+        "Structured",
+        Some("## Subtasks\n\n- [ ] one\n- [x] two\n"),
+    )
+    .unwrap();
+    issue
+        .set_status(IssueStatus::InProgress, "2026-08-04T10:00:00Z")
+        .unwrap();
+    issue
+        .close("done for real", "2026-08-04T11:00:00Z", true)
+        .expect("close");
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let line = archive_text(&vault, "closed.jsonl");
+    // Structured history: objects with at/action, not flat strings.
+    assert!(
+        line.contains(
+            r#""history":[{"at":"2026-08-04T10:00:00Z","action":"status: open -> in_progress""#
+        ),
+        "{line}"
+    );
+    // Structured subtasks: the checklist state parsed out of the body.
+    assert!(
+        line.contains(r#""subtasks":[{"text":"one","done":false},{"text":"two","done":true}]"#),
+        "{line}"
+    );
+
+    // Round-trip: the parsed record keeps the same flat history strings
+    // in memory (markdown form) and the structured subtask state.
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(
+        read_back.history,
+        vec![
+            "2026-08-04T10:00:00Z status: open -> in_progress".to_string(),
+            "2026-08-04T11:00:00Z closed: done for real".to_string(),
+        ],
+        "{:?}",
+        read_back.history
+    );
+    assert_eq!(
+        read_back.subtasks,
+        vec![
+            nask_core::issue::SubtaskEntry {
+                text: "one".to_string(),
+                done: false,
+            },
+            nask_core::issue::SubtaskEntry {
+                text: "two".to_string(),
+                done: true,
+            },
+        ]
+    );
+    // Re-archiving the read-back record is byte-stable in effect: the
+    // canonical-line hash marker is deterministic (no drift) and the
+    // canonical line carries no marker of its own.
+    let line = archive_text(&vault, "closed.jsonl");
+    let json: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(
+        json["content_hash"].as_str().unwrap(),
+        nask_core::archive::content_hash(&archive::canonical_snapshot_line(&read_back)),
+        "stored record must carry its own canonical hash"
+    );
+    assert!(
+        !archive::canonical_line(&read_back).contains("content_hash"),
+        "the canonical line is the record without its marker"
+    );
+    // Every line still parses (doctor's archive check).
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An archive line with the v2 structured history but without the
+/// optional fields (`subtasks`, `comments`) still parses — serde
+/// defaults fill them in as empty (missing-field defaulting, not
+/// migration code).
+#[test]
+fn archive_line_without_optional_fields_parses_via_serde_defaults() {
+    let vault = temp_vault("defaults");
+    fs::create_dir_all(vault.issues_dir().join(".archive")).unwrap();
+    let line = r#"{"id":"NASK-def","title":"Defaults","type":"task","parent":null,"status":"closed","priority":"PriorityUnassigned","labels":[],"created_at":"2026-08-01T00:00:00Z","updated_at":"2026-08-01T01:00:00Z","content_hash":"sha256:old","body":"body","history":[{"at":"2026-08-01T01:00:00Z","action":"status: open -> closed"}]}"#;
+    fs::write(
+        vault.issues_dir().join(".archive").join("closed.jsonl"),
+        format!("{line}\n"),
+    )
+    .unwrap();
+
+    let record = nask_core::issue::read_issue(&vault, "NASK-def").unwrap();
+    assert_eq!(record.title, "Defaults");
+    assert_eq!(
+        record.history,
+        vec!["2026-08-01T01:00:00Z status: open -> closed".to_string()]
+    );
+    assert!(record.subtasks.is_empty(), "no subtasks field -> empty");
+    assert!(record.comments.is_empty(), "no comments field -> empty");
+    // Re-serialization keeps the structured v2 form.
+    let line2 = archive::archive_line(&record).unwrap();
+    assert!(
+        line2.contains(
+            r#""history":[{"at":"2026-08-01T01:00:00Z","action":"status: open -> closed"}]"#
+        ),
+        "{line2}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_mutations_refuse_a_trashed_issue() {
+    // The direct-JSON archive mutation family (comment / subtask / history)
+    // refuses a trash record — deletion is terminal; restore is the
+    // reversal.
+    let vault = temp_vault("trash-direct-mutation");
+    let issue = nask_core::issue::create_issue(&vault, "Trash mutation", Some("body")).unwrap();
+    let token = issue.version();
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &token).unwrap();
+
+    let error = archive::archive_comment_add(
+        &vault,
+        &issue.id,
+        "comment on trash",
+        "alice",
+        "2026-09-13T00:00:00Z",
+        None,
+    )
+    .expect_err("archive_comment_add must refuse a trashed issue");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+    let error = archive::archive_subtask_set(
+        &vault,
+        &issue.id,
+        1,
+        true,
+        None,
+        "2026-09-13T00:00:00Z",
+        None,
+    )
+    .expect_err("archive_subtask_set must refuse a trashed issue");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+    let error =
+        archive::archive_history_append(&vault, &issue.id, "comment added", "2026-09-13T00:00:00Z")
+            .expect_err("archive_history_append must refuse a trashed issue");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+
+    // The deleted record is untouched and no live file appeared.
+    let trashed = archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record");
+    assert!(
+        trashed.comments.is_empty(),
+        "the deleted record is untouched: {:?}",
+        trashed.comments
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id).is_err(),
+        "no live file may be resurrected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Direct JSON mutation: comment add on an archived issue edits the
+/// record's JSON in place (no markdown file appears, no round-trip).
+#[test]
+fn archived_comment_add_mutates_json_directly() {
+    let vault = temp_vault("direct-comment");
+    let issue = create_and_close(&vault, "Commented", "closed");
+    let before = archive_text(&vault, "closed.jsonl");
+    assert!(!before.contains("comments"), "{before}");
+
+    let comment = archive::archive_comment_add(
+        &vault,
+        &issue.id,
+        "Direct comment",
+        "alice",
+        "2026-08-05T00:00:00Z",
+        None,
+    )
+    .expect("direct comment add");
+    assert_eq!(comment.id, "c1");
+
+    // No markdown file materialized.
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists(),
+        "direct mutation must not materialize markdown"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "corrected record appended");
+    // The corrected record is a delta line, not a full snapshot.
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"comment_add""#),
+        "comment mutation must append a delta record: {line}"
+    );
+    // The delta carries a canonical-line hash marker.
+    assert!(
+        line.contains(r#""content_hash":"sha256:"#),
+        "delta must carry the canonical-line hash: {line}"
+    );
+    // The effective record reads back with the comment threaded and the
+    // history entry + updated_at the pre-delta mutation produced.
+    let read_back = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(read_back.comments.len(), 1);
+    assert_eq!(read_back.comments[0].body, "Direct comment");
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|h| h.ends_with("comment added: c1")),
+        "history entry from delta fold: {:?}",
+        read_back.history
+    );
+    assert!(
+        read_back.updated_at.ends_with("2026-08-05T00:00:00Z")
+            || read_back.updated_at.contains("2026-08-05T00:00:00Z")
+    );
+    // Hash is self-consistent.
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Direct JSON mutation: subtask set on an archived issue flips the
+/// marker inside the record's body and refreshes the structured state.
+#[test]
+fn archived_subtask_set_mutates_json_directly() {
+    let vault = temp_vault("direct-subtask");
+    let mut issue = nask_core::issue::create_issue(
+        &vault,
+        "Subtasks",
+        Some("## Subtasks\n\n- [ ] one\n- [ ] two\n"),
+    )
+    .unwrap();
+    issue
+        .close("closed with subtasks", "2026-08-04T10:00:00Z", true)
+        .expect("close with force");
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let change = archive::archive_subtask_set(
+        &vault,
+        &issue.id,
+        2,
+        true,
+        Some("verified"),
+        "2026-08-05T01:00:00Z",
+        Some("bob"),
+    )
+    .expect("direct subtask set");
+    assert!(change.changed);
+    assert_eq!(change.item.text, "two");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "corrected record appended");
+    // The corrected record is a delta line, not a full snapshot.
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"subtask_set""#),
+        "subtask mutation must append a delta record: {line}"
+    );
+    // The effective record folds the delta: body marker flipped,
+    // structured state refreshed, history entry recorded.
+    let read_back = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert!(
+        read_back.body.contains(
+            r"## Subtasks
+
+- [ ] one
+- [x] two"
+        ),
+        "body marker folded: {:?}",
+        read_back.body
+    );
+    assert_eq!(
+        read_back.subtasks,
+        vec![
+            nask_core::issue::SubtaskEntry {
+                text: "one".to_string(),
+                done: false,
+            },
+            nask_core::issue::SubtaskEntry {
+                text: "two".to_string(),
+                done: true,
+            },
+        ]
+    );
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|h| h.ends_with("subtask 2 done by bob — verified")),
+        "history entry from delta fold: {:?}",
+        read_back.history
+    );
+    // No markdown file appeared.
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+            .exists()
+    );
+    // A no-op set changes nothing.
+    let noop = archive::archive_subtask_set(
+        &vault,
+        &issue.id,
+        2,
+        true,
+        Some("again"),
+        "2026-08-05T02:00:00Z",
+        None,
+    )
+    .expect("no-op set");
+    assert!(!noop.changed, "already done");
+    assert_eq!(
+        archive_text(&vault, "closed.jsonl").lines().count(),
+        2,
+        "no new line"
+    );
+    // Out-of-range index errors loudly.
+    let err = archive::archive_subtask_set(
+        &vault,
+        &issue.id,
+        9,
+        true,
+        None,
+        "2026-08-05T03:00:00Z",
+        None,
+    )
+    .expect_err("index 9 does not exist");
+    assert!(err.to_string().contains("out of range"), "{err}");
+    // Hash is self-consistent.
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Direct JSON mutation: a line-break subtask reason is refused before the
+/// archived record is touched. The shared single-line guard runs before
+/// any mutation, so no delta line is appended and the record stays
+/// readable.
+#[test]
+fn archived_subtask_set_rejects_line_break_reasons_without_appending() {
+    let vault = temp_vault("direct-subtask-linebreak");
+    let issue = create_and_close(&vault, "Line-break subtask", "closed");
+    let before = archive_text(&vault, "closed.jsonl");
+    let err = archive::archive_subtask_set(
+        &vault,
+        &issue.id,
+        1,
+        true,
+        Some("first line\nsecond line"),
+        "2026-08-05T01:00:00Z",
+        Some("bob"),
+    )
+    .expect_err("a line-break reason must be refused");
+    assert!(
+        matches!(
+            err,
+            archive::ArchiveError::Subtask(nask_core::subtask::SubtaskError::LineBreak(_))
+        ),
+        "the shared line-safety guard reports a line break: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("single line"),
+        "the refusal names the single-line contract: {err}"
+    );
+    let after = archive_text(&vault, "closed.jsonl");
+    assert_eq!(before, after, "no delta line is appended on refusal");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Direct JSON mutation: history append on an archived record.
+#[test]
+fn archived_history_append_mutates_json_directly() {
+    let vault = temp_vault("direct-history");
+    let issue = create_and_close(&vault, "Historic", "closed");
+    let before = archive_text(&vault, "closed.jsonl");
+    let before_history_count = before.matches(r#""history":"#).count();
+
+    archive::archive_history_append(&vault, &issue.id, "note: audited", "2026-08-06T00:00:00Z")
+        .expect("history append");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    // The corrected record is a delta line — fold carries the entry.
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"history_append""#),
+        "history mutation must append a delta record: {line}"
+    );
+    assert!(
+        before_history_count > 0,
+        "the original record had history: {before}"
+    );
+    let read_back = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|h| h.contains("note: audited")),
+        "{:?}",
+        read_back.history
+    );
+    // Mutating a non-archived id errors loudly.
+    let err =
+        archive::archive_history_append(&vault, "NASK-nope", "x", "t").expect_err("not archived");
+    assert!(
+        err.to_string().contains("not found in the archive"),
+        "{err}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Atomic archive writes: the append/re-append path is
+// validated-temp-plus-rename, so a failed write leaves no partial record
+// and in-place record mutation never drops a line.
+// ---------------------------------------------------------------------------
+
+/// Count leftover archive temp files under one archive directory.
+fn archive_temp_count(archive_dir: &std::path::Path) -> usize {
+    fs::read_dir(archive_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("nask-archive-")
+        })
+        .count()
+}
+
+#[test]
+fn archived_comment_add_is_atomic_with_no_partial_record_on_failure() {
+    let vault = temp_vault("atomic-comment");
+    let issue = create_and_close(&vault, "Atomic comment", "closed");
+    let archive_dir = vault.issues_dir().join(".archive");
+    let before = archive_text(&vault, "closed.jsonl");
+    assert_eq!(before.lines().count(), 1);
+
+    // Make the archive directory read-only so the temp-file+rename step
+    // fails at the temp creation stage. The append must fail loudly, the
+    // record must not be truncated, and no temp files may remain.
+    let mut permissions = fs::metadata(&archive_dir).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&archive_dir, permissions.clone()).unwrap();
+
+    let result = archive::archive_comment_add(
+        &vault,
+        &issue.id,
+        "must fail",
+        "alice",
+        "2026-08-07T00:00:00Z",
+        None,
+    );
+    let restored = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(permissions.mode() | 0o200)
+    };
+    fs::set_permissions(&archive_dir, restored).unwrap();
+
+    assert!(result.is_err(), "a failed archive write must error");
+    assert_eq!(
+        archive_text(&vault, "closed.jsonl"),
+        before,
+        "a failed atomic write must leave the archive byte-identical"
+    );
+    assert_eq!(
+        archive_temp_count(&archive_dir),
+        0,
+        "no partial temp files may survive a failed archive write"
+    );
+    let read_back = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert!(
+        read_back.comments.is_empty(),
+        "no mutation may be visible after a failed write"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_write_with_no_records_never_drops_a_record() {
+    // Contract: "Archive JSONL writes ... never silently drop records."
+    // A write_archived on an id whose log has multiple records for OTHER
+    // ids must preserve every one of them byte-for-byte apart from the
+    // appended corrected record.
+    let vault = temp_vault("no-drop");
+    let a = create_and_close(&vault, "Alpha", "closed");
+    let b = create_and_close(&vault, "Beta", "closed");
+    let before = archive_text(&vault, "closed.jsonl");
+    assert_eq!(before.lines().count(), 2);
+
+    // Mutate the first record in place (comment add) — the corrected
+    // record appends; the second record must survive untouched.
+    let mut record = archive::read_archived(&vault, &a.id).unwrap().unwrap();
+    record
+        .add_comment("in-place", "alice", "2026-08-07T01:00:00Z", None)
+        .unwrap();
+    archive::write_archived(&vault, &record).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 3, "one corrected record appended");
+    // Every original line is still present.
+    for line in before.lines() {
+        assert!(text.contains(line), "original record must survive: {line}");
+    }
+    // The corrected record carries the new comment and a fresh hash.
+    let new_line = text.lines().last().unwrap();
+    assert!(new_line.contains("in-place"));
+    // Reads resolve the corrected record; the second issue is untouched.
+    assert_eq!(
+        archive::read_archived(&vault, &a.id)
+            .unwrap()
+            .unwrap()
+            .comments[0]
+            .body,
+        "in-place"
+    );
+    assert_eq!(
+        archive::read_archived(&vault, &b.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Beta"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn write_archived_rejects_corrupt_line_without_touching_healthy_records() {
+    // Contract: JSONL corruption is rejected, never silently dropped. A
+    // corrupt line in the log must surface as a loud error anywhere the
+    // write path touches it, and the healthy records must keep resolving.
+    let vault = temp_vault("corrupt-reject");
+    let issue = create_and_close(&vault, "Healthy", "closed");
+    let archive_dir = vault.issues_dir().join(".archive");
+    let archive_path = archive_dir.join("closed.jsonl");
+
+    // Append a corrupt line (hand-written garbage).
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&archive_path)
+        .unwrap();
+    file.write_all(b"{not json\n").unwrap();
+    drop(file);
+
+    // A read of the healthy record still resolves (reads stay lenient).
+    let read_back = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(read_back.title, "Healthy");
+
+    // A write that must rewrite the archive log (the corrupted record is
+    // the effective last record for the id after the mutation) rejects
+    // loudly instead of silently dropping the corrupt line.
+    let mut record = read_back;
+    record
+        .add_comment("post-corruption", "alice", "2026-08-07T02:00:00Z", None)
+        .unwrap();
+    let err = archive::write_archived(&vault, &record).expect_err("corrupt log line");
+    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    // The corrupt line is still physically present (no silent repair).
+    let text = archive_text(&vault, "closed.jsonl");
+    assert!(text.contains("{not json"), "no silent record loss");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_in_place_mutation_uses_temp_plus_rename() {
+    // The in-place record mutation (comment/subtask/metadata) writes
+    // through the same atomic temp+rename seam as every other archive
+    // write — the atomic-write contract for the JSONL path. Verify a
+    // successful in-place mutation leaves no temp files behind.
+    let vault = temp_vault("temp-rename");
+    let issue = create_and_close(&vault, "Rename me", "closed");
+    let archive_dir = vault.issues_dir().join(".archive");
+    archive::archive_comment_add(
+        &vault,
+        &issue.id,
+        "in-place",
+        "alice",
+        "2026-08-07T03:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        archive_temp_count(&archive_dir),
+        0,
+        "no temp files may remain after a successful archive write"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.lines().last().unwrap().contains("in-place"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// concurrent archive appenders must not drop records. The
+// validated-temp-plus-rename writer is safe single-writer, but two processes
+// (CLI + MCP server) that both read-modify-rename the same log without a
+// shared lock lose the second writer's record, so every archive write is
+// serialized under a per-archive-path flock shared across processes. The
+// regression below proves the serialization: both records survive.
+// ---------------------------------------------------------------------------
+
+/// Spawn a writer thread that creates a fresh issue and appends its
+/// canonical archive record to `closed.jsonl`, with independent cloned
+/// vault state — each writer performs its own read-validate-rewrite
+/// cycle exactly like a separate process. Returns the writer's join
+/// handle; the barrier synchronizes the two starts.
+fn spawn_archive_writer(
+    vault_root: &std::path::Path,
+    barrier: Arc<Barrier>,
+    title: &'static str,
+) -> JoinHandle<String> {
+    let root = vault_root.to_path_buf();
+    std::thread::spawn(move || {
+        let vault = Vault::discover(&root).expect("discover vault");
+        let issue =
+            nask_core::issue::create_issue(&vault, title, Some("body text")).expect("create issue");
+        let arc_line = nask_core::archive::archive_line(&issue).expect("archive line");
+        barrier.wait();
+        nask_core::edit_batch::append_archive_line(
+            &vault,
+            &std::path::PathBuf::from("closed.jsonl"),
+            &arc_line,
+        )
+        .expect("append must succeed");
+        issue.id
+    })
+}
+
+#[test]
+fn concurrent_archive_appenders_keep_both_records() {
+    // A two-writer race on one closed.jsonl must keep BOTH records: the
+    // serialized writer guarantees no read-modify-rename interleaves.
+    let vault = temp_vault("race-lock");
+    let barrier = Arc::new(Barrier::new(3));
+    let handle = spawn_archive_writer(&vault.root, barrier.clone(), "Alone one");
+    let second = spawn_archive_writer(&vault.root, barrier.clone(), "Alone two");
+    barrier.wait();
+    let id_a = handle.join().expect("writer one");
+    let id_b = second.join().expect("writer two");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(
+        text.lines().count(),
+        2,
+        "both concurrent appends must survive: {text}"
+    );
+    assert!(text.contains(&id_a), "first record missing: {text}");
+    assert!(text.contains(&id_b), "second record missing: {text}");
+    // Both records must resolve through the normal read path.
+    assert!(
+        archive::read_archived(&vault, &id_a).unwrap().is_some(),
+        "record {id_a} must resolve"
+    );
+    assert!(
+        archive::read_archived(&vault, &id_b).unwrap().is_some(),
+        "record {id_b} must resolve"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_archive_mutation_vs_append_keeps_both_records() {
+    // An in-place JSON mutation (the MCP observer pattern writes a
+    // corrected record through the archive seam) racing a parallel raw
+    // append (a CLI close) on the same log. The serialized writer must
+    // keep the caller's record AND the in-place corrected record.
+    let vault = temp_vault("race-mutate");
+    let issue = create_and_close(&vault, "Race mutate", "closed");
+    let barrier = Arc::new(Barrier::new(3));
+    let join_raw = spawn_archive_writer(&vault.root, barrier.clone(), "Raw closer");
+    let join_mut = {
+        let root = vault.root.clone();
+        let id = issue.id.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            barrier.wait();
+            let mut record = archive::read_archived(&vault, &id)
+                .unwrap()
+                .expect("record exists");
+            record
+                .add_comment("race-comment", "alice", "2026-08-07T04:00:00Z", None)
+                .unwrap();
+            nask_core::edit_batch::append_archive_line(
+                &vault,
+                &nask_core::archive::archive_path_for_log(&vault, "closed.jsonl"),
+                &nask_core::archive::archive_line(&record).expect("archive line"),
+            )
+            .expect("in-place append must succeed");
+        })
+    };
+    barrier.wait();
+    let raw_id = join_raw.join().expect("raw writer");
+    join_mut.join().expect("mutation writer");
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert!(text.contains(&raw_id), "raw append lost: {text}");
+    assert!(
+        text.contains("race-comment"),
+        "in-place corrected record lost: {text}"
+    );
+    let resolved = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("resolvable");
+    assert_eq!(resolved.comments[0].body, "race-comment");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn corrupt_archive_line_rejected_loudly_under_lock() {
+    // Locking must not weaken the corruption contract: a corrupt
+    // pre-existing line is still rejected loudly through the same
+    // validated rewrite, never laundered.
+    let vault = temp_vault("corrupt-lock");
+    let issue = create_and_close(&vault, "Healthy under lock", "closed");
+    let archive_path = archive_path(&vault, "closed.jsonl");
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&archive_path)
+        .unwrap();
+    file.write_all(b"{not json\n").unwrap();
+    drop(file);
+
+    let line = nask_core::archive::archive_line(&issue).expect("archive line");
+    let err = nask_core::edit_batch::append_archive_line(&vault, &archive_path, &line)
+        .expect_err("corrupt line must be rejected under the lock");
+    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    let text = archive_text(&vault, "closed.jsonl");
+    assert!(text.contains("{not json"), "no silent record loss");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// archived-record read-modify-write must be ONE per-archive-path critical
+// section. If the direct-JSON mutators snapshot the record OUTSIDE the
+// flock (read_archived), two processes can derive corrected records from
+// different snapshots and overwrite each other (a cross-process lost
+// update / TOCTOU). Each of the three mutator pairs below races two
+// mutators against the SAME archived record, barrier-synchronized; with
+// the locked read (`read_archived_locked` — the flock spans
+// read → validate → append) both effects must survive because the later
+// reader sees the earlier writer's appended record.
+// ---------------------------------------------------------------------------
+
+fn spawn_archive_comment_add(
+    root: &std::path::Path,
+    id: String,
+    body: &'static str,
+    barrier: Arc<Barrier>,
+) -> JoinHandle<()> {
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let vault = Vault::discover(&root).expect("discover vault");
+        barrier.wait();
+        archive::archive_comment_add(&vault, &id, body, "alice", "2026-08-05T01:00:00Z", None)
+            .expect("concurrent comment add must succeed");
+    })
+}
+
+fn spawn_archive_subtask_set(
+    root: &std::path::Path,
+    id: String,
+    barrier: Arc<Barrier>,
+) -> JoinHandle<()> {
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let vault = Vault::discover(&root).expect("discover vault");
+        barrier.wait();
+        archive::archive_subtask_set(
+            &vault,
+            &id,
+            1,
+            true,
+            None,
+            "2026-08-05T01:00:00Z",
+            Some("bob"),
+        )
+        .expect("concurrent subtask set must succeed");
+    })
+}
+
+fn spawn_archive_history_append(
+    root: &std::path::Path,
+    id: String,
+    action: &'static str,
+    barrier: Arc<Barrier>,
+) -> JoinHandle<()> {
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let vault = Vault::discover(&root).expect("discover vault");
+        barrier.wait();
+        archive::archive_history_append(&vault, &id, action, "2026-08-05T01:00:00Z")
+            .expect("concurrent history append must succeed");
+    })
+}
+
+#[test]
+fn concurrent_comment_and_subtask_mutators_keep_both_effects_on_archived_record() {
+    let vault = temp_vault("rmw-comment-subtask");
+    let issue = create_and_close(&vault, "Pair one", "closed");
+    let barrier = Arc::new(Barrier::new(3));
+    let comment_t = spawn_archive_comment_add(
+        &vault.root,
+        issue.id.clone(),
+        "pair-comment",
+        barrier.clone(),
+    );
+    let subtask_t = spawn_archive_subtask_set(&vault.root, issue.id.clone(), barrier.clone());
+    barrier.wait();
+    comment_t.join().expect("comment thread");
+    subtask_t.join().expect("subtask thread");
+
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("resolvable");
+    assert!(
+        effective.comments.iter().any(|c| c.body == "pair-comment"),
+        "concurrent comment must survive the raced subtask set: comments={:?}",
+        effective.comments
+    );
+    assert!(
+        effective.subtasks.first().is_some_and(|s| s.done),
+        "concurrent subtask set must survive the raced comment add: subtasks={:?}",
+        effective.subtasks
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_comment_and_history_mutators_keep_both_effects_on_archived_record() {
+    let vault = temp_vault("rmw-comment-history");
+    let issue = create_and_close(&vault, "Pair two", "closed");
+    let barrier = Arc::new(Barrier::new(3));
+    let comment_t = spawn_archive_comment_add(
+        &vault.root,
+        issue.id.clone(),
+        "history-pair-comment",
+        barrier.clone(),
+    );
+    let history_t = spawn_archive_history_append(
+        &vault.root,
+        issue.id.clone(),
+        "note: paired",
+        barrier.clone(),
+    );
+    barrier.wait();
+    comment_t.join().expect("comment thread");
+    history_t.join().expect("history thread");
+
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("resolvable");
+    assert!(
+        effective
+            .comments
+            .iter()
+            .any(|c| c.body == "history-pair-comment"),
+        "concurrent comment must survive the raced history append: comments={:?}",
+        effective.comments
+    );
+    assert!(
+        effective
+            .history
+            .iter()
+            .any(|h| h.ends_with("note: paired")),
+        "concurrent history append must survive the raced comment add: history={:?}",
+        effective.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_subtask_and_history_mutators_keep_both_effects_on_archived_record() {
+    let vault = temp_vault("rmw-subtask-history");
+    let issue = create_and_close(&vault, "Pair three", "closed");
+    let barrier = Arc::new(Barrier::new(3));
+    let subtask_t = spawn_archive_subtask_set(&vault.root, issue.id.clone(), barrier.clone());
+    let history_t = spawn_archive_history_append(
+        &vault.root,
+        issue.id.clone(),
+        "note: paired",
+        barrier.clone(),
+    );
+    barrier.wait();
+    subtask_t.join().expect("subtask thread");
+    history_t.join().expect("history thread");
+
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("resolvable");
+    assert!(
+        effective.subtasks.first().is_some_and(|s| s.done),
+        "concurrent subtask set must survive the raced history append: subtasks={:?}",
+        effective.subtasks
+    );
+    assert!(
+        effective
+            .history
+            .iter()
+            .any(|h| h.ends_with("note: paired")),
+        "concurrent history append must survive the raced subtask set: history={:?}",
+        effective.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// schema-versioned S/D record vocabulary + fold. Snapshot lines carry
+// `"kind":"snapshot"` (v2 lines without the key stay valid — zero
+// migration); delta lines carry `{"kind":"delta","id","at","action",…}`
+// and fold onto the last snapshot for the id in line order. Fold keeps the
+// EFFECTIVE-record audit surfaces byte-identical: a log of snapshots reads
+// back unchanged, and a snapshot+delta chain folds to the same Issue the
+// equivalent sequential direct mutations would. A re-snapshot resets the
+// chain; a delta before any snapshot for its id is an orphan — skipped by
+// reads, flagged loudly by doctor.
+// ---------------------------------------------------------------------------
+
+/// Overwrite an archive log with the given raw lines (test fixtures build
+/// both snapshot and delta lines through the archive serializers).
+fn write_archive_lines(vault: &Vault, file: &str, lines: &[String]) {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(archive_path(vault, file), text).unwrap();
+}
+
+/// A hand-built v2 (kind-less) snapshot line for `issue` — the hash marker
+/// over the canonical (hash-without-hash) line exactly as v2 wrote it.
+fn v2_legacy_line(issue: &nask_core::issue::Issue) -> String {
+    let canonical = archive::canonical_line(issue);
+    let hash = archive::content_hash(&canonical);
+    let mut text = canonical;
+    text.pop(); // trailing '}'
+    text.push_str(",\"content_hash\":\"");
+    text.push_str(&hash);
+    text.push_str("\"}");
+    text
+}
+
+#[test]
+fn snapshot_lines_carry_kind_and_v2_lines_read_unchanged() {
+    // New snapshot records carry the kind discriminator; a legacy v2 line
+    // (no `kind` key) reads back identically — zero migration.
+    let vault = temp_vault("d1-kind");
+    let issue = create_and_close(&vault, "Kind check", "closed");
+    let text = archive_text(&vault, "closed.jsonl");
+    assert!(
+        text.contains(r#""kind":"snapshot""#),
+        "snapshot line must carry the kind discriminator: {text}"
+    );
+
+    // Replace the log with a kind-less v2 line and read it back unchanged.
+    let v2 = v2_legacy_line(&issue);
+    write_archive_lines(&vault, "closed.jsonl", &[v2]);
+    let read_back = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("archived read");
+    assert_eq!(read_back.id, issue.id);
+    assert_eq!(read_back.title, issue.title);
+    assert_eq!(read_back.body, issue.body);
+    assert_eq!(read_back.status, issue.status);
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_snapshot_plus_deltas_applies_all_effects_in_order() {
+    // Snapshot + 3 deltas folds to the state the same mutations applied
+    // sequentially would produce.
+    let vault = temp_vault("d1-fold");
+    let issue = create_and_close(&vault, "Fold chain", "closed");
+    let id = issue.id.clone();
+
+    let base = archive::archive_line(&issue).unwrap();
+    let d_comment = archive::delta_line(
+        &id,
+        "2026-08-05T01:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "first note".to_string(),
+            author: "alice".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    let d_subtask = archive::delta_line(
+        &id,
+        "2026-08-05T02:00:00Z",
+        &archive::DeltaAction::SubtaskSet {
+            index: 1,
+            done: true,
+            reason: None,
+            actor: Some("bob".to_string()),
+        },
+    )
+    .unwrap();
+    let d_history = archive::delta_line(
+        &id,
+        "2026-08-05T03:00:00Z",
+        &archive::DeltaAction::HistoryAppend {
+            text: "note: folded".to_string(),
+        },
+    )
+    .unwrap();
+    write_archive_lines(
+        &vault,
+        "closed.jsonl",
+        &[base, d_comment, d_subtask, d_history],
+    );
+
+    let effective = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("folded record");
+    assert!(
+        effective.comments.iter().any(|c| c.body == "first note"),
+        "comment delta must be folded: {effective:?}"
+    );
+    assert!(
+        effective.subtasks.first().is_some_and(|s| s.done),
+        "subtask delta must be folded: {:?}",
+        effective.subtasks
+    );
+    assert!(
+        effective
+            .history
+            .iter()
+            .any(|h| h.ends_with("note: folded")),
+        "history delta must be folded: {:?}",
+        effective.history
+    );
+    assert!(
+        effective.updated_at.ends_with("2026-08-05T03:00:00Z"),
+        "updated_at must follow the last delta: {}",
+        effective.updated_at
+    );
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_resnapshot_resets_the_chain() {
+    // Snapshot + 3 deltas + re-snapshot resolves to the re-snapshot state —
+    // a later snapshot supersedes earlier deltas.
+    let vault = temp_vault("d1-resnap");
+    let issue = create_and_close(&vault, "Fold reset", "closed");
+    let id = issue.id.clone();
+    let mut reissued = issue.clone();
+    reissued
+        .add_comment("final state", "carol", "2026-08-05T04:00:00Z", None)
+        .unwrap();
+
+    let base = archive::archive_line(&issue).unwrap();
+    let d_comment = archive::delta_line(
+        &id,
+        "2026-08-05T01:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "superseded note".to_string(),
+            author: "alice".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    let d_subtask = archive::delta_line(
+        &id,
+        "2026-08-05T02:00:00Z",
+        &archive::DeltaAction::SubtaskSet {
+            index: 1,
+            done: true,
+            reason: None,
+            actor: Some("bob".to_string()),
+        },
+    )
+    .unwrap();
+    let d_history = archive::delta_line(
+        &id,
+        "2026-08-05T03:00:00Z",
+        &archive::DeltaAction::HistoryAppend {
+            text: "note: superseded".to_string(),
+        },
+    )
+    .unwrap();
+    let resnap = archive::archive_line(&reissued).unwrap();
+    write_archive_lines(
+        &vault,
+        "closed.jsonl",
+        &[base, d_comment, d_subtask, d_history, resnap],
+    );
+
+    let effective = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("folded record");
+    assert_eq!(effective, reissued, "re-snapshot must win the fold");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn orphan_delta_is_skipped_in_fold_and_flagged_by_doctor() {
+    // A delta before any snapshot for its id is an orphan: reads skip it
+    // (the fold cannot apply it) and doctor flags it loudly.
+    let vault = temp_vault("d1-orphan");
+    let issue = create_and_close(&vault, "Orphan base", "closed");
+    let id = issue.id.clone();
+
+    let orphan = archive::delta_line(
+        &id,
+        "2026-08-05T00:30:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "orphaned".to_string(),
+            author: "eve".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    let base = archive::archive_line(&issue).unwrap();
+    let d_history = archive::delta_line(
+        &id,
+        "2026-08-05T03:00:00Z",
+        &archive::DeltaAction::HistoryAppend {
+            text: "note: after snapshot".to_string(),
+        },
+    )
+    .unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[orphan, base, d_history]);
+
+    let effective = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("folded record");
+    assert!(
+        !effective.comments.iter().any(|c| c.body == "orphaned"),
+        "orphan delta must not fold: {:?}",
+        effective.comments
+    );
+    assert!(
+        effective
+            .history
+            .iter()
+            .any(|h| h.ends_with("note: after snapshot")),
+        "post-snapshot delta must still fold: {:?}",
+        effective.history
+    );
+
+    let findings = archive::archive_findings(&vault).unwrap();
+    let orphaned = findings
+        .iter()
+        .find(|f| f.line == 1)
+        .expect("orphan line 1");
+    assert_eq!(
+        orphaned.kind,
+        archive::ArchiveFindingKind::OrphanDelta,
+        "{orphaned:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn bad_kind_value_flags_a_doctor_finding() {
+    let vault = temp_vault("d1-badkind");
+    let issue = create_and_close(&vault, "BadKind base", "closed");
+    let base = archive::archive_line(&issue).unwrap();
+    // A line whose `kind` value is neither snapshot nor delta.
+    let bad = base.replacen(r#""kind":"snapshot""#, r#""kind":"bogus""#, 1);
+    write_archive_lines(&vault, "closed.jsonl", &[base, bad]);
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == archive::ArchiveFindingKind::BadKind),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Folding a 100k-line archive must stay bounded: the delta vocabulary adds
+// only a small fold branch to the same linear pass as the all-snapshot
+// fold — the ±30% budget versus the all-snapshot walk. The fixture is
+// synthesized IN the test into a temp dir OUTSIDE the repo tree (no
+// artifacts in-repo); the assertion is a generous absolute budget plus a
+// loose relative guard against the all-snapshot walk on the same machine,
+// so CI variance is absorbed while a real regression (the fold degrading
+// to something quadratic, e.g.) trips.
+// ---------------------------------------------------------------------------
+
+/// A synthetic closed issue record for the scale fixture.
+fn scale_issue(id: &str, slug: &str, n: u64) -> nask_core::issue::Issue {
+    nask_core::issue::Issue {
+        id: id.to_string(),
+        title: "perf".to_string(),
+        r#type: "task".to_string(),
+        parent: None,
+        project: None,
+        status: IssueStatus::Closed,
+        priority: Priority::PriorityUnassigned,
+        labels: vec!["a".to_string()],
+        created_at: "2026-08-01T00:00:00Z".to_string(),
+        updated_at: "2026-08-02T00:00:00Z".to_string(),
+        body: format!("body text {n}"),
+        history: vec!["2026-08-01T00:00:00Z closed: x".to_string()],
+        subtasks: Vec::new(),
+        related_issues: Vec::new(),
+        supersedes: Vec::new(),
+        superseded_by: Vec::new(),
+        comments: Vec::new(),
+        slug: slug.to_string(),
+        linked_commits: None,
+        extra: serde_yaml::Mapping::default(),
+    }
+}
+
+#[test]
+fn fold_100k_line_archive_stays_within_perf_budget() {
+    let dir = std::env::temp_dir().join(format!("nask-perf-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let archive_dir = vault.issues_dir().join(".archive");
+    fs::create_dir_all(&archive_dir).unwrap();
+    let path = archive_dir.join("closed.jsonl");
+
+    // 100k all-snapshot lines — the all-snapshot fold class (parse +
+    // last-wins map insert). This is the baseline the delta vocabulary
+    // must stay within ±30% of.
+    let all_snapshot: Vec<String> = (0..100_000)
+        .map(|i| {
+            let id = format!("NASK-p{i}");
+            archive::archive_line(&scale_issue(&id, &format!("s{i}"), i)).unwrap()
+        })
+        .collect();
+    fs::write(&path, all_snapshot.join("\n") + "\n").unwrap();
+    let start = std::time::Instant::now();
+    let items = archive::closed_effective_records(&vault).unwrap();
+    let snapshot_elapsed = start.elapsed();
+    assert_eq!(items.len(), 100_000, "all-snapshot fold must keep every id");
+
+    // 100k mixed lines: 25k issues x (snapshot + 3 deltas) — the
+    // bounded-growth shape.
+    let mut mixed = String::new();
+    for i in 0..25_000 {
+        let id = format!("NASK-m{i}");
+        mixed.push_str(&archive::archive_line(&scale_issue(&id, &format!("s{i}"), i)).unwrap());
+        mixed.push('\n');
+        mixed.push_str(
+            &archive::delta_line(
+                &id,
+                "2026-08-03T00:00:00Z",
+                &archive::DeltaAction::CommentAdd {
+                    body: "c".to_string(),
+                    author: "a".to_string(),
+                    reply_to: None,
+                },
+            )
+            .unwrap(),
+        );
+        mixed.push('\n');
+        mixed.push_str(
+            &archive::delta_line(
+                &id,
+                "2026-08-03T01:00:00Z",
+                &archive::DeltaAction::SubtaskSet {
+                    index: 1,
+                    done: true,
+                    reason: None,
+                    actor: None,
+                },
+            )
+            .unwrap(),
+        );
+        mixed.push('\n');
+        mixed.push_str(
+            &archive::delta_line(
+                &id,
+                "2026-08-03T02:00:00Z",
+                &archive::DeltaAction::HistoryAppend {
+                    text: "note: x".to_string(),
+                },
+            )
+            .unwrap(),
+        );
+        mixed.push('\n');
+    }
+    fs::write(&path, mixed).unwrap();
+    let start = std::time::Instant::now();
+    let folded = archive::closed_effective_records(&vault).unwrap();
+    let mixed_elapsed = start.elapsed();
+    assert_eq!(
+        folded.len(),
+        25_000,
+        "25k effective records from 100k mixed lines"
+    );
+    // Fold correctness spot-check: the 3 deltas applied to the base.
+    let probe = folded
+        .iter()
+        .find(|item| item.id == "NASK-m0")
+        .expect("probe id folds");
+    assert!(probe.comments.iter().any(|c| c.body == "c"), "{probe:?}");
+    assert!(probe.subtasks.first().is_some_and(|s| s.done), "{probe:?}");
+    assert!(
+        probe.history.iter().any(|h| h.ends_with("note: x")),
+        "{probe:?}"
+    );
+
+    // Perf bounds: generous absolute budget (debug builds are slow, CI is
+    // loaded) plus a loose relative guard: the delta fold adds only a
+    // small branch over the same linear pass (measured ≈+3%; bound 3x to
+    // absorb timer/load noise while catching a real quadratic regression).
+    assert!(
+        mixed_elapsed.as_secs_f64() < 10.0,
+        "100k mixed fold exceeded 10s (scaled from measured ~1.5s): {mixed_elapsed:?}"
+    );
+    assert!(
+        mixed_elapsed <= snapshot_elapsed.mul_f64(3.0),
+        "delta fold too far off the all-snapshot baseline: snap={snapshot_elapsed:?} mixed={mixed_elapsed:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The unified element-op archived RMW must be ONE per-archive-path critical
+// section, the same span discipline as the archive mutator family. If
+// edit_elements_issue reads the archived record OUTSIDE the flock
+// (read_issue → read_archived) and only the final write_archived append
+// holds it, two processes can derive corrected records from the same stale
+// snapshot and both report success — one comment silently lost. The locked
+// read makes the second batch's read happen under the flock after the
+// first append, so its token is stale and it is rejected loudly instead of
+// silently dropping the other's change: the number of effective comments
+// must equal the number of successful batches.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn concurrent_unified_comment_adds_on_archived_issue_do_not_silently_lose_a_comment() {
+    let vault = temp_vault("r4p9k-unified");
+    let issue = create_and_close(&vault, "4p9k base", "closed");
+    // One version token fetched up front (the caller's read-ahead token):
+    // both racers present the SAME token, so whichever commits first makes
+    // the other's read stale — no silent overwrite may follow.
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .expect("read archived")
+        .version();
+
+    let barrier = Arc::new(Barrier::new(3));
+    let make_racer = |vault_root: std::path::PathBuf,
+                      id: String,
+                      body: String,
+                      token: String,
+                      barrier: Arc<Barrier>| {
+        std::thread::spawn(move || {
+            let vault = Vault::discover(&vault_root).expect("discover vault");
+            barrier.wait();
+            nask_core::unified::edit_elements(
+                &vault,
+                &id,
+                &token,
+                &[nask_core::element_ops::ElementOp::CommentAdd(
+                    nask_core::element_ops::CommentAddOp {
+                        body,
+                        reply_to: None,
+                    },
+                )],
+                false,
+                false,
+            )
+            .is_ok()
+        })
+    };
+    let t1 = make_racer(
+        vault.root.clone(),
+        issue.id.clone(),
+        "4p9k-comment-a".to_string(),
+        token.clone(),
+        barrier.clone(),
+    );
+    let t2 = make_racer(
+        vault.root.clone(),
+        issue.id.clone(),
+        "4p9k-comment-b".to_string(),
+        token,
+        barrier.clone(),
+    );
+    barrier.wait();
+    let ok_a = t1.join().expect("racer one");
+    let ok_b = t2.join().expect("racer two");
+    let successes = usize::from(ok_a) + usize::from(ok_b);
+
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("folded");
+    assert_eq!(
+        effective.comments.len(),
+        successes,
+        "every successful batch must survive (no silent lost update): comments={:?} successes={successes}",
+        effective.comments
+    );
+    assert!(
+        successes >= 1,
+        "at least one racer must land (the lock serializes; the loser is a loud stale rejection, never a silent drop)"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Compaction perf: compacting a 250k-line mixed log in debug must stay
+/// bounded (1M lines under 5s single-threaded is the release-build target;
+/// this debug-scale test binds the absolute wall clock on a loaded CI
+/// runner while still exercising the O(file) rewrite). The fixture is
+/// synthesized IN the test into a temp dir OUTSIDE the repo; the timer
+/// starts AFTER the fixture is written (only the compaction is timed).
+#[test]
+fn compact_250k_line_archive_stays_within_perf_budget() {
+    let dir = std::env::temp_dir().join(format!("nask-perf-compact-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let archive_dir = vault.issues_dir().join(".archive");
+    fs::create_dir_all(&archive_dir).unwrap();
+    let path = archive_dir.join("closed.jsonl");
+
+    let mut out = String::new();
+    for i in 0..62_500 {
+        let id = format!("NASK-q{i}");
+        out.push_str(&archive::archive_line(&scale_issue(&id, &format!("s{i}"), i)).unwrap());
+        out.push('\n');
+        for k in 0..3 {
+            out.push_str(
+                &archive::delta_line(
+                    &id,
+                    "2026-08-03T00:00:00Z",
+                    &archive::DeltaAction::HistoryAppend {
+                        text: format!("scale note {k}"),
+                    },
+                )
+                .unwrap(),
+            );
+            out.push('\n');
+        }
+    }
+    fs::write(&path, out).unwrap();
+
+    let start = std::time::Instant::now();
+    let report = archive::compact_log(
+        &vault,
+        &path,
+        &archive::ArchiveRetention::default(),
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(report.before_lines, 250_000);
+    assert_eq!(
+        report.after_lines, 250_000,
+        "no retention configured — nothing evicted"
+    );
+    assert!(report.evicted_ids.is_empty());
+    // Discriminating: the retained records still fold to the same count.
+    assert_eq!(
+        archive::closed_effective_records(&vault).unwrap().len(),
+        62_500
+    );
+    // Generous absolute debug budget (measured ≈3s; 5x headroom absorbs a
+    // loaded CI runner, a real regression to a quadratic pass trips).
+    assert!(
+        elapsed.as_secs_f64() < 15.0,
+        "250k mixed compaction exceeded 15s debug (measured ~3s): {elapsed:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Delegated supersedes/line ops on ARCHIVED targets must not re-enter the
+// held archive flock (nested-ex self-deadlock). The archived element-op
+// guard is owned by the struct path; delegated seams (supersedes, line
+// edits) are self-locking complete RMWs that run alone. A nested re-entry
+// deadlocks deterministically; the repros use a bounded spawn +
+// recv_timeout so a deadlock FAILS the test instead of hanging the suite.
+// ---------------------------------------------------------------------------
+
+/// Run the closure on its own thread and assert it completes within a
+/// deadline (a nested flock self-deadlock blocks forever → timeout fail).
+fn assert_completes_within<F>(what: &str, within: std::time::Duration, f: F)
+where
+    F: FnOnce() -> bool + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let ok = f();
+        let _ = tx.send(ok);
+    });
+    if let Ok(ok) = rx.recv_timeout(within) {
+        assert!(ok, "{what} must succeed");
+    } else {
+        // Deadlocked (or far too slow): the thread leaks blocked on the
+        // nested flock, but the test binary continues to other (distinct
+        // vault) tests and the process exit reaps it.
+        let _ = handle;
+        panic!("{what} timed out: nested archive-flock acquire (self-deadlock)");
+    }
+}
+
+#[test]
+fn archived_supersedes_element_op_does_not_deadlock_on_the_archive_flock() {
+    let vault = temp_vault("wpus-supersedes");
+    let issue = create_and_close(&vault, "Supersedes me", "closed");
+    let other = create_and_close(&vault, "Superseded target", "closed");
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+
+    let root = vault.root.clone();
+    let id = issue.id.clone();
+    let target = other.id.clone();
+    assert_completes_within(
+        "archived supersedes_add",
+        std::time::Duration::from_secs(15),
+        move || {
+            let v = Vault::discover(&root).unwrap();
+            nask_core::unified::edit_elements(
+                &v,
+                &id,
+                &token,
+                &[nask_core::element_ops::ElementOp::SupersedesAdd(
+                    nask_core::element_ops::SupersedesAddOp { target },
+                )],
+                false,
+                false,
+            )
+            .is_ok()
+        },
+    );
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("folded");
+    assert!(
+        effective.supersedes.iter().any(|s| s == &other.id),
+        "supersedes edge must be folded: {:?}",
+        effective.supersedes
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_line_insert_element_op_does_not_deadlock_on_the_archive_flock() {
+    let vault = temp_vault("wpus-line");
+    let issue = create_and_close(&vault, "Line me", "closed");
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+
+    let root = vault.root.clone();
+    let id = issue.id.clone();
+    assert_completes_within(
+        "archived line_insert",
+        std::time::Duration::from_secs(15),
+        move || {
+            let v = Vault::discover(&root).unwrap();
+            nask_core::unified::edit_elements(
+                &v,
+                &id,
+                &token,
+                &[nask_core::element_ops::ElementOp::LineInsert(
+                    nask_core::element_ops::LineInsertOp {
+                        anchor: Some("body text".to_string()),
+                        line: None,
+                        content: "inserted by line seam".to_string(),
+                        before: false,
+                    },
+                )],
+                false,
+                false,
+            )
+            .is_ok()
+        },
+    );
+    // A body-edit line op on an ARCHIVED issue materializes via the batch
+    // writer's hybrid-hydration policy (the edited issue is by definition
+    // active again — the markdown file exists and markdown wins on read).
+    // This test's point is the DEADLOCK (the op re-entering the held
+    // archive flock); the landing semantic is the documented materialize.
+    let rendered = nask_core::issue::render_issue(
+        &nask_core::issue::read_issue(&vault, &issue.id).expect("read after materialize"),
+    );
+    assert!(
+        rendered.contains("inserted by line seam"),
+        "line insert must land (materialized or archived): {rendered}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// trash.jsonl stays FULL-SNAPSHOT-ONLY and the delta machinery skips
+// trash: no mutation may touch a trash record at all — deletion is
+// terminal (restore is the reversal) — so "trash mutations are snapshots"
+// is subsumed by "trash mutations are refused". The delta machinery's
+// trash skip stays as defense.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn trashed_archive_mutations_are_refused_and_append_nothing() {
+    let vault = temp_vault("k3qr-trash");
+    let issue = nask_core::issue::create_issue(&vault, "Trash me", None).unwrap();
+    let id = issue.id;
+    nask_core::issue::delete_issue(&vault, &id).expect("delete trashes the issue");
+    // Sanity: the snapshot landed in trash.jsonl.
+    let before = archive_text(&vault, "trash.jsonl");
+    assert!(before.contains(&id), "trash snapshot present: {before}");
+    assert_eq!(before.lines().count(), 1);
+
+    // A mutation on a trashed id refuses loudly (no snapshot, no delta —
+    // nothing appended).
+    let error = archive::archive_comment_add(
+        &vault,
+        &id,
+        "comment on trash",
+        "alice",
+        "2026-09-07T00:00:00Z",
+        None,
+    )
+    .expect_err("comment add on a trashed issue must refuse");
+    assert!(
+        error.to_string().contains("trashed"),
+        "the refusal is loud: {error}"
+    );
+
+    let text = archive_text(&vault, "trash.jsonl");
+    assert_eq!(text.lines().count(), 1, "nothing appended: {text}");
+    assert!(
+        !text.contains(r#""kind":"delta""#),
+        "trash stays full-snapshot-only (RO-4): {text}"
+    );
+    let effective = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("trashed record resolves");
+    assert!(
+        effective.comments.is_empty(),
+        "the deleted record is untouched: {effective:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// archived supersedes and the delete-archived chain read+validate OUTSIDE
+// the archive flock and append WITHOUT an under-lock re-read/revalidate — a
+// concurrent archive mutator's write inside the window is silently
+// clobbered (last-line-wins on the stale record, neither party errors).
+// Both repros race a two-thread barrier, bounded by a deadline; the
+// assertion is the no-silent-lost-update property: the concurrent comment
+// must survive the archived fold either way.
+// ---------------------------------------------------------------------------
+
+/// Barrier-synced start + deadline-bound join for a racer thread.
+fn spawn_racer<T, F>(
+    root: std::path::PathBuf,
+    barrier: Arc<Barrier>,
+    what: &'static str,
+    f: F,
+) -> std::thread::JoinHandle<Result<T, String>>
+where
+    F: FnOnce(&Vault) -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    let _ = what;
+    std::thread::spawn(move || {
+        let v = Vault::discover(&root).map_err(|e| format!("discover: {e}"))?;
+        barrier.wait();
+        f(&v)
+    })
+}
+
+/// Join a racer within a deadline; a hang (deadlock) fails the test loudly
+/// instead of blocking the suite.
+fn join_within<T>(handle: std::thread::JoinHandle<T>, what: &str, within: std::time::Duration) -> T
+where
+    T: Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sentinel = std::thread::spawn(move || {
+        let value = handle.join().expect("racer panicked");
+        let _ = tx.send(value);
+    });
+    if let Ok(value) = rx.recv_timeout(within) {
+        value
+    } else {
+        let _ = sentinel;
+        panic!("{what} timed out (deadlock?): the archive chain must complete");
+    }
+}
+
+#[test]
+fn concurrent_archived_supersedes_and_comment_do_not_lose_the_comment() {
+    let vault = temp_vault("btw8-supersedes");
+    let issue = create_and_close(&vault, "btw8 supersedes base", "closed");
+    let other = create_and_close(&vault, "btw8 target", "closed");
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+    let barrier = Arc::new(Barrier::new(3));
+
+    // T1: supersedes_add on the archived id with the read-ahead token.
+    // T2: a complete locked RMW (comment add) racing it.
+    let id = issue.id.clone();
+    let target = other.id;
+    // T1 drives the supersedes CHAIN directly (links::issue_supersedes_add
+    // -> write_issue_checked -> materialize -> compact_on_close) so the
+    // race targets the real window [outer preflight read .. archive append]
+    // instead of being masked by the unified entry's slow preamble.
+    let t1 = spawn_racer(
+        vault.root.clone(),
+        barrier.clone(),
+        "supersedes",
+        move |v| {
+            nask_core::links::issue_supersedes_add(v, &id, &target, &token)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
+    let id2 = issue.id.clone();
+    let t2 = spawn_racer(vault.root.clone(), barrier.clone(), "comment", move |v| {
+        archive::archive_comment_add(
+            v,
+            &id2,
+            "btw8-concurrent-comment",
+            "alice",
+            "2026-09-07T00:00:00Z",
+            None,
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+    barrier.wait();
+    let ok1 = join_within(
+        t1,
+        "btw8 supersedes racer",
+        std::time::Duration::from_secs(15),
+    )
+    .is_ok();
+    let ok2 = join_within(t2, "btw8 comment racer", std::time::Duration::from_secs(15)).is_ok();
+
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("folded archive record");
+    assert!(
+        effective
+            .comments
+            .iter()
+            .any(|c| c.body == "btw8-concurrent-comment"),
+        "the concurrent comment must never be lost to a stale supersedes write: {:?}",
+        effective.comments
+    );
+    assert!(ok1 || ok2, "at least one racer must complete");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_archived_delete_and_comment_do_not_lose_the_comment() {
+    // A delete racing a comment add. The comment must never be silently
+    // applied to the DELETED record — if the delete wins the lock the
+    // comment add refuses loudly (trashed); if the comment wins it
+    // survives in the record the delete copies to trash.
+    let vault = temp_vault("btw8-delete");
+    let issue = create_and_close(&vault, "btw8 delete base", "closed");
+    let barrier = Arc::new(Barrier::new(3));
+
+    let id1 = issue.id.clone();
+    let t1 = spawn_racer(vault.root.clone(), barrier.clone(), "delete", move |v| {
+        nask_core::issue::delete_issue(v, &id1)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    let id2 = issue.id.clone();
+    let t2 = spawn_racer(
+        vault.root.clone(),
+        barrier.clone(),
+        "delete-comment",
+        move |v| {
+            archive::archive_comment_add(
+                v,
+                &id2,
+                "btw8-delete-comment",
+                "bob",
+                "2026-09-07T00:00:00Z",
+                None,
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        },
+    );
+    barrier.wait();
+    let result1 = join_within(t1, "btw8 delete racer", std::time::Duration::from_secs(15));
+    let result2 = join_within(
+        t2,
+        "btw8 delete-comment racer",
+        std::time::Duration::from_secs(15),
+    );
+
+    // Whatever the interleaving, the comment is either committed BEFORE
+    // the delete (and survives in the effective fold) or refused loudly —
+    // never silently applied to the deleted record.
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("resolvable after delete/comment");
+    let has_comment = effective
+        .comments
+        .iter()
+        .any(|c| c.body == "btw8-delete-comment");
+    assert_eq!(
+        has_comment,
+        result2.is_ok(),
+        "a committed comment survives; a refused one never lands: {result2:?}"
+    );
+    if let Err(message) = result2 {
+        assert!(
+            message.contains("trashed"),
+            "the losing comment add refuses loudly: {message}"
+        );
+    }
+    assert!(
+        result1.is_ok() || has_comment,
+        "at least one racer must complete"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A StaleVersion ABORT of the checked materialize re-compaction
+// (compact_on_close_checked) deliberately returns before appending — but
+// the markdown the writer materialized at issue.rs:1331 stays on disk as a
+// DIVERGENT orphan. Reads are live-first, so a later md-lineage mutation
+// re-snapshots the orphan through the UNCHECKED compact_on_close fast path,
+// and the fold reset (last_record_for: "a later snapshot resets the fold
+// chain") silently drops the concurrent record that won the race. The abort
+// must remove the just-materialized target under the already-held per-issue
+// lock before propagating the error.
+//
+// The window is SCHEDULING-dependent, so the replay is calibrated in two
+// steps:
+//
+//  * GATED commit. An ungated race is biased against the window: T2's one
+//    locked RMW beats T1's much longer pre-write path, so T2 lands before
+//    T1's under-lock fold check and T1 refuses WITHOUT materializing
+//    (observed 25/25 on a parallel host). The replay therefore releases
+//    T2's commit only after the materialization has been observed on
+//    disk, which places the commit inside the window by construction.
+//  * WIDENED sweep. What remains a race is which side reaches the
+//    per-archive-path flock first. The stale-copy sweep between T1's
+//    materialization and its checked re-compaction is widened with inert
+//    directory entries so T1 is still sweeping when the released commit
+//    lands — the flock is T2's to lose. Directories, not markdown: the
+//    walk pays a readdir + stat per entry either way, but they leave the
+//    issue set (and the archive hard-cap count) untouched.
+const SWEEP_SEED_DIRS: u32 = 2000;
+// Bounded tolerance for the residual flock race and for a runner that
+// deschedules the poll past the materialization: each attempt replays on a
+// fresh vault, and the guard below fails loudly when none reaches the
+// governed interleaving (a miss is never a silent pass).
+const MAX_REPLAY_ATTEMPTS: u32 = 5;
+// ---------------------------------------------------------------------------
+
+/// What one gated replay attempt produced. Only [`ReplayOutcome::Aborted`]
+/// reaches the abort state — a T2-wins/T1-stale materialize abort with
+/// the materialization on disk — and therefore runs the orphan/fold
+/// assertions; the other variants are scheduling misses the bounded replay
+/// loop absorbs, and the guard names them when the loop is exhausted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayOutcome {
+    /// T2's committed comment won; T1's checked re-compaction aborted with
+    /// the stale token; the assertions below ran and held.
+    Aborted,
+    /// T1's re-compaction reached the archive flock first — no abort.
+    CompactionWon,
+    /// T1 refused the token before writing any markdown: nothing to assert.
+    NeverMaterialized,
+    /// T2's comment add itself failed — not the governed interleaving.
+    CommentRefused,
+    /// An unexpected error shape (named on stderr by the replay).
+    Unexpected,
+}
+
+/// One 3-party replay of the materialize-abort interleaving on a fresh
+/// vault: T1 drives the checked materialize/compact chain
+/// (`links::issue_supersedes_add` with a pinned pre-race token), T2 lands
+/// a complete locked RMW (`archive_comment_add`), and T3 is the follow-up
+/// md-lineage mutation that would re-compact any surviving orphan.
+///
+/// Two faithfulness controls make the attempt count only as a MATERIALIZE-
+/// abort — the state under test — rather than the outer preflight's
+/// rejection (which materializes nothing and would pass the orphan
+/// assertions vacuously):
+///  1. The GATE: T2's commit is released only after the main thread has
+///     observed the materialization on disk (a single stat on the exact
+///     path T1 materializes to), so the commit lands inside the window by
+///     construction rather than racing T1's whole pre-write path.
+///  2. The WIDENED sweep: `SWEEP_SEED_DIRS` inert directory entries keep
+///     T1's stale-copy sweep running long enough for the released commit
+///     to reach the archive flock first.
+///
+/// Returns the attempt's [`ReplayOutcome`]; the caller replays on a fresh
+/// vault unless the governed interleaving (and its assertions) held.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the 4pp5 replay is one end-to-end 3-actor scenario (seed + gate + assertions) that reads as a single checklist"
+)]
+fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
+    let vault = temp_vault(name);
+    let issue = create_and_close(&vault, "4pp5 residue base", "closed");
+    let other = create_and_close(&vault, "4pp5 supersedes target", "closed");
+    // Widen T1's materialize → under-lock re-read sweep (see the block
+    // comment above): inert directories whose only job is to keep the
+    // sweep running while the gated T2 commit lands.
+    let widen = vault.issues_dir().join("open").join("sweep-widen");
+    for index in 0..SWEEP_SEED_DIRS {
+        fs::create_dir_all(widen.join(format!("w-{index:05}"))).unwrap();
+    }
+    // Pin the fold token BEFORE the race: v1, snapshot-only.
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+    // The exact path T1's materialization lands on: one stat per poll
+    // iteration is the cheap, precise observation the gate needs.
+    let materialized_path = nask_core::issue::issue_path_for(
+        &vault,
+        issue.project.as_deref(),
+        IssueStatus::Closed,
+        &issue.id,
+        &issue.slug,
+    );
+    let barrier = Arc::new(Barrier::new(3));
+    // The gate: T2's commit is released only once the materialization has
+    // been observed.
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+
+    let id1 = issue.id.clone();
+    let target = other.id;
+    let token1 = token;
+    let t1 = spawn_racer(
+        vault.root.clone(),
+        barrier.clone(),
+        "4pp5 supersedes",
+        move |v| {
+            nask_core::links::issue_supersedes_add(v, &id1, &target, &token1)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
+    let id2 = issue.id.clone();
+    let t2 = spawn_racer(
+        vault.root.clone(),
+        barrier.clone(),
+        "4pp5 comment",
+        move |v| {
+            go_rx.recv().map_err(|e| format!("gate: {e}"))?;
+            archive::archive_comment_add(
+                v,
+                &id2,
+                "4pp5-concurrent-comment",
+                "alice",
+                "2026-09-08T00:00:00Z",
+                None,
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        },
+    );
+    // Release both racers: T1 drives to its materialization while T2 waits
+    // on the gate. Watch the exact materialization path (one stat per
+    // iteration) with a deadline only a pathologically slow runner
+    // reaches; the gate is released either way, so no attempt can hang.
+    barrier.wait();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut materialized = false;
+    while std::time::Instant::now() < deadline {
+        if materialized_path.exists() {
+            materialized = true;
+            break;
+        }
+        std::hint::spin_loop();
+    }
+    let _ = go_tx.send(());
+    let r2 = join_within(t2, "4pp5 comment racer", std::time::Duration::from_secs(15));
+    let r1 = join_within(
+        t1,
+        "4pp5 supersedes racer",
+        std::time::Duration::from_secs(15),
+    );
+    let t2_ok = r2.is_ok();
+    let t1_stale = r1
+        .as_ref()
+        .is_err_and(|message| message.to_lowercase().contains("stale version"));
+    let outcome = if t2_ok && t1_stale && materialized {
+        ReplayOutcome::Aborted
+    } else if !t2_ok {
+        ReplayOutcome::CommentRefused
+    } else if r1.is_ok() {
+        // T1's re-compaction won the archive flock: no abort to assert on.
+        ReplayOutcome::CompactionWon
+    } else if t1_stale {
+        // Refused before any markdown was written: nothing to assert on.
+        ReplayOutcome::NeverMaterialized
+    } else {
+        eprintln!("4pp5 replay: unexpected outcome r1={r1:?} r2={r2:?}");
+        ReplayOutcome::Unexpected
+    };
+    if outcome != ReplayOutcome::Aborted {
+        fs::remove_dir_all(&vault.root).ok();
+        return outcome;
+    }
+
+    // The loud StaleVersion abort must leave NO materialized markdown
+    // behind — the fold stays authoritative and the live-first resolver
+    // keeps routing follow-ups to the direct-JSON seams.
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id).is_err(),
+        "a StaleVersion abort must leave no orphan markdown (the divergent \
+         materialization resurrects the issue as live and lets a later \
+         unchecked re-compaction reset the fold): {}",
+        nask_core::issue::find_issue_path(&vault, &issue.id)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    );
+
+    // T3: a legitimate md-lineage mutation on the post-abort state. With
+    // the orphan removed the resolver routes to the fold (fresh token,
+    // checked re-compaction); an orphan left behind would take the
+    // unchecked fast path that re-snapshots the orphan lineage and resets
+    // the fold.
+    let id3 = issue.id.clone();
+    let t3_barrier = Arc::new(Barrier::new(2));
+    let t3 = spawn_racer(
+        vault.root.clone(),
+        t3_barrier.clone(),
+        "4pp5 follow-up",
+        move |v| {
+            let mut current = nask_core::issue::read_issue(v, &id3).map_err(|e| e.to_string())?;
+            let fresh = current.version();
+            let want = if current.priority == Priority::Low {
+                Priority::Medium
+            } else {
+                Priority::Low
+            };
+            current.set_priority(want, "2026-09-08T01:00:00Z");
+            nask_core::issue::write_issue_checked(v, &current, &fresh)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
+    t3_barrier.wait();
+    join_within(
+        t3,
+        "4pp5 follow-up racer",
+        std::time::Duration::from_secs(15),
+    )
+    .expect("the follow-up md-lineage mutation must succeed post-abort");
+
+    // The fold retains T2's concurrent record — its author received
+    // success, so it must never vanish from the effective state.
+    let effective = archive::read_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("folded archive record");
+    assert!(
+        effective
+            .comments
+            .iter()
+            .any(|c| c.body == "4pp5-concurrent-comment"),
+        "the concurrent comment must survive the abort and the follow-up \
+         re-compaction (fold reset on an orphan snapshot is a silent \
+         lost-update): {:?}",
+        effective.comments
+    );
+    fs::remove_dir_all(&vault.root).ok();
+    ReplayOutcome::Aborted
+}
+
+#[test]
+fn stale_materialize_abort_leaves_no_orphan_markdown_and_keeps_the_fold() {
+    // Bounded replay: the gate lands the T2-wins/T1-stale interleaving on
+    // the first attempt in practice; the loop absorbs the residual
+    // flock-race miss, and the guard fails loudly rather than passing
+    // vacuously if no attempt reaches the window.
+    let mut aborted = false;
+    let mut misses = Vec::new();
+    for _attempt in 0..MAX_REPLAY_ATTEMPTS {
+        match replay_4pp5_abort_once("4pp5-residue") {
+            ReplayOutcome::Aborted => {
+                aborted = true;
+                break;
+            }
+            miss => misses.push(miss),
+        }
+    }
+    assert!(
+        aborted,
+        "the gated T2-wins/T1-stale abort window did not reproduce in \
+         {MAX_REPLAY_ATTEMPTS} replays ({misses:?}); the guard is \
+         non-vacuous: no attempt reached the governed interleaving, so the \
+         orphan/fold assertions never ran"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// restore's read → Exists → write span holds NO `lock_issue`, so a delete
+// of the just-resurrected file can interleave inside the window, and
+// restore's COMPLETE-RMW prune (`remove_trash_record_checked`) cannot
+// distinguish the interleaved re-trash from "nothing changed" —
+// resurrection is a verbatim rehydration, so the re-trash is
+// content-identical. The prune then removes BOTH the live file (the delete
+// did) AND the re-trash record (the prune did): the entity ends up in
+// NEITHER the live layout NOR the trash log. The restore must hold
+// `lock_issue` across the whole RMW (read → Exists → resurrect → prune),
+// serializing any concurrent delete behind it (lock order issue→archive
+// matches `delete_issue_checked` — no inverse).
+// ---------------------------------------------------------------------------
+
+/// Seam-driven scenario: restore is parked (test-only
+/// `test_seams::set_restore_prune_barrier`) between the resurrection write
+/// and the checked prune; a delete of the just-resurrected file (the SAME
+/// cached pre-delete token — verbatim rehydration) is raced into that
+/// window. The lock span serializes the delete behind the restore (it
+/// blocks on the per-issue lock the restore still holds); without it the
+/// delete completes its remove+re-trash before the prune, and the
+/// same-version prune consumes the re-trash — the entity reaches the
+/// NEITHER state (in neither the live layout nor the trash log). The
+/// invariant (live XOR trashed) is asserted after both racers settle.
+///
+/// Tripwire rationale: a natural race is structurally near-unreachable —
+/// restore's prune queues on the trash flock ahead of the delete's
+/// compact — so the seam is what
+/// makes the window reachable deterministically, turning the invariant
+/// into a REAL regression guard: removing or narrowing the lock span fails
+/// this test (the delete interleaves, the re-trash lands, the prune
+/// consumes it, the entity is lost). Compiled only under debug assertions
+/// because the seam (issue.rs `test_seams`) is itself debug-only.
+#[test]
+#[cfg(debug_assertions)]
+fn restore_racing_delete_never_loses_the_entity() {
+    let vault = temp_vault("restore-race");
+    let issue = nask_core::issue::create_issue(&vault, "restore-race base", None).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    let token = archive::read_trashed(&vault, &issue.id)
+        .unwrap()
+        .expect("trash record")
+        .version();
+
+    // Rendezvous: the restore's seam (parked after the write) + this test's
+    // release. Armed BEFORE spawning so the restore never misses it.
+    let rendezvous = Arc::new(Barrier::new(2));
+    nask_core::issue::test_seams::set_restore_prune_barrier(Arc::clone(&rendezvous));
+
+    let start_restore = Arc::new(Barrier::new(2));
+    let id_r = issue.id.clone();
+    let t_restore = spawn_racer(
+        vault.root.clone(),
+        start_restore.clone(),
+        "restore",
+        move |v| {
+            nask_core::issue::restore_issue(v, &id_r)
+                .map(|p| p.display().to_string())
+                .map_err(|e| e.to_string())
+        },
+    );
+    start_restore.wait();
+    // Wait for the resurrection to hit disk: restore wrote the live file
+    // and (having reached the seam) is now parked before its prune.
+    let id_poll = issue.id.clone();
+    let materialized = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if nask_core::issue::find_issue_path(&vault, &id_poll).is_ok() {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        }
+    };
+    if !materialized {
+        // The restore errored before writing (nothing parked) — fail loudly
+        // without touching the un-arrived rendezvous.
+        let _ = join_within(
+            t_restore,
+            "restore racer (no materialization)",
+            std::time::Duration::from_secs(15),
+        );
+        fs::remove_dir_all(&vault.root).ok();
+        panic!("restore must materialize the issue and park at the seam");
+    }
+
+    // Race the delete of the just-resurrected file with the SAME cached
+    // pre-delete token. `del_done` flips only when the delete FULLY
+    // returns: without the lock span that means its re-trash is already
+    // appended to the log (before we release the prune); with it the delete
+    // blocks on the per-issue lock restore still holds and never flips
+    // before the restore's own prune runs.
+    let del_done = Arc::new(AtomicBool::new(false));
+    let done_racer = Arc::clone(&del_done);
+    let start_delete = Arc::new(Barrier::new(2));
+    let id_d = issue.id.clone();
+    let token_d = token;
+    let t_del = spawn_racer(
+        vault.root.clone(),
+        start_delete.clone(),
+        "delete",
+        move |v| {
+            let result = nask_core::issue::delete_issue_checked(v, &id_d, &token_d)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            done_racer.store(true, Ordering::SeqCst);
+            result
+        },
+    );
+    start_delete.wait();
+    // Give the racing delete time to interleave (without the lock span:
+    // complete, so `del_done` flips with the re-trash already in the log)
+    // or to block on the issue lock (with it: never flips). Either way the
+    // deadline bounds the run; releasing thereafter lets the restore's
+    // prune settle.
+    let release_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !del_done.load(Ordering::SeqCst) && std::time::Instant::now() < release_deadline {
+        std::thread::yield_now();
+    }
+    rendezvous.wait(); // release the restore's prune
+
+    let restore_result = join_within(
+        t_restore,
+        "restore racer",
+        std::time::Duration::from_secs(15),
+    );
+    let del_result = join_within(t_del, "delete racer", std::time::Duration::from_secs(15));
+    let restore_ok = restore_result.is_ok();
+
+    // The invariant: the entity must survive in one of the two homes —
+    // never NEITHER (the same-version prune must not consume a concurrent
+    // re-trash).
+    let live = nask_core::issue::find_issue_path(&vault, &issue.id).is_ok();
+    let trashed = archive::read_trashed(&vault, &issue.id).unwrap().is_some();
+    assert!(
+        live || trashed,
+        "restore racing a delete must never leave the entity in NEITHER the \
+         live layout nor the trash log (the same-version prune must not \
+         consume a concurrent re-trash): live={live} trashed={trashed} \
+         restore_ok={restore_ok} del_ok={}",
+        del_result.is_ok()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// doctor archive-compaction hygiene: the trigger threshold and the
+// pending-journal emitters compaction emits. The doctor itself is
+// e2e-tested in nask-cli/tests/cli_test.rs; these cover the core seam.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doctor_compact_threshold_defaults_and_config_override() {
+    let vault = temp_vault("doctor-threshold");
+    let config = ArchiveConfig::default();
+    assert!(
+        (archive::doctor_compact_threshold(&config) - archive::DEFAULT_DOCTOR_COMPACT_DIRTY_RATIO)
+            .abs()
+            < 1e-9
+    );
+    let configured = ArchiveConfig {
+        compact_dirty_ratio: Some(0.3),
+        ..ArchiveConfig::default()
+    };
+    assert!((archive::doctor_compact_threshold(&configured) - 0.3).abs() < 1e-9);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_emits_pending_journal_upserts_for_surviving_ids() {
+    let vault = temp_vault("compact-journal-survivors");
+    let issue = create_and_close(&vault, "Chop journal", "closed");
+    let id = issue.id.clone();
+    let s1 = archive::archive_line(&issue).unwrap();
+    let d1 = delta_fn(
+        &archive::DeltaAction::CommentAdd {
+            body: "drop".to_string(),
+            author: "a".to_string(),
+            reply_to: None,
+        },
+        &id,
+        "2026-08-05T01:00:00Z",
+    );
+    let mut resnapped = issue;
+    resnapped.labels.push("post".to_string());
+    let s2 = archive::archive_line(&resnapped).unwrap();
+    let other = create_and_close(&vault, "Journal other", "closed");
+    let s3 = archive::archive_line(&other).unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[s1, d1, s2, s3]);
+
+    let report = archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &archive::ArchiveRetention::default(),
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(report.after_lines, 2, "{report:?}");
+
+    let journal_path = vault.root.join(".nask").join("index").join("pending.json");
+    let text = fs::read_to_string(&journal_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries = parsed["entries"].as_object().expect("entries object");
+    let survivor_key = format!("issues/.archive/closed.jsonl#{id}");
+    let other_key = format!("issues/.archive/closed.jsonl#{}", other.id);
+    assert_eq!(
+        entries
+            .get(&survivor_key)
+            .and_then(serde_json::Value::as_str),
+        Some("upsert"),
+        "surviving id must be journaled upsert: {text}"
+    );
+    assert_eq!(
+        entries.get(&other_key).and_then(serde_json::Value::as_str),
+        Some("upsert"),
+        "other surviving id must be journaled upsert: {text}"
+    );
+    assert!(
+        !text.contains("delete"),
+        "no evictions -> no deletes: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_emits_pending_journal_deletes_for_evicted_ids() {
+    let vault = temp_vault("compact-journal-evict");
+    let mut ids = Vec::new();
+    let mut lines = Vec::new();
+    for i in 0..4 {
+        let issue = create_and_close(&vault, &format!("Evict {i}"), "closed");
+        ids.push(issue.id.clone());
+        lines.push(archive::archive_line(&issue).unwrap());
+    }
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let retention = archive::ArchiveRetention {
+        max_lines: Some(2),
+        max_age_days: None,
+    };
+    archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &retention,
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+
+    let journal_path = vault.root.join(".nask").join("index").join("pending.json");
+    let text = fs::read_to_string(&journal_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries = parsed["entries"].as_object().expect("entries object");
+    let key = |i: usize| format!("issues/.archive/closed.jsonl#{}", ids[i]);
+    assert_eq!(
+        entries.get(&key(0)).and_then(serde_json::Value::as_str),
+        Some("delete"),
+        "evicted id must be journaled delete: {text}"
+    );
+    assert_eq!(
+        entries.get(&key(1)).and_then(serde_json::Value::as_str),
+        Some("delete"),
+        "evicted id must be journaled delete: {text}"
+    );
+    assert_eq!(
+        entries.get(&key(2)).and_then(serde_json::Value::as_str),
+        Some("upsert"),
+        "surviving id must be journaled upsert: {text}"
+    );
+    assert_eq!(
+        entries.get(&key(3)).and_then(serde_json::Value::as_str),
+        Some("upsert"),
+        "surviving id must be journaled upsert: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compaction_succeeds_when_the_pending_journal_is_unwritable() {
+    let vault = temp_vault("compact-journal-failsafe");
+    let issue = create_and_close(&vault, "Failsafe", "closed");
+    // Two snapshots of the same id: the first is superseded, so compaction
+    // is a real chop (to the last snapshot) — NOT a delta-only log, which
+    // compact_log retains by design.
+    let mut resnapped = issue.clone();
+    resnapped.labels.push("post".to_string());
+    write_archive_lines(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&issue).unwrap(),
+            archive::archive_line(&resnapped).unwrap(),
+        ],
+    );
+    // Block the journal home: pending.json becomes a DIRECTORY, so both the
+    // journal RMW read and the temp+rename journal write fail.
+    fs::create_dir_all(vault.root.join(".nask").join("index").join("pending.json")).unwrap();
+
+    let report = archive::compact_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        &archive::ArchiveRetention::default(),
+        "2026-08-06T00:00:00Z",
+    )
+    .unwrap();
+    // The invariant: a journal failure NEVER fails the mutation.
+    assert_eq!(report.after_lines, 1, "{report:?}");
+    assert_eq!(archive_text(&vault, "closed.jsonl").lines().count(), 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// operator archive verb: compact already-closed markdown files
+// ---------------------------------------------------------------------------
+
+/// A vault whose archive policy leaves closed issues as markdown files —
+/// the state the operator verb exists for (`archive_statuses: []` keeps the
+/// file on close).
+fn closed_markdown_vault(name: &str) -> Vault {
+    let vault = temp_vault(name);
+    set_archive_config(&vault, "archive:\n  archive_statuses: []\n");
+    vault
+}
+
+/// The live markdown path of `issue` under its status directory.
+fn issue_file(vault: &Vault, issue: &nask_core::issue::Issue) -> std::path::PathBuf {
+    vault
+        .issues_dir()
+        .join(issue.status.to_string())
+        .join(format!("{}-{}.md", issue.id, issue.slug))
+}
+
+#[test]
+fn archive_closed_issues_compacts_closed_files_and_leaves_open_issues() {
+    let vault = closed_markdown_vault("verb-all");
+    let closed = create_and_close(&vault, "Closed one", "done");
+    let open = nask_core::issue::create_issue(&vault, "Open one", Some("body")).unwrap();
+    assert!(issue_file(&vault, &closed).is_file());
+    assert!(issue_file(&vault, &open).is_file());
+
+    let report = archive::archive_closed_issues(&vault, &[], false).unwrap();
+    assert_eq!(report.archived, vec![closed.id.clone()]);
+    assert!(!report.dry_run);
+    assert!(
+        !issue_file(&vault, &closed).exists(),
+        "closed markdown must be compacted away"
+    );
+    assert!(
+        issue_file(&vault, &open).is_file(),
+        "open markdown must be untouched"
+    );
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 1, "one record per compacted issue");
+    let read_back = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Closed);
+    assert_eq!(read_back.title, "Closed one");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_closed_issues_refuses_a_named_open_issue() {
+    let vault = closed_markdown_vault("verb-open-refused");
+    let open = nask_core::issue::create_issue(&vault, "Open one", Some("body")).unwrap();
+
+    let error = archive::archive_closed_issues(&vault, std::slice::from_ref(&open.id), false)
+        .expect_err("an open issue must be refused");
+    let message = error.to_string();
+    assert!(message.contains("refusing"), "{message}");
+    assert!(message.contains(&open.id), "{message}");
+    assert!(message.contains("open"), "{message}");
+
+    // Nothing was touched: the file is live and no archive log was created.
+    assert!(issue_file(&vault, &open).is_file());
+    assert!(!archive_path(&vault, "closed.jsonl").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_closed_issues_named_batch_refuses_before_writing_any() {
+    // The named-id classification is fail-fast: a later open id refuses
+    // the whole request before an earlier closed id is compacted.
+    let vault = closed_markdown_vault("verb-batch-refused");
+    let closed = create_and_close(&vault, "Closed first", "done");
+    let open = nask_core::issue::create_issue(&vault, "Open second", Some("body")).unwrap();
+
+    let error = archive::archive_closed_issues(&vault, &[closed.id.clone(), open.id], false)
+        .expect_err("the batch must be refused");
+    assert!(error.to_string().contains("refusing"), "{error}");
+    assert!(
+        issue_file(&vault, &closed).is_file(),
+        "the closed id must not be compacted when a later id refuses"
+    );
+    assert!(!archive_path(&vault, "closed.jsonl").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_closed_issues_dry_run_lists_without_writing() {
+    let vault = closed_markdown_vault("verb-dry-run");
+    let closed = create_and_close(&vault, "Closed one", "done");
+    let second = create_and_close(&vault, "Closed two", "done");
+
+    let report = archive::archive_closed_issues(&vault, &[], true).unwrap();
+    assert!(report.dry_run);
+    let mut expected = vec![closed.id.clone(), second.id.clone()];
+    expected.sort();
+    assert_eq!(report.archived, expected);
+    assert!(
+        issue_file(&vault, &closed).is_file(),
+        "dry run writes nothing"
+    );
+    assert!(issue_file(&vault, &second).is_file());
+    assert!(!archive_path(&vault, "closed.jsonl").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_closed_issues_is_idempotent_and_reports_already_archived() {
+    let vault = closed_markdown_vault("verb-idempotent");
+    let closed = create_and_close(&vault, "Closed one", "done");
+
+    let first = archive::archive_closed_issues(&vault, &[], false).unwrap();
+    assert_eq!(first.archived, vec![closed.id.clone()]);
+    let lines = archive_text(&vault, "closed.jsonl").lines().count();
+
+    // A re-run finds no live closed files: no-op, no new records.
+    let second = archive::archive_closed_issues(&vault, &[], false).unwrap();
+    assert!(second.archived.is_empty(), "{second:?}");
+    assert_eq!(
+        lines,
+        archive_text(&vault, "closed.jsonl").lines().count(),
+        "a re-run must not append records"
+    );
+
+    // Naming the already-archived id is an idempotent no-op that reports it.
+    let named =
+        archive::archive_closed_issues(&vault, std::slice::from_ref(&closed.id), false).unwrap();
+    assert_eq!(named.already_archived, vec![closed.id]);
+    assert!(named.archived.is_empty());
+    assert_eq!(lines, archive_text(&vault, "closed.jsonl").lines().count());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_issue_round_trips_back_to_live_markdown() {
+    // The operator compaction writes the same record shape as the internal
+    // close seam, so the existing reopen path materializes it back: the
+    // round-trip is close -> archive -> reopen -> live.
+    let vault = closed_markdown_vault("verb-round-trip");
+    let closed = create_and_close(&vault, "Round trip", "done");
+    archive::archive_closed_issues(&vault, &[], false).unwrap();
+    assert!(!issue_file(&vault, &closed).exists());
+    assert!(
+        archive::read_closed_archived(&vault, &closed.id)
+            .unwrap()
+            .is_some(),
+        "the compacted record must resolve through the archive read paths"
+    );
+
+    let mut archived = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    assert_eq!(archived.status, IssueStatus::Closed);
+    archived.reopen("2026-09-14T00:00:00Z").unwrap();
+    nask_core::issue::write_issue(&vault, &archived).unwrap();
+
+    let live = issue_file(&vault, &archived);
+    assert!(live.is_file(), "reopen must materialize the markdown file");
+    let read_back = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    assert_eq!(read_back.status, IssueStatus::Open);
+    assert_eq!(read_back.title, "Round trip");
+    assert!(
+        read_back
+            .history
+            .iter()
+            .any(|entry| entry.contains("closed -> open")),
+        "round-trip history must survive: {:?}",
+        read_back.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_archive_runs_compact_each_issue_exactly_once() {
+    // Two processes run the verb over the same vault: the per-issue flock
+    // serializes the read-verify-compact cycle, so each issue compacts
+    // exactly once and no duplicate records appear.
+    let vault = closed_markdown_vault("verb-concurrent");
+    let first = create_and_close(&vault, "First", "done");
+    let second = create_and_close(&vault, "Second", "done");
+    let root = vault.root.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<JoinHandle<nask_core::archive::ArchiveClosedReport>> = (0..2)
+        .map(|_| {
+            let root = root.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let vault = Vault::discover(&root).expect("discover vault");
+                barrier.wait();
+                archive::archive_closed_issues(&vault, &[], false).expect("archive run")
+            })
+        })
+        .collect();
+    let reports: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("archive thread"))
+        .collect();
+    let total: usize = reports.iter().map(|report| report.archived.len()).sum();
+    assert_eq!(
+        total, 2,
+        "each issue must compact exactly once across both runs: {reports:?}"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "no duplicate records: {text}");
+    for id in [&first.id, &second.id] {
+        assert!(
+            archive::read_closed_archived(&vault, id).unwrap().is_some(),
+            "{id} must resolve"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// operator hydrate: materialize the effective fold from the parsed record —
+// slug, comments, history, linked commits, and passthrough fields intact;
+// collision-refusing; the record stays untouched (shadowed, not removed)
+// ---------------------------------------------------------------------------
+
+/// An archived issue carrying the full fidelity surface: a title-derived
+/// slug, linked commits, a hand-added passthrough field, and a post-close
+/// comment delta the fold must replay.
+fn archived_fidelity_issue(vault: &Vault) -> nask_core::issue::Issue {
+    let mut issue = nask_core::issue::create_issue(
+        vault,
+        "Hydrate fidelity probe",
+        Some("Body text for hydrate."),
+    )
+    .unwrap();
+    issue.extra.insert(
+        serde_yaml::Value::String("custom_field".to_string()),
+        serde_yaml::Value::String("custom value".to_string()),
+    );
+    issue.linked_commits = Some(vec![nask_core::git_links::LinkedCommit {
+        sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        subject: "feat: linked commit".to_string(),
+        date: "2026-09-01T09:00:00Z".to_string(),
+    }]);
+    issue.close("done", "2026-09-01T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(vault, &issue).unwrap();
+    archive::archive_comment_add(
+        vault,
+        &issue.id,
+        "post-close comment",
+        "tester",
+        "2026-09-02T10:00:00Z",
+        None,
+    )
+    .unwrap();
+    issue
+}
+
+#[test]
+fn hydrate_materializes_the_fold_with_slug_comments_history_and_passthrough() {
+    let vault = temp_vault("hydrate-fidelity");
+    let issue = archived_fidelity_issue(&vault);
+    let log_before = archive_text(&vault, "closed.jsonl");
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.hydrated.len(), 1, "one id hydrated");
+    assert!(report.already_live.is_empty());
+    assert!(!report.dry_run);
+    let row = &report.hydrated[0];
+
+    // Slug fidelity: the file lands at <id>-<slug>.md (the unified-edit
+    // hydration path drops the slug; the operator verb must not).
+    let expected = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert_eq!(row.path, expected);
+    assert!(expected.is_file(), "hydrate must write the markdown file");
+
+    let text = fs::read_to_string(&expected).unwrap();
+    let parsed = nask_core::issue::parse_issue(&expected.display().to_string(), &text).unwrap();
+    assert_eq!(parsed.id, issue.id);
+    assert_eq!(
+        parsed.slug, issue.slug,
+        "the slug survives via the filename"
+    );
+    assert_eq!(parsed.status, IssueStatus::Closed);
+    assert_eq!(parsed.title, "Hydrate fidelity probe");
+    assert_eq!(parsed.body, "Body text for hydrate.");
+    // The post-close comment delta folded into the materialized file.
+    assert_eq!(parsed.comments.len(), 1);
+    assert_eq!(parsed.comments[0].body, "post-close comment");
+    // History survives (close + the folded comment entry).
+    assert!(
+        parsed.history.iter().any(|h| h.contains("closed: done")),
+        "{:?}",
+        parsed.history
+    );
+    assert!(
+        parsed.history.iter().any(|h| h.contains("comment added")),
+        "{:?}",
+        parsed.history
+    );
+    // Linked commits and passthrough fields survive verbatim.
+    let commits = parsed.linked_commits.expect("linked commits survive");
+    assert_eq!(commits[0].sha, "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(
+        parsed.extra[&serde_yaml::Value::String("custom_field".into())],
+        serde_yaml::Value::String("custom value".into())
+    );
+    // The read-back token is the live file's raw-bytes token (what the
+    // unified read emits and the edit seam binds).
+    assert_eq!(row.version, nask_core::edit_batch::version_for(&text));
+    // The record is untouched (byte-identical log) and shadowed on read.
+    assert_eq!(archive_text(&vault, "closed.jsonl"), log_before);
+    let read_back = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    assert_eq!(read_back.comments.len(), 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_refuses_a_live_file_and_names_the_path() {
+    let vault = temp_vault("hydrate-collision");
+    let issue = create_and_close(&vault, "Collision", "done");
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    let live = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    let before = fs::read_to_string(&live).unwrap();
+
+    let error = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .expect_err("a live file must refuse the hydrate");
+    let message = error.to_string();
+    assert!(
+        message.contains(&live.display().to_string()),
+        "the refusal names the live path: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&live).unwrap(),
+        before,
+        "the refused hydrate leaves the live file untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_classifies_the_whole_batch_before_writing() {
+    let vault = temp_vault("hydrate-batch");
+    let first = create_and_close(&vault, "First", "done");
+    let second = create_and_close(&vault, "Second", "done");
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&second.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+
+    let ids = [first.id.clone(), second.id];
+    let error = archive::hydrate_issues(&vault, &ids, &HydrateOptions::default(), false)
+        .expect_err("the collision refuses the whole batch");
+    assert!(
+        matches!(error, archive::ArchiveError::LiveFileExists { .. }),
+        "{error:?}"
+    );
+    // The first id was NOT written: classification precedes any write.
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", first.id, first.slug))
+            .exists(),
+        "no partial write before the batch is accepted"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_force_overwrites_the_live_file_from_the_record() {
+    let vault = temp_vault("hydrate-force");
+    let issue = archived_fidelity_issue(&vault);
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    let live = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    fs::write(&live, "hand-broken bytes").unwrap();
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions {
+            force: true,
+            if_missing: false,
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.hydrated.len(), 1);
+    let parsed = nask_core::issue::parse_issue(
+        &live.display().to_string(),
+        &fs::read_to_string(&live).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed.comments.len(),
+        1,
+        "the record's fold overwrote the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_if_missing_skips_live_ids_as_noops() {
+    let vault = temp_vault("hydrate-if-missing");
+    let issue = create_and_close(&vault, "Skip me", "done");
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    let live = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    let before = fs::read_to_string(&live).unwrap();
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions {
+            force: false,
+            if_missing: true,
+        },
+        false,
+    )
+    .unwrap();
+    assert!(report.hydrated.is_empty());
+    assert_eq!(
+        report.already_live.as_slice(),
+        std::slice::from_ref(&issue.id)
+    );
+    assert_eq!(fs::read_to_string(&live).unwrap(), before, "no-op bytes");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_obeys_hydrate_statuses_with_force_override() {
+    let vault = temp_vault("hydrate-policy");
+    let issue = create_and_close(&vault, "Policy", "done");
+    set_archive_config(&vault, "archive:\n  hydrate_statuses: [open]\n");
+
+    let error = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .expect_err("a denied status must refuse");
+    assert!(
+        error.to_string().contains("archive.hydrate_statuses"),
+        "{error}"
+    );
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions {
+            force: true,
+            if_missing: false,
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.hydrated.len(), 1, "force overrides the policy gate");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_dry_run_plans_without_writing() {
+    let vault = temp_vault("hydrate-dry");
+    let issue = create_and_close(&vault, "Dry", "done");
+    let log_before = archive_text(&vault, "closed.jsonl");
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        true,
+    )
+    .unwrap();
+    assert!(report.dry_run);
+    assert_eq!(report.hydrated.len(), 1, "the plan lists the id");
+    assert!(
+        !report.hydrated[0].path.exists(),
+        "a dry run writes nothing: {:?}",
+        report.hydrated[0].path
+    );
+    assert_eq!(archive_text(&vault, "closed.jsonl"), log_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_refuses_a_trashed_id() {
+    let vault = temp_vault("hydrate-trashed");
+    let issue = nask_core::issue::create_issue(&vault, "Trash me", Some("body")).unwrap();
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &issue.version()).unwrap();
+
+    let error = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .expect_err("deletion is terminal — restore is the reversal");
+    assert!(
+        matches!(error, archive::ArchiveError::Trashed(_)),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn hydrate_unknown_id_is_not_found() {
+    let vault = temp_vault("hydrate-unknown");
+    let error = archive::hydrate_issues(
+        &vault,
+        &["NASK-nope00".to_string()],
+        &HydrateOptions::default(),
+        false,
+    )
+    .expect_err("no archived record");
+    assert!(
+        matches!(error, archive::ArchiveError::NotFound(_)),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_hydrates_serialize_and_the_second_sees_the_live_file() {
+    // The per-issue lock spans the collision check and the markdown write,
+    // so two hydrates of the same id serialize: exactly one writes, the
+    // other refuses on the observed live file.
+    let vault = temp_vault("hydrate-race");
+    let issue = create_and_close(&vault, "Race", "done");
+    let root = vault.root.clone();
+    let id = issue.id.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<JoinHandle<Result<archive::HydrateReport, archive::ArchiveError>>> = (0..2)
+        .map(|_| {
+            let root = root.clone();
+            let barrier = Arc::clone(&barrier);
+            let id = id.clone();
+            std::thread::spawn(move || {
+                let vault = Vault::discover(&root).expect("discover vault");
+                barrier.wait();
+                archive::hydrate_issues(
+                    &vault,
+                    std::slice::from_ref(&id),
+                    &HydrateOptions::default(),
+                    false,
+                )
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("hydrate thread"))
+        .collect();
+    let ok = results.iter().filter(|result| result.is_ok()).count();
+    let refused = results
+        .iter()
+        .filter(|result| matches!(result, Err(archive::ArchiveError::LiveFileExists { .. })))
+        .count();
+    assert_eq!((ok, refused), (1, 1), "{results:?}");
+    let live = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(live.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// read-only operator surfaces: list / inspect / verify
+// ---------------------------------------------------------------------------
+
+#[test]
+fn archive_list_reports_effective_records_with_fold_counts_and_shadowing() {
+    let vault = temp_vault("list-rows");
+    let first = archived_fidelity_issue(&vault); // 1 snapshot + 1 comment delta
+    let second = create_and_close(&vault, "Second archived", "done");
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&second.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+
+    let rows = archive::list_archive_records(&vault, &ArchiveListFilter::default()).unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let row = rows.iter().find(|row| row.id == first.id).unwrap();
+    assert_eq!(row.snapshots, 1);
+    assert_eq!(row.deltas, 1, "the folded comment delta is counted");
+    assert!(!row.shadowed);
+    assert_eq!(row.status, IssueStatus::Closed);
+    assert_eq!(row.title, "Hydrate fidelity probe");
+    let row = rows.iter().find(|row| row.id == second.id).unwrap();
+    assert!(
+        row.shadowed,
+        "a hydrated record is shadowed by its live file"
+    );
+    assert_eq!(row.updated_at, "2026-08-04T10:00:00Z");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_list_filters_by_id_status_project_and_window() {
+    let vault = temp_vault("list-filter");
+    let recent = archived_fidelity_issue(&vault); // effective updated_at 2026-09-02
+    let old = create_and_close(&vault, "Older archived", "done"); // updated_at 2026-08-04
+
+    let by_id = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            id: Some(old.id.clone()),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].id, old.id);
+
+    let by_status = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            status: Some(IssueStatus::Open),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert!(by_status.is_empty(), "no record carries an open status");
+
+    let by_project = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            project: Some("somewhere".to_string()),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert!(by_project.is_empty(), "projectless records do not match");
+
+    let since = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            since: Some("2026-09-01".to_string()),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(since.len(), 1);
+    assert_eq!(since[0].id, recent.id);
+
+    let until = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            until: Some("2026-08-31".to_string()),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(until.len(), 1);
+    assert_eq!(until[0].id, old.id);
+
+    let error = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            since: Some("not-a-date".to_string()),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .expect_err("a malformed window bound is a loud usage error");
+    assert!(
+        matches!(error, archive::ArchiveError::Usage(_)),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_log_stats_reports_lines_ids_folds_dirty_ratio_and_shadowing() {
+    let vault = temp_vault("list-summary");
+    let issue = archived_fidelity_issue(&vault); // 1 snapshot + 1 delta
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+
+    let stats = archive::archive_log_stats(&vault, false).unwrap();
+    assert_eq!(stats.len(), 1, "one global closed log");
+    let log = &stats[0];
+    assert_eq!(log.lines, 2);
+    assert_eq!(log.ids, 1);
+    assert_eq!(log.v2_snapshots, 0);
+    assert_eq!(log.snapshots, 1);
+    assert_eq!(log.deltas, 1);
+    assert_eq!(log.invalid, 0);
+    assert_eq!(log.shadowed, 1);
+    assert!((log.dirty_ratio - 0.5).abs() < 1e-9, "{}", log.dirty_ratio);
+    assert!(log.bytes > 0);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_inspect_reports_every_line_digest_and_shadow_state() {
+    let vault = temp_vault("inspect");
+    let issue = archived_fidelity_issue(&vault);
+
+    let report = archive::inspect_archived(&vault, &issue.id)
+        .unwrap()
+        .expect("the archived id resolves");
+    assert_eq!(report.id, issue.id);
+    assert_eq!(report.lines.len(), 2, "{:?}", report.lines);
+    let snapshot = &report.lines[0];
+    assert_eq!(snapshot.kind, ArchiveLineKind::Snapshot);
+    assert_eq!(snapshot.line, 1);
+    assert_eq!(snapshot.hash_ok, Some(true));
+    assert_eq!(snapshot.at, None);
+    let delta = &report.lines[1];
+    assert_eq!(delta.kind, ArchiveLineKind::Delta);
+    assert_eq!(delta.line, 2);
+    assert_eq!(delta.at.as_deref(), Some("2026-09-02T10:00:00Z"));
+    assert_eq!(delta.action.as_deref(), Some("comment_add"));
+    assert_eq!(delta.hash_ok, Some(true));
+    assert_eq!(report.effective.comments.len(), 1);
+    assert_eq!(
+        report.digest,
+        archive::content_hash(&archive::canonical_snapshot_line(&report.effective)),
+        "the effective digest is the canonical record projection"
+    );
+    assert!(!report.shadowed);
+    assert!(report.live_path.is_none());
+    assert_eq!(report.linked_commits.len(), 1);
+
+    // After hydration the record is shadowed and the live path is named.
+    archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    let shadowed = archive::inspect_archived(&vault, &issue.id)
+        .unwrap()
+        .unwrap();
+    assert!(shadowed.shadowed);
+    assert_eq!(
+        shadowed.live_path.unwrap(),
+        vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", issue.id, issue.slug))
+    );
+
+    assert!(
+        archive::inspect_archived(&vault, "NASK-nope00")
+            .unwrap()
+            .is_none(),
+        "an unknown id is a clean negative"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_verify_is_clean_on_tool_written_logs() {
+    let vault = temp_vault("verify-clean");
+    let _first = archived_fidelity_issue(&vault);
+    let _second = create_and_close(&vault, "Second verified", "done");
+
+    let report = archive::verify_archives(&vault, None).unwrap();
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.logs.len(), 1, "no trash log exists yet");
+    assert_eq!(report.logs[0].lines, 3);
+    assert_eq!(report.logs[0].ids, 2);
+    assert!(report.duplicate_ids.is_empty());
+    assert!(report.cross_log_ids.is_empty());
+
+    // A single-log scope verifies the named log only.
+    let path = archive_path(&vault, "closed.jsonl");
+    let scoped = archive::verify_archives(&vault, Some(&path)).unwrap();
+    assert_eq!(scoped.logs.len(), 1);
+    assert!(scoped.findings.is_empty());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_verify_flags_hash_mismatch_parse_badkind_and_orphan_delta() {
+    let vault = temp_vault("verify-corrupt");
+    let issue = create_and_close(&vault, "Corrupt me", "done");
+    let path = archive_path(&vault, "closed.jsonl");
+    let mut log = fs::read_to_string(&path).unwrap();
+    log = log.replacen(
+        "\"content_hash\":\"sha256:",
+        "\"content_hash\":\"sha256:0000",
+        1,
+    );
+    log.push_str("{not json\n");
+    log.push_str("{\"kind\":\"bogus\"}\n");
+    log.push_str(
+        "{\"kind\":\"delta\",\"id\":\"NASK-orphan\",\"at\":\"2026-09-03T00:00:00Z\",\
+         \"action\":\"history_append\",\"text\":\"orphan\"}\n",
+    );
+    fs::write(&path, log).unwrap();
+
+    let report = archive::verify_archives(&vault, None).unwrap();
+    assert!(
+        report.findings.iter().any(|finding| {
+            finding.kind == ArchiveVerifyFindingKind::HashMismatch
+                && finding.id.as_deref() == Some(issue.id.as_str())
+        }),
+        "hash mismatch: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ArchiveVerifyFindingKind::InvalidRecord),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ArchiveVerifyFindingKind::BadKind),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report.findings.iter().any(|finding| {
+            finding.kind == ArchiveVerifyFindingKind::OrphanDelta
+                && finding.id.as_deref() == Some("NASK-orphan")
+        }),
+        "{:?}",
+        report.findings
+    );
+    // The stats walk stays lenient: corruption is counted, never fatal.
+    assert_eq!(report.logs[0].invalid, 2, "the two unparseable lines");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_verify_reports_duplicate_chains_and_cross_log_overlap() {
+    let vault = temp_vault("verify-dupes");
+    let issue = create_and_close(&vault, "Reclose", "done");
+    let mut archived = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    archived.reopen("2026-08-05T00:00:00Z").unwrap();
+    nask_core::issue::write_issue(&vault, &archived).unwrap();
+    archived
+        .close("again", "2026-08-06T00:00:00Z", false)
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &archived).unwrap();
+    let token = nask_core::issue::read_issue(&vault, &issue.id)
+        .unwrap()
+        .version();
+    nask_core::issue::delete_issue_checked(&vault, &issue.id, &token).unwrap();
+
+    let report = archive::verify_archives(&vault, None).unwrap();
+    assert_eq!(
+        report.duplicate_ids.as_slice(),
+        std::slice::from_ref(&issue.id),
+        "two snapshots for the id until compaction"
+    );
+    assert_eq!(
+        report.cross_log_ids.as_slice(),
+        std::slice::from_ref(&issue.id),
+        "the closed and trash logs both carry the id"
+    );
+    assert!(
+        report.findings.is_empty(),
+        "duplicate chains and overlaps are informational: {:?}",
+        report.findings
+    );
+    assert_eq!(report.logs.len(), 2, "closed + trash");
+    fs::remove_dir_all(&vault.root).ok();
+}

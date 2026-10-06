@@ -1,0 +1,1547 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! The nask config registry and read surface.
+//!
+//! One table ([`REGISTRY`]) describes every key `nask.yaml` can carry:
+//! dotted key (dynamic rows carry `<...>` placeholders), value kind,
+//! default, strictness, set-ability verdict, effect, and env shadow. The
+//! table is the SINGLE source for `config list`/`get`, the
+//! `nask://config/reference` resource, and the editor-schema coverage
+//! gate — no forked per-frontend key lists.
+//!
+//! Host seam: the statuses/fields registry folds into this same
+//! table. Statuses and fields are exactly the dynamic rows the registry
+//! already carries (`status_*`, `types.<name>.*`,
+//! `doc_types.<name>.*`, `issue_fields.<name>.*`), so the registry adds metadata
+//! to rows / domains rather than a second registry migration.
+//!
+//! Read functions here are pure (no writes): [`list`], [`get`],
+//! [`effective`], [`where_is`], [`check`], plus [`validate_text`] — the
+//! candidate validator every loader runs against a proposed config
+//! (the `set`/`unset` write pipeline and `config check` share it).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+
+use serde_yaml::{Mapping, Value};
+use strsim::normalized_levenshtein;
+use thiserror::Error;
+
+use crate::tool_filter::{ToolAnnotation, ToolFilter, ToolGatingConfig};
+use crate::vault::Vault;
+
+/// Failures of the config read surface.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// An I/O error occurred reading the vault config.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// The key is not a dotted path.
+    #[error("invalid config key {key:?}: keys are dotted paths, e.g. `archive.hard_limit`")]
+    InvalidKey {
+        /// The rejected key.
+        key: String,
+    },
+    /// The key matches no registry row; close matches are suggested.
+    #[error("{}", unknown_key_message(.key, .suggestions))]
+    UnknownKey {
+        /// The rejected key.
+        key: String,
+        /// Close registry keys, best match first (empty when nothing is close).
+        suggestions: Vec<String>,
+    },
+    /// The config file itself is malformed for a read that needs it.
+    #[error("nask.yaml: {0}")]
+    Config(String),
+    /// A mutation precondition failed (the ONE policy seam,
+    /// [`crate::mutation`]): the caller's config
+    /// expect-version token was absent (`precondition_required`) or
+    /// stale (`precondition_failed`), carrying the typed class, the
+    /// current token, and the named recovery call. The config file path
+    /// is the recovery target (read via `nask config list`).
+    #[error(transparent)]
+    Precondition(#[from] crate::mutation::PreconditionError),
+    /// The key cannot be written through `config set`/`unset`.
+    #[error("cannot {op} {key}: {reason}")]
+    Refused {
+        /// The attempted op.
+        op: String,
+        /// The key.
+        key: String,
+        /// Why the op is refused, with the recovery path.
+        reason: String,
+    },
+    /// The supplied value is unusable.
+    #[error("invalid value for {key}: {message}")]
+    InvalidValue {
+        /// The key.
+        key: String,
+        /// What is wrong with the value.
+        message: String,
+    },
+    /// The edited candidate fails a loader (validate-the-result).
+    #[error("the edited config would not load: {}", findings.join("; "))]
+    ValidationFailed {
+        /// The loader findings.
+        findings: Vec<String>,
+    },
+    /// The lossless YAML patcher could not express the edit.
+    #[error("cannot patch nask.yaml: {0}")]
+    Patch(String),
+}
+
+/// The `Display` of [`ConfigError::UnknownKey`]: names the offending key
+/// and the close matches (or the discovery command when none are close).
+fn unknown_key_message(key: &str, suggestions: &[String]) -> String {
+    if suggestions.is_empty() {
+        format!("unknown config key {key:?} (run `nask config list` for every known key)")
+    } else {
+        format!(
+            "unknown config key {key:?} (close matches: {})",
+            suggestions.join(", ")
+        )
+    }
+}
+
+/// The config domain a registry row belongs to — the grouping the
+/// reference page renders. The statuses/fields registry extends this
+/// vocabulary (rows for statuses and fields), never replaces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigDomain {
+    /// Vault identity and multi-board keys.
+    Vault,
+    /// Content-root overrides.
+    Paths,
+    /// The status machine keys.
+    Workflow,
+    /// Per-issue-type machine overrides.
+    Types,
+    /// Doc-type manifests.
+    DocTypes,
+    /// Additive issue fields.
+    IssueFields,
+    /// Built-in template filtering.
+    Templates,
+    /// Auto-section toggles.
+    Sections,
+    /// Doc-conformance severities.
+    Conformance,
+    /// Embedded-block parser mode.
+    Lint,
+    /// Archive policy.
+    Archive,
+    /// Index policy.
+    Index,
+    /// Graph-cache policy.
+    Graph,
+    /// Tool gating.
+    Tools,
+    /// Commit-message issue linking.
+    GitLinks,
+}
+
+impl ConfigDomain {
+    /// The stable display label (also the reference-page grouping).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vault => "vault",
+            Self::Paths => "paths",
+            Self::Workflow => "workflow",
+            Self::Types => "types",
+            Self::DocTypes => "doc-types",
+            Self::IssueFields => "issue-fields",
+            Self::Templates => "templates",
+            Self::Sections => "sections",
+            Self::Conformance => "conformance",
+            Self::Lint => "lint",
+            Self::Archive => "archive",
+            Self::Index => "index",
+            Self::Graph => "graph",
+            Self::Tools => "tools",
+            Self::GitLinks => "git-links",
+        }
+    }
+}
+
+/// The value kind of a registry row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigKind {
+    /// A plain string scalar.
+    String,
+    /// A boolean scalar.
+    Bool,
+    /// An integer scalar.
+    Int,
+    /// A number scalar (float allowed).
+    Number,
+    /// A comma-separated status list.
+    Csv,
+    /// An exit-rules string (`status:target,target;...`).
+    Rules,
+    /// A closed enum of string values.
+    Enum(&'static [&'static str]),
+    /// A list of values.
+    List,
+    /// A mapping/structured block.
+    Map,
+}
+
+impl ConfigKind {
+    /// The stable display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Number => "number",
+            Self::Csv => "csv",
+            Self::Rules => "rules",
+            Self::Enum(_) => "enum",
+            Self::List => "list",
+            Self::Map => "map",
+        }
+    }
+
+    /// The enum's allowed values, when the kind is an enum.
+    #[must_use]
+    pub const fn values(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Enum(values) => Some(values),
+            _ => None,
+        }
+    }
+}
+
+/// How a loader treats unknown keys/values in the row's block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigStrictness {
+    /// Unknown keys/values error loudly.
+    Fatal,
+    /// Unknown keys/values fall back to defaults.
+    Lenient,
+    /// Per-value strict, per-shape lenient.
+    Mixed,
+}
+
+impl ConfigStrictness {
+    /// The stable display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fatal => "fatal",
+            Self::Lenient => "lenient",
+            Self::Mixed => "mixed",
+        }
+    }
+}
+
+/// Whether `config set`/`unset` may write the row, and when not, why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigSetAbility {
+    /// A scalar settable through `config set` (validate-the-result).
+    Set,
+    /// A list settable through `config set --add` / `--remove`.
+    SetList,
+    /// File-authoring only (layout-affecting or structured).
+    File,
+    /// Init-owned; refused with a reason.
+    ReadOnly,
+    /// The key is actively rejected by the loaders.
+    Rejected,
+}
+
+impl ConfigSetAbility {
+    /// The stable display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::SetList => "set-list",
+            Self::File => "file",
+            Self::ReadOnly => "read-only",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// One registry row.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigEntry {
+    /// The dotted key; dynamic rows carry `<name>` placeholders.
+    pub key: &'static str,
+    /// The domain grouping.
+    pub domain: ConfigDomain,
+    /// The value kind.
+    pub kind: ConfigKind,
+    /// The default (rendered), when the key has one.
+    pub default: Option<&'static str>,
+    /// Loader strictness for the row's block.
+    pub strictness: ConfigStrictness,
+    /// The set-ability verdict.
+    pub set_ability: ConfigSetAbility,
+    /// One-line effect description.
+    pub effect: &'static str,
+    /// The env var that shadows the key, when one does.
+    pub env: Option<&'static str>,
+    /// Whether the key has open-ended instances (`<...>` placeholders).
+    pub dynamic: bool,
+}
+
+/// A static (non-dynamic) registry row constructor.
+const fn entry(
+    key: &'static str,
+    domain: ConfigDomain,
+    kind: ConfigKind,
+    default: Option<&'static str>,
+    strictness: ConfigStrictness,
+    set_ability: ConfigSetAbility,
+    effect: &'static str,
+) -> ConfigEntry {
+    ConfigEntry {
+        key,
+        domain,
+        kind,
+        default,
+        strictness,
+        set_ability,
+        effect,
+        env: None,
+        dynamic: false,
+    }
+}
+
+/// A dynamic registry row: open-ended instances (`<...>` placeholders).
+const fn dynamic(
+    key: &'static str,
+    domain: ConfigDomain,
+    kind: ConfigKind,
+    default: Option<&'static str>,
+    strictness: ConfigStrictness,
+    set_ability: ConfigSetAbility,
+    effect: &'static str,
+) -> ConfigEntry {
+    ConfigEntry {
+        key,
+        domain,
+        kind,
+        default,
+        strictness,
+        set_ability,
+        effect,
+        env: None,
+        dynamic: true,
+    }
+}
+
+/// A row with an env shadow attached.
+const fn with_env(mut row: ConfigEntry, env: &'static str) -> ConfigEntry {
+    row.env = Some(env);
+    row
+}
+
+// Conformance rule severities (`conformance.<rule>`, `conformance.rs`
+// `ConformanceConfig::load_from_config`); all rows share the same shape.
+const SEVERITY_VALUES: &[&str] = &["error", "warn", "silent"];
+const CONFORMANCE_WRITES_VALUES: &[&str] = &["report", "block"];
+const FIELD_KIND_VALUES: &[&str] = &["mandatory", "optional", "custom"];
+const FIELD_TYPE_VALUES: &[&str] = &["string", "int", "bool", "list", "map"];
+
+/// Every key `nask.yaml` can carry.
+///
+/// Static rows list a concrete key; dynamic rows carry `<name>`/`<type>`/
+/// `<field>`/`<toggle>`/`<id>` placeholders and enumerate their concrete
+/// instances from the file (see [`list`]). Dynamic rows are the host
+/// seam.
+#[rustfmt::skip]
+pub const REGISTRY: &[ConfigEntry] = &[
+    // ── vault identity ──────────────────────────────────────────────
+    entry("version", ConfigDomain::Vault, ConfigKind::String, Some("\"1\""), ConfigStrictness::Lenient, ConfigSetAbility::ReadOnly, "Config-format marker; init-owned, no runtime reader"),
+    entry("prefix", ConfigDomain::Vault, ConfigKind::String, Some("NASK"), ConfigStrictness::Lenient, ConfigSetAbility::ReadOnly, "Id prefix for new docs/issues; changing it splits id identity"),
+    entry("author", ConfigDomain::Vault, ConfigKind::String, None, ConfigStrictness::Lenient, ConfigSetAbility::Set, "Author chain stage 2 (NASK_ACTOR -> author -> git identity)"),
+    entry("projects", ConfigDomain::Vault, ConfigKind::List, None, ConfigStrictness::Lenient, ConfigSetAbility::File, "Multi-board mode: issues/<project>/<status>/, project required at create"),
+    // ── content roots ───────────────────────────────────────────────
+    with_env(entry("paths.docs", ConfigDomain::Paths, ConfigKind::String, Some("<root>/docs"), ConfigStrictness::Lenient, ConfigSetAbility::File, "Docs content root"), "NASK_DOCS_DIR"),
+    with_env(entry("paths.issues", ConfigDomain::Paths, ConfigKind::String, Some("<root>/issues"), ConfigStrictness::Lenient, ConfigSetAbility::File, "Issues content root (archive follows)"), "NASK_ISSUES_DIR"),
+    // ── workflow ────────────────────────────────────────────────────
+    entry("status_fsm", ConfigDomain::Workflow, ConfigKind::Bool, Some("false (absent = simple machine)"), ConfigStrictness::Mixed, ConfigSetAbility::Set, "Enables/disables transition enforcement"),
+    entry("status_custom", ConfigDomain::Workflow, ConfigKind::Csv, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Extra statuses beyond the base set"),
+    entry("status_sequence", ConfigDomain::Workflow, ConfigKind::Csv, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Forward path for rule-less statuses"),
+    entry("status_exit_rules", ConfigDomain::Workflow, ConfigKind::Rules, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Allowed targets per status (overrides the sequence)"),
+    dynamic("status_oslc_state.<status>", ConfigDomain::Workflow, ConfigKind::String, Some("the core mapping"), ConfigStrictness::Fatal, ConfigSetAbility::File, "OSLC-CM State individual each nask status refines (fixed by the core)"),
+    dynamic("types.<name>.initial", ConfigDomain::Types, ConfigKind::String, Some("first of the effective sequence"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Create status for the issue type"),
+    dynamic("types.<name>.sequence", ConfigDomain::Types, ConfigKind::Csv, Some("flat machine's sequence"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Per-type forward path"),
+    dynamic("types.<name>.exit_rules", ConfigDomain::Types, ConfigKind::Rules, Some("flat machine's rules"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Per-type allowed targets"),
+    dynamic("types.<name>.leaf", ConfigDomain::Types, ConfigKind::Bool, Some("false"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Leaf types require a parent and may not parent"),
+    dynamic("types.<name>.done_when_children_done", ConfigDomain::Types, ConfigKind::Bool, Some("false"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Rollup display + doctor close suggestion (never auto-transition)"),
+    // ── doc types / issue fields / templates / sections ─────────────
+    dynamic("doc_types.<name>.fields.<field>.kind", ConfigDomain::DocTypes, ConfigKind::Enum(FIELD_KIND_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Per-type frontmatter manifest field kind"),
+    dynamic("doc_types.<name>.fields.<field>.field_type", ConfigDomain::DocTypes, ConfigKind::Enum(FIELD_TYPE_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "FRONTMATTER value-type enforcement"),
+    dynamic("doc_types.<name>.fields.<field>.enum_values", ConfigDomain::DocTypes, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "FRONTMATTER closed value set (implies a string field)"),
+    dynamic("doc_types.<name>.sections", ConfigDomain::DocTypes, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "SECTIONS skeleton (shallow-replace per type)"),
+    dynamic("issue_fields.<name>.kind", ConfigDomain::IssueFields, ConfigKind::Enum(FIELD_KIND_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Additive issue field over the frozen core"),
+    dynamic("issue_fields.<name>.field_type", ConfigDomain::IssueFields, ConfigKind::Enum(FIELD_TYPE_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Issue field type enforcement"),
+    dynamic("issue_fields.<name>.enum_values", ConfigDomain::IssueFields, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Issue field closed value set (implies a string field)"),
+    entry("disabled_templates", ConfigDomain::Templates, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::SetList, "Disables built-in doc/issue templates (shadows still win)"),
+    dynamic("doc_sections.default.<toggle>", ConfigDomain::Sections, ConfigKind::Bool, Some("history/comments/related on; toc/numbering off"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-section and format toggles for unlisted types"),
+    dynamic("doc_sections.<type>.<toggle>", ConfigDomain::Sections, ConfigKind::Bool, Some("inherits default"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Per-type auto-section and format toggle override"),
+    // ── conformance ─────────────────────────────────────────────────
+    entry("conformance.sections", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Missing required section / strict extra severity"),
+    entry("conformance.frontmatter", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Field-type / out-of-set mismatch severity"),
+    entry("conformance.empty_section", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Empty required section severity"),
+    entry("conformance.frontmatter_duplicate", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Duplicate frontmatter key severity"),
+    entry("conformance.frontmatter_style", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Ambiguous bare scalar / non-string key severity"),
+    entry("conformance.relissue", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "issues/... Related link severity"),
+    entry("conformance.reltarget", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Unresolvable Related target severity"),
+    entry("conformance.supersede_cycle", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Supersedes cycle severity"),
+    entry("conformance.supersede_orphan", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Supersedes orphan target severity"),
+    entry("conformance.supersede_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Supersedes self-link severity"),
+    entry("conformance.supersede_symmetry", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Asymmetric supersedes pair severity"),
+    entry("conformance.supersede_adr", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Non-monotonic ADR chain severity"),
+    entry("conformance.details_summary", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "<details> without <summary> severity"),
+    entry("conformance.table_separator", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Over-long table delimiter severity"),
+    entry("conformance.stem_ambiguity", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Ambiguous wikilink stem severity"),
+    entry("conformance.slug_mismatch", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Filename slug drift severity"),
+    entry("conformance.writes", ConfigDomain::Conformance, ConfigKind::Enum(CONFORMANCE_WRITES_VALUES), Some("report"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Write-time artifact policy: report demotes findings to warnings, block rejects newly introduced markdown and conformance findings"),
+    entry("conformance.missing_project", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Multi-board missing project severity"),
+    entry("conformance.unknown_project", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Multi-board unknown project severity"),
+    entry("conformance.link_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("silent"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Self-link finding severity (opt-in)"),
+    entry("conformance.strict", ConfigDomain::Conformance, ConfigKind::Bool, Some("false"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Undeclared headings become findings"),
+    // ── lint ────────────────────────────────────────────────────────
+    entry("lint.blocks", ConfigDomain::Lint, ConfigKind::Enum(&["strict", "heuristic"]), Some("heuristic"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Embedded-block parser mode"),
+    // ── archive ─────────────────────────────────────────────────────
+    entry("archive.format", ConfigDomain::Archive, ConfigKind::Enum(&["jsonl"]), Some("jsonl"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Append-log format (only jsonl implemented)"),
+    entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
+    entry("archive.protected_statuses", ConfigDomain::Archive, ConfigKind::List, Some("the machine's active set"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses the hard cap never evicts"),
+    entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
+    entry("archive.hard_limit", ConfigDomain::Archive, ConfigKind::Int, Some("1000"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Markdown issue cap before eviction"),
+    entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
+    entry("archive.retention.max_lines", ConfigDomain::Archive, ConfigKind::Int, Some("unset (unbounded)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Closed-log line retention bound"),
+    entry("archive.retention.max_age_days", ConfigDomain::Archive, ConfigKind::Int, Some("unset (unbounded)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Closed-log age retention bound"),
+    // ── index / graph / gating / git links ──────────────────────────
+    entry("index.auto", ConfigDomain::Index, ConfigKind::Bool, Some("true"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-refresh the FTS index before searches"),
+    entry("graph.stale_policy", ConfigDomain::Graph, ConfigKind::Enum(&["rebuild", "notify", "off"]), Some("rebuild"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Graph cache staleness policy"),
+    entry("tools.preset", ConfigDomain::Tools, ConfigKind::Enum(&["all", "safe", "all-write"]), Some("all"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Baseline gating (safe denies destructive tools)"),
+    entry("tools.deny", ConfigDomain::Tools, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Explicit disabled tool names (beats the preset)"),
+    entry("tools.enable", ConfigDomain::Tools, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Explicit enabled tool names (beats deny/preset)"),
+    dynamic("tools.clients.<id>", ConfigDomain::Tools, ConfigKind::Map, Some("inherits the default"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Per-client preset/deny/enable block keyed by MCP client name"),
+    entry("git_links.prefixes", ConfigDomain::GitLinks, ConfigKind::List, Some("[<prefix>-[a-z0-9]+]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Commit-message issue-key patterns"),
+    entry("git_links.case_insensitive", ConfigDomain::GitLinks, ConfigKind::Bool, Some("true"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Case-insensitive issue-key matching"),
+    entry("git_links.max_commits", ConfigDomain::GitLinks, ConfigKind::Int, Some("5000"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Commit walk bound (truncation warned)"),
+    // ── rejected legacy ─────────────────────────────────────────────
+    entry("id_length", ConfigDomain::Vault, ConfigKind::Int, None, ConfigStrictness::Fatal, ConfigSetAbility::Rejected, "Rejected: ids are always 6 chars; remove the key"),
+];
+
+/// Where a resolved value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigValueSource {
+    /// The compiled-in default (the key is absent from the file).
+    Default,
+    /// The vault config file.
+    File,
+    /// An environment variable shadows the key.
+    Env,
+}
+
+impl ConfigValueSource {
+    /// The stable display label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::File => "file",
+            Self::Env => "env",
+        }
+    }
+}
+
+/// One resolved registry row: the concrete key plus its value facts.
+#[derive(Debug, Clone)]
+pub struct ConfigEntryValue {
+    /// The concrete dotted key (dynamic placeholders substituted).
+    pub key: String,
+    /// The domain label.
+    pub domain: &'static str,
+    /// The value-kind label.
+    pub kind: &'static str,
+    /// The strictness label.
+    pub strictness: &'static str,
+    /// The set-ability label.
+    pub set_ability: &'static str,
+    /// The rendered default, when the row has one.
+    pub default: Option<String>,
+    /// The effect description.
+    pub effect: &'static str,
+    /// The env var shadowing the row, when one does.
+    pub env: Option<&'static str>,
+    /// Whether the key is present in the config file.
+    pub present: bool,
+    /// Where the resolved value came from.
+    pub source: ConfigValueSource,
+    /// The resolved value: the env value when shadowed, else the file
+    /// value; `None` when absent from both (the default applies).
+    pub value: Option<String>,
+    /// The raw YAML rendering of the file value (block style).
+    pub raw: Option<String>,
+    /// Whether the row has open-ended instances.
+    pub dynamic: bool,
+}
+
+/// The `config get` view: one resolved registry row plus the config
+/// file's current version token (the token a token-mandatory write takes
+/// as its expectation).
+#[derive(Debug, Clone)]
+pub struct ConfigGet {
+    /// The resolved registry row.
+    pub entry: ConfigEntryValue,
+    /// The current config version token (SHA-256 of the file bytes).
+    pub version: String,
+}
+
+/// The `config list` view.
+#[derive(Debug, Clone)]
+pub struct ConfigList {
+    /// The vault root.
+    pub root: PathBuf,
+    /// The config file path.
+    pub file: PathBuf,
+    /// The current config version token (SHA-256 of the file bytes).
+    pub version: String,
+    /// Every resolved registry row, registry order.
+    pub entries: Vec<ConfigEntryValue>,
+    /// Top-level file keys the registry does not know (CFG-6).
+    pub unrecognized: Vec<String>,
+}
+
+/// The `config effective` view: what the tools actually enforce.
+#[derive(Debug, Clone)]
+pub struct EffectiveConfig {
+    /// The resolved status machine.
+    pub workflow: EffectiveWorkflow,
+    /// The resolved archive policy.
+    pub archive: EffectiveArchive,
+    /// The auto-indexing toggle.
+    pub index_auto: bool,
+    /// The graph staleness policy.
+    pub graph_stale_policy: String,
+    /// The embedded-block parser mode.
+    pub lint_blocks: String,
+    /// The resolved gating set.
+    pub tools: EffectiveTools,
+    /// The effective schema's doc-type names.
+    pub doc_types: Vec<String>,
+    /// The declared issue-field names.
+    pub issue_fields: Vec<String>,
+}
+
+/// The resolved status machine (workflow section of [`EffectiveConfig`]).
+#[derive(Debug, Clone)]
+pub struct EffectiveWorkflow {
+    /// `simple` (no `status_*` keys), `fsm`, `free` (`status_fsm: false`),
+    /// or `invalid`.
+    pub mode: String,
+    /// Whether transitions are enforced.
+    pub fsm: bool,
+    /// The transition sequence.
+    pub sequence: Vec<String>,
+    /// Custom statuses beyond the base set.
+    pub custom: Vec<String>,
+    /// Allowed targets per source status.
+    pub exit_rules: Vec<(String, Vec<String>)>,
+}
+
+/// The resolved archive policy (archive section of [`EffectiveConfig`]).
+#[derive(Debug, Clone)]
+pub struct EffectiveArchive {
+    /// The append-log format.
+    pub format: String,
+    /// Statuses that compact on write.
+    pub archive_statuses: Vec<String>,
+    /// Statuses the hard cap never evicts.
+    pub protected_statuses: Vec<String>,
+    /// Statuses that may materialize on edit.
+    pub hydrate_statuses: Vec<String>,
+    /// The markdown issue cap.
+    pub hard_limit: usize,
+    /// The dirty-ratio compaction trigger, when configured.
+    pub compact_dirty_ratio: Option<f64>,
+    /// The closed-log line retention bound, when configured.
+    pub retention_max_lines: Option<usize>,
+    /// The closed-log age retention bound, when configured.
+    pub retention_max_age_days: Option<u64>,
+}
+
+/// The resolved gating set (tools section of [`EffectiveConfig`]).
+#[derive(Debug, Clone)]
+pub struct EffectiveTools {
+    /// The configured preset, when one is set.
+    pub preset: Option<String>,
+    /// Explicitly denied tool names.
+    pub deny: Vec<String>,
+    /// Explicitly enabled tool names.
+    pub enable: Vec<String>,
+    /// Per-client block ids.
+    pub clients: Vec<String>,
+    /// Tool names enabled for the default client (floor included).
+    pub enabled: Vec<String>,
+    /// Tool names disabled for the default client.
+    pub disabled: Vec<String>,
+    /// The always-enabled recovery floor.
+    pub always_enabled: Vec<String>,
+}
+
+/// The `config where` view.
+#[derive(Debug, Clone)]
+pub struct ConfigWhere {
+    /// The vault root.
+    pub root: PathBuf,
+    /// The config file path.
+    pub file: PathBuf,
+    /// Whether the config file exists.
+    pub exists: bool,
+    /// Set env vars that shadow config keys, as `(name, value)`.
+    pub env: Vec<(String, String)>,
+    /// The current config version token (SHA-256 of the file bytes).
+    pub version: String,
+}
+
+/// The `config check` view.
+#[derive(Debug, Clone)]
+pub struct ConfigCheck {
+    /// The checked file.
+    pub file: PathBuf,
+    /// Every loader finding (empty = the config loads cleanly).
+    pub findings: Vec<String>,
+}
+
+/// The current config version token: `sha256:<hex>` of the file bytes
+/// (the same token format `read`/`edit` use — single-sourced through
+/// [`crate::edit_batch::version_for`]).
+#[must_use]
+pub fn version_token(text: &str) -> String {
+    crate::edit_batch::version_for(text)
+}
+
+/// The vault config path.
+#[must_use]
+pub fn config_path(vault: &Vault) -> PathBuf {
+    vault.root.join(".nask").join("nask.yaml")
+}
+
+/// Read the config text (missing file = empty config).
+///
+/// # Errors
+///
+/// [`ConfigError::Io`] when the file exists but cannot be read.
+pub fn read_text(vault: &Vault) -> Result<String, ConfigError> {
+    let path = config_path(vault);
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(ConfigError::Io(error)),
+    }
+}
+
+/// Parse config text into a top-level mapping (empty text = empty map).
+fn parse_mapping(text: &str) -> Result<Mapping, ConfigError> {
+    if text.trim().is_empty() {
+        return Ok(Mapping::new());
+    }
+    serde_yaml::from_str::<Mapping>(text)
+        .map_err(|error| ConfigError::Config(format!("invalid YAML: {error}")))
+}
+
+/// Split a dotted key into non-empty segments.
+fn split_key(key: &str) -> Option<Vec<&str>> {
+    let segments: Vec<&str> = key.split('.').collect();
+    segments
+        .iter()
+        .all(|segment| !segment.is_empty())
+        .then_some(segments)
+}
+
+/// Whether a pattern segment is a `<...>` placeholder.
+fn is_placeholder(segment: &str) -> bool {
+    segment.starts_with('<') && segment.ends_with('>') && segment.len() > 2
+}
+
+/// Whether a registry pattern matches a concrete dotted key.
+fn pattern_matches(pattern: &str, segments: &[&str]) -> bool {
+    let pattern: Vec<&str> = pattern.split('.').collect();
+    pattern.len() == segments.len()
+        && pattern
+            .iter()
+            .zip(segments)
+            .all(|(expected, concrete)| is_placeholder(expected) || expected == concrete)
+}
+
+/// Look up a dotted path in a mapping.
+pub(crate) fn value_at<'a>(mapping: &'a Mapping, segments: &[&str]) -> Option<&'a Value> {
+    let (first, rest) = segments.split_first()?;
+    let mut current = mapping.get(Value::String((*first).to_string()))?;
+    for segment in rest {
+        current = current
+            .as_mapping()?
+            .get(Value::String((*segment).to_string()))?;
+    }
+    Some(current)
+}
+
+/// The rendered value at a dotted path in a config text, when present.
+pub(crate) fn value_at_rendered(text: &str, segments: &[&str]) -> Option<String> {
+    let mapping = parse_mapping(text).ok()?;
+    value_at(&mapping, segments).map(render_value)
+}
+
+/// Render a YAML value compactly (scalars verbatim; sequences inline).
+fn render_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Sequence(items) => {
+            let rendered: Vec<String> = items.iter().map(render_value).collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        Value::Mapping(_) => "{...}".to_string(),
+        Value::Tagged(tagged) => render_value(&tagged.value),
+    }
+}
+
+/// Render a YAML value as block-style YAML text (trimmed).
+fn render_raw(value: &Value) -> Option<String> {
+    serde_yaml::to_string(value)
+        .ok()
+        .map(|text| text.trim_end_matches('\n').to_string())
+}
+
+/// The env var value for a row, when set and non-empty.
+fn env_value(var: &str) -> Option<String> {
+    std::env::var(var)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Build the resolved row for one concrete key path.
+fn resolve(entry: &ConfigEntry, segments: &[String], mapping: &Mapping) -> ConfigEntryValue {
+    let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let file_value = value_at(mapping, &refs);
+    let shadow = entry.env.and_then(env_value);
+    let source = match (&shadow, file_value) {
+        (Some(_), _) => ConfigValueSource::Env,
+        (None, Some(_)) => ConfigValueSource::File,
+        (None, None) => ConfigValueSource::Default,
+    };
+    let value = match &shadow {
+        Some(env) => Some(env.clone()),
+        None => file_value.map(render_value),
+    };
+    ConfigEntryValue {
+        key: segments.join("."),
+        domain: entry.domain.label(),
+        kind: entry.kind.label(),
+        strictness: entry.strictness.label(),
+        set_ability: entry.set_ability.label(),
+        default: entry.default.map(str::to_string),
+        effect: entry.effect,
+        env: entry.env,
+        present: file_value.is_some(),
+        source,
+        value,
+        raw: file_value.and_then(render_raw),
+        dynamic: entry.dynamic,
+    }
+}
+
+/// Enumerate the concrete key paths of a dynamic row present in the file.
+fn enumerate(entry: &ConfigEntry, mapping: &Mapping) -> Vec<Vec<String>> {
+    /// Descend the non-terminal pattern segments, collecting each reached
+    /// parent mapping with its concrete prefix.
+    fn descend(
+        pattern: &[&str],
+        prefix: &[String],
+        mapping: &Mapping,
+        out: &mut Vec<(Vec<String>, Mapping)>,
+    ) {
+        match pattern.split_first() {
+            None => out.push((prefix.to_vec(), mapping.clone())),
+            Some((segment, rest)) => {
+                if is_placeholder(segment) {
+                    for (key, value) in mapping {
+                        let (Some(key), Some(child)) = (key.as_str(), value.as_mapping()) else {
+                            continue;
+                        };
+                        let mut next = prefix.to_vec();
+                        next.push(key.to_string());
+                        descend(rest, &next, child, out);
+                    }
+                } else if let Some(child) = mapping
+                    .get(Value::String((*segment).to_string()))
+                    .and_then(Value::as_mapping)
+                {
+                    let mut next = prefix.to_vec();
+                    next.push((*segment).to_string());
+                    descend(rest, &next, child, out);
+                }
+            }
+        }
+    }
+
+    let pattern: Vec<&str> = entry.key.split('.').collect();
+    let Some((last, parents)) = pattern.split_last() else {
+        return Vec::new();
+    };
+    let mut reached = Vec::new();
+    descend(parents, &[], mapping, &mut reached);
+    let mut out = Vec::new();
+    for (prefix, parent) in reached {
+        if is_placeholder(last) {
+            for key in parent.keys().filter_map(Value::as_str) {
+                let mut concrete = prefix.clone();
+                concrete.push(key.to_string());
+                out.push(concrete);
+            }
+        } else if parent.contains_key(Value::String((*last).to_string())) {
+            let mut concrete = prefix.clone();
+            concrete.push((*last).to_string());
+            out.push(concrete);
+        }
+    }
+    out
+}
+
+/// The `config list` view: every registry row resolved against the file,
+/// plus the unknown top-level keys (shown as `unrecognized`, CFG-6).
+///
+/// # Errors
+///
+/// [`ConfigError::Config`] when the file does not parse as a top-level
+/// mapping; [`ConfigError::Io`] on read failure.
+pub fn list(vault: &Vault) -> Result<ConfigList, ConfigError> {
+    let text = read_text(vault)?;
+    let mapping = parse_mapping(&text)?;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    for entry in REGISTRY {
+        let concrete: Vec<Vec<String>> = if entry.dynamic {
+            enumerate(entry, &mapping)
+        } else {
+            vec![entry.key.split('.').map(str::to_string).collect()]
+        };
+        for segments in concrete {
+            if !seen.insert(segments.join(".")) {
+                continue;
+            }
+            entries.push(resolve(entry, &segments, &mapping));
+        }
+    }
+    let known_top: BTreeSet<&str> = REGISTRY
+        .iter()
+        .filter_map(|entry| entry.key.split('.').next())
+        .collect();
+    let unrecognized: Vec<String> = mapping
+        .keys()
+        .filter_map(Value::as_str)
+        .filter(|key| !known_top.contains(key))
+        .map(str::to_string)
+        .collect();
+    Ok(ConfigList {
+        root: vault.root.clone(),
+        file: config_path(vault),
+        version: version_token(&text),
+        entries,
+        unrecognized,
+    })
+}
+
+/// The registry row matching a concrete dotted key: exact static match
+/// first, then the first matching dynamic pattern.
+#[must_use]
+pub fn find_entry(key: &str) -> Option<&'static ConfigEntry> {
+    let segments: Vec<&str> = key.split('.').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+    REGISTRY
+        .iter()
+        .find(|entry| !entry.dynamic && entry.key == key)
+        .or_else(|| {
+            REGISTRY
+                .iter()
+                .find(|entry| entry.dynamic && pattern_matches(entry.key, &segments))
+        })
+}
+
+/// Close registry keys for an unknown key, best match first.
+pub(crate) fn suggestions(key: &str) -> Vec<String> {
+    let mut scored: Vec<(f64, &str)> = REGISTRY
+        .iter()
+        .map(|entry| (normalized_levenshtein(key, entry.key), entry.key))
+        .filter(|(score, _)| *score >= 0.6)
+        .collect();
+    scored.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .partial_cmp(left_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.cmp(right))
+    });
+    scored
+        .into_iter()
+        .take(3)
+        .map(|(_, entry_key)| entry_key.to_string())
+        .collect()
+}
+
+/// The `config get` view: one resolved row plus the config file's
+/// current version token.
+///
+/// # Errors
+///
+/// [`ConfigError::InvalidKey`] for a non-dotted key;
+/// [`ConfigError::UnknownKey`] (with close matches) when no registry row
+/// matches; [`ConfigError::Io`] / [`ConfigError::Config`] on read failure.
+pub fn get(vault: &Vault, key: &str) -> Result<ConfigGet, ConfigError> {
+    let Some(segments) = split_key(key) else {
+        return Err(ConfigError::InvalidKey {
+            key: key.to_string(),
+        });
+    };
+    let Some(entry) = find_entry(key) else {
+        return Err(ConfigError::UnknownKey {
+            key: key.to_string(),
+            suggestions: suggestions(key),
+        });
+    };
+    let text = read_text(vault)?;
+    let mapping = parse_mapping(&text)?;
+    let concrete: Vec<String> = segments
+        .iter()
+        .map(|segment| (*segment).to_string())
+        .collect();
+    Ok(ConfigGet {
+        entry: resolve(entry, &concrete, &mapping),
+        version: version_token(&text),
+    })
+}
+
+/// The `config effective` view: loader-resolved runtime state. Gating is
+/// computed against the caller's known-tool annotations (the shared
+/// frontend table) plus the always-enabled floor, exactly like the
+/// frontends construct their filter.
+///
+/// # Errors
+///
+/// [`ConfigError::Config`] when the file cannot be parsed or a loader
+/// rejects it (a vault that does not load has no effective view).
+pub fn effective(
+    vault: &Vault,
+    annotations: &[ToolAnnotation],
+    always_enabled: &[&str],
+) -> Result<EffectiveConfig, ConfigError> {
+    let text = read_text(vault)?;
+    let mapping = parse_mapping(&text)?;
+    let workflow = effective_workflow(&text, &mapping)?;
+    let archive = effective_archive(vault)?;
+    let index_auto = vault
+        .index_auto()
+        .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let graph_stale_policy = match vault
+        .graph_stale_policy()
+        .map_err(|error| ConfigError::Config(error.to_string()))?
+    {
+        crate::graph::StalePolicy::Rebuild => "rebuild",
+        crate::graph::StalePolicy::Notify => "notify",
+        crate::graph::StalePolicy::Off => "off",
+    }
+    .to_string();
+    let lint_blocks = vault
+        .lint_blocks_mode()
+        .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let tools = effective_tools(vault, annotations, always_enabled)?;
+    let schema =
+        crate::doc::load_schema(vault).map_err(|error| ConfigError::Config(error.to_string()))?;
+    Ok(EffectiveConfig {
+        workflow,
+        archive,
+        index_auto,
+        graph_stale_policy,
+        lint_blocks: match lint_blocks {
+            crate::lint_block::BlockParserMode::Strict => "strict".to_string(),
+            crate::lint_block::BlockParserMode::Heuristic => "heuristic".to_string(),
+        },
+        tools,
+        doc_types: schema.doc_types.keys().cloned().collect(),
+        issue_fields: schema.issue_fields.keys().cloned().collect(),
+    })
+}
+
+/// Resolve the status machine section of [`effective`].
+fn effective_workflow(text: &str, mapping: &Mapping) -> Result<EffectiveWorkflow, ConfigError> {
+    let status = crate::workflow::StatusMachine::load_from_config(text)
+        .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let mode = match mapping.get(Value::String("status_fsm".to_string())) {
+        None => "simple",
+        Some(Value::Bool(true)) => "fsm",
+        Some(Value::Bool(false)) => "free",
+        Some(_) => "invalid",
+    };
+    Ok(EffectiveWorkflow {
+        mode: mode.to_string(),
+        fsm: status.fsm,
+        sequence: status.sequence.iter().map(ToString::to_string).collect(),
+        custom: status.custom.iter().map(ToString::to_string).collect(),
+        exit_rules: status
+            .exit_rules
+            .iter()
+            .map(|(source, targets)| {
+                (
+                    source.to_string(),
+                    targets.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect(),
+    })
+}
+
+/// Resolve the archive section of [`effective`].
+fn effective_archive(vault: &Vault) -> Result<EffectiveArchive, ConfigError> {
+    let config = vault
+        .archive_config()
+        .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let as_strings = |statuses: &[crate::issue::IssueStatus]| -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    };
+    Ok(EffectiveArchive {
+        format: config.format.to_string(),
+        archive_statuses: as_strings(&config.archive_statuses),
+        protected_statuses: as_strings(&config.protected_statuses),
+        hydrate_statuses: as_strings(&config.hydrate_statuses),
+        hard_limit: config.hard_limit,
+        compact_dirty_ratio: config.compact_dirty_ratio,
+        retention_max_lines: config.retention.max_lines,
+        retention_max_age_days: config.retention.max_age_days,
+    })
+}
+
+/// Resolve the gating section of [`effective`]: the same `ToolFilter`
+/// construction both frontends use, plus the always-enabled floor.
+fn effective_tools(
+    vault: &Vault,
+    annotations: &[ToolAnnotation],
+    always_enabled: &[&str],
+) -> Result<EffectiveTools, ConfigError> {
+    let gating = vault
+        .tool_gating_config()
+        .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let filter = ToolFilter::new(
+        ToolGatingConfig {
+            preset: gating.preset,
+            deny: gating.deny.clone(),
+            enable: gating.enable.clone(),
+            clients: gating.clients.clone(),
+        },
+        annotations,
+    )
+    .map_err(|error| ConfigError::Config(error.to_string()))?;
+    let floored =
+        |name: &String| always_enabled.contains(&name.as_str()) || filter.is_enabled(name, None);
+    let enabled: Vec<String> = annotations
+        .iter()
+        .map(|annotation| annotation.name.clone())
+        .filter(floored)
+        .collect();
+    let disabled: Vec<String> = annotations
+        .iter()
+        .map(|annotation| annotation.name.clone())
+        .filter(|name| !floored(name))
+        .collect();
+    Ok(EffectiveTools {
+        preset: gating.preset.map(|preset| match preset {
+            crate::tool_filter::ToolPreset::All => "all".to_string(),
+            crate::tool_filter::ToolPreset::Safe => "safe".to_string(),
+            crate::tool_filter::ToolPreset::AllWrite => "all-write".to_string(),
+        }),
+        deny: gating.deny.unwrap_or_default(),
+        enable: gating.enable.unwrap_or_default(),
+        clients: gating.clients.unwrap_or_default().keys().cloned().collect(),
+        enabled,
+        disabled,
+        always_enabled: always_enabled
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
+    })
+}
+
+/// The `config where` view: discovery facts, the env overrides in effect
+/// for this vault, and the config file's current version token.
+///
+/// # Errors
+///
+/// [`ConfigError::Io`] when the config file exists but cannot be read.
+pub fn where_is(vault: &Vault) -> Result<ConfigWhere, ConfigError> {
+    let file = config_path(vault);
+    let env = [
+        "NASK_VAULT",
+        "NASK_DOCS_DIR",
+        "NASK_ISSUES_DIR",
+        "NASK_ACTOR",
+    ]
+    .into_iter()
+    .filter_map(|name| env_value(name).map(|value| (name.to_string(), value)))
+    .collect();
+    Ok(ConfigWhere {
+        root: vault.root.clone(),
+        exists: file.is_file(),
+        file,
+        env,
+        version: version_token(&read_text(vault)?),
+    })
+}
+
+/// The `config check` view over the current file: every loader runs
+/// against the file text; findings are errors the config would raise at
+/// load time.
+///
+/// # Errors
+///
+/// [`ConfigError::Io`] when the file cannot be read.
+pub fn check(vault: &Vault, annotations: &[ToolAnnotation]) -> Result<ConfigCheck, ConfigError> {
+    let text = read_text(vault)?;
+    Ok(ConfigCheck {
+        file: config_path(vault),
+        findings: validate_text(vault, &text, annotations),
+    })
+}
+
+/// Run every config loader against a candidate text and collect the
+/// loader findings (empty = the candidate loads). This is THE
+/// validate-the-result seam: the `set`/`unset` write pipeline validates
+/// the patched candidate with it before any write, and `config check`
+/// runs it on the current file. `root` is needed for the content-root
+/// overlap checks (the same checks discovery runs).
+#[must_use]
+pub fn validate_text(vault: &Vault, text: &str, annotations: &[ToolAnnotation]) -> Vec<String> {
+    LOADERS
+        .iter()
+        .flat_map(|loader| {
+            (loader.check)(vault, text, annotations)
+                .into_iter()
+                .map(move |finding| format!("{}: {finding}", loader.name))
+        })
+        .collect()
+}
+
+/// One loader the candidate validator runs: a stable name (the finding
+/// prefix and the test-coverage key) plus its check.
+struct ConfigLoader {
+    /// The stable loader name (also the finding prefix).
+    name: &'static str,
+    /// Run the loader against a candidate text, returning its findings.
+    check: fn(&Vault, &str, &[ToolAnnotation]) -> Vec<String>,
+}
+
+/// Every loader the candidate validator exercises, in run order.
+///
+/// This is the loader coverage inventory: the config
+/// tests assert one bad-candidate row per entry, so a loader can never
+/// be dropped from validation silently — a new key's loader must land
+/// here AND in the test table, or the inventory comparison fails.
+const LOADERS: &[ConfigLoader] = &[
+    ConfigLoader {
+        name: "workflow",
+        check: loader_workflow,
+    },
+    ConfigLoader {
+        name: "status_oslc_state",
+        check: loader_status_oslc_state,
+    },
+    ConfigLoader {
+        name: "types",
+        check: loader_types,
+    },
+    ConfigLoader {
+        name: "archive",
+        check: loader_archive,
+    },
+    ConfigLoader {
+        name: "doc_sections",
+        check: loader_doc_sections,
+    },
+    ConfigLoader {
+        name: "schema",
+        check: loader_schema,
+    },
+    ConfigLoader {
+        name: "disabled_templates",
+        check: loader_disabled_templates,
+    },
+    ConfigLoader {
+        name: "lint.blocks",
+        check: loader_lint_blocks,
+    },
+    ConfigLoader {
+        name: "index.auto",
+        check: loader_index_auto,
+    },
+    ConfigLoader {
+        name: "graph.stale_policy",
+        check: loader_graph_stale_policy,
+    },
+    ConfigLoader {
+        name: "projects",
+        check: loader_projects,
+    },
+    ConfigLoader {
+        name: "tools",
+        check: loader_tools,
+    },
+    ConfigLoader {
+        name: "paths",
+        check: loader_paths,
+    },
+    ConfigLoader {
+        name: "git_links",
+        check: loader_git_links,
+    },
+    ConfigLoader {
+        name: "id_length",
+        check: loader_id_length,
+    },
+];
+
+/// The loader names the candidate validator runs, in order — the
+/// coverage inventory the config tests walk.
+pub fn validated_loaders() -> impl Iterator<Item = &'static str> {
+    LOADERS.iter().map(|loader| loader.name)
+}
+
+/// Collapse a one-shot loader outcome into findings.
+fn loader_finding(outcome: Result<impl Sized, impl std::fmt::Display>) -> Vec<String> {
+    outcome
+        .err()
+        .map(|error| vec![error.to_string()])
+        .unwrap_or_default()
+}
+
+/// Parse the candidate as a top-level mapping (lenient: parse failures
+/// are the mapping-based loaders' findings, not this helper's).
+fn candidate_mapping(text: &str) -> Option<Mapping> {
+    serde_yaml::from_str::<Mapping>(text).ok()
+}
+
+fn loader_workflow(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::workflow::StatusMachine::load_from_config(text))
+}
+
+/// Validate the `status_oslc_state:` declaration against the core
+/// mapping. The mapping is fixed by the core (each status refines exactly
+/// one `oslc_cm:State` individual, or none), so a declared block may only
+/// mirror it: a divergent value, an unknown or extension-less status, or
+/// a missing entry is refused loudly — nothing may silently declare a
+/// state nask does not mean.
+fn loader_status_oslc_state(
+    _vault: &Vault,
+    text: &str,
+    _annotations: &[ToolAnnotation],
+) -> Vec<String> {
+    let Some(declared) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("status_oslc_state".to_string()))
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    let Some(declared) = declared.as_mapping() else {
+        return vec!["expected a mapping of status to oslc_cm:State individual".to_string()];
+    };
+    let mut findings = Vec::new();
+    for (key, value) in declared {
+        let Some(status_name) = key.as_str() else {
+            findings.push(format!("non-string status key: {}", render_value(key)));
+            continue;
+        };
+        let Ok(status) = status_name.parse::<crate::issue::IssueStatus>() else {
+            findings.push(format!(
+                "unknown status {status_name:?} (valid: {})",
+                crate::issue::ALL_STATUSES
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            continue;
+        };
+        match (status.oslc_state(), value.as_str()) {
+            (Some(expected), Some(actual)) if actual == expected.as_str() => {}
+            (Some(expected), _) => findings.push(format!(
+                "{status_name}: {} is not the core mapping — {status_name} refines \
+                 {expected} and the mapping is fixed by the core",
+                render_value(value)
+            )),
+            (None, _) => findings.push(format!(
+                "{status_name}: {status_name} has no standard super-state — remove the entry"
+            )),
+        }
+    }
+    for status in crate::issue::ALL_STATUSES {
+        let Some(expected) = status.oslc_state() else {
+            continue;
+        };
+        let declared_here = declared
+            .keys()
+            .any(|candidate| candidate.as_str() == Some(status.to_string().as_str()));
+        if !declared_here {
+            findings.push(format!(
+                "the declaration omits {status}: {expected} — the core mapping must be \
+                 declared in full"
+            ));
+        }
+    }
+    findings
+}
+
+fn loader_types(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::workflow::TypeMachine::load_from_config(text))
+}
+
+fn loader_archive(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::archive::ArchiveConfig::load_from_config(text))
+}
+
+fn loader_doc_sections(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::doc_sections::DocSectionsConfig::load_from_config(
+        text,
+    ))
+}
+
+fn loader_schema(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::schema::SchemaConfig::load_from_config(text))
+}
+
+fn loader_disabled_templates(
+    _vault: &Vault,
+    text: &str,
+    _annotations: &[ToolAnnotation],
+) -> Vec<String> {
+    loader_finding(crate::template::disabled_templates_from_config(text))
+}
+
+fn loader_lint_blocks(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    loader_finding(crate::lint_block::parse_blocks_mode(text))
+}
+
+fn loader_index_auto(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(value) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("index".to_string()))
+            .and_then(Value::as_mapping)
+            .and_then(|block| block.get(Value::String("auto".to_string())))
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    if value.is_bool() {
+        return Vec::new();
+    }
+    vec![format!(
+        "must be a boolean, found: {}",
+        render_value(&value)
+    )]
+}
+
+fn loader_graph_stale_policy(
+    _vault: &Vault,
+    text: &str,
+    _annotations: &[ToolAnnotation],
+) -> Vec<String> {
+    let Some(value) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("graph".to_string()))
+            .and_then(Value::as_mapping)
+            .and_then(|block| block.get(Value::String("stale_policy".to_string())))
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    match value.as_str() {
+        Some(policy) => crate::graph::StalePolicy::parse(policy)
+            .err()
+            .map(|error| {
+                vec![
+                    error
+                        .to_string()
+                        .trim_start_matches("graph.stale_policy ")
+                        .to_string(),
+                ]
+            })
+            .unwrap_or_default(),
+        None => vec![format!("must be a string, found: {}", render_value(&value))],
+    }
+}
+
+fn loader_projects(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(value) = candidate_mapping(text)
+        .and_then(|mapping| mapping.get(Value::String("projects".to_string())).cloned())
+    else {
+        return Vec::new();
+    };
+    if let Some(items) = value.as_sequence() {
+        return if items
+            .iter()
+            .any(|item| !item.is_string() || item.as_str().is_some_and(|s| s.trim().is_empty()))
+        {
+            vec!["entries must be non-empty strings".to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    vec![format!(
+        "must be a list of strings, found: {}",
+        render_value(&value)
+    )]
+}
+
+/// The `tools:` block check: parse the block, then validate every name
+/// against the caller's known-tool table (the fatal unknown-name posture).
+fn loader_tools(_vault: &Vault, text: &str, annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(block) = candidate_mapping(text)
+        .and_then(|mapping| mapping.get(Value::String("tools".to_string())).cloned())
+    else {
+        return Vec::new();
+    };
+    let Some(block) = block.as_mapping() else {
+        return vec!["must be a mapping".to_string()];
+    };
+    let Ok(block_yaml) = serde_yaml::to_string(block) else {
+        return vec!["cannot be serialized".to_string()];
+    };
+    let config: ToolGatingConfig = match serde_yaml::from_str(&block_yaml) {
+        Ok(config) => config,
+        Err(error) => return vec![error.to_string()],
+    };
+    ToolFilter::new(config, annotations)
+        .err()
+        .map(|error| vec![error.to_string()])
+        .unwrap_or_default()
+}
+
+/// The `paths:` check: resolve the candidate roots (env first, then the
+/// candidate, then the default) and run the same content-root overlap
+/// checks discovery runs.
+fn loader_paths(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let paths_block = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("paths".to_string()))
+            .and_then(Value::as_mapping)
+            .cloned()
+    });
+    let resolve = |key: &str, env: &str, default_name: &str| -> PathBuf {
+        if let Some(value) = env_value(env) {
+            let path = PathBuf::from(value);
+            return if path.is_absolute() {
+                path
+            } else {
+                vault.root.join(path)
+            };
+        }
+        if let Some(value) = paths_block
+            .as_ref()
+            .and_then(|block| block.get(Value::String(key.to_string())))
+            .and_then(Value::as_str)
+        {
+            let path = PathBuf::from(value);
+            return if path.is_absolute() {
+                path
+            } else {
+                vault.root.join(path)
+            };
+        }
+        vault.root.join(default_name)
+    };
+    let docs = resolve("docs", "NASK_DOCS_DIR", "docs");
+    let issues = resolve("issues", "NASK_ISSUES_DIR", "issues");
+    crate::vault::content_roots_error(&vault.root, &docs, &issues)
+        .map(|message| vec![message])
+        .unwrap_or_default()
+}
+
+/// The `git_links:` check: run the loader on the candidate
+/// text so a value it hard-fails on is rejected before any write.
+fn loader_git_links(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    crate::git_links::load_config_text(text, &vault.prefix, ".nask/nask.yaml")
+        .err()
+        .map(|error| vec![error.to_string()])
+        .unwrap_or_default()
+}
+
+/// The `id_length` rejection: the id generator refuses the
+/// key loudly, so the validator must surface it too.
+fn loader_id_length(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    crate::ids::reject_id_length_text(text)
+        .err()
+        .map(|error| vec![error.to_string()])
+        .unwrap_or_default()
+}
+
+/// The registry grouped by domain, registry order preserved.
+#[must_use]
+pub fn registry_by_domain() -> BTreeMap<&'static str, Vec<&'static ConfigEntry>> {
+    let mut grouped: BTreeMap<&'static str, Vec<&'static ConfigEntry>> = BTreeMap::new();
+    for entry in REGISTRY {
+        grouped.entry(entry.domain.label()).or_default().push(entry);
+    }
+    grouped
+}
+
+/// Render the `nask://config/reference` page from [`REGISTRY`] — the
+/// page IS the table, so it can never drift from `config list`.
+///
+/// Dynamic rows render with `<...>` placeholders; their concrete
+/// instances come from the file. The page is a static bundled-style
+/// reference (identical bytes for every vault), so it caches like the
+/// other static references.
+#[must_use]
+pub fn reference_page() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    out.push_str("# Configuration reference\n\n");
+    out.push_str(
+        "Every key `nask.yaml` can carry, generated from the same registry that drives\n\
+         `nask config list`. **Set** is the\n\
+         writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),\n\
+         `file` (file authoring only), `read-only` (init-owned), or `rejected`.\n\n",
+    );
+    for (domain, entries) in registry_by_domain() {
+        let _ = writeln!(out, "## {domain}\n");
+        out.push_str("| Key | Kind | Default | Set | Strictness | Effect |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- |\n");
+        for entry in entries {
+            let kind = match entry.kind.values() {
+                Some(values) => format!("enum: {}", values.join(" / ")),
+                None => entry.kind.label().to_string(),
+            };
+            let default = entry.default.unwrap_or("—");
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} | {} | {} |",
+                entry.key,
+                kind,
+                default,
+                entry.set_ability.label(),
+                entry.strictness.label(),
+                entry.effect
+            );
+        }
+        out.push('\n');
+    }
+    out.push_str(
+        "Env shadows (`NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR` / `NASK_VAULT`)\n\
+         win over the file; `nask config where` lists the ones in effect.\n",
+    );
+    out
+}

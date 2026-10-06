@@ -1,0 +1,4 @@
+# Nask soft-delete trash + ephemeral archive logs: never commit.
+# closed.jsonl (permanent, git-diffable history) stays tracked.
+.trash/
+**/.archive/trash.jsonl

@@ -1,0 +1,653 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Tests for shared target resolution and managed-field policy.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+use nask_core::doc;
+use nask_core::issue;
+use nask_core::target::{
+    FieldClass, ManagedSection, ProtectedRangeKind, Target, TargetError, TargetKind,
+    classify_field, classify_field_for, classify_section, protected_ranges, protected_ranges_for,
+    resolve, resolve_with_kind,
+};
+use nask_core::vault::Vault;
+
+fn temp_vault(name: &str) -> Vault {
+    let dir = std::env::temp_dir().join(format!("nask-target-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Vault::init(&dir, "NASK").unwrap()
+}
+
+fn imported_doc(vault: &Vault, title: &str) -> doc::Doc {
+    doc::create_doc(vault, "doc", title, None).unwrap()
+}
+
+#[cfg(unix)]
+fn symlink_or_skip(target: &Path, link: &Path) -> bool {
+    match symlink(target, link) {
+        Ok(()) => true,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            false
+        }
+        Err(error) => panic!("could not create test symlink: {error}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_external_symlinked_doc_candidates() {
+    let vault = temp_vault("symlink-doc");
+    let created = imported_doc(&vault, "Symlink doc");
+    let id = created.field_str("id").unwrap();
+    let source = fs::read_to_string(&created.path).unwrap();
+    fs::remove_file(&created.path).unwrap();
+
+    let external_dir =
+        std::env::temp_dir().join(format!("nask-target-external-doc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&external_dir);
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_path = external_dir.join("candidate.md");
+    fs::write(&external_path, &source).unwrap();
+
+    let escaped_path = vault.docs_dir().join("a-escaped").join("candidate.md");
+    let safe_path = vault.docs_dir().join("z-safe").join("candidate.md");
+    fs::create_dir_all(escaped_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(safe_path.parent().unwrap()).unwrap();
+    if !symlink_or_skip(&external_path, &escaped_path) {
+        return;
+    }
+    fs::write(&safe_path, &source).unwrap();
+
+    let target = resolve(&vault, &id).unwrap();
+    assert!(matches!(target, Target::ImportedDoc { .. }));
+    assert_eq!(target.path(), &fs::canonicalize(safe_path).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_external_symlinked_issue_candidates() {
+    let vault = temp_vault("symlink-issue");
+    let created = issue::create_issue(&vault, "Symlink issue", None).unwrap();
+    let source_path =
+        issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+    let source = fs::read_to_string(&source_path).unwrap();
+    fs::remove_file(&source_path).unwrap();
+
+    let external_dir =
+        std::env::temp_dir().join(format!("nask-target-external-issue-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&external_dir);
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_path = external_dir.join(format!("{}.md", created.id));
+    fs::write(&external_path, &source).unwrap();
+
+    let escaped_path = vault
+        .issues_dir()
+        .join("a-escaped")
+        .join(format!("{}.md", created.id));
+    let safe_path = vault
+        .issues_dir()
+        .join("z-safe")
+        .join(format!("{}.md", created.id));
+    fs::create_dir_all(escaped_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(safe_path.parent().unwrap()).unwrap();
+    if !symlink_or_skip(&external_path, &escaped_path) {
+        return;
+    }
+    fs::write(&safe_path, &source).unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    assert!(matches!(target, Target::LiveIssue { .. }));
+    assert_eq!(target.path(), &fs::canonicalize(safe_path).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_external_symlinked_archive_candidates() {
+    let vault = temp_vault("symlink-archive");
+    let mut created = issue::create_issue(&vault, "Symlink archive", None).unwrap();
+    created.close("done", "2026-08-16T00:00:00Z", true).unwrap();
+    issue::write_issue(&vault, &created).unwrap();
+
+    let global_archive = vault.issues_dir().join(".archive").join("closed.jsonl");
+    let source = fs::read_to_string(&global_archive).unwrap();
+    fs::remove_file(&global_archive).unwrap();
+
+    let external_dir = std::env::temp_dir().join(format!(
+        "nask-target-external-archive-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&external_dir);
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_path = external_dir.join("closed.jsonl");
+    fs::write(&external_path, &source).unwrap();
+    if !symlink_or_skip(&external_path, &global_archive) {
+        return;
+    }
+
+    assert!(matches!(
+        resolve(&vault, &created.id),
+        Err(TargetError::NotFound(_))
+    ));
+}
+
+#[test]
+fn resolves_imported_doc_by_id_stem_and_path() {
+    let vault = temp_vault("doc");
+    let created = imported_doc(&vault, "Resolver doc");
+    let id = created.field_str("id").unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let by_id = resolve(&vault, &id).unwrap();
+    assert!(matches!(by_id, Target::ImportedDoc { .. }));
+    assert_eq!(by_id.path(), &created.path);
+
+    let by_stem = resolve(&vault, &stem).unwrap();
+    assert_eq!(by_stem.path(), &created.path);
+
+    let by_path = resolve(&vault, &format!("docs/{stem}.md")).unwrap();
+    assert_eq!(by_path.path(), &created.path);
+}
+
+#[test]
+fn resolves_live_issue_before_any_archived_record() {
+    let vault = temp_vault("live-issue");
+    let created = issue::create_issue(&vault, "Live issue", None).unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    assert!(matches!(target, Target::LiveIssue { .. }));
+    assert_eq!(target.identifier(), Some(created.id.as_str()));
+}
+
+#[test]
+fn issue_id_precedes_a_colliding_imported_doc_id() {
+    let vault = temp_vault("issue-id-precedence");
+    let created = issue::create_issue(&vault, "Shared identity", None).unwrap();
+    let doc = imported_doc(&vault, "Other document");
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let text = nask_core::parse::set_frontmatter_key(
+        &text,
+        "id",
+        serde_yaml::Value::String(created.id.clone()),
+    )
+    .unwrap();
+    fs::write(&doc.path, text).unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    assert!(matches!(target, Target::LiveIssue { .. }));
+}
+
+#[test]
+fn resolves_closed_issue_as_an_archived_target() {
+    let vault = temp_vault("archived-issue");
+    let mut created = issue::create_issue(&vault, "Archived issue", None).unwrap();
+    created.close("done", "2026-08-16T00:00:00Z", true).unwrap();
+    issue::write_issue(&vault, &created).unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    match target {
+        Target::ArchivedIssue { id, archive_path } => {
+            assert_eq!(id, created.id);
+            assert!(archive_path.ends_with(PathBuf::from("closed.jsonl")));
+        }
+        other => panic!("expected archived issue, got {other:?}"),
+    }
+}
+
+#[test]
+fn searches_closed_archive_when_trash_has_a_different_record() {
+    let vault = temp_vault("archive-precedence");
+    let mut closed = issue::create_issue(&vault, "Closed issue", None).unwrap();
+    closed.close("done", "2026-08-16T00:00:00Z", true).unwrap();
+    issue::write_issue(&vault, &closed).unwrap();
+
+    let mut trashed = issue::create_issue(&vault, "Trashed issue", None).unwrap();
+    trashed.close("done", "2026-08-16T00:00:01Z", true).unwrap();
+    issue::write_issue(&vault, &trashed).unwrap();
+    issue::delete_issue(&vault, &trashed.id).unwrap();
+
+    let target = resolve(&vault, &closed.id).unwrap();
+    match target {
+        Target::ArchivedIssue { archive_path, .. } => {
+            assert!(archive_path.ends_with(PathBuf::from("closed.jsonl")));
+        }
+        other => panic!("expected closed archive target, got {other:?}"),
+    }
+}
+
+#[test]
+fn resolves_unimported_markdown_as_plain_target() {
+    let vault = temp_vault("plain");
+    fs::create_dir_all(vault.docs_dir().join("plain")).unwrap();
+    fs::write(
+        vault.docs_dir().join("plain").join("plain-note.md"),
+        "# Plain note\n\nThis file is not imported.\n",
+    )
+    .unwrap();
+
+    let target = resolve(&vault, "docs/plain/plain-note.md").unwrap();
+    assert!(matches!(target, Target::PlainMarkdown { .. }));
+    assert_eq!(target.kind(), TargetKind::PlainMarkdown);
+}
+
+#[test]
+fn reports_ambiguity_and_kind_resolves_cross_kind_match() {
+    let vault = temp_vault("ambiguous");
+    let imported = imported_doc(&vault, "Shared name");
+    let imported_path = vault.docs_dir().join("nested").join("shared-name.md");
+    fs::create_dir_all(imported_path.parent().unwrap()).unwrap();
+    fs::rename(&imported.path, &imported_path).unwrap();
+    let plain_path = vault.docs_dir().join("plain").join("shared-name.md");
+    fs::create_dir_all(plain_path.parent().unwrap()).unwrap();
+    fs::write(&plain_path, "# Unimported shared name\n").unwrap();
+
+    let error = resolve(&vault, "shared-name").unwrap_err();
+    assert!(matches!(error, TargetError::Ambiguous { .. }));
+
+    let imported_target =
+        resolve_with_kind(&vault, "shared-name", TargetKind::ImportedDoc).unwrap();
+    assert!(matches!(imported_target, Target::ImportedDoc { .. }));
+    assert_eq!(imported_target.path(), &imported_path);
+
+    let plain_target = resolve_with_kind(&vault, "shared-name", TargetKind::PlainMarkdown).unwrap();
+    assert!(matches!(plain_target, Target::PlainMarkdown { .. }));
+    assert_eq!(plain_target.path(), &plain_path);
+}
+
+/// `issue show` (via `issue::find_issue_path`) resolves a full slug-based
+/// filename stem (`<ID>-<slug>`), and the unified read surface
+/// (`target::resolve`, shared by `issue read` and `nask read`) must accept
+/// the same form: an exact-stem candidate whose frontmatter `id` differs
+/// from the needle is legitimate, and both addressing forms fail to
+/// diverge — they resolve to the same `LiveIssue` target.
+#[test]
+fn resolves_live_issue_by_full_slug_stem_like_show() {
+    let vault = temp_vault("slug-stem");
+    let created = issue::create_issue(&vault, "Probe issue alpha", None).unwrap();
+    let id = created.id.clone();
+    let expected = issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+
+    let full_stem = expected
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap()
+        .to_string();
+    assert!(
+        full_stem.len() > id.len(),
+        "slug form must differ from bare id"
+    );
+
+    // Bare id resolves on both surfaces.
+    let by_id = resolve(&vault, &id).unwrap();
+    assert_eq!(by_id.path(), &expected);
+
+    // Full slug stem (`<ID>-<slug>`) resolves via `issue show`'s resolver.
+    assert_eq!(
+        issue::find_issue_path(&vault, &full_stem).unwrap(),
+        expected,
+        "issue show accepts the full slug stem"
+    );
+
+    // The unified read surface must resolve the same stem form.
+    let by_stem = resolve(&vault, &full_stem).unwrap();
+    assert!(
+        matches!(by_stem, Target::LiveIssue { .. }),
+        "unified resolve must accept the full slug stem"
+    );
+    assert_eq!(by_stem.path(), &expected);
+
+    // The `.md`-suffixed stem form: `show` accepts it, and `read` parity
+    // must extend to it as well.
+    let with_ext = format!("{full_stem}.md");
+    assert_eq!(
+        issue::find_issue_path(&vault, &with_ext).unwrap(),
+        expected,
+        "show accepts this form as well"
+    );
+    let by_ext = resolve(&vault, &with_ext).unwrap();
+    assert_eq!(by_ext.path(), &expected);
+}
+
+#[test]
+fn rejects_not_found_and_unsafe_paths() {
+    let vault = temp_vault("errors");
+    let outside = std::env::temp_dir().join(format!(
+        "nask-target-outside-does-not-exist-{}.md",
+        std::process::id()
+    ));
+
+    assert!(matches!(
+        resolve(&vault, "missing-target"),
+        Err(TargetError::NotFound(_))
+    ));
+    assert!(matches!(
+        resolve(&vault, &outside.display().to_string()),
+        Err(TargetError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        resolve(&vault, "../outside.md"),
+        Err(TargetError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn classifies_managed_and_custom_fields_without_namespace_migration() {
+    assert_eq!(
+        classify_field(TargetKind::PlainMarkdown, "id"),
+        FieldClass::Custom
+    );
+    assert_eq!(
+        classify_field(TargetKind::ImportedDoc, "id"),
+        FieldClass::Identity
+    );
+    assert_eq!(
+        classify_field(TargetKind::ImportedDoc, "updated"),
+        FieldClass::Auto
+    );
+    assert_eq!(
+        classify_field(TargetKind::ImportedDoc, "title"),
+        FieldClass::DocSchemaTemplate
+    );
+    assert_eq!(
+        classify_field(TargetKind::LiveIssue, "status"),
+        FieldClass::IssueWorkflow
+    );
+    assert_eq!(
+        classify_field(TargetKind::LiveIssue, "priority"),
+        FieldClass::IssueWorkflow
+    );
+    assert_eq!(
+        classify_field(TargetKind::LiveIssue, "owner"),
+        FieldClass::Custom
+    );
+    assert_eq!(
+        classify_field(TargetKind::LiveIssue, "params.owner"),
+        FieldClass::Custom
+    );
+    assert_eq!(
+        classify_field(TargetKind::ImportedDoc, "custom.owner"),
+        FieldClass::Custom
+    );
+}
+
+#[test]
+fn classifies_managed_sections_and_protected_ranges() {
+    assert_eq!(
+        classify_section(TargetKind::ImportedDoc, "History"),
+        Some(ManagedSection::History)
+    );
+    assert_eq!(
+        classify_section(TargetKind::ImportedDoc, "Related"),
+        Some(ManagedSection::Related)
+    );
+    assert_eq!(
+        classify_section(TargetKind::LiveIssue, "Subtasks"),
+        Some(ManagedSection::Subtasks)
+    );
+    assert_eq!(classify_section(TargetKind::PlainMarkdown, "History"), None);
+
+    let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Related\n\n- [[other]]\n\n## History\n\n- created\n\n## Comments\n\n```yaml\n[]\n```\n";
+    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    assert!(
+        ranges
+            .iter()
+            .any(|range| range.kind == ProtectedRangeKind::FrontmatterFence)
+    );
+    let owner_start = text.find("owner: alice").unwrap();
+    let owner_end = owner_start + "owner: alice\n".len();
+    assert!(
+        !ranges
+            .iter()
+            .any(|range| range.overlaps(owner_start, owner_end))
+    );
+    for section in [
+        ManagedSection::Related,
+        ManagedSection::History,
+        ManagedSection::Comments,
+    ] {
+        assert!(ranges.iter().any(|range| {
+            range.kind == ProtectedRangeKind::Section(section) && range.start < range.end
+        }));
+    }
+
+    let issue_text = "---\nid: NASK-aaaaaa\ntitle: Issue\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n  - one\ncreated_at: now\nupdated_at: now\n---\n\n## Description\n\nBody.\n";
+    let issue_ranges = protected_ranges(issue_text, TargetKind::LiveIssue).unwrap();
+    let label_start = issue_text.find("labels:").unwrap();
+    let label_value_start = issue_text.find("  - one").unwrap();
+    assert!(issue_ranges.iter().any(|range| {
+        range.kind == ProtectedRangeKind::FrontmatterField("labels".to_string())
+            && range.start == label_start
+            && range.overlaps(label_value_start, label_value_start + "  - one\n".len())
+    }));
+}
+
+#[test]
+fn protects_quoted_managed_keys_and_multiline_values() {
+    let text = "---\n\"id\": NASK-aaaaaa\n'status': open\n\"priority\": 2\n'labels':\n  - one\n  - two\n---\n\n# Issue\n";
+    let ranges = protected_ranges(text, TargetKind::LiveIssue).unwrap();
+
+    for (spelling, normalized) in [
+        ("\"id\"", "id"),
+        ("'status'", "status"),
+        ("\"priority\"", "priority"),
+        ("'labels'", "labels"),
+    ] {
+        let start = text.find(spelling).unwrap();
+        assert!(ranges.iter().any(|range| {
+            range.kind == ProtectedRangeKind::FrontmatterField(normalized.to_string())
+                && range.start == start
+        }));
+    }
+
+    let labels_value_start = text.find("  - one").unwrap();
+    assert!(ranges.iter().any(|range| {
+        range.kind == ProtectedRangeKind::FrontmatterField("labels".to_string())
+            && range.overlaps(labels_value_start, labels_value_start + "  - one\n".len())
+    }));
+}
+
+#[test]
+fn classifies_effective_custom_doc_fields_as_custom() {
+    let vault = temp_vault("effective-custom-field");
+    let created = imported_doc(&vault, "Effective schema");
+    let text = fs::read_to_string(&created.path).unwrap();
+    let text = nask_core::parse::set_frontmatter_key(
+        &text,
+        "custom_field",
+        serde_yaml::Value::String("editable".to_string()),
+    )
+    .unwrap();
+    fs::write(&created.path, &text).unwrap();
+
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        "doc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n      custom_field:\n        kind: custom\n      optional_field:\n        kind: optional\n",
+    )
+    .unwrap();
+
+    let target = resolve(&vault, created.field_str("id").unwrap().as_str()).unwrap();
+    assert_eq!(
+        classify_field_for(&vault, &target, "custom_field").unwrap(),
+        FieldClass::Custom
+    );
+    assert_eq!(
+        classify_field_for(&vault, &target, "optional_field").unwrap(),
+        FieldClass::DocSchemaTemplate
+    );
+
+    let ranges = protected_ranges_for(&vault, &target, &text).unwrap();
+    let custom_start = text.find("custom_field:").unwrap();
+    assert!(!ranges.iter().any(|range| {
+        range.kind == ProtectedRangeKind::FrontmatterField("custom_field".to_string())
+            && range.overlaps(
+                custom_start,
+                custom_start + "custom_field: editable\n".len(),
+            )
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Verbatim-path normalization — `\\?\` (disk) and `\\?\UNC\` (UNC)
+// prefixes must never make a containment `starts_with` silently false.
+// The strip is string-level and platform-independent, so the logic tests
+// run on unix with synthetic verbatim input; the genuinely Windows-only
+// canonicalize round-trip is `#[cfg(windows)]` and ready for a Windows
+// CI runner.
+// ---------------------------------------------------------------------------
+
+use nask_core::target::normalize_verbatim;
+
+#[test]
+fn normalize_verbatim_strips_disk_prefix() {
+    let verbatim = Path::new(r"\\?\C:\vault\docs\note.md");
+    assert_eq!(
+        normalize_verbatim(verbatim),
+        PathBuf::from(r"C:\vault\docs\note.md"),
+    );
+}
+
+#[test]
+fn normalize_verbatim_strips_unc_prefix() {
+    let verbatim = Path::new(r"\\?\UNC\server\share\vault\note.md");
+    assert_eq!(
+        normalize_verbatim(verbatim),
+        PathBuf::from(r"\\server\share\vault\note.md"),
+    );
+}
+
+#[test]
+fn normalize_verbatim_keeps_plain_paths() {
+    // Plain Windows forms pass through.
+    assert_eq!(
+        normalize_verbatim(Path::new(r"C:\vault\note.md")),
+        PathBuf::from(r"C:\vault\note.md"),
+    );
+    assert_eq!(
+        normalize_verbatim(Path::new(r"\\server\share\note.md")),
+        PathBuf::from(r"\\server\share\note.md"),
+    );
+    // Real unix paths (and relative paths) pass through unchanged.
+    assert_eq!(
+        normalize_verbatim(Path::new("/tmp/vault/docs/note.md")),
+        PathBuf::from("/tmp/vault/docs/note.md"),
+    );
+    assert_eq!(
+        normalize_verbatim(Path::new("docs/note.md")),
+        PathBuf::from("docs/note.md"),
+    );
+}
+
+#[test]
+fn normalize_verbatim_is_idempotent() {
+    let verbatim = Path::new(r"\\?\C:\vault\note.md");
+    let once = normalize_verbatim(verbatim);
+    assert_eq!(normalize_verbatim(&once), once);
+}
+
+#[test]
+fn verbatim_and_plain_forms_normalize_to_one_shared_form() {
+    // The broken containment shape: one side verbatim (what
+    // `fs::canonicalize` returns on Windows), the other plain —
+    // `starts_with` silently fails between the two forms. The fix's
+    // core property is FORM UNIFICATION: both spellings of the same
+    // location normalize to one shared form, so a containment
+    // comparison between them cannot silently diverge. (Path component
+    // parsing itself is platform-native — the real `starts_with`
+    // containment round-trip is pinned in the `#[cfg(windows)]` test
+    // below for a Windows runner.)
+    let plain_root = Path::new(r"C:\vault");
+    assert_eq!(normalize_verbatim(Path::new(r"\\?\C:\vault")), plain_root,);
+    let plain_target = Path::new(r"C:\vault\docs\note.md");
+    assert_eq!(
+        normalize_verbatim(Path::new(r"\\?\C:\vault\docs\note.md")),
+        plain_target,
+    );
+    // The outside-vault location normalizes to ITS plain form, which is
+    // not the vault form — no normalization can fold outside in.
+    assert_ne!(
+        normalize_verbatim(Path::new(r"\\?\C:\elsewhere\note.md")),
+        plain_target,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn verbatim_containment_starts_with_holds_on_windows() {
+    // The real containment decision after normalization — `starts_with`
+    // over component parsing.
+    let root = normalize_verbatim(Path::new(r"\\?\C:\vault"));
+    let target = normalize_verbatim(Path::new(r"\\?\C:\vault\docs\note.md"));
+    assert!(
+        target.starts_with(root),
+        "containment must hold: {target:?}"
+    );
+    let outside = normalize_verbatim(Path::new(r"\\?\C:\elsewhere\note.md"));
+    assert!(
+        !outside.starts_with(root),
+        "outside paths must stay rejected: {outside:?}"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn canonicalize_produces_verbatim_paths_containment_still_holds() {
+    // The real canonicalize round-trip: `fs::canonicalize` yields a
+    // `\\?\`-prefixed path on Windows; the containment comparison must
+    // survive it.
+    let base = std::env::temp_dir().join(format!("nask-verbatim-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let canonical = fs::canonicalize(&base).unwrap();
+    let normalized = normalize_verbatim(&canonical);
+    assert!(
+        normalized.starts_with(normalize_verbatim(
+            &fs::canonicalize(std::env::temp_dir()).unwrap()
+        )),
+        "a verbatim-canonicalized path must stay contained: {normalized:?}"
+    );
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn containment_rejects_external_paths_without_symlink_creation() {
+    // The cross-platform half of the symlink containment suite: the
+    // escape-rejection property holds without any symlink creation — an
+    // absolute path that canonicalizes outside the vault is rejected
+    // wherever canonicalize works (unix, macOS, and Windows where
+    // junctions resolve too). This test runs on every platform; the
+    // symlink-creation variants above stay `#[cfg(unix)]`.
+    let vault = temp_vault("containment-no-symlink");
+    let external_dir =
+        std::env::temp_dir().join(format!("nask-target-ext-ns-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&external_dir);
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_file = external_dir.join("outside.md");
+    fs::write(&external_file, "---\ntitle: outside\n---\n\nbody\n").unwrap();
+
+    let result = resolve(&vault, &external_file.display().to_string());
+    assert!(
+        matches!(&result, Err(TargetError::InvalidPath(_))),
+        "an external absolute path must be rejected: {result:?}"
+    );
+    fs::remove_dir_all(&external_dir).ok();
+    fs::remove_dir_all(&vault.root).ok();
+}
