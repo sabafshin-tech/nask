@@ -3,17 +3,18 @@
 
 //! User-facing vocabulary gate: CLI surfaces.
 //!
-//! Three layers over one shared pattern list
-//! ([`nask_api::vocabulary::VOCABULARY_CLASSES`], mirrored by the shell
-//! gate `scripts/help-text-hygiene.sh`):
+//! Three layers over one pattern list
+//! ([`nask_api::vocabulary::VOCABULARY_CLASSES`]):
 //!
-//! - **Coverage**: every file in the repo that derives a clap parser
-//!   type must appear in the shell gate's scan targets, so a new clap
-//!   source can never be added unscanned.
+//! - **Clap sources**: every `.rs` file in the repo that declares a
+//!   clap-derive type is discovered by walking the tree, and its indented
+//!   `///` help lines are scanned through [`nask_api::vocabulary::scan_text`],
+//!   so a new clap source can never be added unscanned and a leak fails
+//!   at its source.
 //! - **Rendered goldens**: the frozen help goldens
 //!   (`tests/help_snapshots/*.txt`) are the CLI's rendered text. They are
 //!   scanned line-by-line, so a leak is caught even if its source slips
-//!   past the comment scan.
+//!   past the doc-comment scan.
 //! - **README**: the shipped README is user-facing; the
 //!   guard is for regressions.
 //!
@@ -84,74 +85,87 @@ fn declares_clap_type(text: &str) -> bool {
     })
 }
 
-/// The scan targets the shell gate declares (parsed from
-/// `scripts/help-text-hygiene.sh`'s `DEFAULT_TARGETS` array).
-fn shell_gate_targets(root: &Path) -> Vec<String> {
-    let script = std::fs::read_to_string(root.join("scripts/help-text-hygiene.sh"))
-        .expect("the shell gate must exist");
-    let mut in_array = false;
-    let mut targets = Vec::new();
-    for line in script.lines() {
-        if line.starts_with("DEFAULT_TARGETS=(") {
-            in_array = true;
-            continue;
-        }
-        if in_array {
-            if line.trim() == ")" {
-                break;
-            }
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                targets.push(trimmed.to_string());
-            }
-        }
-    }
-    targets
+/// The indented `///` lines of `text`, with their 1-based file line
+/// numbers. In a clap-derive source these are the user-facing help lines:
+/// an indented `///` doc comment on a clap item renders as help, whether
+/// or not a given line reaches a specific surface. Zero-indent rustdoc
+/// and `//` comments are not user-facing.
+fn indented_help_lines(text: &str) -> Vec<(usize, &str)> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let trimmed = line.trim_start();
+            trimmed.len() < line.len() && trimmed.starts_with("///")
+        })
+        .map(|(index, line)| (index + 1, line))
+        .collect()
 }
 
-/// The shell gate's scan targets cover EVERY clap-derive source in
-/// the repository. A new source file must be added to
-/// `scripts/help-text-hygiene.sh` — the test fails until it is.
+/// Coverage + scan: every clap-derive source in the repository is
+/// discovered by walking its `.rs` files, and its user-facing help lines
+/// scan clean. The discovery floor names the shipped clap sources, so a
+/// broken walk fails loudly instead of passing on an empty set.
 ///
-/// Scope: `crates/*/src/**`. A clap-derived type declared in a test file
-/// is test scaffolding — nothing in it renders as user-facing help (the
-/// goldens freeze what the CLI renders, and the golden scan covers those).
+/// The scan scope doctrine: an INDENTED `///` doc comment in a
+/// clap-derive source IS user-facing help (clap renders field and variant
+/// docs) and must carry no banned token, rendered or not; zero-indent
+/// rustdoc and `//` comments are free.
 #[test]
-fn the_shell_gate_scans_every_clap_derive_source() {
+fn every_clap_derive_source_scans_clean() {
     let root = repo_root();
     let mut files = Vec::new();
-    for crate_dir in std::fs::read_dir(root.join("crates")).expect("crates dir") {
-        let src = crate_dir.expect("crate entry").path().join("src");
-        if src.is_dir() {
-            rust_files(&src, &mut files);
-        }
-    }
-    let clap_sources: Vec<String> = files
+    rust_files(&root, &mut files);
+    let mut clap_sources: Vec<(String, String)> = files
         .iter()
-        .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| declares_clap_type(&text)))
-        .map(|path| {
-            path.strip_prefix(&root)
-                .expect("path under root")
-                .to_string_lossy()
-                .replace('\\', "/")
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            if !declares_clap_type(&text) {
+                return None;
+            }
+            Some((
+                path.strip_prefix(&root)
+                    .expect("path under root")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                text,
+            ))
         })
         .collect();
+    clap_sources.sort();
+    for known in [
+        "crates/nask-cli/src/lib.rs",
+        "crates/nask-mcp/src/main.rs",
+        "crates/nask-core/src/params.rs",
+        "crates/nask-core/src/element_ops.rs",
+    ] {
+        assert!(
+            clap_sources.iter().any(|(path, _)| path == known),
+            "the discovery walk lost the clap-derive source {known} — the \
+             detector is broken"
+        );
+    }
+
+    let mut offenders = Vec::new();
+    for (path, text) in &clap_sources {
+        let help = indented_help_lines(text);
+        let block = help
+            .iter()
+            .map(|(_, line)| *line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for finding in scan_text(path, &block) {
+            let line = help[finding.line - 1].0;
+            offenders.push(format!(
+                "{}:{}: [{}] {}",
+                path, line, finding.class, finding.text
+            ));
+        }
+    }
     assert!(
-        !clap_sources.is_empty(),
-        "the coverage test found no clap sources — the detector is broken"
-    );
-    let targets = shell_gate_targets(&root);
-    let mut missing: Vec<&String> = clap_sources
-        .iter()
-        .filter(|source| !targets.contains(source))
-        .collect();
-    missing.sort();
-    assert!(
-        missing.is_empty(),
-        "clap-derive sources missing from the shell gate's DEFAULT_TARGETS \
-         (scripts/help-text-hygiene.sh): {missing:?}\n\
-         A clap source's `///` docs render as user-facing help; add the file \
-         to the array so its rendered text is scanned."
+        offenders.is_empty(),
+        "clap-derive sources carry user-facing process vocabulary in their \
+         indented `///` help lines:\n{}",
+        offenders.join("\n")
     );
 }
 
@@ -381,35 +395,4 @@ fn the_readme_scan_fails_on_the_pre_fix_retired_flag_shape() {
             .any(|finding| finding.class == "retired-token-flag"),
         "the README scan must catch the pre-fix retired-flag call: {findings:?}"
     );
-}
-
-/// The shared-list control: the shell gate's pattern list must still
-/// declare every class the Rust list declares. The two lists are separate
-/// sources (shell cannot import Rust), so this probe fails when one drifts.
-#[test]
-fn the_shell_and_rust_pattern_lists_declare_the_same_classes() {
-    let root = repo_root();
-    let script = std::fs::read_to_string(root.join("scripts/help-text-hygiene.sh"))
-        .expect("the shell gate must exist");
-    for class in VOCABULARY_CLASSES {
-        assert!(
-            script.contains(&format!("'{}|", class.label)),
-            "the shell gate's PATTERNS lost the {} class ({})",
-            class.label,
-            class.pattern
-        );
-    }
-    // And the reverse: no stale class in the shell list.
-    let declared: Vec<&str> = script
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix('\''))
-        .filter_map(|line| line.split('|').next())
-        .filter(|label| label.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
-        .collect();
-    for label in declared {
-        assert!(
-            VOCABULARY_CLASSES.iter().any(|class| class.label == label),
-            "the shell gate declares class {label:?} that the Rust list dropped"
-        );
-    }
 }

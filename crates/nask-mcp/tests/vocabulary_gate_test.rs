@@ -9,10 +9,11 @@
 //! `description`; the served records carry no `outputSchema` by policy,
 //! so the tool half is the one schema), the resource records
 //! (`resources/list` — uri, name, description), and the prompt records
-//! (`prompts/list` — name, description). The frozen goldens in
-//! `tests/snapshots/tools/*.json` are scanned by the shell/CLI half only
-//! for the CLI; this test walks the LIVE registry so a leak is caught the
-//! moment a description or doc comment changes — before any golden refresh.
+//! (`prompts/list` — name, description). The frozen
+//! `tests/snapshots/tools/*.json` goldens are byte-compared with the live
+//! registry by `surface_snapshots.rs`; this test walks the LIVE registry
+//! so a leak is caught the moment a description or doc comment changes —
+//! before any golden refresh.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"

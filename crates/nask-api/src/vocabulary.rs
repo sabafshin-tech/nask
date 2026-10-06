@@ -10,16 +10,11 @@
 //! threshold names, owner-ruling language, internal contract vocabulary,
 //! retired flag names, and retired classification tokens.
 //!
-//! This module is the ONE Rust home for the pattern list. The shell gate
-//! (`scripts/help-text-hygiene.sh`) carries the same classes as its own
-//! `PATTERNS` array — shell cannot import Rust — and the tests here
-//! assert the two cannot drift (the fixture probe below fails when the
-//! shell list loses a class the Rust list still declares).
-//!
-//! Why the split: the shell gate is the cheap zero-instrument pre-commit
-//! layer over the clap sources and the shipped resources; the Rust tests
-//! cover the rendered goldens, the live MCP descriptors, and the README,
-//! where a file scan alone would miss a regenerated surface.
+//! This module is the ONE home for the pattern list: the workspace test
+//! suites scan every user-facing surface with these classes — the
+//! clap-derive sources' indented `///` help lines, the shipped
+//! resources, the frozen CLI help goldens, the live MCP descriptors,
+//! and the README — so a class added here reaches every gate.
 
 /// One banned vocabulary class: a label plus the exact regex that
 /// detects it. The label is what a findings report names.

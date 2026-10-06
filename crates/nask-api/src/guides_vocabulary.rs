@@ -6,12 +6,10 @@
 //! The wiki tree (`wiki/` at the repository root) is the guide system's
 //! single authored source, and its pages read as manpages: current-state
 //! only, with no version, history, status, roadmap, channel, or
-//! internal-narration meta. The class list is shared with the pre-commit
-//! gate (`scripts/guides-hygiene.sh`, which carries the same classes as
-//! its own `CLASSES` array — shell cannot import Rust) and the workspace
-//! test
-//! `crates/nask-api/tests/guides_hygiene_test.rs` asserts the two lists
-//! cannot drift, the same contract as [`crate::vocabulary`].
+//! internal-narration meta. This list is the single class list: the
+//! workspace test `crates/nask-api/tests/guides_hygiene_test.rs` scans
+//! the wiki tree with these classes, the same contract as
+//! [`crate::vocabulary`].
 //!
 //! Scoping rules (the classes never fire on examples or mandated
 //! vocabulary):

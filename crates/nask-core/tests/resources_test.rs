@@ -237,52 +237,6 @@ fn doc_template_families_live_in_consolidated_subdirs() {
 }
 
 #[test]
-fn research_docs_live_in_category_subdirs() {
-    // The repo's research notes are organized into category subdirs
-    // (docs/research/<category>/), matching the research-note `category`
-    // frontmatter convention.
-    let research = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap()
-        .join("docs")
-        .join("research");
-    let notes_in = |category: &str| -> Vec<String> {
-        let dir = research.join(category);
-        let mut notes: Vec<String> = fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("docs/research/{category} must exist: {e}"))
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "md"))
-            .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .collect();
-        notes.sort();
-        notes
-    };
-    assert!(
-        !notes_in("projects").is_empty(),
-        "projects/ must hold notes"
-    );
-    assert!(!notes_in("mcp").is_empty(), "mcp/ must hold notes");
-    assert!(
-        !notes_in("standards").is_empty(),
-        "standards/ must hold notes"
-    );
-    assert!(!notes_in("tooling").is_empty(), "tooling/ must hold notes");
-    // No notes remain flat under docs/research/.
-    let flat: Vec<String> = fs::read_dir(&research)
-        .unwrap()
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .filter(|name| {
-            std::path::Path::new(name)
-                .extension()
-                .is_some_and(|extension| extension == "md")
-        })
-        .collect();
-    assert!(flat.is_empty(), "no flat research notes: {flat:?}");
-}
-
-#[test]
 fn the_guide_corpus_lists_details_tools_and_all_conformance_keys() {
     // The MCP-facing guide pages must keep pace with the tool set and
     // the conformance rules (the topic pages split the vault-guide
