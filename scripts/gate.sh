@@ -571,6 +571,31 @@ emit_environment() {
 
 # --- steps ---------------------------------------------------------------------
 
+# Test scratch lives under one containment root — `<os temp>/nask-test-env`,
+# the Rust test helper's shared parent (crates/nask-core/src/test_support.rs).
+# Before the test step, prune aged entries of that root and aged bare `nask-*`
+# leftovers beside it (runs from before the convention), so a killed test
+# process cannot accumulate scratch without bound. Age-gated (entries older
+# than SCRATCH_MAX_AGE_MIN), so a live run's fresh scratch is spared. The root
+# is overridable so the stub-based gate tests never touch the real one.
+SCRATCH_ROOT=${NASK_TEST_ENV_ROOT:-${TMPDIR:-/tmp}/nask-test-env}
+SCRATCH_MAX_AGE_MIN=120
+
+sweep_scratch() {
+  local parent root_name
+  case $SCRATCH_ROOT in
+    */*) parent=${SCRATCH_ROOT%/*} ;;
+    *) parent=. ;;
+  esac
+  root_name=${SCRATCH_ROOT##*/}
+  if [ -d "$SCRATCH_ROOT" ]; then
+    find "$SCRATCH_ROOT" -mindepth 1 -maxdepth 1 -mmin +"$SCRATCH_MAX_AGE_MIN" -exec rm -rf -- {} + 2>/dev/null
+  fi
+  if [ -d "$parent" ]; then
+    find "$parent" -mindepth 1 -maxdepth 1 -name 'nask-*' ! -name "$root_name" -mmin +"$SCRATCH_MAX_AGE_MIN" -exec rm -rf -- {} + 2>/dev/null
+  fi
+}
+
 STEP_ARGV=()
 
 step_argv() {
@@ -627,6 +652,11 @@ run_steps() {
   local step
   for step in $STEPS; do
     if is_selected "$step"; then
+      if [ "$step" = test ]; then
+        emit "SWEEP root=$SCRATCH_ROOT age_min=$SCRATCH_MAX_AGE_MIN"
+        printf '=== sweep :: scratch root=%s age_min=%s\n' "$SCRATCH_ROOT" "$SCRATCH_MAX_AGE_MIN" >>"$LOG"
+        sweep_scratch
+      fi
       run_step "$step"
     else
       row "$step" skipped 0 - reason=not-selected

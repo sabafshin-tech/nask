@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nask_api::vocabulary::{VocabularyFinding, scan_text};
 
@@ -33,8 +33,8 @@ const STEPS: [&str; 6] = ["fmt", "clippy", "test", "doc", "audit", "deny"];
 /// of the script on any other tool fails these tests instead of failing on
 /// a machine that lacks it.
 const SYSTEM_TOOLS: &[&str] = &[
-    "awk", "bash", "cat", "date", "env", "flock", "git", "grep", "head", "ln", "mkdir", "mv", "rm",
-    "sed", "sleep", "sort", "tail", "wc",
+    "awk", "bash", "cat", "date", "env", "find", "flock", "git", "grep", "head", "ln", "mkdir",
+    "mv", "rm", "sed", "sleep", "sort", "tail", "wc",
 ];
 
 /// The pinned channel every fixture repository declares.
@@ -325,7 +325,9 @@ impl Sandbox {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// The gate command with a hermetic environment: only `PATH` and `HOME`.
+    /// The gate command with a hermetic environment: only `PATH`, `HOME` and
+    /// the scratch-sweep root override (so the sweep never touches the real
+    /// containment root).
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.repo.join("scripts/gate.sh"));
         command
@@ -337,6 +339,7 @@ impl Sandbox {
                 format!("{}:{}", self.stubs.display(), self.sysbin.display()),
             )
             .env("HOME", &self.home)
+            .env("NASK_TEST_ENV_ROOT", self.root.join("nask-test-env"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -485,6 +488,42 @@ fn all_steps_run_the_documented_commands_in_order_and_exit_zero() {
     assert_eq!(field(done, "verdict"), "PASS");
     assert_eq!(field(done, "scope"), "full");
     assert_eq!(field(done, "exit"), "0");
+}
+
+/// The sweep before the test step prunes aged entries of the containment
+/// root and aged bare `nask-*` leftovers beside it, and spares fresh entries,
+/// the root itself, and every non-nask resident.
+#[test]
+fn the_test_step_sweeps_aged_scratch_and_spares_fresh_scratch() {
+    let sandbox = Sandbox::new("sweep");
+    let root = sandbox.root.join("nask-test-env");
+    fs::create_dir_all(&root).expect("create the scratch root");
+    let pid = std::process::id();
+    let aged_child = root.join(format!("nask-aged-child-{pid}"));
+    let fresh_child = root.join(format!("nask-fresh-child-{pid}"));
+    let aged_bare = sandbox.root.join(format!("nask-aged-bare-{pid}"));
+    let fresh_bare = sandbox.root.join(format!("nask-fresh-bare-{pid}"));
+    for path in [&aged_child, &fresh_child, &aged_bare, &fresh_bare] {
+        fs::write(path, "scratch").expect("write a scratch entry");
+    }
+    let three_hours_ago = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+    for path in [&aged_child, &aged_bare] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open a scratch entry")
+            .set_modified(three_hours_ago)
+            .expect("age a scratch entry");
+    }
+
+    let run = sandbox.run(&["test"]);
+    assert_eq!(run.code, 0, "{}", run.report());
+    assert!(!aged_child.exists(), "an aged root child is pruned");
+    assert!(!aged_bare.exists(), "an aged bare nask-* entry is pruned");
+    assert!(fresh_child.exists(), "a fresh root child survives");
+    assert!(fresh_bare.exists(), "a fresh bare nask-* entry survives");
+    assert!(root.exists(), "the containment root itself survives");
+    assert!(sandbox.repo.exists(), "non-nask residents are untouched");
 }
 
 #[test]
