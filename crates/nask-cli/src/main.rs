@@ -1,7 +1,7 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! nask-cli — thin clap frontend over nask-core.
+//! nask — thin clap frontend over nask-core.
 //!
 //! Transport rule: complex content NEVER travels through argv. It goes via
 //! stdin (`-`), `--file`, or `@ref` only. Commands an agent types must stay

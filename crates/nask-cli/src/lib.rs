@@ -1,7 +1,7 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! nask-cli library surface: the clap command tree.
+//! nask library surface: the clap command tree.
 //!
 //! The binary (`main.rs`) owns the implementations; this module exists so
 //! the MCP server's parity tests can walk the real command tree via
