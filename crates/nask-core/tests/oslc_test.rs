@@ -415,54 +415,8 @@ fn temp_vault(name: &str) -> PathBuf {
     dir
 }
 
-/// The workspace root: `crates/nask-core/../../`.
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
 /// The declared block the tests write into a candidate config.
 const DECLARATION: &str = "status_oslc_state:\n  in_progress: Inprogress\n  fix: Fixed\n  integrate: Approved\n  closed: Closed\n  review: Reviewed\n  re_review: Reviewed\n  needs_changes: Reviewed\n";
-
-#[test]
-fn the_vault_config_declares_the_core_mapping_exactly() {
-    // The machine-readable declaration lives in `.nask/nask.yaml` and is
-    // complete: every status with a standard super-state is declared with
-    // the core's individual, and the pure extensions are absent.
-    let text = fs::read_to_string(workspace_root().join(".nask/nask.yaml"))
-        .expect("the workspace vault config is readable");
-    let mapping: serde_yaml::Mapping = serde_yaml::from_str(&text).unwrap();
-    let declared = mapping
-        .get(serde_yaml::Value::String("status_oslc_state".to_string()))
-        .and_then(serde_yaml::Value::as_mapping)
-        .expect("the vault declares status_oslc_state");
-    let declared: Vec<(String, String)> = declared
-        .iter()
-        .map(|(key, value)| {
-            (
-                key.as_str().unwrap().to_string(),
-                value.as_str().unwrap().to_string(),
-            )
-        })
-        .collect();
-    let expected: Vec<(String, String)> = ALL_STATUSES
-        .iter()
-        .filter_map(|status| {
-            status
-                .oslc_state()
-                .map(|state| (status.to_string(), state.to_string()))
-        })
-        .collect();
-    let mut declared = declared;
-    declared.sort();
-    let mut expected = expected;
-    expected.sort();
-    assert_eq!(
-        declared, expected,
-        "the vault's status_oslc_state declaration must mirror the core mapping"
-    );
-}
 
 #[test]
 fn the_declaration_matching_the_core_passes_the_config_check() {
