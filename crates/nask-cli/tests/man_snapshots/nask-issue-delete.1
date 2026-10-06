@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-DELETE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-delete \- Soft\-delete an issue (moves it to issues/.trash/)
+.SH SYNOPSIS
+\fBnask issue delete\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR>
+.SH DESCRIPTION
+Soft\-delete an issue (moves it to issues/.trash/)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the issue\*(Aqs current bytes: the delete is rejected loudly when the token does not match the current issue
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.SH VERSION
+v0.1.0

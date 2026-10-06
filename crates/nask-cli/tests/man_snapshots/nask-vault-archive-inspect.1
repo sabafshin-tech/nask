@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-ARCHIVE-INSPECT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-archive\-inspect \- Inspect one archived id (read\-only)
+.SH SYNOPSIS
+\fBnask vault archive inspect\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Inspect one archived id (read\-only).
+.PP
+Reports every archive line for the id (log, line, generation, and whether its stored content hash matches the canonical line), the effective digest, the shadow state (a live markdown file exists), and the linked\-commit capture. Exit codes: 0 = found; 1 = not found; 2 = error.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.SH VERSION
+v0.1.0

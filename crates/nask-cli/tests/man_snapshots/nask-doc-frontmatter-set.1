@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-FRONTMATTER-SET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-frontmatter\-set \- Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps); `\-\-string` stores it verbatim as a scalar string. `\-` reads the value from stdin. The doc is written through the canonical path (a frontmatter\-only edit moves neither `updated` nor the `## History` entry); a no\-op write (the field already holds the value) touches nothing
+.SH SYNOPSIS
+\fBnask doc frontmatter set\fR [\fB\-\-string\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIFIELD\fR> <\fIVALUE\fR>
+.SH DESCRIPTION
+Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps); `\-\-string` stores it verbatim as a scalar string. `\-` reads the value from stdin. The doc is written through the canonical path (a frontmatter\-only edit moves neither `updated` nor the `## History` entry); a no\-op write (the field already holds the value) touches nothing
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-string\fR
+Store the value verbatim as a scalar string (no YAML parsing)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fIFIELD\fR>
+Frontmatter field name
+.TP
+<\fIVALUE\fR>
+The value, parsed as YAML — flow scalars, lists, and maps (`[a, b]` stores a list, `3` stores a number). Values that parse to null only because they are comments (`# hash`) are stored as strings
+.SH VERSION
+v0.1.0

@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-list \- List every known key with its resolved value and source
+.SH SYNOPSIS
+\fBnask config list\fR [\fB\-\-json\fR] [\fB\-\-file\-only\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List every known key with its resolved value and source
+.PP
+Prints one row per registry key: the resolved value (default, file, or environment), the source, and the set\-ability verdict. Unknown top\-level keys are shown as `unrecognized`.
+.PP
+The MCP counterpart is the `config` tool\*(Aqs `list` action.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `config` tool)
+.TP
+\fB\-\-file\-only\fR
+Only keys present in the config file
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

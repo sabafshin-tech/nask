@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-DELETE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-delete \- Soft\-delete a doc (moves it to docs/.trash/)
+.SH SYNOPSIS
+\fBnask doc delete\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR>
+.SH DESCRIPTION
+Soft\-delete a doc (moves it to docs/.trash/)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the doc\*(Aqs current bytes: the delete is rejected loudly when the token does not match the current doc
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

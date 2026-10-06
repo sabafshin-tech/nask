@@ -1,0 +1,39 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LINE-INSERT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-line\-insert \- Insert line(s) after (or, with `\-\-before`, before) the target line. The content is inserted as one or more new lines
+.SH SYNOPSIS
+\fBnask doc line insert\fR [\fB\-\-expect\-version\fR] [\fB\-\-anchor\fR] [\fB\-\-line\fR] [\fB\-\-before\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR> <\fICONTENT\fR>
+.SH DESCRIPTION
+Insert line(s) after (or, with `\-\-before`, before) the target line. The content is inserted as one or more new lines
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-anchor\fR \fI<ANCHOR>\fR
+Unique anchor substring of the target line (alternative to `line`). An anchor matching nothing or several lines is a loud error; the ambiguity error lists the candidates
+.TP
+\fB\-\-line\fR \fI<LINE>\fR
+1\-based line number of the target line (alternative to `anchor`; when both are given they must resolve to the same line)
+.TP
+\fB\-\-before\fR
+Insert before the target line instead of after it (default false)
+.TP
+\fB\-\-json\fR
+Emit typed JSON (the `UnifiedEditResult` shape — the same fields the unified `edit` tool\*(Aqs line ops surface)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fICONTENT\fR>
+The new line content (multi\-line allowed; a trailing newline is not doubled)
+.SH VERSION
+v0.1.0

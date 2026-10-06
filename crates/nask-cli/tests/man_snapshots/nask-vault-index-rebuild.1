@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-INDEX-REBUILD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-index\-rebuild \- Rebuild the full\-text search index on demand
+.SH SYNOPSIS
+\fBnask vault index rebuild\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Rebuild the full\-text search index on demand.
+.PP
+Rebuilds the derived index under `.nask/index/` from the vault sources and reports the indexed document count and elapsed time. The rebuild is forced (a fresh index is rebuilt too), idempotent, and safe by construction: only derived state is written, never vault content. Concurrent runs — and search\-path refreshes — serialize on the index\-build lock.
+.PP
+Use it when a search warns that the index is stale, after bulk writes, or to repair a corrupt index. The MCP counterpart is the `reindex` tool (1:1 parity).
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `reindex` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

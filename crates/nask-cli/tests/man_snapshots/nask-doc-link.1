@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LINK 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-link \- Markdown link operations on a doc (add, edit, remove, list)
+.SH SYNOPSIS
+\fBnask doc link\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Markdown link operations on a doc (add, edit, remove, list)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-doc\-link\-add(1)
+Add a `[label](uri)` link at the end of the section, or into the `## Related` section with \-\-related (created at the end of the doc when missing)
+.TP
+nask\-doc\-link\-edit(1)
+Replace the label and/or uri of link n (1\-based within the section); changed fields are validated like `add`
+.TP
+nask\-doc\-link\-remove(1)
+Remove link n (1\-based within the section); a line left blank by the removal is dropped
+.TP
+nask\-doc\-link\-list(1)
+List the section\*(Aqs links (index, label, uri)
+.TP
+nask\-doc\-link\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

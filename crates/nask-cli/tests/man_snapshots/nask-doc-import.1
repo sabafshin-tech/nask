@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-IMPORT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-import \- Convert foreign markdown files under docs/ into nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
+.SH SYNOPSIS
+\fBnask doc import\fR [\fB\-\-dry\-run\fR] [\fB\-\-skeleton\-only\fR] [\fB\-\-raw\fR] [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIPATH\fR>
+.SH DESCRIPTION
+Convert foreign markdown files under docs/ into nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts.
+.PP
+`\-\-skeleton\-only` backfills the doc type\*(Aqs missing required sections as bare headings — never the template\*(Aqs placeholder prose. `\-\-raw` imports as the shape\-free `raw` caliber instead: no required sections, title optional, no backfill (a declared type of another name is preserved verbatim as `original_type`).
+.PP
+The overwrite path — a re\-import that rewrites an existing nask doc\*(Aqs frontmatter — requires a `\-\-expect\-version` token for the doc\*(Aqs current bytes. The fresh\-conversion path — a foreign file with no `type` frontmatter — needs no caller version because the freshly generated artifact IS the version.
+.SH OPTIONS
+.TP
+\fB\-\-dry\-run\fR
+Print what would change without writing
+.TP
+\fB\-\-skeleton\-only\fR
+Backfill the doc type\*(Aqs missing required sections as bare headings (skeleton\-only: never template placeholder prose; off by default — the body is preserved byte\-for\-byte)
+.TP
+\fB\-\-raw\fR
+Import as the shape\-free `raw` caliber (no required sections; a declared type of another name is preserved as `original_type`)
+.TP
+\fB\-\-expect\-version\fR \fI<VERSION>\fR
+Version tokens for existing nask docs\*(Aq current bytes (mandatory for the overwrite path — re\-importing a foreign file or a no\-op re\-import needs no version because the artifact IS the version). The tokens are matched positionally to `paths`; if fewer versions are supplied than paths, the remaining paths get an empty token (the fresh\-conversion / no\-op paths accept it). A stale or empty token on an overwrite path is rejected loudly
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIPATH\fR>
+Files to convert (paths under docs/, relative to the vault root)
+.SH VERSION
+v0.1.0

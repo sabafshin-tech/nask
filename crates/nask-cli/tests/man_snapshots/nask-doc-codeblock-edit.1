@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CODEBLOCK-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-codeblock\-edit \- Replace the language and/or content of block n
+.SH SYNOPSIS
+\fBnask doc codeblock edit\fR [\fB\-\-lang\fR] [\fB\-\-content\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIINDEX\fR>
+.SH DESCRIPTION
+Replace the language and/or content of block n
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-lang\fR \fI<LANG>\fR
+New language from the curated list (when omitted, guessed from the new content)
+.TP
+\fB\-\-content\fR \fI<CONTENT>\fR
+New block content (when omitted, the current content is kept)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fIINDEX\fR>
+1\-based block index
+.SH VERSION
+v0.1.0

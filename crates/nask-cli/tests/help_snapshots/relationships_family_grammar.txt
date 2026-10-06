@@ -1,0 +1,504 @@
+# Frozen porcelain grammars — NASK-bjdr slice 4 (relationships families)
+# Rendered clap long help; regenerate ONLY deliberately with
+# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+
+===== nask doc related =====
+`## Related` operations on a doc (add, remove, list). Tool-written entries are validated: issue refs
+become `[[PREFIX-xxxx]]` wikilinks (live or closed-archived resolve; deleted rejected), doc refs
+become `[label](path)` links in the canonical source-relative form, and `http(s)://` urls are
+allowed
+
+Usage: nask doc related <COMMAND>
+
+Commands:
+  add     Add a `## Related` entry (the section is created before `## History`/`## Comments` when
+          missing)
+  remove  Remove every `## Related` entry of the given kind matching the target (a no-op when
+          nothing matches)
+  list    List the `## Related` entries (index, kind, label, target)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc related add =====
+Add a `## Related` entry (the section is created before `## History`/`## Comments` when missing)
+
+Usage: nask doc related add [OPTIONS] <--issue <ISSUE>|--doc <DOC>|--uri <URI>> <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes. Optional for this operation: without a
+          token the write proceeds safely on its own; if you supply one it is still enforced, so a
+          stale token is rejected loudly
+
+      --issue <ISSUE>
+          Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]` — live or closed-archived issues
+          resolve; deleted issues are rejected
+
+      --doc <DOC>
+          Vault-root-relative `docs/...` path (the source-relative form is accepted too): written as
+          `[label](path)` in the canonical source-relative form (must resolve; no self-links)
+
+      --uri <URI>
+          External `http(s)://` url: written as `[label](url)`
+
+      --label <LABEL>
+          Entry label (the wikilink alias for `issue`); defaults to the target doc's title (`doc`)
+          or the uri (`uri`)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc related remove =====
+Remove every `## Related` entry of the given kind matching the target (a no-op when nothing matches)
+
+Usage: nask doc related remove --expect-version <EXPECT_VERSION> <--issue <ISSUE>|--doc <DOC>|--uri <URI>> <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the remove loudly; a no-op remove still validates the token)
+
+      --issue <ISSUE>
+          Issue id (matches `[[PREFIX-xxxx]]` wikilink entries)
+
+      --doc <DOC>
+          Vault-root-relative `docs/...` path (matches link entries written in either the vault-root
+          or the source-relative form)
+
+      --uri <URI>
+          External `http(s)://` url (matches link entries)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc related list =====
+List the `## Related` entries (index, kind, label, target)
+
+Usage: nask doc related list <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc supersedes =====
+Frontmatter `supersedes` / `superseded_by` operations on a doc (add, remove, list). ID-based and
+validated: the target must resolve, self-links and cycles are rejected (the error names the cycle
+path), and ADR chains stay monotonic
+
+Usage: nask doc supersedes <COMMAND>
+
+Commands:
+  add     Add a supersedes edge (validated: target resolves, no self-links, no cycles — the error
+          names the cycle path — ADR chains monotonic)
+  remove  Remove a supersedes edge (a no-op when the edge is absent)
+  list    List the doc's `supersedes` and `superseded_by` ids
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc supersedes add =====
+Add a supersedes edge (validated: target resolves, no self-links, no cycles — the error names the
+cycle path — ADR chains monotonic)
+
+Usage: nask doc supersedes add --expect-version <EXPECT_VERSION> <ID> <TARGET>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <TARGET>
+          The superseded doc id / issue id (PREFIX-xxxx)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the add loudly)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc supersedes remove =====
+Remove a supersedes edge (a no-op when the edge is absent)
+
+Usage: nask doc supersedes remove --expect-version <EXPECT_VERSION> <ID> <TARGET>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+  <TARGET>
+          The superseded doc id / issue id (PREFIX-xxxx)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the remove loudly; a no-op remove still validates the token)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc supersedes list =====
+List the doc's `supersedes` and `superseded_by` ids
+
+Usage: nask doc supersedes list <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc comment =====
+Manage the doc's threaded `## Comments` section (append-only: add, list, show)
+
+Usage: nask doc comment <COMMAND>
+
+Commands:
+  add   Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids
+        c1-r1, c1-r2, ...)
+  list  List the doc's comments, threaded (author and RFC3339 timestamp per entry)
+  show  Show one comment by its id; a top-level comment prints threaded with its reply subtree
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc comment add =====
+Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids c1-r1,
+c1-r2, ...)
+
+Usage: nask doc comment add [OPTIONS] --body <BODY> <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the doc's current bytes. Optional for this operation: without a
+          token the write proceeds safely on its own; if you supply one it is still enforced, so a
+          stale token is rejected loudly
+
+      --body <BODY>
+          Comment body (free text; may span lines)
+
+      --reply-to <REPLY_TO>
+          Reply to an existing top-level comment id (e.g. `c1`); replies nest one level deep
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask doc comment list =====
+List the doc's comments, threaded (author and RFC3339 timestamp per entry)
+
+Usage: nask doc comment list <ID>
+
+Arguments:
+  <ID>
+          Doc id, file stem, or path under docs/
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue related =====
+`## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs
+become `[[PREFIX-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+
+Usage: nask issue related <COMMAND>
+
+Commands:
+  add     Add a `## Related` entry (the section is created at the end of the body when missing —
+          before `## History` on render)
+  remove  Remove every `## Related` entry of the given kind matching the target (a no-op when
+          nothing matches)
+  list    List the `## Related` entries (index, kind, label, target)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue related add =====
+Add a `## Related` entry (the section is created at the end of the body when missing — before `##
+History` on render)
+
+Usage: nask issue related add [OPTIONS] <--issue <ISSUE>|--doc <DOC>|--uri <URI>> <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the issue's current bytes. Optional for this operation: without a
+          token the write proceeds safely on its own; if you supply one it is still enforced, so a
+          stale token is rejected loudly
+
+      --issue <ISSUE>
+          Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]`
+
+      --doc <DOC>
+          Vault-root-relative `docs/...` path (the source-relative form is accepted too): written as
+          `[label](path)` in the canonical source-relative form
+
+      --uri <URI>
+          External `http(s)://` url: written as `[label](url)`
+
+      --label <LABEL>
+          Entry label (the wikilink alias for `issue`)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue related remove =====
+Remove every `## Related` entry of the given kind matching the target (a no-op when nothing matches)
+
+Usage: nask issue related remove --expect-version <EXPECT_VERSION> <--issue <ISSUE>|--doc <DOC>|--uri <URI>> <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the issue's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the remove loudly; a no-op remove still validates the token)
+
+      --issue <ISSUE>
+          Issue id (matches `[[PREFIX-xxxx]]` wikilink entries)
+
+      --doc <DOC>
+          Vault-root-relative `docs/...` path (matches link entries written in either the vault-root
+          or the source-relative form)
+
+      --uri <URI>
+          External `http(s)://` url (matches link entries)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue related list =====
+List the `## Related` entries (index, kind, label, target)
+
+Usage: nask issue related list <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue supersedes =====
+Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list) — ID-based,
+validated, acyclic
+
+Usage: nask issue supersedes <COMMAND>
+
+Commands:
+  add     Add a supersedes edge (validated: target resolves, no self-links, no cycles — the error
+          names the cycle path)
+  remove  Remove a supersedes edge (a no-op when the edge is absent)
+  list    List the issue's `supersedes` and `superseded_by` ids
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue supersedes add =====
+Add a supersedes edge (validated: target resolves, no self-links, no cycles — the error names the
+cycle path)
+
+Usage: nask issue supersedes add --expect-version <EXPECT_VERSION> <ID> <TARGET>
+
+Arguments:
+  <ID>
+          Issue id
+
+  <TARGET>
+          The superseded doc id / issue id (PREFIX-xxxx)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the issue's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the add loudly)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue supersedes remove =====
+Remove a supersedes edge (a no-op when the edge is absent)
+
+Usage: nask issue supersedes remove --expect-version <EXPECT_VERSION> <ID> <TARGET>
+
+Arguments:
+  <ID>
+          Issue id
+
+  <TARGET>
+          The superseded doc id / issue id (PREFIX-xxxx)
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the issue's current bytes (mandatory — any surface that serves it
+          works; a stale token rejects the remove loudly; a no-op remove still validates the token)
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue supersedes list =====
+List the issue's `supersedes` and `superseded_by` ids
+
+Usage: nask issue supersedes list <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue comment =====
+Manage the issue's threaded `## Comments` section (append-only: add, list, show — the mirror of `doc
+comment`)
+
+Usage: nask issue comment <COMMAND>
+
+Commands:
+  add   Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids
+        c1-r1, c1-r2, ...)
+  list  List the issue's comments, threaded (author and RFC3339 timestamp per entry)
+  show  Show one comment by its id; a top-level comment prints threaded with its reply subtree
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue comment add =====
+Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids c1-r1,
+c1-r2, ...)
+
+Usage: nask issue comment add [OPTIONS] --body <BODY> <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --expect-version <EXPECT_VERSION>
+          Expect-version token for the issue's current bytes. Optional for this operation: without a
+          token the write proceeds safely on its own; if you supply one it is still enforced, so a
+          stale token is rejected loudly
+
+      --body <BODY>
+          Comment body (free text; may span lines)
+
+      --reply-to <REPLY_TO>
+          Reply to an existing top-level comment id (e.g. `c1`); replies nest one level deep
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask issue comment list =====
+List the issue's comments, threaded (author and RFC3339 timestamp per entry)
+
+Usage: nask issue comment list <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

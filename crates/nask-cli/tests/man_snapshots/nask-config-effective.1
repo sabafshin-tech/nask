@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-EFFECTIVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-effective \- Show the resolved runtime view: machine, archive, gating, schema
+.SH SYNOPSIS
+\fBnask config effective\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Show the resolved runtime view: machine, archive, gating, schema
+.PP
+What nask actually enforces: the resolved status machine, archive policy, index/graph/lint modes, the enabled and disabled tool set, and the effective schema\*(Aqs type lists.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `config` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

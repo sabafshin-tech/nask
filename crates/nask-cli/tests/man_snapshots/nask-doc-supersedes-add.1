@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-SUPERSEDES-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-supersedes\-add \- Add a supersedes edge (validated: target resolves, no self\-links, no cycles — the error names the cycle path — ADR chains monotonic)
+.SH SYNOPSIS
+\fBnask doc supersedes add\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fITARGET\fR>
+.SH DESCRIPTION
+Add a supersedes edge (validated: target resolves, no self\-links, no cycles — the error names the cycle path — ADR chains monotonic)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects the add loudly)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fITARGET\fR>
+The superseded doc id / issue id (PREFIX\-xxxx)
+.SH VERSION
+v0.1.0

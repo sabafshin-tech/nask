@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-ARCHIVE-VERIFY 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-archive\-verify \- Verify archive integrity (read\-only, report\-only)
+.SH SYNOPSIS
+\fBnask vault archive verify\fR [\fB\-\-log\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Verify archive integrity (read\-only, report\-only).
+.PP
+Parses every line of the closed and trash logs, recomputes every stored content hash (catching silent corruption the parse\-only check misses), classifies record generations, detects orphan deltas, duplicate chains, and cross\-log id overlap, and reports per\-log counts, sizes, and dirty ratios. Nothing is rewritten — repair stays manual. Exit codes: 0 = clean; 1 = findings; 2 = error.
+.SH OPTIONS
+.TP
+\fB\-\-log\fR \fI<PATH>\fR
+Verify only this log file (default: every closed and trash log)
+.TP
+\fB\-\-json\fR
+Emit typed JSON
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

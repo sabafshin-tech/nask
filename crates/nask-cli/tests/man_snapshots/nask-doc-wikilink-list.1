@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-WIKILINK-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-wikilink\-list \- List the section\*(Aqs wikilinks (index, target, alias)
+.SH SYNOPSIS
+\fBnask doc wikilink list\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+List the section\*(Aqs wikilinks (index, target, alias)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

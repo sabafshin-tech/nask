@@ -1,0 +1,51 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-CREATE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-create \- Create an issue
+.SH SYNOPSIS
+\fBnask issue create\fR [\fB\-\-body\-file\fR] [\fB\-\-template\fR] [\fB\-\-type\fR] [\fB\-\-parent\fR] [\fB\-\-slug\fR] [\fB\-\-project\fR] [\fB\-\-priority\fR] [\fB\-\-label\fR] [\fB\-\-field\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-title\fR>
+.SH DESCRIPTION
+Create an issue
+.SH OPTIONS
+.TP
+\fB\-\-title\fR \fI<TITLE>\fR
+Issue title
+.TP
+\fB\-\-body\-file\fR \fI<BODY_FILE>\fR
+Read the body from a file, or `\-` for stdin (never argv)
+.TP
+\fB\-\-template\fR \fI<TEMPLATE>\fR
+Build the body from a bundled issue template (Built\-in templates: task, epic, bug, ...) or a user override in `.nask/templates/issues/`; a template named after a declared type infers that type; unknown names error loudly
+.TP
+\fB\-\-type\fR \fI<ISSUE_TYPE>\fR
+Issue type (one of the vault\*(Aqs `types:`; default: the type inferred from the template name when that name is a declared type, else the vault default, `task`); an explicit value always wins. Unknown types error listing the valid types
+.TP
+\fB\-\-parent\fR \fI<PARENT>\fR
+Parent issue id (hierarchy link); the parent must exist and must not be a leaf\-type issue
+.TP
+\fB\-\-slug\fR \fI<SLUG>\fR
+Stable filename slug: overrides the auto\-derived slug from the title; sanitized (lowercase, alnum + hyphens) and must be unique within the status directory
+.TP
+\fB\-\-project\fR \fI<PROJECT>\fR
+Project name: required when `projects:` is configured in nask.yaml; must be one of the configured names
+.TP
+\fB\-\-priority\fR \fI<PRIORITY>\fR
+Birth\-state priority (`High`, `Medium`, `Low`, or `PriorityUnassigned`; default: `PriorityUnassigned`); the issue is born with the value — no update\-history entry is written
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+Birth\-state label (repeatable); the issue is born with them — no update\-history entries are written. Values are trimmed, must be non\-empty, and duplicates collapse
+.TP
+\fB\-\-field\fR \fI<KEY=VALUE>\fR
+Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved keys are rejected loudly; declared mandatory `issue_fields:` must all be present)
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

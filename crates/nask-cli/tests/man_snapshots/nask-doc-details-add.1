@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-DETAILS-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-details\-add \- Add a details block (appends at the end; \-\-index inserts before block n). The summary is mandatory and single\-line; the content may be empty. Content with a line that would close the block is rejected
+.SH SYNOPSIS
+\fBnask doc details add\fR [\fB\-\-expect\-version\fR] [\fB\-\-index\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-summary\fR> <\fB\-\-content\fR> <\fIID\fR>
+.SH DESCRIPTION
+Add a details block (appends at the end; \-\-index inserts before block n). The summary is mandatory and single\-line; the content may be empty. Content with a line that would close the block is rejected
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-index\fR \fI<INDEX>\fR
+Insert before block `index` (1\-based); omitted appends at the end
+.TP
+\fB\-\-summary\fR \fI<SUMMARY>\fR
+Summary text (single line; must not be empty)
+.TP
+\fB\-\-content\fR \fI<CONTENT>\fR
+Block content (free text; may be empty)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

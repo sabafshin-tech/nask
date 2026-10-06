@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-READ 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-read \- Numbered read surface for the edit loop: 1\-based lines in full\-document coordinates with a `version:` token binding a subsequent edit batch
+.SH SYNOPSIS
+\fBnask doc read\fR [\fB\-\-numbered\fR] [\fB\-\-range\fR] [\fB\-\-all\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Numbered read surface for the edit loop: 1\-based lines in full\-document coordinates with a `version:` token binding a subsequent edit batch.
+.PP
+Returns byte\-exact text plus its terminator marker, the deepest `section:` path, and the `protected:` flag. The default read mode (`mode:lines`) caps at 2,048 lines; `\-\-range LO HI` slices larger docs; `\-\-all` reveals the hidden managed surface (History/Comments sections and managed frontmatter fields), each flagged `protected`.
+.PP
+This is the doc\-scoped alias of the unified `read` surface: the doc id/stem/path resolves through the same target resolver as the top\-level `nask read`, so the numbered read, version token, protected flags, and `\-\-all`/`\-\-range` semantics are identical.
+.SH OPTIONS
+.TP
+\fB\-\-numbered\fR
+Numbered line listing — the explicit spelling of the default `mode:lines` read
+.TP
+\fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR
+1\-based inclusive line range in full\-document coordinates (e.g. `\-\-range 1 100`); disables the 2,048\-line cap
+.TP
+\fB\-\-all\fR
+Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged `protected`
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

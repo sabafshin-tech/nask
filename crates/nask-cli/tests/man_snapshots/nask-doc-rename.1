@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-RENAME 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-rename \- Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` in the vault atomically
+.SH SYNOPSIS
+\fBnask doc rename\fR [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-new\-stem\fR> <\fIID\fR>
+.SH DESCRIPTION
+Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` in the vault atomically.
+.PP
+The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot, no path separators. A new stem equal to the current stem is a no\-op (returns the unchanged path).
+.PP
+Inbound links are rewritten before the rename. A per\-file stale token on any inbound file blocks the rename, so the doc stays at its original path with every inbound link unchanged.
+.SH OPTIONS
+.TP
+\fB\-\-new\-stem\fR \fI<NEW_STEM>\fR
+The new file stem (sans `.md`); the doc moves to `docs/<stem>.md`. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path separators)
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (the rename class is MANDATORY — the seam validates a supplied token against the current doc before any rename or inbound\-link rewrite, and a stale inbound\-link file blocks the rename). The field is OPTIONAL on both transports so an omitted token reaches the typed `precondition_required` outcome, never a deserialize or clap transport error (absence rides the empty\-token convention)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/ (the source)
+.SH VERSION
+v0.1.0

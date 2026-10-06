@@ -1,0 +1,39 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-FRONTMATTER 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-frontmatter \- Frontmatter field operations (get, set, set\-json, remove, list)
+.SH SYNOPSIS
+\fBnask doc frontmatter\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Frontmatter field operations (get, set, set\-json, remove, list).
+.PP
+Edits re\-serialize only the frontmatter block — `serde_yaml` quotes values that need escaping, and the body is byte\-identical. The `updated` field and the `## History` entry move together with content changes only, through the same write path as `doc edit`.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-doc\-frontmatter\-get(1)
+Print the YAML\-serialized value of one frontmatter field (nothing when the field is absent)
+.TP
+nask\-doc\-frontmatter\-set(1)
+Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps); `\-\-string` stores it verbatim as a scalar string. `\-` reads the value from stdin. The doc is written through the canonical path (a frontmatter\-only edit moves neither `updated` nor the `## History` entry); a no\-op write (the field already holds the value) touches nothing
+.TP
+nask\-doc\-frontmatter\-set\-json(1)
+Merge a JSON object into the frontmatter: every key of the object is set, nested objects become nested YAML mappings. The JSON is converted to YAML via serde (no hand\-rolled conversion), and the doc is written through the canonical path. `\-` reads the JSON from stdin
+.TP
+nask\-doc\-frontmatter\-remove(1)
+Remove one frontmatter field; removing the last field drops the whole frontmatter block. A no\-op write (field absent) touches nothing
+.TP
+nask\-doc\-frontmatter\-list(1)
+Print every frontmatter field as YAML (`key: value` per line, canonical `serde_yaml` serialization)
+.TP
+nask\-doc\-frontmatter\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

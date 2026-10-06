@@ -1,0 +1,63 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-UPDATE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-update \- Update an issue (title, status, priority, labels, ...)
+.SH SYNOPSIS
+\fBnask issue update\fR [\fB\-\-title\fR] [\fB\-\-type\fR] [\fB\-\-status\fR] [\fB\-\-parent\fR] [\fB\-\-body\-file\fR] [\fB\-\-allow\-replace\fR] [\fB\-\-priority\fR] [\fB\-\-label\fR] [\fB\-\-remove\-label\fR] [\fB\-\-close\fR] [\fB\-\-reopen\fR] [\fB\-\-force\fR] [\fB\-\-field\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR>
+.SH DESCRIPTION
+Update an issue (title, status, priority, labels, ...)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the issue\*(Aqs current bytes (any surface that serves it works); the update is rejected with the current token when the issue has changed (mandatory — no internal fresh\-version substitution)
+.TP
+\fB\-\-title\fR \fI<TITLE>\fR
+New issue title: the filename slug is regenerated from the new title (a collision within the status directory gets a `\-2`, `\-3`, … suffix) and the file moves to the new slug within its status directory, clearing a `SLUG\-MISMATCH` left by a hand\-edited title; a slug pinned at create time (`\-\-slug`) does not persist across a retitle
+.TP
+\fB\-\-type\fR \fI<ISSUE_TYPE>\fR
+New issue type (Jira\*(Aqs "move" pattern): the current status is re\-validated against the new type\*(Aqs machine; a mismatch is rejected with the allowed targets
+.TP
+\fB\-\-status\fR \fI<STATUS>\fR
+New status (open, `in_progress`, review, `needs_changes`, fix, `re_review`, integrate, blocked, deferred, closed)
+.TP
+\fB\-\-parent\fR \fI<PARENT>\fR
+Set or clear the parent issue (hierarchy link): the parent must exist (id aliases resolve to the canonical id) and must not be a leaf\-type or trashed issue; the edge must not form a cycle. An empty value (`\-\-parent ""`) clears a non\-leaf issue\*(Aqs edge; clearing a leaf\-type issue\*(Aqs parent is rejected (leaf types require a parent)
+.TP
+\fB\-\-body\-file\fR \fI<BODY_FILE>\fR
+Read the replacement body from a file, or `\-` for stdin (never argv) — the whole `## Description` content container is replaced: every sibling section inside it (for example `## Context` or `## Subtasks`) is destroyed, and only frontmatter, `## History`, and `## Comments` are protected; the replacement is refused unless `\-\-allow\-replace` is set
+.TP
+\fB\-\-allow\-replace\fR
+Confirm the wholesale replacement: `\-\-body\-file` replaces the whole `## Description` content container and destroys every sibling section inside it; without this flag the replacement is refused (a section\-scoped `edit` write or a relationships op is the non\-destructive alternative)
+.TP
+\fB\-\-priority\fR \fI<PRIORITY>\fR
+New priority (`High`, `Medium`, `Low`, or `PriorityUnassigned`)
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+Add a label (repeatable)
+.TP
+\fB\-\-remove\-label\fR \fI<REMOVE_LABEL>\fR
+Remove a label (repeatable)
+.TP
+\fB\-\-close\fR \fI<CLOSE>\fR
+Close the issue with a single\-line reason
+.TP
+\fB\-\-reopen\fR
+Reopen a closed issue
+.TP
+\fB\-\-force\fR
+Bypass the close guard\-rail: allow closing with unchecked `## Subtasks` items
+.TP
+\fB\-\-field\fR \fI<KEY=VALUE>\fR
+Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved keys are rejected loudly; declared `issue_fields:` mandatory fields must all be present after the update)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.SH VERSION
+v0.1.0

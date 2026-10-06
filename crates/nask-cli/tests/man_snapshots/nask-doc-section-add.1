@@ -1,0 +1,43 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-SECTION-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-section\-add \- Add a section after the section named by the path (errors when the path matches nothing), or at the end of the document with \-\-position end. \-\-content must contain a heading; its level is normalized predictably: `after` derives the parent\*(Aqs child level (+1), and `end` matches the deepest H2+ content section (a sibling — `## Appendix` stays `## Appendix`), falling back to level 2 when none exists. The `end` section lands before the managed `## History` / `## Comments` tail, which stays last
+.SH SYNOPSIS
+\fBnask doc section add\fR [\fB\-\-expect\-version\fR] [\fB\-\-position\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-content\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Add a section after the section named by the path (errors when the path matches nothing), or at the end of the document with \-\-position end. \-\-content must contain a heading; its level is normalized predictably: `after` derives the parent\*(Aqs child level (+1), and `end` matches the deepest H2+ content section (a sibling — `## Appendix` stays `## Appendix`), falling back to level 2 when none exists. The `end` section lands before the managed `## History` / `## Comments` tail, which stays last
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-content\fR \fI<CONTENT>\fR
+Section content: must contain a heading; the level of its first heading is normalized to the derived level
+.TP
+\fB\-\-position\fR \fI<POSITION>\fR
+Where to insert: `after` the section named by `path` (default; errors when the path resolves to nothing) or `end` of the document
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+after
+.IP \(bu 2
+end
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the section to insert after (required with `after`; errors when the path resolves to nothing)
+.SH VERSION
+v0.1.0

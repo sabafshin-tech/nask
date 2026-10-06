@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-RELATED 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-related \- `## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs become `[[PREFIX\-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+.SH SYNOPSIS
+\fBnask issue related\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+`## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs become `[[PREFIX\-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-issue\-related\-add(1)
+Add a `## Related` entry (the section is created at the end of the body when missing — before `## History` on render)
+.TP
+nask\-issue\-related\-remove(1)
+Remove every `## Related` entry of the given kind matching the target (a no\-op when nothing matches)
+.TP
+nask\-issue\-related\-list(1)
+List the `## Related` entries (index, kind, label, target)
+.TP
+nask\-issue\-related\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

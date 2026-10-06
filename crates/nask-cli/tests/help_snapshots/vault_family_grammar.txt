@@ -1,0 +1,609 @@
+# Frozen porcelain grammars — NASK-bjdr vault umbrella family (B3, NASK-2hmtjn)
+# Rendered clap long help; regenerate ONLY deliberately with
+# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+
+===== nask vault =====
+Vault-scoped operator commands: facts, overview, index maintenance, validation, and health.
+
+`info` and `overview` are read-only reports; `index` manages the derived full-text search index. The
+group is the single home for operations that act on the vault as a whole.
+
+Usage: nask vault info
+       nask vault overview
+       nask vault index <COMMAND>
+       nask vault archive <COMMAND>
+       nask vault fmt [OPTIONS] [PATH]...
+       nask vault lint [OPTIONS] [PATH]...
+       nask vault validate [OPTIONS] [PATH]...
+       nask vault doctor [OPTIONS] [COMMAND]
+       nask vault resources <COMMAND>
+       nask vault help [COMMAND]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault info:
+Show vault facts: root path, doc/issue counts, embedded-block parser mode, the auto-index toggle, and the effective workflow (status machine plus issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity)
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault overview:
+Show the deterministic vault overview: doc-type counts, issue-status distribution, archive and orphan/dangling totals, top linked clusters, and the link-integrity summary
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault index:
+Manage the derived full-text search index
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault archive:
+Archive lifecycle: hydrate records back to markdown, and the read-only list/inspect/verify reports
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault fmt:
+Format markdown files with the fix-based engine: apply every available fix (markdown rules, rumdl `MD0xx`) to the vault or to specific files
+      --check
+          Report what would change without writing anything; exit 1 when any file would change
+
+      --diff
+          Print a unified diff for every changed file (implies `--check`)
+
+      --dry-run
+          Alias of `--check`
+
+      --rules <ID>
+          Restrict the fix pass to these markdown rule ids (comma-separated or repeated; canonical
+          ids or aliases)
+
+      --no-exclude
+          Also format files matched by the vault `.rumdl.toml` `exclude` globs
+
+      --json
+          Emit typed JSON (counts, conflicts, and per-file rows)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to format (paths under docs/ or issues/, relative to the vault root; a directory
+          recurses). Default: every doc and issue
+
+nask vault lint:
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks)
+      --json
+          Emit typed JSON (per-file reports; field names match the MCP `validate` tool's `findings`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to lint (paths under docs/ or issues/, relative to the vault root). Default: every
+          doc and issue
+
+nask vault validate:
+Validate the vault against the schema and lint it
+      --json
+          Emit typed JSON (the same envelope as the MCP `validate` tool)
+
+      --findings-only
+          JSON mode: keep only files with lint findings or failing blocks (clean-file reports are
+          omitted; the `validated` count is unchanged)
+
+      --schema-only
+          Gate on schema violations only: lint findings are reported but do not change the exit code
+          (the pre-consolidation gate)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+  [PATH]...
+          Files to validate and lint (paths under docs/ or issues/, relative to the vault root; a
+          directory recurses). Default: every doc and issue
+
+nask vault doctor:
+Diagnose vault health, or repair it with the `fix` subcommand
+      --json
+          Emit typed JSON (checks + repairs)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+nask vault resources:
+List the served MCP resources — the CLI-only porcelain over the same listing the protocol's `resources/list` channel serves
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+nask vault help:
+Print this message or the help of the given subcommand(s)
+
+===== nask vault info =====
+Show vault facts: root path, doc/issue counts, embedded-block parser mode, the auto-index toggle,
+and the effective workflow (status machine plus issue type map) — the CLI counterpart of the MCP
+`vault_info` tool (1:1 parity)
+
+Usage: nask vault info
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask vault overview =====
+Show the deterministic vault overview: doc-type counts, issue-status distribution, archive and
+orphan/dangling totals, top linked clusters, and the link-integrity summary.
+
+No LLM — the counts ARE the summary, derived from the versioned graph/index state. The MCP
+counterpart is the `read` tool's `overview` view.
+
+Usage: nask vault overview
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault index =====
+Manage the derived full-text search index
+
+Usage: nask vault index <COMMAND>
+
+Commands:
+  status   Report the derived index state: built (with the document count), or the shared staleness
+           hint naming the rebuild command
+  rebuild  Rebuild the full-text search index on demand
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask vault index status =====
+Report the derived index state: built (with the document count), or the shared staleness hint naming
+the rebuild command
+
+Usage: nask vault index status
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+===== nask vault index rebuild =====
+Rebuild the full-text search index on demand.
+
+Rebuilds the derived index under `.nask/index/` from the vault sources and reports the indexed
+document count and elapsed time. The rebuild is forced (a fresh index is rebuilt too), idempotent,
+and safe by construction: only derived state is written, never vault content. Concurrent runs — and
+search-path refreshes — serialize on the index-build lock.
+
+Use it when a search warns that the index is stale, after bulk writes, or to repair a corrupt index.
+The MCP counterpart is the `reindex` tool (1:1 parity).
+
+Usage: nask vault index rebuild [OPTIONS]
+
+Options:
+      --json
+          Emit typed JSON (field names match the MCP `reindex` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault archive =====
+Archive lifecycle: hydrate records back to markdown, and the read-only list/inspect/verify reports.
+
+`hydrate` materializes chosen archived ids from their PARSED records (slug, comments, history,
+linked commits, and hand-added fields intact) and leaves the record in place — the live file shadows
+it. `list`, `inspect`, and `verify` are report-only.
+
+Usage: nask vault archive <COMMAND>
+
+Commands:
+  hydrate  Materialize archived issues back to markdown files
+  list     List the effective archived records (read-only)
+  inspect  Inspect one archived id (read-only)
+  verify   Verify archive integrity (read-only, report-only)
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault archive hydrate =====
+Materialize archived issues back to markdown files.
+
+Each chosen id's effective archive record (its last snapshot with every delta folded in line order)
+is written to its canonical markdown path `issues/<stored-status>/<id>-<slug>.md` — the PARSED
+record is the source of truth, so the slug, comments, history, linked commits, and hand-added fields
+survive verbatim. The archive record is kept (the live file shadows it; "markdown wins" on read) and
+no status changes: `reopen` remains the status transition.
+
+The whole request is classified before any write: an unknown or trashed id, a live-file collision,
+or an `archive.hydrate_statuses` denial refuses the batch. `--if-missing` turns a collision into a
+no-op; `--force` overwrites the live file through the canonical writer and bypasses the policy gate.
+Exit codes: 0 = hydrated (or planned with `--dry-run`); 1 = every id already live with
+`--if-missing`; 2 = refusal/error. The MCP counterpart is the `archive_hydrate` tool.
+
+Usage: nask vault archive hydrate [OPTIONS] <ID>...
+
+Arguments:
+  <ID>...
+          Issue ids to hydrate (at least one)
+
+Options:
+      --force
+          Overwrite a live file (through the canonical writer) and bypass the
+          `archive.hydrate_statuses` policy gate
+
+      --if-missing
+          Skip ids whose live file already exists (a bulk re-run no-op)
+
+      --dry-run
+          Plan the hydrate without writing anything
+
+      --json
+          Emit typed JSON (field names match the MCP `archive_hydrate` tool)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault archive list =====
+List the effective archived records (read-only).
+
+One row per archived id across the closed logs, with its stored status, project, effective
+`updated_at`, record counts (snapshots and folded deltas), and whether a live markdown file shadows
+it. Exit codes: 0 = rows; 1 = no match; 2 = error.
+
+Usage: nask vault archive list [OPTIONS]
+
+Options:
+      --status <STATUS>
+          Only records whose stored status equals this value
+
+      --project <PROJECT>
+          Only records carrying this project
+
+      --id <ID>
+          Only this issue id
+
+      --since <TIME>
+          Lower bound on the effective `updated_at` (RFC3339 or `YYYY-MM-DD`)
+
+      --until <TIME>
+          Upper bound on the effective `updated_at` (RFC3339 or `YYYY-MM-DD`; a date covers the
+          whole UTC day)
+
+      --summary
+          Print per-log counts, sizes, and dirty ratios instead of rows
+
+      --limit <N>
+          Maximum rows printed (default: all)
+
+      --offset <N>
+          Skip this many rows before the limit
+
+      --json
+          Emit typed JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault archive inspect =====
+Inspect one archived id (read-only).
+
+Reports every archive line for the id (log, line, generation, and whether its stored content hash
+matches the canonical line), the effective digest, the shadow state (a live markdown file exists),
+and the linked-commit capture. Exit codes: 0 = found; 1 = not found; 2 = error.
+
+Usage: nask vault archive inspect [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Issue id
+
+Options:
+      --json
+          Emit typed JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault archive verify =====
+Verify archive integrity (read-only, report-only).
+
+Parses every line of the closed and trash logs, recomputes every stored content hash (catching
+silent corruption the parse-only check misses), classifies record generations, detects orphan
+deltas, duplicate chains, and cross-log id overlap, and reports per-log counts, sizes, and dirty
+ratios. Nothing is rewritten — repair stays manual. Exit codes: 0 = clean; 1 = findings; 2 = error.
+
+Usage: nask vault archive verify [OPTIONS]
+
+Options:
+      --log <PATH>
+          Verify only this log file (default: every closed and trash log)
+
+      --json
+          Emit typed JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault lint =====
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks
+(mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance —
+SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues consistency, `<details>`
+blocks).
+
+Exit codes: 0 = clean, 1 = findings, 2 = error.
+
+Doc conformance checks each doc against its type's manifest (`sections:` + `field_type` from the
+built-in schema — the schema is compiled into the binary, never read from disk): a missing required
+section is an error by default, an empty required section a warning, and unknown extra sections are
+allowed — all configurable under `conformance:` in `.nask/nask.yaml` (`sections`, `frontmatter`,
+`frontmatter_duplicate`, `frontmatter_style`, `empty_section`, `relissue`, `reltarget`,
+`supersede_cycle`, `supersede_orphan`, `supersede_self`, `supersede_symmetry`, `supersede_adr`,
+`details_summary` severities: error | warn | silent; `strict: true` flags extra sections).
+Frontmatter YAML-syntax findings (duplicate keys, YAML-1.1 ambiguous bare scalars, non-string keys)
+ride the same FRONTMATTER rule with their own severities.
+
+The supersedes rules flag hand-edited `supersedes` / `superseded_by` / `related_issues` frontmatter:
+cycles (with the path), ids that resolve to nothing (deleted issues get a distinct message),
+self-links, asymmetric `supersedes/superseded_by` pairs (warn by default), and non-monotonic ADR
+chains. Tool-written state is consistent by construction and lints clean.
+
+DETAILS findings cover `<details>` blocks: an unterminated block, a stray `</details>`, and an
+unclosed `<summary>` are errors; a block without `<summary>` warns (severity `details_summary`).
+
+Markdown rules honor a vault-root `.rumdl.toml` `[global]` section (enable / disable /
+extend-disable / extend-enable, "all" keyword included) and the `[MD060]` per-rule section (enabled
+/ style / aligned-delimiter); without one, a curated default set is used that matches nask's
+canonical document format: six rules stay disabled — MD012/013/025/033/072/082 — and the opt-in
+rules MD060 (table format, `compact` style — the shape the table ops write), MD070 (nested fence
+collisions), MD073 (TOC validation), MD080 (heading anchor collisions at H1/H2 — `levels = [1, 2]`,
+so the canonical repeatable `###` subsections never collide), MD083 (mojibake), MD084 (invisible
+characters), MD085 (paragraph continuation indent) and MD088 (look-alike quotes) are curated
+default-on. The `.rumdl.toml` `exclude` globs (vault-relative, rumdl's globset dialect) gate the
+markdown rules only: an excluded file yields no markdown findings, matching the `rumdl check` prek
+hook, while the nask-native checks still run on it — hygiene debt in excluded subtrees stays
+visible. Other per-rule options and `respect-gitignore` are not honored in v1.
+
+Usage: nask vault lint [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Files to lint (paths under docs/ or issues/, relative to the vault root). Default: every
+          doc and issue
+
+Options:
+      --json
+          Emit typed JSON (per-file reports; field names match the MCP `validate` tool's `findings`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault fmt =====
+Format markdown files with the fix-based engine: apply every available fix (markdown rules, rumdl
+`MD0xx`) to the vault or to specific files.
+
+Only what a fix changes is rewritten — the document is never re-serialized, so untouched bytes stay
+byte-identical — and a file whose managed ranges (`## History`, `## Comments`, `## Related`, folded
+tails, managed frontmatter) would change is refused, never rewritten. A fix pass that does not
+converge, introduces new findings, or fails validation is refused for that file and reported as a
+conflict.
+
+Exit codes: 0 = clean, or every changed file written; 1 = changes pending in check mode, or
+conflicts; 2 = error.
+
+The default scope is every doc and issue, walked with the vault `.rumdl.toml` settings applied (rule
+lists, `[MD060]`, `respect-gitignore`, `exclude` globs). `--check` reports what would change without
+writing; `--diff` prints a unified diff per changed file and implies `--check`; `--dry-run` is an
+alias of `--check`; `--rules` restricts the fix pass to the named rule ids; `--no-exclude` also
+formats files matched by the `exclude` globs.
+
+Usage: nask vault fmt [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Files to format (paths under docs/ or issues/, relative to the vault root; a directory
+          recurses). Default: every doc and issue
+
+Options:
+      --check
+          Report what would change without writing anything; exit 1 when any file would change
+
+      --diff
+          Print a unified diff for every changed file (implies `--check`)
+
+      --dry-run
+          Alias of `--check`
+
+      --rules <ID>
+          Restrict the fix pass to these markdown rule ids (comma-separated or repeated; canonical
+          ids or aliases)
+
+      --no-exclude
+          Also format files matched by the vault `.rumdl.toml` `exclude` globs
+
+      --json
+          Emit typed JSON (counts, conflicts, and per-file rows)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault validate =====
+Validate the vault against the schema and lint it
+
+Schema validation checks every doc and issue against its type's manifest (required fields and field
+types); the lint pass reports per-file markdown rules (rumdl `MD0xx`), embedded-block validation,
+and the nask-native checks (frontmatter schema, doc conformance, wikilinks, issue layout,
+supersedes/related-issues consistency, `<details>` blocks) — the same data `nask vault lint` prints.
+
+The gate is the aggregate of both channels: 0 = no violations and no findings, 1 = at least one
+violation or finding, 2 = error. Findings are stated in the human output when they exist.
+`--schema-only` restores the schema-only gate (findings are still reported).
+
+Payload sizing: naming a `PATH` is the uncapped canonical report (and the recommended way to ask "is
+this file fine?"); the whole-vault default prints at most 20 findings-carrying file reports plus the
+whole-set counts, with a truncation pointer, so the default answer stays answerable.
+
+The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`) under
+the same sizing rule.
+
+Usage: nask vault validate [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Files to validate and lint (paths under docs/ or issues/, relative to the vault root; a
+          directory recurses). Default: every doc and issue
+
+Options:
+      --json
+          Emit typed JSON (the same envelope as the MCP `validate` tool)
+
+      --findings-only
+          JSON mode: keep only files with lint findings or failing blocks (clean-file reports are
+          omitted; the `validated` count is unchanged)
+
+      --schema-only
+          Gate on schema violations only: lint findings are reported but do not change the exit code
+          (the pre-consolidation gate)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault doctor =====
+Diagnose vault health, or repair it with the `fix` subcommand.
+
+The bare command runs every check and reports; exit 0 = healthy, 1 = findings, 2 = error. `fix`
+applies the repair catalogue and exits 0 only when no findings remain (1 when any remain, 2 on
+error). The MCP counterpart of `fix` is the `doctor_fix` tool.
+
+Usage: nask vault doctor [OPTIONS] [COMMAND]
+
+Commands:
+  fix   Repair the vault: apply the doctor repair catalogue
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Emit typed JSON (checks + repairs)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== nask vault doctor fix =====
+Repair the vault: apply the doctor repair catalogue.
+
+Exits 0 only when no findings remain after the repairs, 1 when findings remain, 2 on error. Every
+action is idempotent: a second run over the same state performs no content writes.
+
+Usage: nask vault doctor fix [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Files to repair (paths under docs/ or issues/, relative to the vault root; a directory
+          recurses). Paths select the document scope: only the `sections` area runs; combining paths
+          with a vault-level `--only` area is an error
+
+Options:
+      --only <AREA>
+          Restrict the run to a repair area (repeatable). Omitted = every area
+
+          Possible values:
+          - workflow:  Pin the effective status/workflow config explicitly
+          - gating:    Normalize retired `tools:` names and rewrite `nask.yaml`
+          - layout:    Move loose/mismatched issues into their status directories and scaffold the
+            machine's missing status directories
+          - slugs:     Rename legacy `<ID>.md` issue stems to `<ID>-<slug>.md`
+          - sections:  Backfill missing required sections (and strip template-verbatim prose under
+            `--skeleton-only`)
+          - templates: Move legacy flat templates into the split layout
+          - archive:   Compact dirty or structurally broken closed archives
+          - index:     Rebuild the derived full-text index
+
+      --dry-run
+          Plan the repairs and report without writing anything
+
+      --skeleton-only
+          Strip template-verbatim placeholder prose from existing sections (destructive), in
+          addition to the section backfill
+
+      --json
+          Emit typed JSON (checks + repairs)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

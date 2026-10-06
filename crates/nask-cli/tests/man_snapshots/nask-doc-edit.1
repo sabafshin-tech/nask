@@ -1,0 +1,21 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-edit \- Edit a doc in $EDITOR; whitespace\-separated arguments are supported, quoted arguments are not; VS Code\-family editors wait automatically and a content change refreshes the auto fields on save
+.SH SYNOPSIS
+\fBnask doc edit\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Edit a doc in $EDITOR; whitespace\-separated arguments are supported, quoted arguments are not; VS Code\-family editors wait automatically and a content change refreshes the auto fields on save
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

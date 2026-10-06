@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CREATE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-create \- Create a typed doc from a template
+.SH SYNOPSIS
+\fBnask doc create\fR [\fB\-\-category\fR] [\fB\-\-body\-file\fR] [\fB\-\-field\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-type\fR> <\fB\-\-title\fR>
+.SH DESCRIPTION
+Create a typed doc from a template
+.SH OPTIONS
+.TP
+\fB\-\-type\fR \fI<DOC_TYPE>\fR
+Doc type: a built\-in schema type (e.g. `adr`, `doc`, `research\-note` — the base schema is compiled into the binary, never read from disk) or a custom type registered via `doc_types:` in nask.yaml. Custom types need a matching template at `.nask/templates/docs/<type>/<type>.md`; unknown names error listing the valid types
+.TP
+\fB\-\-title\fR \fI<TITLE>\fR
+Doc title (also used for the slugged file name)
+.TP
+\fB\-\-category\fR \fI<CATEGORY>\fR
+Research category for `research\-note` docs: the `docs/research/<category>/` subdir (default `projects`)
+.TP
+\fB\-\-body\-file\fR \fI<BODY_FILE>\fR
+Read the body from a file, or `\-` for stdin (never argv)
+.TP
+\fB\-\-field\fR \fI<KEY=VALUE>\fR
+Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars — `sprint=12` is an int; reserved keys are rejected loudly; wins over template defaults)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

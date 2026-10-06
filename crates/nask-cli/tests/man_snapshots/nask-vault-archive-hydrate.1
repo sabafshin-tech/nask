@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-ARCHIVE-HYDRATE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-archive\-hydrate \- Materialize archived issues back to markdown files
+.SH SYNOPSIS
+\fBnask vault archive hydrate\fR [\fB\-\-force\fR] [\fB\-\-if\-missing\fR] [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Materialize archived issues back to markdown files.
+.PP
+Each chosen id\*(Aqs effective archive record (its last snapshot with every delta folded in line order) is written to its canonical markdown path `issues/<stored\-status>/<id>\-<slug>.md` — the PARSED record is the source of truth, so the slug, comments, history, linked commits, and hand\-added fields survive verbatim. The archive record is kept (the live file shadows it; "markdown wins" on read) and no status changes: `reopen` remains the status transition.
+.PP
+The whole request is classified before any write: an unknown or trashed id, a live\-file collision, or an `archive.hydrate_statuses` denial refuses the batch. `\-\-if\-missing` turns a collision into a no\-op; `\-\-force` overwrites the live file through the canonical writer and bypasses the policy gate. Exit codes: 0 = hydrated (or planned with `\-\-dry\-run`); 1 = every id already live with `\-\-if\-missing`; 2 = refusal/error. The MCP counterpart is the `archive_hydrate` tool.
+.SH OPTIONS
+.TP
+\fB\-\-force\fR
+Overwrite a live file (through the canonical writer) and bypass the `archive.hydrate_statuses` policy gate
+.TP
+\fB\-\-if\-missing\fR
+Skip ids whose live file already exists (a bulk re\-run no\-op)
+.TP
+\fB\-\-dry\-run\fR
+Plan the hydrate without writing anything
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `archive_hydrate` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue ids to hydrate (at least one)
+.SH VERSION
+v0.1.0

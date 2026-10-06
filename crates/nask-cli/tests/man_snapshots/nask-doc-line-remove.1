@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LINE-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-line\-remove \- Remove the target line entirely
+.SH SYNOPSIS
+\fBnask doc line remove\fR [\fB\-\-anchor\fR] [\fB\-\-line\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR>
+.SH DESCRIPTION
+Remove the target line entirely
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-anchor\fR \fI<ANCHOR>\fR
+Unique anchor substring of the target line (alternative to `line`)
+.TP
+\fB\-\-line\fR \fI<LINE>\fR
+1\-based line number of the target line (alternative to `anchor`; when both are given they must resolve to the same line)
+.TP
+\fB\-\-json\fR
+Emit typed JSON (the `UnifiedEditResult` shape — the same fields the unified `edit` tool\*(Aqs line ops surface)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

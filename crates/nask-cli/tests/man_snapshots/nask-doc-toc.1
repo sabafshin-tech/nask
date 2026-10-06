@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-TOC 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-toc \- Compute the auto `## Table of Contents` of a doc (from its level\-2+ headings, GFM anchors). Prints the rendered TOC block; `\-\-json` prints the heading entries instead
+.SH SYNOPSIS
+\fBnask doc toc\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+.SH DESCRIPTION
+Compute the auto `## Table of Contents` of a doc (from its level\-2+ headings, GFM anchors). Prints the rendered TOC block; `\-\-json` prints the heading entries instead
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

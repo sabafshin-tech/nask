@@ -1,0 +1,57 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-DOCTOR-FIX 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-doctor\-fix \- Repair the vault: apply the doctor repair catalogue
+.SH SYNOPSIS
+\fBnask vault doctor fix\fR [\fB\-\-only\fR] [\fB\-\-dry\-run\fR] [\fB\-\-skeleton\-only\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH\fR]
+.SH DESCRIPTION
+Repair the vault: apply the doctor repair catalogue.
+.PP
+Exits 0 only when no findings remain after the repairs, 1 when findings remain, 2 on error. Every action is idempotent: a second run over the same state performs no content writes.
+.SH OPTIONS
+.TP
+\fB\-\-only\fR \fI<AREA>\fR
+Restrict the run to a repair area (repeatable). Omitted = every area
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+workflow: Pin the effective status/workflow config explicitly
+.IP \(bu 2
+gating: Normalize retired `tools:` names and rewrite `nask.yaml`
+.IP \(bu 2
+layout: Move loose/mismatched issues into their status directories and scaffold the machine\*(Aqs missing status directories
+.IP \(bu 2
+slugs: Rename legacy `<ID>.md` issue stems to `<ID>\-<slug>.md`
+.IP \(bu 2
+sections: Backfill missing required sections (and strip template\-verbatim prose under `\-\-skeleton\-only`)
+.IP \(bu 2
+templates: Move legacy flat templates into the split layout
+.IP \(bu 2
+archive: Compact dirty or structurally broken closed archives
+.IP \(bu 2
+index: Rebuild the derived full\-text index
+.RE
+.TP
+\fB\-\-dry\-run\fR
+Plan the repairs and report without writing anything
+.TP
+\fB\-\-skeleton\-only\fR
+Strip template\-verbatim placeholder prose from existing sections (destructive), in addition to the section backfill
+.TP
+\fB\-\-json\fR
+Emit typed JSON (checks + repairs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIPATH\fR]
+Files to repair (paths under docs/ or issues/, relative to the vault root; a directory recurses). Paths select the document scope: only the `sections` area runs; combining paths with a vault\-level `\-\-only` area is an error
+.SH VERSION
+v0.1.0

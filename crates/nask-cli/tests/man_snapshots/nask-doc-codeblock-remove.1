@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CODEBLOCK-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-codeblock\-remove \- Remove block n entirely (including its trailing blank line)
+.SH SYNOPSIS
+\fBnask doc codeblock remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIINDEX\fR>
+.SH DESCRIPTION
+Remove block n entirely (including its trailing blank line)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+<\fIINDEX\fR>
+1\-based block index
+.SH VERSION
+v0.1.0

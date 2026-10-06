@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-ARCHIVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-archive \- Compact closed issue files into the JSONL closed archive
+.SH SYNOPSIS
+\fBnask issue archive\fR [\fB\-\-closed\-only\fR] [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIID\fR]
+.SH DESCRIPTION
+Compact closed issue files into the JSONL closed archive.
+.PP
+Compacts every closed issue markdown file into the closed JSONL archive — the global `issues/.archive/closed.jsonl`, or the issue\*(Aqs own `issues/<project>/.archive/closed.jsonl` when it belongs to a project (append a full snapshot record, remove the markdown file) — the same record shape the close flow writes, so each archived issue stays restorable: reopening it materializes the markdown file back. The scope is closed\-only: a named issue that is not closed is refused loudly (live issues are deleted, not archived). `\-\-dry\-run` lists what would compact without writing; a re\-run over an already\-archived set is a no\-op. The MCP counterpart is the `issue_archive` tool.
+.SH OPTIONS
+.TP
+\fB\-\-closed\-only\fR
+Archive closed issues only — the default and only supported scope; open/other statuses are refused loudly
+.TP
+\fB\-\-dry\-run\fR
+List what would compact (ids + counts) without writing
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `issue_archive` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIID\fR]
+Issue ids to archive (default: every closed issue); a named issue that is not closed is refused loudly
+.SH VERSION
+v0.1.0

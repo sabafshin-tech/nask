@@ -1,0 +1,30 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-CONFIG-UNSET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-config\-unset \- Remove a key (defaults resume)
+.SH SYNOPSIS
+\fBnask config unset\fR [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIKEY\fR>
+.SH DESCRIPTION
+Remove a key (defaults resume)
+.SH OPTIONS
+.TP
+\fB\-\-dry\-run\fR
+Validate and report without writing
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the config file\*(Aqs current bytes
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP `config_set` tool)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIKEY\fR>
+Dotted key, e.g. `archive.hard_limit`
+.SH VERSION
+v0.1.0

@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-RELATED 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-related \- `## Related` operations on a doc (add, remove, list). Tool\-written entries are validated: issue refs become `[[PREFIX\-xxxx]]` wikilinks (live or closed\-archived resolve; deleted rejected), doc refs become `[label](path)` links in the canonical source\-relative form, and `http(s)://` urls are allowed
+.SH SYNOPSIS
+\fBnask doc related\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+`## Related` operations on a doc (add, remove, list). Tool\-written entries are validated: issue refs become `[[PREFIX\-xxxx]]` wikilinks (live or closed\-archived resolve; deleted rejected), doc refs become `[label](path)` links in the canonical source\-relative form, and `http(s)://` urls are allowed
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-doc\-related\-add(1)
+Add a `## Related` entry (the section is created before `## History`/`## Comments` when missing)
+.TP
+nask\-doc\-related\-remove(1)
+Remove every `## Related` entry of the given kind matching the target (a no\-op when nothing matches)
+.TP
+nask\-doc\-related\-list(1)
+List the `## Related` entries (index, kind, label, target)
+.TP
+nask\-doc\-related\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

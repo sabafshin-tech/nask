@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-RELATED-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-related\-remove \- Remove every `## Related` entry of the given kind matching the target (a no\-op when nothing matches)
+.SH SYNOPSIS
+\fBnask doc related remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fB\-\-issue\fR|\fB\-\-doc\fR|\fB\-\-uri\fR> <\fIID\fR>
+.SH DESCRIPTION
+Remove every `## Related` entry of the given kind matching the target (a no\-op when nothing matches)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects the remove loudly; a no\-op remove still validates the token)
+.TP
+\fB\-\-issue\fR \fI<ISSUE>\fR
+Issue id (matches `[[PREFIX\-xxxx]]` wikilink entries)
+.TP
+\fB\-\-doc\fR \fI<DOC>\fR
+Vault\-root\-relative `docs/...` path (matches link entries written in either the vault\-root or the source\-relative form)
+.TP
+\fB\-\-uri\fR \fI<URI>\fR
+External `http(s)://` url (matches link entries)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.SH VERSION
+v0.1.0

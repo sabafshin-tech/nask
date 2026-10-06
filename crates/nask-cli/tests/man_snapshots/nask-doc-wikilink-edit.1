@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-WIKILINK-EDIT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-wikilink\-edit \- Replace the target and/or alias of wikilink n (1\-based within the section); \-\-alias "" clears the alias
+.SH SYNOPSIS
+\fBnask doc wikilink edit\fR [\fB\-\-target\fR] [\fB\-\-alias\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fB\-\-index\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Replace the target and/or alias of wikilink n (1\-based within the section); \-\-alias "" clears the alias
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects loudly)
+.TP
+\fB\-\-index\fR \fI<INDEX>\fR
+1\-based wikilink index within the section
+.TP
+\fB\-\-target\fR \fI<TARGET>\fR
+New target (validated like `nask doc wikilink add`)
+.TP
+\fB\-\-alias\fR \fI<ALIAS>\fR
+New alias; an empty value clears the alias
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

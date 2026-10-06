@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-SUBTASK-SET 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-subtask\-set \- Check or un\-check a subtask by 1\-based index
+.SH SYNOPSIS
+\fBnask issue subtask set\fR [\fB\-\-done\fR] [\fB\-\-undone\fR] [\fB\-\-reason\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIINDEX\fR>
+.SH DESCRIPTION
+Check or un\-check a subtask by 1\-based index
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Version token for the issue\*(Aqs current bytes (mandatory — any surface that serves it works; even a no\-op toggle validates the token)
+.TP
+\fB\-\-done\fR
+Mark the subtask done (`\- [x]`; the default when neither flag is given)
+.TP
+\fB\-\-undone\fR
+Un\-check the subtask (`\- [ ]`)
+.TP
+\fB\-\-reason\fR \fI<REASON>\fR
+Reason recorded in the issue History
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.TP
+<\fIINDEX\fR>
+1\-based subtask index within `## Subtasks` (checkbox items only)
+.SH VERSION
+v0.1.0

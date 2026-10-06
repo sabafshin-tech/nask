@@ -1,0 +1,30 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-DOCTOR 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-doctor \- Diagnose vault health, or repair it with the `fix` subcommand
+.SH SYNOPSIS
+\fBnask vault doctor\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Diagnose vault health, or repair it with the `fix` subcommand.
+.PP
+The bare command runs every check and reports; exit 0 = healthy, 1 = findings, 2 = error. `fix` applies the repair catalogue and exits 0 only when no findings remain (1 when any remain, 2 on error). The MCP counterpart of `fix` is the `doctor_fix` tool.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Emit typed JSON (checks + repairs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-vault\-doctor\-fix(1)
+Repair the vault: apply the doctor repair catalogue
+.TP
+nask\-vault\-doctor\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CODEBLOCK 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-codeblock \- Manage the doc\*(Aqs fenced code blocks (list, add, edit, remove)
+.SH SYNOPSIS
+\fBnask doc codeblock\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Manage the doc\*(Aqs fenced code blocks (list, add, edit, remove)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-doc\-codeblock\-list(1)
+List the doc\*(Aqs fenced code blocks (index, language, line range)
+.TP
+nask\-doc\-codeblock\-add(1)
+Add a fenced code block (appends at the end; \-\-index inserts before block n; \-\-section adds it at the end of a section). The language is REQUIRED: MD040 requires a fenced code block to carry an info string, and this surface never guesses one (curated list, exact match): rust, python, sh, bash, yaml, json, toml, markdown, text, mermaid, katex, math, plantuml, gantt, sql, go, typescript, javascript, html, css, dockerfile, makefile
+.TP
+nask\-doc\-codeblock\-edit(1)
+Replace the language and/or content of block n
+.TP
+nask\-doc\-codeblock\-remove(1)
+Remove block n entirely (including its trailing blank line)
+.TP
+nask\-doc\-codeblock\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

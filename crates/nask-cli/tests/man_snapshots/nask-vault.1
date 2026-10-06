@@ -1,0 +1,51 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault \- Vault\-scoped operator commands: facts, overview, index maintenance, validation, and health
+.SH SYNOPSIS
+\fBnask vault\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Vault\-scoped operator commands: facts, overview, index maintenance, validation, and health.
+.PP
+`info` and `overview` are read\-only reports; `index` manages the derived full\-text search index. The group is the single home for operations that act on the vault as a whole.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+nask\-vault\-info(1)
+Show vault facts: root path, doc/issue counts, embedded\-block parser mode, the auto\-index toggle, and the effective workflow (status machine plus issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity)
+.TP
+nask\-vault\-overview(1)
+Show the deterministic vault overview: doc\-type counts, issue\-status distribution, archive and orphan/dangling totals, top linked clusters, and the link\-integrity summary
+.TP
+nask\-vault\-index(1)
+Manage the derived full\-text search index
+.TP
+nask\-vault\-archive(1)
+Archive lifecycle: hydrate records back to markdown, and the read\-only list/inspect/verify reports
+.TP
+nask\-vault\-fmt(1)
+Format markdown files with the fix\-based engine: apply every available fix (markdown rules, rumdl `MD0xx`) to the vault or to specific files
+.TP
+nask\-vault\-lint(1)
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask\-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related\-issues consistency, `<details>` blocks)
+.TP
+nask\-vault\-validate(1)
+Validate the vault against the schema and lint it
+.TP
+nask\-vault\-doctor(1)
+Diagnose vault health, or repair it with the `fix` subcommand
+.TP
+nask\-vault\-resources(1)
+List the served MCP resources — the CLI\-only porcelain over the same listing the protocol\*(Aqs `resources/list` channel serves
+.TP
+nask\-vault\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

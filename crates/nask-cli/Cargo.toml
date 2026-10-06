@@ -1,0 +1,35 @@
+[package]
+name = "nask-cli"
+description = "Nask CLI — typed Markdown knowledge base, one command per capability"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nask"
+path = "src/main.rs"
+
+[dependencies]
+nask-api = { workspace = true }
+nask-core = { workspace = true }
+clap = { workspace = true }
+clap_complete = "4"
+serde = { workspace = true }
+serde_json = "1"
+anyhow = { workspace = true }
+serde_yaml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+unicode-width = "0.2"
+tantivy = "0.26.2"
+
+[dev-dependencies]
+regex = "1"
+unicode-width = "0.2"
+gix = { version = "0.87.1", default-features = false, features = ["revision", "sha1", "comfort"] }
+temp-env = "0.3"

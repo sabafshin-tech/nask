@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-ITEM-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-item\-add \- Append `{bullet} {item}` to the last list in the section, or start a new list when the section has none
+.SH SYNOPSIS
+\fBnask doc item add\fR [\fB\-\-expect\-version\fR] [\fB\-\-bullet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-item\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Append `{bullet} {item}` to the last list in the section, or start a new list when the section has none
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-item\fR \fI<ITEM>\fR
+Item text (single line; must not be empty)
+.TP
+\fB\-\-bullet\fR \fI<BULLET>\fR [default: \-]
+List marker: `\-`, `*`, `+`, or a numbered marker like `1.` (default `\-`)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

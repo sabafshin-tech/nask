@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-CALLOUT-ADD 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-callout\-add \- Append a `> [!KIND]` callout (NOTE, TIP, WARNING, DANGER) at the end of the section
+.SH SYNOPSIS
+\fBnask doc callout add\fR [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-kind\fR> <\fB\-\-text\fR> <\fIID\fR> [\fIPATH\fR]
+.SH DESCRIPTION
+Append a `> [!KIND]` callout (NOTE, TIP, WARNING, DANGER) at the end of the section
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the doc\*(Aqs current bytes. Optional for this operation: without a token the write proceeds safely on its own; if you supply one it is still enforced, so a stale token is rejected loudly
+.TP
+\fB\-\-kind\fR \fI<KIND>\fR
+Callout kind: NOTE, TIP, WARNING, DANGER (case\-insensitive)
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Callout text (may span lines; blank lines become a bare `>`)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Doc id, file stem, or path under docs/
+.TP
+[\fIPATH\fR]
+Heading path segments of the target section
+.SH VERSION
+v0.1.0

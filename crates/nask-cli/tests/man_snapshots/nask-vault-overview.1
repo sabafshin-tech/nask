@@ -1,0 +1,20 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-VAULT-OVERVIEW 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-vault\-overview \- Show the deterministic vault overview: doc\-type counts, issue\-status distribution, archive and orphan/dangling totals, top linked clusters, and the link\-integrity summary
+.SH SYNOPSIS
+\fBnask vault overview\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+Show the deterministic vault overview: doc\-type counts, issue\-status distribution, archive and orphan/dangling totals, top linked clusters, and the link\-integrity summary.
+.PP
+No LLM — the counts ARE the summary, derived from the versioned graph/index state. The MCP counterpart is the `read` tool\*(Aqs `overview` view.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

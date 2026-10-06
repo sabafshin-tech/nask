@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-LIST 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-doc\-list \- List docs, optionally filtered by type
+.SH SYNOPSIS
+\fBnask doc list\fR [\fB\-\-type\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List docs, optionally filtered by type
+.SH OPTIONS
+.TP
+\fB\-\-type\fR \fI<DOC_TYPE>\fR
+Only list docs of this type
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0
