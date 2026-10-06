@@ -6,7 +6,7 @@
 //!
 //! The History renderer emits one `- ` list item per action and the parser
 //! accepts only `- ` items, so a raw line break in any value that lands in
-//! a History entry renders an entry the materialized record can no longer
+//! a History entry renders an entry the materialized record cannot
 //! parse. [`LineBreakViolation`] is the shared refusal: each seam reports
 //! it through its own error enum (`SubtaskError::LineBreak`,
 //! `IssueError::LineBreak`, `ArchiveError::LineBreak`), so a bad argument

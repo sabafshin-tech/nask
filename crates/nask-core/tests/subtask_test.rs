@@ -642,7 +642,7 @@ fn set_subtask_rejects_whitespace_reason() {
 #[test]
 fn set_subtask_rejects_line_break_reasons_before_any_mutation() {
     // The History entry is one `- ` line; a raw break in the reason would
-    // render an entry the issue can no longer parse (and the write would
+    // render an entry the issue cannot parse (and the write would
     // leave the corrupt file behind). The shared single-line guard refuses
     // it before anything is touched.
     let mut issue = make_issue();

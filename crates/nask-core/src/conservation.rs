@@ -48,7 +48,7 @@ pub(crate) fn check_produced_text(
     let before_markers = managed_markers(before);
     if before_markers.contains("History") && !managed_markers(after).contains("History") {
         return Err(
-            "the transform diverged from its input: the managed `## History` tail is no longer \
+            "the transform diverged from its input: the managed `## History` tail is not \
              visible outside code fences in the produced text"
                 .to_string(),
         );

@@ -770,8 +770,8 @@ fn effective_doc_type<'a>(
         ),
         Some(declared) => Some(std::borrow::Cow::Borrowed(declared)),
         // Issue files validate against the built-in spec when the vault
-        // schema no longer declares an issue doc type (dropped docs-side)
-        // — with the declared `issue_fields:` merged in (A2).
+        // schema does not declare an issue doc type — with the declared
+        // `issue_fields:` merged in.
         None if is_issue => Some(std::borrow::Cow::Owned(issue_spec_with(
             &schema.issue_fields,
         ))),

@@ -353,7 +353,7 @@ fn history_render_blank_line_matches_canonical_doc_shape() {
     );
     assert!(
         !rendered.contains("## History\n- "),
-        "flush bullets are the pre-NASK-x7o7 shape: {rendered:?}"
+        "flush bullets are the non-canonical shape: {rendered:?}"
     );
     // The parser still accepts both shapes (write canonical, read both).
     let parsed = parse_issue("issues/NASK-ab12.md", &rendered).expect("render must parse");
@@ -2282,7 +2282,7 @@ fn delete_issue_checked_archived_stale_token_trashes_nothing() {
             err,
             IssueError::Precondition(nask_core::mutation::PreconditionError::Failed { .. })
         ),
-        "the pre-close token no longer binds: {err}"
+        "the pre-close token does not bind: {err}"
     );
     assert_eq!(archive_line_count(&vault, "trash.jsonl"), 0);
     fs::remove_dir_all(&vault.root).ok();
@@ -3518,7 +3518,7 @@ fn write_issue_checked_rejects_stale_version_before_write() {
     let pre = read_issue(&vault, &issue.id).unwrap();
     let pre_version = pre.version();
 
-    // External mutation: the pre-read version no longer matches on disk.
+    // External mutation: the pre-read version does not match on disk.
     let external = fs::read_to_string(&path)
         .unwrap()
         .replace("body", "external edit");
@@ -3665,8 +3665,8 @@ fn write_issue_checked_accepts_the_raw_bytes_token_of_a_hand_edited_file() {
 #[test]
 fn write_issue_checked_accepts_the_canonical_token_of_a_hand_edited_file() {
     // The `Issue::version()` token (canonical render) must also be
-    // accepted — the inner lock-held re-check used to hash raw bytes and
-    // rejected it after the outer check had passed.
+    // accepted — a raw-bytes-only inner re-check would reject it after
+    // the outer check had passed.
     let vault = temp_vault("checked-issue-canonical-token");
     let issue = create_issue(&vault, "Hand edit me", Some("body")).expect("create");
     let _raw_token = hand_edit_issue_to_raw_form(&vault, &issue.id);
@@ -3735,7 +3735,7 @@ fn normalize_labels_trims_rejects_empty_and_dedupes_preserving_order() {
 // ---------------------------------------------------------------------------
 // line-break label values: the label paths build a History entry
 // (`label: +<value>` / `label: -<value>`) from the caller's text, so a
-// raw break would render an entry the issue can no longer parse. The
+// raw break would render an entry the issue cannot parse. The
 // shared line-safety guard refuses the value before any mutation, on
 // every label path (normalize_labels, add_label, remove_label,
 // create-time birth labels).

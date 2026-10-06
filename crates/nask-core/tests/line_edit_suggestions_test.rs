@@ -681,7 +681,7 @@ fn single_100k_char_line_resolves_within_budget() {
     assert_eq!(note.as_deref(), Some(SUGGESTIONS_SKIPPED_NOTE));
     assert!(
         elapsed < 1_500,
-        "100k-char line fuzzy miss took {elapsed}ms (budget 1500ms, NASK-l4bu)"
+        "100k-char line fuzzy miss took {elapsed}ms (budget 1500ms)"
     );
 }
 
@@ -706,7 +706,7 @@ fn ten_thousand_line_doc_resolves_within_budget() {
     assert_eq!(resolved, 10_000);
     assert!(
         elapsed < 1_500,
-        "10k-line exact resolve took {elapsed}ms (budget 1500ms, NASK-l4bu)"
+        "10k-line exact resolve took {elapsed}ms (budget 1500ms)"
     );
 
     // Fuzzy miss fails fast with the skip note (no scoring sweep over 10k lines).
@@ -719,7 +719,7 @@ fn ten_thousand_line_doc_resolves_within_budget() {
     assert_eq!(note.as_deref(), Some(SUGGESTIONS_SKIPPED_NOTE));
     assert!(
         elapsed < 1_500,
-        "10k-line fuzzy miss took {elapsed}ms (budget 1500ms, NASK-l4bu)"
+        "10k-line fuzzy miss took {elapsed}ms (budget 1500ms)"
     );
 }
 
@@ -748,7 +748,7 @@ fn near_threshold_within_guard_dp_completes_within_budget() {
     }
     assert!(
         elapsed < 1_500,
-        "in-guard DP sweep took {elapsed}ms (budget 1500ms, NASK-l4bu)"
+        "in-guard DP sweep took {elapsed}ms (budget 1500ms)"
     );
 }
 
@@ -776,6 +776,6 @@ fn oversized_anchor_fails_fast_within_budget() {
     );
     assert!(
         elapsed < 500,
-        "oversized anchor took {elapsed}ms (budget 500ms, NASK-l4bu)"
+        "oversized anchor took {elapsed}ms (budget 500ms)"
     );
 }

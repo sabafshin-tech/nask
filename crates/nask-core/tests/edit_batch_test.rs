@@ -2386,7 +2386,7 @@ fn archived_record_body_fencing_history_survives_a_record_level_edit() {
     // The record-level re-append re-parses the rendered record's
     // markdown, so the managed-tail boundary scan runs on this path too.
     // The archived path is not
-    // reachable by the truncation today because the record's render is
+    // reachable by the truncation because the record's render is
     // always folded when it has any managed content (a closed record
     // carries its close entry), and the folded `<details>` boundary
     // short-circuits the bare-heading scan — this test is the tripwire:
@@ -2465,8 +2465,8 @@ fn archived_record_body_fencing_history_survives_a_record_level_edit() {
 fn archived_record_body_fencing_description_survives_a_record_level_edit() {
     // The record-level re-append re-parses the rendered record's
     // markdown, so the description-start scan runs on this path too. It
-    // is not reachable by the truncation
-    // today: the archived snapshot text is `render_issue(record)`, which
+    // is not reachable by the truncation:
+    // the archived snapshot text is `render_issue(record)`, which
     // emits the real `## Description` heading above the body whenever the
     // body is non-empty, so a quotation inside the body can never be the
     // first match — this test is the tripwire: if that render invariant

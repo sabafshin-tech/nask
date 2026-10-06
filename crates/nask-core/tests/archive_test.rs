@@ -735,7 +735,7 @@ fn archive_defaults_derive_from_the_active_machine() {
     assert_eq!(
         fsm,
         ArchiveConfig::default(),
-        "the FSM derivation must equal the historical static block"
+        "the FSM derivation must equal the static block"
     );
 
     // A free-form machine can hold every status: every non-closed status
@@ -952,7 +952,7 @@ fn compact_log_retention_max_lines_evicts_oldest_effective_ids() {
     assert_eq!(report.evicted_ids.len(), 2, "{report:?}");
     // The two OLDEST effective ids (by first-seen order) go first.
     assert_eq!(report.evicted_ids, vec![ids[0].clone(), ids[1].clone()]);
-    // The evicted ids no longer resolve; the kept ones do.
+    // The evicted ids do not resolve; the kept ones do.
     assert_eq!(archive::read_archived(&vault, &ids[0]).unwrap(), None);
     assert!(archive::read_archived(&vault, &ids[2]).unwrap().is_some());
     assert_eq!(archive_text(&vault, "closed.jsonl").lines().count(), 4);

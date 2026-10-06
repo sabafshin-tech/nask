@@ -81,7 +81,7 @@ fn create_writes_slugged_file_with_all_auto_fields() {
     assert_eq!(
         id.len(),
         "NASK-xxxxxx".len(),
-        "new vaults default to 6-char ids (NASK-lw17)"
+        "new vaults default to 6-char ids"
     );
     assert!(!fm_str(fm, "created").is_empty());
     assert!(!fm_str(fm, "updated").is_empty());
@@ -432,7 +432,7 @@ fn create_doc_history_append_keeps_blank_line_after_heading() {
     );
     assert!(
         !text.contains("## History\n- "),
-        "flush bullets are the pre-NASK-x7o7 shape: {text:?}"
+        "flush bullets are the non-canonical shape: {text:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

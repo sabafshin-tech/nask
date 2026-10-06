@@ -514,7 +514,7 @@ pub enum IssueError {
     /// A caller-supplied value that must stay on a single line carries a
     /// line break: the History renderer emits one `- ` list item per
     /// action and the parser accepts only `- ` items, so a raw break
-    /// would render an entry the materialized issue can no longer parse.
+    /// would render an entry the materialized issue cannot parse.
     /// The shared line-safety guard's variant.
     #[error(transparent)]
     LineBreak(#[from] crate::line_safety::LineBreakViolation),
@@ -808,7 +808,7 @@ pub fn create_issue_full(
 /// anywhere is trimmed, non-empty, and member-matchable via
 /// `tags:<label>` search. A label carrying a line break is refused by the
 /// shared line-safety guard: the label paths build History
-/// entries, and a raw break would render an entry the issue can no longer
+/// entries, and a raw break would render an entry the issue cannot
 /// parse.
 ///
 /// # Errors
@@ -1740,7 +1740,7 @@ pub fn validate_issue_version_on_disk(
 /// read emits ([`crate::edit_batch::version_for`] over the file text).
 /// A hand-written file whose bytes differ from its canonical render
 /// therefore updates normally; the write canonicalizes the file (loudly
-/// when the raw token was the match).
+/// when the raw token matched).
 ///
 /// An empty caller token is the typed `precondition_required` class
 /// ([`IssueError::Precondition`]) before any read; a stale token is the
@@ -1772,7 +1772,7 @@ pub fn write_issue_checked(
     let current = read_issue(vault, &issue.id)?;
     check_issue_version_on_disk(vault, &current, expected_version).map_err(IssueError::from)?;
     if current.version() != expected_version {
-        // The dual check passed, so the raw-bytes token was the match.
+        // The dual check passed, so the raw-bytes token matched.
         eprintln!(
             "nask: {}: the file's bytes differ from the canonical render; the \
              raw-bytes version token matched — writing the canonical form",
@@ -2344,7 +2344,7 @@ pub fn restore_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pa
     // resurrected. A concurrent re-trash that appended a newer record is
     // never silently pruned — the checked prune refuses loudly
     // (the stale archive precondition) and the newer record survives, so a
-    // stale restore can no longer undo a delete that landed mid-restore.
+    // stale restore cannot undo a delete that landed mid-restore.
     crate::archive::remove_trash_record_checked(vault, &record).map_err(IssueError::from)?;
     Ok(path)
 }
@@ -2359,13 +2359,13 @@ pub fn restore_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pa
 /// both are reserved keys, never
 /// re-emitted. The lock spans the whole read-modify-write cycle, so a
 /// concurrent MCP mutation can never interleave between the post-editor
-/// read and the repaired write — the direct `fs::write` this replaces
-/// took no lock and wrote non-atomically.
+/// read and the repaired write — a direct `fs::write` would take no lock
+/// and write non-atomically.
 ///
 /// # Errors
 ///
 /// [`IssueError::Io`] on filesystem errors; [`IssueError::Parse`] when
-/// the edited file no longer parses as an issue, or its canonical render
+/// the edited file does not parse as an issue, or its canonical render
 /// would not.
 pub fn repair_after_editor_edit(
     vault: &crate::vault::Vault,
@@ -2432,8 +2432,8 @@ pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>
         // the FIRST alphanumeric run after the prefix dash — stopping at
         // the slug's first dash (a legacy 4/5-char ID with a slug must
         // not be read as the whole stem, or `fix_layout` would append
-        // the slug a second time). A run of 6+ chars keeps the historical
-        // 6-char fast path (truncate to [`crate::ids::DEFAULT_ID_LENGTH`]).
+        // the slug a second time). A run of 6+ chars takes the 6-char
+        // fast path (truncate to [`crate::ids::DEFAULT_ID_LENGTH`]).
         let id = if let Some(rest) = stem.split_once('-') {
             let code = &rest.1;
             let code_len = code.chars().take_while(char::is_ascii_alphanumeric).count();
@@ -3010,7 +3010,7 @@ pub fn render_issue(issue: &Issue) -> String {
 /// Validate a close reason: non-empty and a single line. Line breaks are
 /// rejected because the History renderer emits one `- ` list item per
 /// action and the parser accepts only `- ` items — a raw line break
-/// would render an entry the materialized issue can no longer parse.
+/// would render an entry the materialized issue cannot parse.
 fn validate_close_reason(reason: &str) -> Result<(), IssueError> {
     if reason.trim().is_empty() {
         return Err(IssueError::EmptyReason);
@@ -3957,7 +3957,7 @@ fn body_and_history<'a>(
     // dropped in silence.
     check_tail_placement(path, rest, &body, desc_after_tail, tail_end)?;
     // The Comments section's own content check runs after the tail check, so
-    // every shape refused today keeps its existing message — and a block the
+    // every refused shape keeps its existing message — and a block the
     // reader cannot parse stays the reader's diagnostic (`Malformed`); this
     // check only adds refusals the suffix region cannot see.
     if let Some(heading) = comments_heading {

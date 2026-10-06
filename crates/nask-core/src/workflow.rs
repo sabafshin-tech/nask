@@ -761,7 +761,7 @@ pub const DEFAULT_CONFIG_YAML: &str = include_str!("../resources/misc/default-co
 /// The full-FSM output is byte-identical to the static fragment.
 #[must_use]
 pub fn default_config_fragment(machine: &StatusMachine) -> String {
-    // The static fragment is the types block plus the historical archive
+    // The static fragment is the types block plus the archive
     // block; regenerate the archive half from the machine. The marker is
     // the archive comment's first line — the split keeps ONE source for
     // the types map.
@@ -1104,9 +1104,9 @@ impl TypeMachine {
     ///    type stands — those templates stay body-only.
     ///
     /// Type-adjacent names the default map never declared (`story`,
-    /// `subtask`) are rejected loudly with the declared types: their
-    /// bundled bodies were dropped, and a silent fallback to the default
-    /// type was the bug this rule fixes.
+    /// `subtask`) are rejected loudly with the declared types: they carry
+    /// no bundled bodies, and a silent fallback to the default type is
+    /// what this rule rejects.
     ///
     /// # Errors
     ///

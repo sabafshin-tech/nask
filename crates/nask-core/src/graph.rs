@@ -1579,7 +1579,7 @@ pub struct RenameReport {
 /// true-delta baseline.
 ///
 /// The link check uses a FRESH graph (never the cache — post-mutation
-/// state). Archived nodes' links are historical records and are never
+/// state). Archived nodes' links are frozen records and are never
 /// part of the rewritten set, so unresolved links of archived records
 /// do not fail the report (a rename cannot repair history).
 ///
@@ -1638,7 +1638,7 @@ pub fn rename_report(
         }
         if !live_nodes.contains(path.as_str()) {
             // Archived or vanished files were not (or cannot be)
-            // rewritten; they are historical, not a repair.
+            // rewritten; they are history, not a repair.
             continue;
         }
         if backlinks.contains(path) {

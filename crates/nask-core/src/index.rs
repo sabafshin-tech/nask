@@ -537,7 +537,7 @@ impl Index {
         }
         let query = BooleanQuery::new(clauses);
 
-        // tantivy 0.26: `TopDocs` itself is no longer a `Collector`; call
+        // tantivy 0.26: `TopDocs` itself is not a `Collector`; call
         // `order_by_score` to get the score-ordered collector.
         let top = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut hits = Vec::with_capacity(top.len());
@@ -655,7 +655,7 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
     // closed log becomes one document with path
     // `issues/.archive/closed.jsonl#<id>` and the `archived` marker, so
     // compacted issues stay full-text searchable and status-filterable.
-    // Historical superseded lines are skipped (last-line-wins already
+    // Superseded lines are skipped (last-line-wins already
     // resolved them) and trash records are not indexed at all — deleted
     // issues leave search, matching their markdown counterpart.
     // A record whose id is live (reopened or
@@ -791,7 +791,7 @@ pub fn rebuild_pending(vault: &Vault, auto: bool) -> Result<bool, IndexError> {
 ///
 /// The index is stale when no snapshot was recorded (missing index, or an
 /// index built before snapshots existed), when the current source file
-/// list no longer matches the snapshot (new, changed, or trashed docs
+/// list does not match the snapshot (new, changed, or trashed docs
 /// and issues), or when the vault's declared enum fields changed (the
 /// declared set is part of the index schema). A vault whose declared-field
 /// configuration cannot be read reports stale, so the rebuild surfaces
@@ -1042,7 +1042,7 @@ fn build_schema(declared: &BTreeMap<String, EnumField>) -> (Schema, IndexFields)
     );
     let archived = builder.add_text_field("archived", STRING | STORED);
     // Schema v5: structure-aware query fields — STRING
-    // indexed + STORED (cheap storage, useful for debugging and tests).
+    // indexed + STORED (cheap storage, useful for tests).
     // Schema v8: multi-valued — ONE `add_text` per value
     // (a TermQuery then matches any member).
     let headings = builder.add_text_field("headings", STRING | STORED);

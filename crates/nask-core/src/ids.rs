@@ -118,7 +118,7 @@ fn base36_u128(mut n: u128, width: usize) -> String {
     digits.iter().rev().map(|&b| b as char).collect()
 }
 
-/// Every id currently in the vault: issue file stems across all status
+/// Every id in the vault: issue file stems across all status
 /// subdirectories, ids from archive records under `issues/.archive/`
 /// (jsonl lines carrying an `id` field, plus markdown frontmatter)
 /// when present, and doc frontmatter ids under `docs/`. Trash

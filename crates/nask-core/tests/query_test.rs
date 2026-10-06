@@ -877,7 +877,7 @@ fn compile_not_only_returns_complement() {
     );
 
     // Nested in an AND: the negative must not drag the positive down
-    // (`type:task AND NOT status:closed` previously matched nothing).
+    // (`type:task AND NOT status:closed` matches the open task).
     let expr = query::parse_query("type:task NOT status:closed").unwrap();
     assert_eq!(
         dsl_hits(&expr, &docs),

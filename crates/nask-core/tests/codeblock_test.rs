@@ -101,7 +101,7 @@ fn codeblock_edit_allows_blocks_appended_after_comments() {
     assert_eq!(blocks[2].lang, "bash", "block 3 is the appended block");
 
     let changed = codeblock_edit(COMMENTS_DOC_TAIL, 3, Some("bash"), Some("echo hi\n"))
-        .expect("post-Comments block is editable (NASK-tiq7)");
+        .expect("post-Comments block is editable");
     assert!(changed.changed);
     let reparsed = codeblocks(&changed.text);
     assert_eq!(reparsed.len(), 3);

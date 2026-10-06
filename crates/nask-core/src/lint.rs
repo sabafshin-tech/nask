@@ -1483,7 +1483,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
                 column: 0,
                 message: format!(
                     "filename slug {actual_slug:?} does not match title-derived slug \
-                     {expected_slug:?} (the title no longer derives this slug — retitle \
+                     {expected_slug:?} (the title does not derive this slug — retitle \
                      through the issue update command or the issue_update tool to \
                      regenerate the slug, or restore the title)"
                 ),

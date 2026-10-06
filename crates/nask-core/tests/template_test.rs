@@ -1838,7 +1838,7 @@ fn enriched_format_templates_render_researched_sections() {
 fn docs_templates_have_real_frontmatter_keys_not_comments() {
     let dir = temp_dir("docs-keys");
     let vault = bare_vault(&dir);
-    // Template -> keys that must be REAL frontmatter fields (previously
+    // Template -> keys that must be REAL frontmatter fields (not
     // commented-out as `# key:` lines).
     let expected: &[(&str, &[&str])] = &[
         ("adr", &["consulted", "informed", "category"]),
@@ -1922,7 +1922,7 @@ fn builtin_library_includes_nask_62ia_types() {
     ] {
         assert!(
             names.contains(&required),
-            "missing NASK-62ia template {required}: {names:?}"
+            "missing built-in template {required}: {names:?}"
         );
     }
 }
@@ -2197,7 +2197,7 @@ fn nask_62ia_templates_live_in_per_type_subdirs() {
     for (type_dir, file) in new_dirs {
         assert!(
             root.join("docs").join(type_dir).join(file).is_file(),
-            "NASK-62ia template missing: resources/templates/docs/{type_dir}/{file}"
+            "built-in template missing: resources/templates/docs/{type_dir}/{file}"
         );
     }
     let variants: &[(&str, &str)] = &[
@@ -2209,7 +2209,7 @@ fn nask_62ia_templates_live_in_per_type_subdirs() {
     for (type_dir, file) in variants {
         assert!(
             root.join("docs").join(type_dir).join(file).is_file(),
-            "NASK-62ia variant missing: resources/templates/docs/{type_dir}/{file}"
+            "template variant missing: resources/templates/docs/{type_dir}/{file}"
         );
     }
 }

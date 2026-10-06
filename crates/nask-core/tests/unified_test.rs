@@ -4683,7 +4683,7 @@ fn content_ops_reject_on_archived_issue_records() {
 fn related_batches_keep_their_own_history_entries_without_a_generic_body_entry() {
     // The relationships family records its own semantic entry; the
     // batch-level `body: updated` fact is the content family's (its ops
-    // carry no entry of their own). Pinned so a future change to this
+    // carry no entry of their own). Pinned so a change to this
     // division is deliberate, not drift.
     let vault = temp_vault("content-op-related-history");
     let issue = content_issue(&vault, "related history");

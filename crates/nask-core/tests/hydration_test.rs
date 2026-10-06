@@ -122,7 +122,7 @@ fn noop_edit_keeps_materialized_file() {
     let issue = issue::read_issue(&vault, &closed.id).unwrap();
     let path = issue::materialize_issue(&vault, &issue).unwrap();
 
-    // Policy (documented in the README): a no-op edit keeps the
+    // Policy: a no-op edit keeps the
     // materialized file — an edited issue is by definition active again,
     // so there is nothing to revert to the archive. The file must exist
     // and stay resolvable.

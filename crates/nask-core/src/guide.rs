@@ -37,7 +37,7 @@
 //! an authored page closes with `## See also` and two to five
 //! cross-references (the index page is exempt from the count but keeps
 //! the section last); a runtime-rendered page is renderer-owned — it
-//! carries no authored `## See also` tail today, and the hybrid
+//! carries no authored `## See also` tail, and the hybrid
 //! `reference/lint` page closes with the rumdl catalogue rendered last.
 
 use std::fmt::Write as _;
@@ -175,8 +175,8 @@ pub struct Page {
     /// The owning area (a grouping label, not a tracker reference).
     pub owner: &'static str,
     /// The index page: exempt from the stem/title shape rule (its wiki
-    /// stem is the tree's index, and the future wiki sync maps it to
-    /// the wiki home page).
+    /// stem is the tree's index; the wiki sync maps it to the wiki
+    /// home page).
     pub index: bool,
 }
 

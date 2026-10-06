@@ -103,9 +103,9 @@ pub struct UnifiedRead {
     pub metrics: ReadMetrics,
 }
 
-/// The outcome class of a completed read: `ok` today; the
-/// field rides the wire so a future partial/healed outcome slots in
-/// without a second migration (the healing precedent).
+/// The outcome class of a completed read: `ok`; the field rides the
+/// wire so a partial/healed outcome slots in without a second
+/// migration (the healing precedent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadOutcome {
@@ -504,8 +504,8 @@ pub struct UnifiedEditResult {
     #[serde(default, skip_serializing_if = "crate::warning::is_false")]
     pub warnings_truncated: bool,
     /// Loud edit-mechanics advisories for a batch that applies but
-    /// changes the line structure beyond a pure content swap: currently
-    /// `replace` splices whose payload drops or adds the selected
+    /// changes the line structure beyond a pure content swap: `replace`
+    /// splices whose payload drops or adds the selected
     /// range's trailing separator or changes its newline count — the
     /// note names the class and the real shift of the following lines.
     /// Empty for a clean batch (a byte-exact no-op and a same-structure
@@ -4236,7 +4236,7 @@ fn line_edit_seam(
         crate::line_edit::MatchKind::Whitespace => 1,
         crate::line_edit::MatchKind::Similarity => 2,
         // Reserved healing arm — never produced by the cascade, ranked
-        // most approximate so a future mixed batch verifies.
+        // most approximate so a mixed batch verifies.
         crate::line_edit::MatchKind::Healed => 3,
     };
     let best = resolved
@@ -5806,7 +5806,7 @@ mod element_seam_tests {
                         .as_deref()
                         .unwrap_or_default()
                         .contains("self-link"),
-                    "NASK-9y2y id-based self check fires: {:?}",
+                    "id-based self check fires: {:?}",
                     rejection.ops[0].reason
                 );
             }

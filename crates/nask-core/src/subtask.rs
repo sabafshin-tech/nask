@@ -103,7 +103,7 @@ pub enum SubtaskError {
     EmptyReason,
     /// The reason carries a line break: the History renderer emits one
     /// `- ` list item per action, and a raw break would render an entry
-    /// the issue can no longer parse.
+    /// the issue cannot parse.
     #[error(transparent)]
     LineBreak(#[from] crate::line_safety::LineBreakViolation),
 }

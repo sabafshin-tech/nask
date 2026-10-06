@@ -238,7 +238,7 @@ impl Vault {
     /// and report `true`. A vault that already pins any `status_*` key
     /// is left untouched (`false`). This is the one-time, loud
     /// `nask doctor --fix` backfill: after it runs, the vault's behavior
-    /// no longer depends on an ambient default.
+    /// does not depend on an ambient default.
     ///
     /// # Errors
     ///
@@ -940,8 +940,7 @@ pub struct PortabilityFinding {
 ///   preflight warning. The probe uses std
 ///   [`std::fs::Permissions::readonly`], which reads the Unix write bits
 ///   and the Windows `FILE_ATTRIBUTE_READONLY` flag alike — the probe is
-///   platform-neutral; the Unix leg is exercised today and the Windows
-///   CI leg validates it when the matrix lands.
+///   platform-neutral; the Unix leg is exercised.
 ///
 /// Both are report-only by design — there is no safe auto-repair:
 /// renaming a colliding stem would orphan its wikilinks, and clearing a

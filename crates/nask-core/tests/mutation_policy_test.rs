@@ -93,7 +93,7 @@ fn check_mismatch_is_the_failed_class() {
         error
             .reason()
             .contains("stale version: you sent sha256:sent"),
-        "the NASK-sy70 reason names the caller token first: {}",
+        "the reason names the caller token first: {}",
         error.reason()
     );
     assert!(error.reason().contains("current is sha256:current"));

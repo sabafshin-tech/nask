@@ -256,7 +256,7 @@ pub enum SearchReplaceFault {
     AnchorMiss,
     /// The anchor matched several lines (a hard reject).
     Ambiguity,
-    /// A supplied token no longer matched the target's current bytes.
+    /// The supplied token did not match the target's current bytes.
     Stale,
     /// A stale rejection whose unique anchor still resolves clean
     /// against the live bytes — the whole-file false reject the

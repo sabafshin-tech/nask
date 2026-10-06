@@ -201,7 +201,7 @@ fn edit_batch_stale_verdicts_render_from_the_seam() {
             "stale version: you sent sha256:stale, current is {}",
             snapshot.version()
         ),
-        "the verdict reason is the seam's NASK-sy70 line"
+        "the verdict reason is the shared stale-rejection line"
     );
     assert!(
         verdicts[0]

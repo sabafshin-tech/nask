@@ -684,7 +684,7 @@ pub enum LegacyFlatTemplateKind {
     /// `.nask/templates/issues/<name>.md`.
     IssueTemplate,
     /// The name matches BOTH registries. The two registries are
-    /// disjoint today (verified by tests), but if a name ever matches
+    /// disjoint (verified by tests), but if a name ever matches
     /// both, `--fix` refuses: guessing a side could move a doc
     /// template into the issue namespace — the exact collision this
     /// split exists to kill.

@@ -133,17 +133,16 @@ pub enum MatchKind {
     /// at or above the threshold. Approximate, with a float score — the
     /// caller MUST verify the edit.
     Similarity,
-    /// RESERVED for a future healing path: the anchor
+    /// RESERVED for a healing path: the anchor
     /// failed every tolerant tier and a healing pass recovered it. The
     /// cascade never produces this arm — it exists so the
-    /// wire taxonomy is stable (`healed`) before the capability-gated
-    /// path lands.
+    /// wire taxonomy is stable (`healed`).
     Healed,
 }
 
 impl MatchKind {
     /// The stable classification string: `exact | whitespace |
-    /// similarity` (the issue's `exact|whitespace|fuzzy|similarity`
+    /// similarity` (the `exact|whitespace|fuzzy|similarity`
     /// classification; `Similarity` is the fuzzy tier — VS Code's
     /// cascade splits the same fallback into line-fuzzy and similarity).
     #[must_use]
@@ -159,7 +158,7 @@ impl MatchKind {
     /// Whether this match class is approximate: whitespace and
     /// similarity results must be verified by the caller. The reserved
     /// `healed` arm verifies too (healing rewrites what the caller
-    /// asked for — a future healing contract will refine this).
+    /// asked for).
     #[must_use]
     pub const fn is_approximate(self) -> bool {
         !matches!(self, Self::Exact)

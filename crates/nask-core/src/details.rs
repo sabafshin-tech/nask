@@ -214,7 +214,7 @@ struct Line {
     end: usize,
 }
 
-/// The scanner state of the currently open block.
+/// The scanner state of the open block.
 #[derive(Debug, Default)]
 struct OpenBlock {
     /// 1-based index (top-level blocks so far + 1).

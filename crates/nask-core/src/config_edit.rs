@@ -89,7 +89,7 @@ pub struct ConfigWriteResult {
 ///
 /// [`config::ConfigError::Precondition`] (the typed fold —
 /// `precondition_required` / `precondition_failed`) when the caller
-/// token is absent or no longer matches;
+/// token is absent or does not match;
 /// [`config::ConfigError::Refused`] for non-settable keys;
 /// [`config::ConfigError::InvalidValue`] for a non-scalar / null value;
 /// [`config::ConfigError::ValidationFailed`] when the edited candidate

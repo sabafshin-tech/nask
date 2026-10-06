@@ -2000,7 +2000,7 @@ fn pairing_drift_row(path: &Path, document: &Document, stamp_field: &str) -> Opt
 /// History entry exists — a doc or issue with no entry (a fresh create)
 /// cannot be judged from its bytes. Archived records (the compacted
 /// JSONL snapshots) are deliberately out of scope: the check is a
-/// live-markdown invariant, and the snapshot logs' historical drift is
+/// live-markdown invariant, and the snapshot logs' drift is
 /// not a live-file pairing problem. The finding is report-only (a
 /// warning class): the pair heals on the next write through the
 /// canonical path, not by a repair.

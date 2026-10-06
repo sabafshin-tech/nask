@@ -16,7 +16,7 @@
 //! arXiv:2604.18170v1 §2.1) is a gap that is never written, so only
 //! the genuinely changed byte ranges are spliced. Identical input
 //! becomes a zero-width no-op, and overlap/protection checks see only
-//! the bytes actually written (a lifted interior run can no longer
+//! the bytes actually written (a lifted interior run cannot
 //! collide with a sibling edit). An interior beyond the multi-span
 //! bound falls back to the single contiguous inner delta (the
 //! documented bounded analogue).
@@ -1582,7 +1582,7 @@ pub fn apply_batch_to_target(
         }
         TargetKind::ArchivedIssue => {
             // Routed to apply_batch_to_archived before the lock; kept
-            // exhaustive for future extension.
+            // exhaustive.
             return Err(EditBatchError::Snapshot(
                 "archived targets route through the archived critical section".to_string(),
             ));
@@ -2893,10 +2893,9 @@ fn canonical_target(vault: &Vault, target: &Target) -> Result<(Target, PathBuf),
 /// create/read/write WITHOUT truncation, then take the blocking
 /// `File::lock`. Every lock surface acquires through here, so the
 /// concurrency discipline — lock dir, key digest, open flags, blocking
-/// acquire — has exactly ONE site; a policy change can no longer miss a
+/// acquire — has exactly ONE site; a policy change cannot miss a
 /// copy silently (a missed lock is a concurrency hazard, not a compile
-/// error). Lock keys and file names are unchanged from the five
-/// per-surface bodies this replaces.
+/// error). Lock keys and file names match the per-surface lock bodies.
 fn lock_keyed(vault: &Vault, key: &str) -> std::io::Result<File> {
     let lock_dir = vault.root.join(".nask").join("locks");
     fs::create_dir_all(&lock_dir)?;

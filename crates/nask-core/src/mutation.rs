@@ -124,7 +124,7 @@ pub enum PreconditionError {
         /// The named recovery call.
         recovery: Box<RecoveryCall>,
     },
-    /// The supplied token no longer matches the target's current bytes.
+    /// The supplied token does not match the target's current bytes.
     #[error("stale version: you sent {sent}, current is {current} — re-read the target and retry")]
     Failed {
         /// The caller-facing target reference.

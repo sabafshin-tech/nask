@@ -9,7 +9,7 @@
 //!
 //! This replaces the template-detection skip heuristic for `## History`
 //! (the `doc_sections` config): a type whose template carries its own
-//! revision history no longer exempts itself by inspection — the vault
+//! revision history does not exempt itself by inspection — the vault
 //! declares it:
 //!
 //! ```yaml
@@ -24,7 +24,7 @@
 //! ```
 //!
 //! Missing keys default to enabled for the built-in sections
-//! (`history` / `comments` / `related`) — the historical convention —
+//! (`history` / `comments` / `related`) — the established convention —
 //! and to **disabled** for the doc-format toggles (`toc` /
 //! `numbering`): those reshape the document's content, so they are
 //! opt-in. Unknown section keys and non-boolean values error loudly

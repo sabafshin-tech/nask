@@ -1065,7 +1065,7 @@ pub fn write_doc_text(vault: &Vault, id_or_path: &str, text: &str) -> Result<Doc
 /// # Errors
 ///
 /// Same as [`write_doc_text`], plus [`DocError::Precondition`] when the
-/// caller's token is absent or no longer current.
+/// caller's token is absent or not current.
 pub fn write_doc_text_checked(
     vault: &Vault,
     id_or_path: &str,
@@ -1307,7 +1307,7 @@ pub fn write_doc_body(vault: &Vault, id_or_path: &str, body: &str) -> Result<Doc
 /// # Errors
 ///
 /// Same as [`write_doc_body`], plus [`DocError::Precondition`] when the
-/// caller's token is absent or no longer current.
+/// caller's token is absent or not current.
 pub fn write_doc_body_checked(
     vault: &Vault,
     id_or_path: &str,
@@ -1754,9 +1754,8 @@ pub fn import_doc_opts_with_schema(
 
     if !opts.dry_run {
         // The converted document is written through the shared
-        // atomic writer (same-dir temp → sync_all → rename) — the direct
-        // `fs::write` here was the unchecked straggler of the
-        // write_atomic class.
+        // atomic writer (same-dir temp → sync_all → rename) — a direct
+        // `fs::write` would bypass the write_atomic class.
         crate::edit_batch::write_atomic(path, &final_text)?;
     }
     Ok(ImportOutcome::Converted {
@@ -1993,7 +1992,7 @@ pub fn set_doc_category(
 }
 
 /// Same as [`set_doc_category`], plus [`DocError::Precondition`] when
-/// the caller's `expected_version` is absent or no longer current. The version
+/// the caller's `expected_version` is absent or not current. The version
 /// is checked against the doc the function resolves, before any move
 /// or write — a stale token never relocates the file. The final
 /// frontmatter write goes through [`write_doc_text_checked`] so a
@@ -2008,7 +2007,7 @@ pub fn set_doc_category(
 /// # Errors
 ///
 /// Same as [`set_doc_category`], plus [`DocError::Precondition`] when
-/// the caller's token is absent or no longer current, or when an inbound
+/// the caller's token is absent or not current, or when an inbound
 /// file's captured token is stale (the move is aborted and the file is
 /// left at its original path).
 pub fn set_doc_category_checked(
@@ -2492,7 +2491,7 @@ pub(crate) fn apply_inbound_rewrites(
 /// # Errors
 ///
 /// [`DocError::Io`] on filesystem errors; [`DocError::Precondition`] when
-/// the caller's token is absent or no longer current.
+/// the caller's token is absent or not current.
 fn write_plain_markdown_checked(
     vault: &Vault,
     path: &Path,

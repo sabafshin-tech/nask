@@ -634,7 +634,7 @@ fn default_rules_enable_md060_with_compact_style() {
 fn md060_section_style_override_relaxes_the_check() {
     // `[MD060] style = "any"` replaces the curated compact default: the
     // rule detects and preserves whatever style a table uses, so a
-    // consistently aligned (padded) table no longer fires — while a
+    // consistently aligned (padded) table does not fire — while a
     // compact table stays clean. (A *mixed* shape — padded cells with a
     // compact delimiter — has no preserved style and still fires.)
     let aligned_table = "| Name  | Age |\n| ----- | --- |\n| Alice | 30  |\n";
@@ -978,7 +978,7 @@ fn default_rules_fire_md070_on_nested_fence_collision() {
 #[test]
 fn default_rules_fire_md073_on_stale_toc_entry() {
     // MD073 validates hand-written `<!-- toc -->` blocks: an entry whose
-    // heading no longer exists, and a heading with no entry, both fire.
+    // heading does not exist, and a heading with no entry, both fire.
     // (nask's own auto TOC is marker-free, so canonical output is inert.)
     assert_default_fires(
         "# T\n\n<!-- toc -->\n- [Old](#old)\n<!-- tocstop -->\n\n## New heading\n\nBody.\n",

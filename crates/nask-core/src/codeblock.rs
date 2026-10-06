@@ -36,7 +36,7 @@
 //! chain or list-item padding), and a remove consumes the opener line's
 //! prefix span so no orphan bare marker/indent line survives. A real edit
 //! preserves the opening fence line's original line ending (CRLF kept).
-//! Bare column-0 targets keep the historical semantics byte-for-byte.
+//! Bare column-0 targets keep the established semantics byte-for-byte.
 //!
 //! # Language handling
 //!

@@ -532,7 +532,7 @@ fn orphans_index_characterization_slug_resolution_counts_as_inbound() {
 fn orphans_index_characterization_archived_backlink_rescues_orphan() {
     // A linkless live doc that a CLOSED-ARCHIVED issue links is not an
     // orphan (archived nodes' links count as backlinks — the "trash/closed
-    // exclusions as currently defined"). Deleted (trash) records are never
+    // exclusions"). Deleted (trash) records are never
     // nodes and produce no rescue.
     let dir = temp_dir("orphan-char-archived");
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -3372,7 +3372,7 @@ fn rename_report_noop_when_path_unchanged() {
 
 #[test]
 fn rename_report_counts_broken_inbound_links() {
-    // An inbound file that no longer resolves to the renamed doc is counted
+    // An inbound file that does not resolve to the renamed doc is counted
     // broken and fails the report's `links_ok`. The setup forces the miss:
     // a touched file that references a target the rename machinery did not
     // rebind points nowhere.
@@ -3397,7 +3397,7 @@ fn rename_report_counts_broken_inbound_links() {
     .expect("rename must succeed");
 
     // A "touched" file whose reference to the renamed doc does NOT
-    // resolve (it names a target that no longer exists).
+    // resolve (it names a target that does not exist).
     let phantom = vault.docs_dir().join("phantom.md");
     fs::write(&phantom, "# Phantom\n\nSee [[anchor-old-name]]\n").unwrap();
 

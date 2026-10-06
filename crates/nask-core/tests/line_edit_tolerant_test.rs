@@ -520,7 +520,7 @@ proptest::proptest! {
 }
 
 /// Pinned boundary values of the drop-in scorer: the strsim documented
-/// examples plus the empty/equal corners, so a future scorer change that
+/// examples plus the empty/equal corners, so a scorer change that
 /// alters these numbers fails loudly.
 #[test]
 fn scorers_pinned_boundary_values_match_strsim_contract() {

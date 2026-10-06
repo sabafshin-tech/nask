@@ -22,7 +22,7 @@ fn debug_assert_fires_under_cargo_test() {
     });
     assert!(
         result.is_err(),
-        "debug_assert! did not fire — [profile.dev] debug-assertions is off (NASK-dd65)"
+        "debug_assert! did not fire — [profile.dev] debug-assertions is off"
     );
 }
 
@@ -38,6 +38,6 @@ fn panic_backtrace_has_source_frames() {
     let rendered = format!("{backtrace}");
     assert!(
         rendered.contains("profile_diagnostics_test.rs") || rendered.contains("crates/"),
-        "backtrace must carry source paths (NASK-dd65): got:\n{rendered}"
+        "backtrace must carry source paths: got:\n{rendered}"
     );
 }

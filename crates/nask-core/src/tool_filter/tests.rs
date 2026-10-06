@@ -324,7 +324,7 @@ fn retired_routes_cover_the_frontmatter_quartet() {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
-            "{name} folded into edit (NASK-bjdr slice 1)"
+            "{name} folded into edit"
         );
     }
     assert_eq!(
@@ -349,18 +349,18 @@ fn retired_routes_cover_the_link_sextet() {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
-            "{name} folded into edit (NASK-bjdr slice 2)"
+            "{name} folded into edit"
         );
     }
     assert_eq!(
         retired_tool_route("doc_link_list"),
         Some("list_elements"),
-        "the link read folds into list_elements (NASK-8gfh slice 3)"
+        "the link read folds into list_elements"
     );
     assert_eq!(
         retired_tool_route("doc_wikilink_list"),
         Some("list_elements"),
-        "the wikilink read folds into list_elements (NASK-8gfh slice 3)"
+        "the wikilink read folds into list_elements"
     );
 }
 
@@ -385,7 +385,7 @@ fn retired_routes_cover_the_element_list_family() {
         assert_eq!(
             retired_tool_route(name),
             Some("list_elements"),
-            "{name} folded into list_elements (NASK-8gfh slice 3)"
+            "{name} folded into list_elements"
         );
     }
 }
@@ -415,7 +415,7 @@ fn retired_routes_cover_the_block_family() {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
-            "{name} folded into edit (NASK-bjdr slice 3)"
+            "{name} folded into edit"
         );
     }
     // The line trio folds into `edit` element ops.
@@ -423,7 +423,7 @@ fn retired_routes_cover_the_block_family() {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
-            "{name} folded into edit (NASK-8gfh slice 1)"
+            "{name} folded into edit"
         );
     }
 }
@@ -448,7 +448,7 @@ fn retired_routes_cover_the_relationships_family() {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
-            "{name} folded into edit (NASK-bjdr slice 4)"
+            "{name} folded into edit"
         );
     }
 }
@@ -561,7 +561,7 @@ fn retired_routes_cover_the_read_family() {
         assert_eq!(
             retired_tool_route(name),
             Some("read"),
-            "{name} folded into read (NASK-8gfh slice 4)"
+            "{name} folded into read"
         );
     }
     assert_eq!(

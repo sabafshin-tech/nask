@@ -1433,8 +1433,8 @@ pub fn strip_code(body: &str) -> String {
 /// - a recognized inline comment masks exactly its `<!-- ... -->`
 ///   token. An unclosed `<!--` in prose is literal text, not a comment
 ///   (`CommonMark` §6.6: a comment needs its closer in the same block, and
-///   block structure takes precedence), so a stray opener no longer
-///   masks the remainder of the body;
+///   block structure takes precedence), so a stray opener does not
+///   mask the remainder of the body;
 /// - comments embedded in an HTML block that opened with a tag are
 ///   masked as the closed-comment sub-spans of their event slice — an
 ///   unmatched opener inside raw HTML is bounded by that slice, never

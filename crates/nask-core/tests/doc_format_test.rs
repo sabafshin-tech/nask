@@ -728,7 +728,7 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
     )
     .unwrap();
 
-    // Two inbound docs; the second one will be the abort victim.
+    // Two inbound docs; the second one is the abort victim.
     let source_a = doc::create_doc_with(
         &vault,
         "doc",
@@ -976,7 +976,7 @@ fn doc_version_is_stable_across_no_op_reads() {
 // ---------------------------------------------------------------------------
 // The stale-version error names the caller's token ("you sent") and the
 // current one — an inverted "expected X, current Y" phrasing would invite
-// the misread that the failed token was the wanted one. Both tokens ride
+// the misread that the failed token is the wanted one. Both tokens ride
 // every StaleVariant.
 // ---------------------------------------------------------------------------
 

@@ -15,7 +15,7 @@
 //!
 //! Every v3 line carries a `kind` discriminator as its first key:
 //! - **snapshot** `S` — the serde JSON of [`crate::issue::Issue`] (which
-//!   no longer carries a `content_hash` field — md-file integrity is
+//!   does not carry a `content_hash` field — md-file integrity is
 //!   git-native) written by close,
 //!   re-open-re-close, body edits (re-snapshot), hard-cap eviction,
 //!   and trash. Legacy v2 lines WITHOUT the key deserialize as snapshots —
@@ -197,7 +197,7 @@ pub struct ArchiveRetention {
 }
 
 impl Default for ArchiveConfig {
-    /// The default policy, mirroring the historical built-in behavior:
+    /// The default policy, mirroring the built-in behavior:
     /// closed compacts, the working set is protected, every status
     /// hydrates, hard cap 1000.
     fn default() -> Self {
@@ -232,9 +232,9 @@ impl ArchiveConfig {
     ///   custom` minus `closed` under an enforcing machine. A free-form
     ///   machine (`status_fsm: false`) has no configured sets but can
     ///   hold every status, so every non-closed status is protected.
-    ///   The full FSM derives exactly the historical static list
+    ///   The full FSM derives exactly the static list
     ///   (`open`, `in_progress`, `review`, `needs_changes`, `fix`,
-    ///   `re_review`, `integrate` — the dev-vault byte-parity anchor);
+    ///   `re_review`, `integrate`);
     ///   the simple machine derives `open`, `in_progress`, `blocked`,
     ///   `deferred`.
     /// - `hydrate_statuses`: the machine's reachable set
@@ -274,7 +274,7 @@ impl ArchiveConfig {
     /// Parse the `archive:` key of a nask.yaml document. A missing key
     /// yields the machine-derived defaults ([`Self::for_machine`]): a
     /// simple vault protects open/`in_progress`/blocked/deferred, the
-    /// explicit FSM reproduces the historical static lists exactly. A
+    /// explicit FSM reproduces the static lists exactly. A
     /// config whose status machine does not resolve (malformed
     /// `status_*` keys) falls back to the static compiled block — the
     /// machine's own parse error surfaces on the status surface, and
@@ -597,7 +597,7 @@ pub struct ArchiveFinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordKind {
-    /// A full issue snapshot — today's shape plus `"kind":"snapshot"` as
+    /// A full issue snapshot — the current shape plus `"kind":"snapshot"` as
     /// its first key. The default for absent `kind` (v2 lines).
     #[default]
     Snapshot,
@@ -845,7 +845,7 @@ pub fn content_hash(text: &str) -> String {
 }
 
 /// The canonical JSON of an issue: every field serialized in struct
-/// order. The [`crate::issue::Issue`] struct no longer carries a
+/// order. The [`crate::issue::Issue`] struct does not carry a
 /// `content_hash` field, so the plain serialization IS the canonical
 /// line (without the record discriminator — see
 /// [`canonical_snapshot_line`]).
@@ -1214,7 +1214,7 @@ pub fn remove_trash_record_checked(vault: &Vault, expected: &Issue) -> Result<()
     }
 }
 
-/// The trash log path that currently carries the last record for `id`,
+/// The trash log path that carries the last record for `id`,
 /// or `None` when no trash log does (the restore-side sibling of
 /// [`resolve_closed_path_for_id`], which errors — restore treats
 /// already-pruned as a no-op and only a CARRYING path proceeds to the
@@ -1277,7 +1277,7 @@ pub(crate) fn write_archived_locked(vault: &Vault, issue: &Issue) -> Result<Path
     Ok(path)
 }
 
-/// The log path that currently carries a record for `issue` (trash first,
+/// The log path that carries a record for `issue` (trash first,
 /// then closed, per-project then global — the same order as
 /// [`read_archived`]).
 fn resolve_log_for(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveError> {
@@ -1300,7 +1300,7 @@ fn resolve_log_for(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveError
     Err(ArchiveError::NotFound(issue.id.clone()))
 }
 
-/// The log path that currently carries the last record for `id`, walked
+/// The log path that carries the last record for `id`, walked
 /// in the same order as [`read_archived`] (all trash logs first, then all
 /// closed logs) — the path a direct-JSON mutator must hold the
 /// per-archive-path flock on so its read-modify-append is one critical
@@ -1329,7 +1329,7 @@ fn resolve_log_path_for_id(vault: &Vault, id: &str) -> Result<PathBuf, ArchiveEr
 /// the path the lock covers. The caller's read → validate → append stays
 /// inside ONE of those critical sections, so a concurrent process can
 /// never build a corrected record from a stale snapshot (the cross-process
-/// TOCTOU is closed — the read is no longer outside the flock).
+/// TOCTOU is closed — the read is not outside the flock).
 pub struct ArchivedLockedRead {
     /// The per-archive-path flock — held while this value is alive, so
     /// the caller's corrected-record append happens under the same lock.
@@ -1345,8 +1345,8 @@ pub struct ArchivedLockedRead {
 /// Resolve the log that carries `id` (trash first, then closed — the same
 /// order as [`read_archived`]), acquire the per-archive-path flock for it,
 /// and return the last record for `id` read under that lock. This is the
-/// locking-side fix for the direct-JSON mutators: they no longer snapshot
-/// the record OUTSIDE the flock, so two processes can no longer derive
+/// locking-side fix for the direct-JSON mutators: they do not snapshot
+/// the record OUTSIDE the flock, so two processes cannot derive
 /// corrected records from different snapshots and overwrite each other.
 ///
 /// # Errors
@@ -1850,7 +1850,7 @@ pub(crate) fn compact_on_close_checked(
     }
 }
 
-/// The closed log path that currently carries the last record for `id`.
+/// The closed log path that carries the last record for `id`.
 /// Delete resolution — the record being deleted must live in a CLOSED log
 /// (a trashed record is terminal). Search order mirrors [`read_closed_archived`].
 fn resolve_closed_path_for_id(vault: &Vault, id: &str) -> Result<PathBuf, ArchiveError> {
@@ -3444,7 +3444,7 @@ pub fn compact_log(
 pub enum JournalOp {
     /// The index entry is current — re-read the effective record.
     Upsert,
-    /// The index entry no longer exists — remove it.
+    /// The index entry does not exist — remove it.
     Delete,
 }
 

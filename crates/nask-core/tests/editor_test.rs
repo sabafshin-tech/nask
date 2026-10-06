@@ -149,7 +149,7 @@ fn emitted_schema_is_byte_identical_to_the_bundled_resource() {
     let resource = manifest_dir.join("resources/schemas/nask-yaml.json");
     assert!(
         resource.exists(),
-        "missing bundled schema resource {} — the schema must live on disk (NASK-939h)",
+        "missing bundled schema resource {} — the schema must live on disk",
         resource.display()
     );
     let on_disk = fs::read_to_string(&resource).expect("bundled schema resource is readable");
@@ -214,7 +214,7 @@ fn schema_is_draft7_and_covers_the_config_surface() {
     assert_eq!(
         field_kind,
         &serde_json::json!(["mandatory", "optional", "custom"]),
-        "doc field-spec must not advertise kind: auto (rejected on user-declared fields, NASK-0c37)"
+        "doc field-spec must not advertise kind: auto (rejected on user-declared fields)"
     );
     let section_kind = &schema["definitions"]["section-spec"]["properties"]["kind"]["enum"];
     assert_eq!(
@@ -233,8 +233,8 @@ fn schema_is_draft7_and_covers_the_config_surface() {
     assert_eq!(
         schema["definitions"]["tool-preset"]["enum"],
         serde_json::json!(["all", "safe", "all-write"]),
-        "ToolPreset is kebab-case; the destructive-deny tier is named `safe` (NASK-lrmr — \
-         `read-only` promised no writes while safe tracker writes passed)"
+        "ToolPreset is kebab-case; the destructive-deny tier is named `safe` (safe tracker writes \
+         stay permitted)"
     );
 
     // additionalProperties is false exactly where the parser rejects
@@ -464,7 +464,7 @@ fn doc_types_describe_the_manifest_shape_not_concrete_types() {
     assert_eq!(
         field_spec["properties"]["kind"]["enum"],
         serde_json::json!(["mandatory", "optional", "custom"]),
-        "doc field-spec must not advertise kind: auto (rejected on user-declared fields, NASK-0c37)"
+        "doc field-spec must not advertise kind: auto (rejected on user-declared fields)"
     );
     assert_eq!(
         field_spec["properties"]["field_type"]["enum"],
@@ -532,8 +532,8 @@ fn runtime_only_constraints_are_annotated_not_enforced() {
     // min <= max and pattern-compile are NOT expressible in JSON Schema
     // Draft 7 (no cross-field comparison, no regex compilation) — the
     // editor schema stays shape-only and documents the runtime gate with
-    // $comment annotations, so editors surface the constraint without a
-    // false-rejection-prone if/then tower.
+    // $comment annotations, so editors surface the constraint without
+    // schema conditionals that could reject valid configs.
     let schema = nask_yaml_json_schema();
     let section_props = &schema["definitions"]["section-spec"]["properties"];
     let min_comment = section_props["min"]["$comment"]
