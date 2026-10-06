@@ -9482,6 +9482,16 @@ async fn instructions_carry_locked_directives_on_initialize_and_discover() -> an
         Some(expected),
         "discover-era instructions must be the locked directive text verbatim"
     );
+    // A discover request is a bootstrap probe: the server remains open to
+    // either lifecycle until a real request carrying per-request metadata
+    // commits it. Drive one before cancelling — a cancel straight after the
+    // probe closes the transport mid-handshake, which is not a served
+    // disconnect and has no clean server exit.
+    let listed = discover_client.list_resources(None).await?;
+    assert!(
+        !listed.resources.is_empty(),
+        "the committed discover-era server serves its resources"
+    );
     discover_client
         .cancel()
         .await
