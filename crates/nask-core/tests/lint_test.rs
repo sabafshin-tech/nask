@@ -1237,9 +1237,9 @@ fn repo_rumdl_config_carries_no_md057_search_paths_workaround() {
     let rule = rumdl_lib::rules::MD057ExistingRelativeLinks::from_config_struct(
         rumdl_lib::rules::MD057Config::default(),
     );
-    let source = project_root.join("docs/adr/__md057_probe__.md");
+    let source = project_root.join("wiki/guide/__md057_probe__.md");
     let ctx = LintContext::new(
-        "See [standards](../standards.md) and [gone](../no-such-file-xyz.md).\n",
+        "See [lint](../reference/lint.md) and [gone](../no-such-file-xyz.md).\n",
         MarkdownFlavor::Standard,
         Some(source),
     );
@@ -1249,9 +1249,7 @@ fn repo_rumdl_config_carries_no_md057_search_paths_workaround() {
         .map(|warning| warning.message.clone())
         .collect();
     assert!(
-        !messages
-            .iter()
-            .any(|message| message.contains("standards.md")),
+        !messages.iter().any(|message| message.contains("lint.md")),
         "a source-relative link that exists must pass MD057: {messages:?}"
     );
     assert!(
