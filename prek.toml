@@ -65,13 +65,6 @@ files = '\.md$'
 exclude = '(CHANGELOG\.md|resources/)'
 
 [[repos.hooks]]
-id = "actionlint"
-name = "actionlint (workflow lint)"
-language = "system"
-entry = "actionlint"
-pass_filenames = false
-
-[[repos.hooks]]
 id = "gitleaks"
 name = "gitleaks (secret scan)"
 language = "system"

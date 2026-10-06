@@ -1,0 +1,17 @@
+[package]
+name = "nask-api"
+description = "Nask API — the shared result/op DTO layer serialized by both frontends (CLI --json and MCP structuredContent)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nask-core = { workspace = true }
+regex = "1"
+serde = { workspace = true }
+schemars = { workspace = true }

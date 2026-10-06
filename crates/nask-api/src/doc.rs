@@ -1,0 +1,202 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Doc-domain result DTOs (`doc_*` tools / `nask doc *` commands).
+//!
+//! The `doc_read` family's per-view payload types live in
+//! `nask_core::unified`. The CLI-shared TOC/links shapes are re-exported
+//! here; the CLI `--json` output is byte-stable.
+//!
+//! The unified `list` tool's kind-discriminated union
+//! ([`crate::list::ListResult`]) carries the doc-listing arm; the per-row
+//! shapes ([`DocSummary`], [`UnimportedDocSummary`], [`DocListError`])
+//! are the shared row types.
+
+pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult};
+
+use serde::Serialize;
+
+pub use nask_core::graph::RenameReport;
+
+/// A doc's frontmatter summary.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocSummary {
+    /// Frontmatter `id`.
+    pub id: String,
+    /// Absolute file path.
+    pub path: String,
+    /// Frontmatter `type`.
+    pub doc_type: String,
+    /// The display title: frontmatter `title`, falling
+    /// back to the first body H1, then the file stem.
+    pub title: String,
+    /// Frontmatter `status`, when present.
+    pub status: Option<String>,
+    /// The artifact findings of the created doc, as bounded structured
+    /// warnings (the cheap set: schema, conformance, and markdown
+    /// rules). Omitted when empty so list payloads stay byte-stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<nask_core::warning::Warning>,
+    /// Total warnings before truncation; omitted when there are none.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
+    pub warnings_count: usize,
+    /// Whether [`Self::warnings`] was truncated to the cap; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
+    pub warnings_truncated: bool,
+}
+
+impl DocSummary {
+    /// Assign a bounded warning set onto the payload companions.
+    pub fn set_warnings(&mut self, bounded: nask_core::warning::BoundedWarnings) {
+        self.warnings = bounded.warnings;
+        self.warnings_count = bounded.count;
+        self.warnings_truncated = bounded.truncated;
+    }
+}
+
+/// The full detail of one doc: frontmatter fields plus the body. The
+/// CLI-shared face of a full-doc read (the MCP face is the unified
+/// `read` tool's `full`/`meta` views).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocDetail {
+    /// Frontmatter `id`.
+    pub id: String,
+    /// Absolute file path.
+    pub path: String,
+    /// Frontmatter `type`.
+    pub doc_type: String,
+    /// The display title: frontmatter `title`, falling
+    /// back to the first body H1, then the file stem.
+    pub title: String,
+    /// Frontmatter `status`, when present.
+    pub status: Option<String>,
+    /// The markdown body (everything after the frontmatter block).
+    pub body: String,
+    /// SHA-256 version token of the doc's current bytes
+    /// (`edit_batch::version_for(to_markdown())`); the read side of
+    /// the versioned edit loop — agents thread this
+    /// token into a subsequent mutating call.
+    pub version: String,
+}
+
+/// One unimported doc entry: parsed but not a nask doc, listed with an
+/// ephemeral index-only id.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct UnimportedDocSummary {
+    /// Ephemeral index-only id (derived from the path; never written
+    /// into the file).
+    pub id: String,
+    /// Absolute file path.
+    pub path: String,
+    /// Title from the first heading, falling back to the file stem.
+    pub title: String,
+    /// Why the file is not a nask doc (missing frontmatter, missing
+    /// mandatory or auto fields, or failing schema validation).
+    pub reason: String,
+}
+
+/// One per-file listing error: a doc that did not parse (or could not
+/// be read). The listing continues past it.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocListError {
+    /// Absolute file path.
+    pub path: String,
+    /// The parse/read error.
+    pub message: String,
+}
+
+/// The CLI `--json` face of the doc listing (the MCP face is the
+/// unified `list` tool's kind-discriminated
+/// [`crate::list::ListResult::Doc`] arm; this envelope stays so the
+/// `doc list --json` porcelain is byte-stable).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocListResult {
+    /// Nask docs sorted by path.
+    pub docs: Vec<DocSummary>,
+    /// Parsed docs that are not nask docs (ephemeral index-only ids);
+    /// empty when a `doc_type` filter was requested.
+    #[serde(default)]
+    pub unimported: Vec<UnimportedDocSummary>,
+    /// Files that did not parse (or could not be read), with the error —
+    /// one bad file never fails the listing.
+    #[serde(default)]
+    pub errors: Vec<DocListError>,
+}
+
+/// One per-file result of `doc_import`. Paths are independent: a
+/// failing file carries `outcome: "error"` and the other paths still
+/// convert.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocImportFileResult {
+    /// The file path, as resolved under docs/ (the input as given when
+    /// resolution failed).
+    pub path: String,
+    /// `converted`, `already_doc` (a conformant no-op), or `error`.
+    pub outcome: String,
+    /// The doc type the file was imported as (declared, or the schema
+    /// fallback); empty for `already_doc`/`error`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc_type: String,
+    /// Frontmatter keys added or recomputed by the import.
+    #[serde(default)]
+    pub added: Vec<String>,
+    /// Required section headings backfilled by the skeleton-only
+    /// backfill (`skeleton_only`); empty when none were added.
+    #[serde(default)]
+    pub sections_added: Vec<String>,
+    /// The per-file error when `outcome` is `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The per-file artifact findings, as bounded structured warnings
+    /// (the cheap set: schema, conformance, and markdown rules).
+    /// Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<nask_core::warning::Warning>,
+    /// Total warnings before truncation; omitted when there are none.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
+    pub warnings_count: usize,
+    /// Whether [`Self::warnings`] was truncated to the cap; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
+    pub warnings_truncated: bool,
+}
+
+impl DocImportFileResult {
+    /// Assign a bounded warning set onto the payload companions.
+    pub fn set_warnings(&mut self, bounded: nask_core::warning::BoundedWarnings) {
+        self.warnings = bounded.warnings;
+        self.warnings_count = bounded.count;
+        self.warnings_truncated = bounded.truncated;
+    }
+}
+
+/// Result of `doc_import`: one entry per input path.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocImportResult {
+    /// Per-file results.
+    pub files: Vec<DocImportFileResult>,
+}
+
+/// Result of `doc_rename`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocRenameResult {
+    /// The renamed doc's id (frontmatter `id`).
+    pub id: String,
+    /// The doc's path before the rename.
+    pub from: String,
+    /// The doc's path after the rename (`from == to` for a no-op).
+    pub to: String,
+    /// `false` when the rename is a no-op (the new stem equals the
+    /// current stem — the file stays at its original path).
+    pub changed: bool,
+    /// Version token of the renamed doc at the new path (the version
+    /// of the renamed file's current bytes; a rename that does not
+    /// touch the body keeps the version unchanged).
+    pub version: String,
+    /// The post-rename verification report: every touched
+    /// file plus the parse, lint, and link-integrity verification of
+    /// the rename, so the agent always sees that the bookkeeping edit
+    /// "compiled".
+    pub verification: RenameReport,
+}
