@@ -51,7 +51,7 @@ fn nask_bin() -> PathBuf {
     panic!(
         "the nask CLI binary was not found — the workspace test gate \
          (`cargo test --workspace`) builds it; for this target alone run \
-         `cargo build -p nask-cli` first"
+         `cargo build -p nask` first"
     );
 }
 

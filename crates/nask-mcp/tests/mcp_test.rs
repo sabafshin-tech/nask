@@ -8,7 +8,7 @@
 //! sockets. Teardown is `client.cancel()` then joining the server task.
 //!
 //! Parity (Finding 10): the CLI subcommand tree (walked via clap
-//! introspection in `nask_cli::command_tree()`) is checked against the
+//! introspection in `nask::command_tree()`) is checked against the
 //! macro-generated `NaskServer::tool_router()` through the public
 //! [`nask_mcp::PARITY`] table — both directions.
 #![expect(
@@ -11872,7 +11872,7 @@ async fn list_kind_issue_parent_filter_enumerates_children() -> anyhow::Result<(
 #[test]
 fn parity_cli_commands_and_mcp_tools_match() {
     let cli_leaves: std::collections::BTreeSet<Vec<String>> =
-        nask_cli::command_tree().into_iter().collect();
+        nask::command_tree().into_iter().collect();
 
     let mapped_cli: std::collections::BTreeSet<Vec<String>> = PARITY
         .iter()

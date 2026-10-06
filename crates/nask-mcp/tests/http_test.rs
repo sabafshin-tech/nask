@@ -8,7 +8,8 @@
 //! Covered: the stateless 2026-07-28 discover path and the legacy session
 //! path; cross-request mutation serialization; the DNS-rebinding Host
 //! check and the Origin allowlist; the binary surface (fail-fast on a
-//! non-loopback bind without allowlists) and the `nask mcp` passthrough.
+//! non-loopback bind without allowlists) and the in-process `nask mcp`
+//! server.
 //!
 //! The harness compiles only with the `http` feature; the default stdio
 //! suite stays untouched.
@@ -153,11 +154,11 @@ fn post_with_headers(host: &str, origin: Option<&str>) -> String {
     request
 }
 
-/// The `nask` CLI binary path (the passthrough test drives `nask mcp`).
+/// The `nask` CLI binary path — `nask mcp` runs the in-process server.
 ///
-/// `CARGO_BIN_EXE_nask` is only set for nask-cli's own test targets; this
-/// package locates the workspace binary the same way the cross-transport
-/// equivalence test does.
+/// `CARGO_BIN_EXE_nask` is only set for the CLI package's own test
+/// targets; this package locates the workspace binary the same way the
+/// cross-transport equivalence test does.
 fn nask_bin() -> PathBuf {
     if let Ok(path) = std::env::var("CARGO_BIN_EXE_nask") {
         return PathBuf::from(path);
@@ -172,7 +173,7 @@ fn nask_bin() -> PathBuf {
     panic!(
         "the nask CLI binary was not found — the workspace test gate \
          (`cargo test --workspace`) builds it; for this target alone run \
-         `cargo build -p nask-cli` first"
+         `cargo build -p nask` first"
     );
 }
 
@@ -420,17 +421,17 @@ async fn origin_allowlist_gates_origins_but_not_native_clients() {
 }
 
 // ---------------------------------------------------------------------------
-// Binary surface: fail-fast refusal and the `nask mcp` passthrough.
+// Binary surface: fail-fast refusal and the in-process `nask mcp` server.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn non_loopback_bind_is_refused_without_allowlists() {
     let root = temp_vault("refuse");
-    let output = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let output = Command::new(nask_bin())
         .current_dir(&root)
-        .args(["--http", "--bind", "0.0.0.0", "--port", "0"])
+        .args(["mcp", "--http", "--bind", "0.0.0.0", "--port", "0"])
         .output()
-        .expect("spawn nask-mcp");
+        .expect("spawn nask mcp");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
@@ -445,9 +446,9 @@ fn non_loopback_bind_is_refused_without_allowlists() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn nask_mcp_passthrough_serves_http() {
-    let root = temp_vault("passthrough");
-    // Pick a free port, then let the CLI forward it to the server.
+async fn nask_mcp_serves_http_in_process() {
+    let root = temp_vault("in-process");
+    // Pick a free port, then let the CLI pass it to the in-process server.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("probe bind")
         .local_addr()
@@ -472,8 +473,8 @@ async fn nask_mcp_passthrough_serves_http() {
     );
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("address");
 
-    // Wait for the forwarded server to accept connections; report the
-    // child's stderr if it exited instead.
+    // Wait for the server to accept connections; report the child's
+    // stderr if it exited instead.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         if TcpStream::connect(addr).await.is_ok() {
@@ -488,7 +489,7 @@ async fn nask_mcp_passthrough_serves_http() {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the forwarded HTTP server did not start within 15s"
+            "the in-process HTTP server did not start within 15s"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -500,7 +501,7 @@ async fn nask_mcp_passthrough_serves_http() {
         .expect("vault_info call");
     assert!(
         !result.is_error.unwrap_or(false),
-        "vault_info through the passthrough: {}",
+        "vault_info through `nask mcp`: {}",
         first_text(&result)
     );
 

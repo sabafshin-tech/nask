@@ -37,7 +37,7 @@ fn walk_help(command: &ClapCommand, out: &mut Vec<String>) {
 #[test]
 fn cli_help_pointers_resolve() {
     let mut texts = Vec::new();
-    walk_help(&nask_cli::cli_command(), &mut texts);
+    walk_help(&nask::cli_command(), &mut texts);
     let joined = texts.join("\n");
     let tokens = guide::nask_tokens(&joined);
     assert!(

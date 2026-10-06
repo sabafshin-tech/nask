@@ -14,6 +14,6 @@ workspace = true
 
 [dependencies]
 nask-core = { workspace = true }
-nask-cli = { workspace = true }
+nask = { workspace = true }
 clap = { workspace = true }
 clap_mangen = "0.3"

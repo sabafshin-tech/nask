@@ -33,7 +33,8 @@ unwrap_used = "warn"
 [workspace.dependencies]
 nask-core = { path = "crates/nask-core" }
 nask-api = { path = "crates/nask-api" }
-nask-cli = { path = "crates/nask-cli" }
+nask = { path = "crates/nask-cli" }
+nask-mcp = { path = "crates/nask-mcp" }
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"

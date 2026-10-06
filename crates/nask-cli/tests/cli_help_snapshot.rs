@@ -13,7 +13,7 @@
 //! into golden files; ANY wording/arg drift fails loudly and must be a
 //! deliberate review artifact (regenerate in the SAME PR).
 //!
-//! Determinism: rendering runs against `nask_cli::cli_command()` (the
+//! Determinism: rendering runs against `nask::cli_command()` (the
 //! shared clap tree) with wrapping pinned via `max_term_width`,
 //! colors off, and no terminal probing in this configuration —
 //! byte-stable across machines and CI.
@@ -21,7 +21,7 @@
 //! Regeneration (deliberate):
 //!
 //! ```sh
-//! UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+//! UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 //! ```
 #![expect(
     clippy::expect_used,
@@ -191,7 +191,7 @@ const VAULT_PATHS: &[&[&str]] = &[
 
 /// Render the long help of one subtree into deterministic text.
 fn render_help(path: &[&str]) -> String {
-    let mut command = nask_cli::cli_command();
+    let mut command = nask::cli_command();
     // Pin wrapping so terminal size can never leak into the golden.
     command = command.max_term_width(100);
     command.build();
@@ -211,7 +211,7 @@ fn compose(label: &str, paths: &[&[&str]]) -> String {
     writeln!(out, "# Frozen porcelain grammars — NASK-bjdr {label}")
         .expect("write to String cannot fail");
     out.push_str("# Rendered clap long help; regenerate ONLY deliberately with\n");
-    out.push_str("# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot\n\n");
+    out.push_str("# UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot\n\n");
     for path in paths {
         writeln!(out, "===== nask {} =====", path.join(" ")).expect("write to String cannot fail");
         out.push_str(&render_help(path));
@@ -273,7 +273,7 @@ fn folded_family_grammars_stay_frozen() {
         let expected = std::fs::read_to_string(&golden_path).unwrap_or_else(|error| {
             panic!(
                 "grammar golden {} unreadable ({error}) — capture with \
-                 {REGEN_ENV}=1 cargo test -p nask-cli --test cli_help_snapshot",
+                 {REGEN_ENV}=1 cargo test -p nask --test cli_help_snapshot",
                 golden_path.display()
             )
         });
@@ -286,38 +286,46 @@ fn folded_family_grammars_stay_frozen() {
     }
 }
 
-/// `nask mcp` hands the process over to the sibling `nask-mcp` binary,
-/// so a one-install layout is a real requirement — the subcommand's own
-/// help must say so, since that is where a user looks before running it.
+/// `nask mcp` runs the MCP server in this process — the single binary
+/// ships the server, so the subcommand's own help must state that and
+/// must not resurrect a sibling-binary requirement.
 #[test]
-fn mcp_help_names_the_sibling_binary_requirement() {
+fn mcp_help_states_in_process_serving() {
     let help = render_help(&["mcp"]);
     let unwrapped = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        unwrapped.contains("nask-mcp"),
-        "the mcp help must name the sibling binary:\n{help}"
+        !unwrapped.contains("nask-mcp"),
+        "the mcp help must not name a sibling binary:\n{help}"
     );
     assert!(
-        unwrapped.contains("alongside") || unwrapped.contains("same directory"),
-        "the mcp help must state the install requirement:\n{help}"
+        !unwrapped.contains("sibling"),
+        "the mcp help must not state a sibling-install requirement:\n{help}"
+    );
+    assert!(
+        unwrapped.contains("in this process"),
+        "the mcp help must state in-process serving:\n{help}"
+    );
+    assert!(
+        unwrapped.contains("no second binary"),
+        "the mcp help must deny the second-binary requirement:\n{help}"
     );
 }
 
-/// The README quick start must document the binary pair the same way the
-/// CLI help does — `nask mcp` requires the sibling `nask-mcp` binary.
-/// The note must state an install route that exists — per-crate
-/// `cargo install` — and must not claim a release carrier that does not
-/// ship yet.
+/// The README quick start must document the single `nask` binary the same
+/// way the CLI help states it — `nask mcp` runs the server in process,
+/// with no second binary to install. The note must state an install route
+/// that exists (`cargo install --path crates/nask-cli`) and must not
+/// claim a release carrier that does not ship yet.
 #[test]
-#[ignore = "the README is not yet populated; re-enable when its Quick start documents the binary pair"]
-fn readme_quick_start_documents_the_binary_pair() {
+#[ignore = "the README is not yet populated; re-enable when its Quick start documents the single binary"]
+fn readme_quick_start_documents_the_single_binary() {
     let readme = std::fs::read_to_string(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
     )
     .expect("workspace README must be readable");
     assert!(
-        readme.contains("nask-mcp"),
-        "the README must name the sibling server binary"
+        !readme.contains("cargo install --path crates/nask-mcp"),
+        "the README must document a single install, not a binary pair"
     );
     let quick_start = readme
         .split("## Quick start")
@@ -327,23 +335,18 @@ fn readme_quick_start_documents_the_binary_pair() {
         .next()
         .expect("quick start body");
     assert!(
-        quick_start.contains("nask-mcp"),
-        "the Quick start must document the nask-mcp requirement:\n{quick_start}"
+        !quick_start.contains("nask-mcp"),
+        "the Quick start must not document a nask-mcp requirement:\n{quick_start}"
     );
-    // The working route at HEAD is per-crate install — the README names
-    // both invocations.
-    for invocation in [
-        "cargo install --path crates/nask-cli",
-        "cargo install --path crates/nask-mcp",
-    ] {
-        assert!(
-            quick_start.contains(invocation),
-            "the Quick start must name the working install invocation {invocation:?}:\n{quick_start}"
-        );
-    }
+    // The working route at HEAD is the single crate's per-crate install —
+    // the README names the one invocation.
+    assert!(
+        quick_start.contains("cargo install --path crates/nask-cli"),
+        "the Quick start must name the working install invocation:\n{quick_start}"
+    );
     // And it must not promise a release carrier that does not exist yet.
     assert!(
-        !quick_start.contains("release archives ship both"),
+        !quick_start.contains("release archive"),
         "the Quick start must not claim a release carrier that does not exist at HEAD:\n{quick_start}"
     );
 }
@@ -372,7 +375,7 @@ fn root_help_parity_claim_states_the_direction_that_holds() {
     // and the CLI tree is exactly the mapped leaves plus CLI-only
     // porcelain/host leaves.
     assert_eq!(
-        nask_cli::command_tree().len(),
+        nask::command_tree().len(),
         nask_api::parity::PARITY.len() + nask_api::parity::CLI_ONLY.len(),
         "the CLI leaf count must equal PARITY + CLI_ONLY"
     );
@@ -387,7 +390,7 @@ fn root_help_parity_claim_states_the_direction_that_holds() {
 fn root_help_first_page_is_user_facing_only() {
     // The clap tree carries no top-level `query` command.
     assert!(
-        !nask_cli::command_tree()
+        !nask::command_tree()
             .iter()
             .any(|path| { path.first().map(String::as_str) == Some("query") }),
         "the top-level query command must be removed from the CLI tree"

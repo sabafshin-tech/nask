@@ -2651,17 +2651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2195bf6aa996a481483b29d62a7663eed3fe39600c460e323f8ff41e90bdd89b"
 
 [[package]]
-name = "nask-api"
-version = "0.1.0"
-dependencies = [
- "nask-core",
- "regex",
- "schemars",
- "serde",
-]
-
-[[package]]
-name = "nask-cli"
+name = "nask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2670,6 +2660,7 @@ dependencies = [
  "gix",
  "nask-api",
  "nask-core",
+ "nask-mcp",
  "regex",
  "serde",
  "serde_json",
@@ -2679,6 +2670,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-width",
+]
+
+[[package]]
+name = "nask-api"
+version = "0.1.0"
+dependencies = [
+ "nask-core",
+ "regex",
+ "schemars",
+ "serde",
 ]
 
 [[package]]
@@ -2722,10 +2723,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "clap",
  "gix",
+ "nask",
  "nask-api",
- "nask-cli",
  "nask-core",
  "rmcp",
  "serde",
@@ -2736,7 +2736,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -5242,7 +5241,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_mangen",
- "nask-cli",
+ "nask",
  "nask-core",
 ]
 

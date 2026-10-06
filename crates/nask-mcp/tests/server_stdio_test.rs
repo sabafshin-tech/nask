@@ -1,8 +1,8 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! MCP stdout purity: this test drives the `nask-mcp` binary directly
-//! (`CARGO_BIN_EXE_nask-mcp`) over piped stdio with an initialize +
+//! MCP stdout purity: this test drives `nask mcp` (the in-process server
+//! inside the `nask` binary) over piped stdio with an initialize +
 //! tools/list payload — every non-empty stdout line must be a JSON-RPC
 //! frame, no tracing/log noise.
 
@@ -12,7 +12,32 @@
 )]
 
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+/// The `nask` CLI binary path — the server runs in process behind the
+/// `nask mcp` subcommand.
+///
+/// `CARGO_BIN_EXE_nask` is only set for the CLI package's own test
+/// targets; this package locates the workspace binary the same way the
+/// cross-transport equivalence test does.
+fn nask_bin() -> PathBuf {
+    if let Ok(path) = std::env::var("CARGO_BIN_EXE_nask") {
+        return PathBuf::from(path);
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for profile in ["debug", "release"] {
+        let path = manifest.join(format!("../../target/{profile}/nask"));
+        if path.is_file() {
+            return path;
+        }
+    }
+    panic!(
+        "the nask CLI binary was not found — the workspace test gate \
+         (`cargo test --workspace`) builds it; for this target alone run \
+         `cargo build -p nask` first"
+    );
+}
 
 /// True when `line` looks like a `tracing_subscriber::fmt` log line (the
 /// default fmt layout is `TIMESTAMP  LEVEL target: message`; an ANSI
@@ -32,13 +57,14 @@ fn mcp_server_stdout_is_pure_jsonrpc_no_log_noise() {
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let mut child = Command::new(nask_bin())
+        .arg("mcp")
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn nask-mcp server binary");
+        .expect("spawn nask mcp");
 
     child
         .stdin
@@ -94,12 +120,13 @@ fn mcp_server_no_vault_error_mentions_nask_vault() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create no-vault dir");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let output = Command::new(nask_bin())
+        .arg("mcp")
         .current_dir(&dir)
         .env_remove("NASK_VAULT")
         .stdin(Stdio::null())
         .output()
-        .expect("spawn nask-mcp server binary in a no-vault dir");
+        .expect("spawn nask mcp in a no-vault dir");
     assert!(
         !output.status.success(),
         "no-vault startup must fail (status={:?})",
@@ -133,12 +160,13 @@ fn mcp_server_no_vault_env_invalid_path_names_the_offending_value() {
     std::fs::create_dir_all(&dir).expect("create no-vault dir");
     let bogus = dir.join("does-not-exist");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let output = Command::new(nask_bin())
+        .arg("mcp")
         .current_dir(&dir)
         .env("NASK_VAULT", &bogus)
         .stdin(Stdio::null())
         .output()
-        .expect("spawn nask-mcp server binary with an invalid NASK_VAULT");
+        .expect("spawn nask mcp with an invalid NASK_VAULT");
     assert!(
         !output.status.success(),
         "invalid-NASK_VAULT startup must fail (status={:?})",
@@ -204,13 +232,14 @@ fn stdio_smoke_folded_block_element_ops() {
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let mut child = Command::new(nask_bin())
+        .arg("mcp")
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn nask-mcp server binary");
+        .expect("spawn nask mcp");
     let stdin = child.stdin.as_mut().expect("stdin");
 
     let mut reader = std::io::BufReader::new(child.stdout.take().expect("stdout"));
@@ -441,13 +470,14 @@ fn stdio_smoke_folded_relationship_ops() {
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nask-mcp"))
+    let mut child = Command::new(nask_bin())
+        .arg("mcp")
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn nask-mcp server binary");
+        .expect("spawn nask mcp");
     let stdin = child.stdin.as_mut().expect("stdin");
 
     let mut reader = std::io::BufReader::new(child.stdout.take().expect("stdout"));

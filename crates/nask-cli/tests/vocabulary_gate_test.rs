@@ -134,7 +134,6 @@ fn every_clap_derive_source_scans_clean() {
     clap_sources.sort();
     for known in [
         "crates/nask-cli/src/lib.rs",
-        "crates/nask-mcp/src/main.rs",
         "crates/nask-core/src/params.rs",
         "crates/nask-core/src/element_ops.rs",
     ] {

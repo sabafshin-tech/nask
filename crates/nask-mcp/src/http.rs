@@ -154,6 +154,27 @@ pub async fn serve_http(server: NaskServer, options: &HttpOptions) -> anyhow::Re
     serve_on(listener, server, options).await
 }
 
+/// Blocking entrypoint for the `nask mcp --http` subcommand.
+///
+/// Builds a multi-threaded tokio runtime around [`serve_http`] — the
+/// same construction the stdio blocking entrypoint uses
+/// ([`crate::run_stdio`]) — and serves until the process ends.
+///
+/// # Errors
+///
+/// [`anyhow::Error`] when the tokio runtime cannot be built, the server
+/// cannot be constructed, or [`serve_http`] fails — including a refused
+/// bind/allowlist combination.
+pub fn serve_http_blocking(options: &HttpOptions) -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let server = NaskServer::new()?;
+        serve_http(server, options).await
+    })
+}
+
 /// Serve on an already-bound listener — the integration harness binds an
 /// ephemeral loopback port and reads the assigned address.
 ///
@@ -184,7 +205,7 @@ async fn serve_on(
     options: &HttpOptions,
 ) -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
-    eprintln!("nask-mcp: serving MCP over HTTP on http://{addr}/mcp");
+    eprintln!("nask mcp: serving MCP over HTTP on http://{addr}/mcp");
     let service = build_service(server, options);
     let router = axum::Router::new().nest_service("/mcp", service);
     axum::serve(listener, router)

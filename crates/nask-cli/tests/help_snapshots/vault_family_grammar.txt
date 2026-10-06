@@ -1,6 +1,6 @@
 # Frozen porcelain grammars — NASK-bjdr vault umbrella family (B3, NASK-2hmtjn)
 # Rendered clap long help; regenerate ONLY deliberately with
-# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+# UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 
 ===== nask vault =====
 Vault-scoped operator commands: facts, overview, index maintenance, validation, and health.

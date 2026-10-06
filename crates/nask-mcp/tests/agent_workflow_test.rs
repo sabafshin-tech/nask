@@ -26,9 +26,9 @@
 //!
 //! Transport note: gate 4's cross-transport companion (CLI write → MCP
 //! edit, and vice versa) lives in `crates/nask-cli/tests/
-//! agent_workflow_cli_test.rs` — the CLI must not link `nask-mcp`, so
-//! the companion drives the real `nask mcp` stdio server with raw
-//! JSON-RPC frames instead.
+//! agent_workflow_cli_test.rs` — the companion drives the real
+//! `nask mcp` stdio server (in process inside that child) with raw
+//! JSON-RPC frames.
 //!
 //! Vocabulary note: the "`line_insert` blank-line-fix op" is the folded
 //! coordinate splice `{"kind": "insert", "range": [n, n]}` on the

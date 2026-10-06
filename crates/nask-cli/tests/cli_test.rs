@@ -21273,24 +21273,18 @@ fn doc_category_get_text_appends_sha256_version_footer() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Loud-failure-arm coverage: run a copy of the nask binary from a
-/// directory that has NO `nask-mcp` sibling next to it, with PATH
-/// neutralized, so the exec handover fails loudly.
-///
-/// The failure context must not name `sibling.display()`
-/// unconditionally — when the failed candidate is the PATH fallback,
-/// that misdirects the remediation ("why is it talking about
-/// <install>/nask-mcp?"). The context branches on the lookup arm: blame
-/// PATH when PATH was searched.
+/// Hermetic no-sibling proof: a copy of the `nask` binary ALONE in a
+/// private directory — no `nask-mcp` beside it — with PATH neutralised,
+/// running `nask mcp`, must serve a full JSON-RPC handshake over stdio
+/// and exit cleanly on stdin EOF. The server ships inside the binary;
+/// nothing is exec'd or looked up on disk.
 #[test]
-fn mcp_exec_failure_names_path_fallback_and_exits_nonzero() {
-    // Copy (never hard-link): the hard link shared the source
-    // inode, so a concurrent open-for-write window on that inode from
-    // the build/parallel scheduling made this test's exec fail with
+fn mcp_runs_without_the_sibling_binary() {
+    // Copy (never hard-link): a hard link would share the source inode,
+    // and a concurrent open-for-write window on that inode from the
+    // build/parallel scheduling made an earlier test's exec fail with
     // ETXTBSY — a flaky "Text file busy" unrelated to the behavior
-    // under test. A private copy gives current_exe() a fresh inode: the
-    // sibling lookup misses and cmd_mcp falls back to PATH, which is
-    // what the test guards.
+    // under test. A private copy is the hermetic no-sibling layout.
     //
     // The copy lands under target/tmp, NOT /tmp:
     // on this environment's /tmp overlayfs (Docker Desktop linuxkit),
@@ -21301,26 +21295,36 @@ fn mcp_exec_failure_names_path_fallback_and_exits_nonzero() {
     // written upper inode (the known post-write-exec class), not a
     // live writer. The write-then-exec handoff on the target fs (where
     // cargo execs built binaries all day) has no such history.
-    let dir = target_tmp_dir("mcp-loud-failure");
+    let dir = target_tmp_dir("mcp-no-sibling");
     let copy = dir.join("nask");
     fs::copy(env!("CARGO_BIN_EXE_nask"), &copy).expect("copy nask binary");
 
-    // Bounded retry (defense-in-depth, never a substitute):
-    // 4 attempts, ≤200ms total backoff, ONLY around this one .output()
-    // call — if the exec still fails, the invariant under test fails
-    // loudly below.
+    // A vault for the server to serve: vault-carrying scratch stays OFF
+    // target/tmp (the up-walk discovery would resolve the workspace's
+    // own vault first).
+    let vault = temp_dir("mcp-no-sibling-vault");
+    init_ok(&vault);
+
+    // Bounded retry (defense-in-depth, never a substitute): 4 attempts,
+    // ≤200ms total backoff, ONLY around this one spawn call — if the
+    // exec still fails, the invariant under test fails loudly below.
     let mut attempts = 0;
-    let out = loop {
+    let mut child = loop {
         attempts += 1;
         match Command::new(&copy)
             .arg("mcp")
-            // Empty PATH gives execvp nothing searchable and this temp
-            // dir holds no nask-mcp either — the handover must fail
-            // loudly.
+            .current_dir(&vault)
+            // Empty PATH gives execvp nothing searchable and this
+            // private dir holds no nask-mcp either — the server must
+            // still be right there, in process.
             .env("PATH", "")
-            .output()
+            .env_remove("NASK_VAULT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
         {
-            Ok(out) => break out,
+            Ok(child) => break child,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 => {
                 std::thread::sleep(std::time::Duration::from_millis(25 * attempts));
             }
@@ -21328,44 +21332,77 @@ fn mcp_exec_failure_names_path_fallback_and_exits_nonzero() {
         }
     };
 
+    // A child that fails before reading any frame leaves the write
+    // observing EPIPE; the assertions below are the contract and must
+    // decide the outcome.
+    let _ = child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+        );
+    drop(child.stdin.take());
+
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut stdout)
+        .expect("read stdout");
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
+    let status = child.wait().unwrap();
+
     assert!(
-        !out.status.success(),
-        "missing nask-mcp sibling + unusable PATH must exit non-zero, got {:?}",
-        out.status.code()
+        status.success(),
+        "`nask mcp` must serve in process with no sibling and no PATH, \
+         and exit cleanly on stdin EOF, got {status:?}; stderr: {stderr}"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("install the nask-mcp server binary"),
-        "remediation message missing from stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains(dir.to_str().expect("utf-8 temp dir")),
-        "failure context names the sibling path even though the failed \
-         candidate is the PATH fallback: {stderr}"
-    );
+
+    // Stdout purity: every line must parse as JSON — any log noise on
+    // the protocol stream breaks clients (SEP-2577).
+    let frames: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            serde_json::from_str(l)
+                .unwrap_or_else(|e| panic!("stdout polluted with non-JSON ({e}): {l:?}"))
+        })
+        .collect();
+    let init = frames
+        .iter()
+        .find(|f| f.get("id").and_then(serde_json::Value::as_i64) == Some(1))
+        .expect("no initialize response frame");
+    assert!(init.get("error").is_none(), "initialize errored: {init}");
+    let tools = frames
+        .iter()
+        .find(|f| f.get("id").and_then(serde_json::Value::as_i64) == Some(2))
+        .expect("no tools/list response frame");
+    let tool_count = tools
+        .pointer("/result/tools")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    assert!(tool_count > 0, "tools/list served no tools: {tools}");
+
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Spawn `nask mcp` end-to-end through the exec handover — the CLI
-/// does not link the server, so this is the only
-/// automated check that the subcommand actually finds the sibling binary,
-/// execs in place, inherits stdio, serves JSON-RPC, and exits cleanly on
-/// stdin EOF.
+/// Spawn `nask mcp` end-to-end — the server runs in process inside the
+/// child, so this is the automated check that the subcommand serves
+/// JSON-RPC over inherited stdio and exits cleanly on stdin EOF.
 #[test]
-fn mcp_exec_handover_serves_jsonrpc_over_inherited_stdio() {
-    // Hermeticity guard: under `cargo test --workspace` both binaries
-    // share target/debug so the sibling exists; an isolated
-    // `cargo test -p nask-cli` may not have built the server bin — skip
-    // instead of failing on an environment artifact.
-    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_nask"));
-    if !exe.with_file_name("nask-mcp").is_file() {
-        return;
-    }
-
-    let dir = temp_dir("mcp-handover");
+fn mcp_serves_jsonrpc_over_inherited_stdio() {
+    let dir = temp_dir("mcp-stdio");
     init_ok(&dir);
 
-    let mut child = Command::new(exe)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nask"))
         .arg("mcp")
         .current_dir(&dir)
         .stdin(Stdio::piped())
@@ -21383,7 +21420,7 @@ fn mcp_exec_handover_serves_jsonrpc_over_inherited_stdio() {
         )
         .expect("write requests");
 
-    // Close stdin so the execed server sees EOF and exits; without this
+    // Close stdin so the server sees EOF and exits; without this
     // `read_to_string` below blocks forever.
     drop(child.stdin.take());
 
@@ -21405,7 +21442,7 @@ fn mcp_exec_handover_serves_jsonrpc_over_inherited_stdio() {
     let status = child.wait().unwrap();
     assert!(
         status.success(),
-        "execed server must exit cleanly on stdin EOF, got {status:?}; stderr: {stderr}"
+        "the server must exit cleanly on stdin EOF, got {status:?}; stderr: {stderr}"
     );
 
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -21444,7 +21481,7 @@ fn mcp_exec_handover_serves_jsonrpc_over_inherited_stdio() {
         .map_or(0, Vec::len);
     assert!(
         tool_count > 0,
-        "tools/list served no tools through the handover: {tools}"
+        "tools/list served no tools through `nask mcp`: {tools}"
     );
 
     fs::remove_dir_all(&dir).ok();

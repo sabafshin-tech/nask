@@ -46,7 +46,7 @@ fn man_pages_match_the_live_cli_render() {
 fn every_cli_leaf_has_a_page() {
     let pages = xtask::manpages::outputs();
     let files: BTreeSet<&str> = pages.iter().map(|page| page.path.as_str()).collect();
-    for path in nask_cli::command_tree() {
+    for path in nask::command_tree() {
         let expected = format!("{}/nask-{}.1", xtask::manpages::OUTPUT_DIR, path.join("-"));
         assert!(
             files.contains(expected.as_str()),

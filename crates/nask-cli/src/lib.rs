@@ -378,9 +378,8 @@ pub enum Commands {
     /// Run the MCP server — stdio by default, streamable HTTP with
     /// `--http`.
     ///
-    /// Hands this process over to the sibling `nask-mcp` binary, which
-    /// must sit alongside `nask` (or on `PATH`) — a one-prefix install
-    /// ships both. Without it the handover fails loudly on stderr.
+    /// Runs in this process — the server ships inside `nask`; there is
+    /// no second binary to install or keep alongside.
     Mcp {
         /// Serve over streamable HTTP instead of stdio.
         #[arg(long)]

@@ -1,6 +1,6 @@
 # Frozen porcelain grammars — NASK-bjdr slice 4 (relationships families)
 # Rendered clap long help; regenerate ONLY deliberately with
-# UPDATE_SNAPSHOTS=1 cargo test -p nask-cli --test cli_help_snapshot
+# UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 
 ===== nask doc related =====
 `## Related` operations on a doc (add, remove, list). Tool-written entries are validated: issue refs

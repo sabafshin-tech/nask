@@ -4,7 +4,7 @@
 //! Man-page generation for the `nask` CLI.
 //!
 //! The pages render from the same clap metadata as the help goldens
-//! ([`nask_cli::cli_command`]) — `clap_mangen` on the shared tree — and
+//! ([`nask::cli_command`]) — `clap_mangen` on the shared tree — and
 //! are committed under `crates/nask-cli/tests/man_snapshots/` as
 //! byte-exact goldens. The writer and the freshness check share ONE
 //! render function ([`outputs`]): `cargo xtask manpages` writes,
@@ -52,7 +52,7 @@ pub struct Page {
 /// (`nask.1`, `nask-doc.1`, `nask-doc-create.1`, …).
 #[must_use]
 pub fn outputs() -> Vec<Page> {
-    let root = nask_cli::cli_command();
+    let root = nask::cli_command();
     let version = root
         .get_version()
         .unwrap_or(env!("CARGO_PKG_VERSION"))
