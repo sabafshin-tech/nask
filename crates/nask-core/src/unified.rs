@@ -5342,8 +5342,10 @@ mod element_seam_tests {
     use crate::vault::Vault;
 
     fn seeded_vault(name: &str) -> Vault {
-        let dir =
-            std::env::temp_dir().join(format!("nask-element-seam-{name}-{}", std::process::id()));
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-element-seam-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let vault = Vault::init(&dir, "TEST").expect("vault init");
         let created =

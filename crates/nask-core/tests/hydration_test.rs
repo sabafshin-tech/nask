@@ -21,7 +21,10 @@ use nask_core::vault::Vault;
 use std::fs;
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-hydration-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-hydration-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()

@@ -22,7 +22,10 @@ use nask_core::validate::{ValidateOptions, validate_run};
 use nask_core::vault::Vault;
 
 fn vault_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-validate-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-validate-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -157,7 +160,7 @@ fn paths_outside_the_vault_are_rejected() {
     let vault = seed_vault("outside");
     // The sibling file EXISTS: containment binds on canonical forms, so
     // this is a containment rejection, not a not-found fallback.
-    let outside = std::env::temp_dir().join(format!(
+    let outside = nask_core::test_support::scratch_path(format!(
         "nask-validate-outside-file-{}.md",
         std::process::id()
     ));

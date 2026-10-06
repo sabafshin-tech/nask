@@ -31,7 +31,8 @@ use tantivy::TantivyDocument;
 use tantivy::collector::TopDocs;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-index-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-index-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -276,7 +277,8 @@ fn build_skips_unparseable_documents_and_indexes_the_rest() {
 
 #[test]
 fn build_fails_on_missing_vault() {
-    let root = std::env::temp_dir().join(format!("nask-no-vault-{}", std::process::id()));
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-no-vault-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let vault = Vault {
         root,

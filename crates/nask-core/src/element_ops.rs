@@ -2284,8 +2284,10 @@ mod tests {
     }
 
     fn vault(name: &str) -> Vault {
-        let dir =
-            std::env::temp_dir().join(format!("nask-element-ops-{name}-{}", std::process::id()));
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-element-ops-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         Vault::init(&dir, "TEST").expect("vault init")
     }
@@ -3372,7 +3374,7 @@ mod tests {
     }
 
     fn seeded_doc_vault(name: &str) -> (Vault, String) {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_support::scratch_path(format!(
             "nask-element-ops-rel-{name}-{}",
             std::process::id()
         ));

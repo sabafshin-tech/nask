@@ -3258,7 +3258,7 @@ mod atomic_write_tests {
     #[test]
     #[cfg(unix)]
     fn temp_creation_failure_leaves_target_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_support::scratch_path(format!(
             "nask-atomic-eacces-{}-{}",
             std::process::id(),
             next_counter()
@@ -3293,7 +3293,7 @@ mod atomic_write_tests {
         // Inject a rename failure: the target path is occupied by a
         // non-empty directory, so `rename(temp, target)` fails loudly
         // (ENOTEMPTY) after the temp file was fully written and synced.
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_support::scratch_path(format!(
             "nask-atomic-rename-{}-{}",
             std::process::id(),
             next_counter()
@@ -3320,7 +3320,7 @@ mod atomic_write_tests {
         // The removal won the write window (the entry is already gone at
         // rename time): the guarded writer must refuse and never bring
         // the entry back.
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_support::scratch_path(format!(
             "nask-atomic-removed-{}-{}",
             std::process::id(),
             next_counter()
@@ -3352,7 +3352,7 @@ mod atomic_write_tests {
             new in arbitrary_text(),
             fail in proptest::bool::ANY,
         ) {
-            let dir = std::env::temp_dir().join(format!(
+            let dir = crate::test_support::scratch_path(format!(
                 "nask-atomic-prop-{}-{}",
                 std::process::id(),
                 next_counter()

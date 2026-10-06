@@ -54,7 +54,8 @@ fn cli_help_pointers_resolve() {
 
 #[test]
 fn every_registry_page_is_served_byte_identically_by_the_cli() {
-    let dir = std::env::temp_dir().join(format!("nask-cli-guide-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-cli-guide-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("fixture vault");
     for page in guide::PAGES {

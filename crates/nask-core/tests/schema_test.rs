@@ -16,7 +16,8 @@ use std::fs;
 use nask_core::schema::{FieldKind, SchemaError, builtin_schema, parse_schema, validate_doc};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-schema-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-schema-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -699,7 +700,10 @@ fn declared_field_value_set_rejects_an_empty_set() {
 
 /// A temp vault whose `nask.yaml` declares the severity value set.
 fn temp_enum_vault(name: &str) -> nask_core::vault::Vault {
-    let dir = std::env::temp_dir().join(format!("nask-schema-enum-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-schema-enum-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = nask_core::vault::Vault::init(&dir, "NASK").unwrap();
@@ -814,7 +818,10 @@ fn doctor_diagnoses_a_field_constrained_only_by_a_value_set() {
     // The doctor conformance pass skips a type with no manifest content;
     // a field value set IS content, so a type constrained only by a set
     // must still be diagnosed (the check and `vault lint` agree).
-    let dir = std::env::temp_dir().join(format!("nask-schema-enum-doctor-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-schema-enum-doctor-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = nask_core::vault::Vault::init(&dir, "NASK").unwrap();

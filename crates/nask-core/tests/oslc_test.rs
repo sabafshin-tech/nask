@@ -408,7 +408,8 @@ fn the_class_is_derived_from_the_type_name_and_never_stored() {
 
 /// A fresh temp vault with the minimal init config.
 fn temp_vault(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-oslc-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-oslc-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "TEST").unwrap();

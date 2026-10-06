@@ -152,7 +152,8 @@ mod tests {
 
     #[test]
     fn the_committed_count_read_serializes_on_the_index_build_flock() {
-        let dir = std::env::temp_dir().join(format!("nask-reindex-lock-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-reindex-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let vault = Vault::init(&dir, "NASK").unwrap();

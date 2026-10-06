@@ -122,7 +122,10 @@ fn mcp_read_version(
     reason = "one cross-transport checklist: both legs read as one token chain"
 )]
 fn gate4c_version_tokens_agree_across_cli_and_mcp_transports() {
-    let dir = std::env::temp_dir().join(format!("nask-cli-agent-workflow-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-cli-agent-workflow-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch dir");
 

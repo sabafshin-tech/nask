@@ -411,7 +411,10 @@ mod tests {
     #[test]
     fn the_cheap_set_reports_schema_and_conformance_findings() {
         let vault = crate::vault::Vault::init(
-            &std::env::temp_dir().join(format!("nask-warning-cheap-{}", std::process::id())),
+            &crate::test_support::scratch_path(format!(
+                "nask-warning-cheap-{}",
+                std::process::id()
+            )),
             "NASK",
         )
         .expect("vault init");

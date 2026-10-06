@@ -53,7 +53,8 @@ fn is_tracing_log_line(line: &str) -> bool {
 
 #[test]
 fn mcp_server_stdout_is_pure_jsonrpc_no_log_noise() {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-stdout-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-mcp-stdout-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 
@@ -116,7 +117,8 @@ fn mcp_server_stdout_is_pure_jsonrpc_no_log_noise() {
 /// able to do from the terminal.
 #[test]
 fn mcp_server_no_vault_error_mentions_nask_vault() {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-novault-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-mcp-novault-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create no-vault dir");
 
@@ -155,7 +157,10 @@ fn mcp_server_no_vault_error_mentions_nask_vault() {
 /// would be wrong when it is already set.
 #[test]
 fn mcp_server_no_vault_env_invalid_path_names_the_offending_value() {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-novault-env-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-novault-env-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create no-vault dir");
     let bogus = dir.join("does-not-exist");
@@ -228,7 +233,8 @@ fn exchange(
     reason = "tests exercise failure paths and expect freely"
 )]
 fn stdio_smoke_folded_block_element_ops() {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-smoke-s3-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-mcp-smoke-s3-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 
@@ -466,7 +472,8 @@ fn stdio_smoke_folded_block_element_ops() {
     reason = "tests exercise failure paths and expect freely"
 )]
 fn stdio_smoke_folded_relationship_ops() {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-smoke-s4-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-mcp-smoke-s4-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
 

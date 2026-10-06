@@ -26,7 +26,10 @@ use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-archive-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-archive-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()
@@ -1149,7 +1152,10 @@ fn eviction_protection_follows_config() {
 
 #[test]
 fn init_writes_minimal_config_no_archive_block() {
-    let dir = std::env::temp_dir().join(format!("nask-archive-minimal-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-archive-minimal-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -1196,7 +1202,8 @@ fn init_writes_minimal_config_no_archive_block() {
 
 #[test]
 fn init_write_full_writes_archive_block() {
-    let dir = std::env::temp_dir().join(format!("nask-archive-full-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-archive-full-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init_full(&dir, "NASK").unwrap();
@@ -1242,7 +1249,10 @@ fn init_write_full_writes_archive_block() {
 fn init_write_full_fsm_writes_the_static_equivalent_block() {
     // The explicit-FSM full write is byte-identical to the static block
     // (the derivation reproduces the static lists exactly).
-    let dir = std::env::temp_dir().join(format!("nask-archive-full-fsm-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-archive-full-fsm-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault =
@@ -1288,7 +1298,8 @@ fn read_issue_unknown_id_stays_not_found() {
 
 #[test]
 fn init_writes_scoped_archive_gitignore_ignoring_trash_keeping_closed() {
-    let dir = std::env::temp_dir().join(format!("nask-gitignore-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-gitignore-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("issues")).unwrap();
     Vault::init(&dir, "NASK").unwrap();
@@ -1324,7 +1335,10 @@ fn init_writes_scoped_archive_gitignore_ignoring_trash_keeping_closed() {
 
 #[test]
 fn git_check_ignore_trash_ignored_closed_tracked() {
-    let dir = std::env::temp_dir().join(format!("nask-gitignore-check-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitignore-check-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("issues/.archive")).unwrap();
     fs::create_dir_all(dir.join("issues/proj/.archive")).unwrap();
@@ -2658,7 +2672,7 @@ fn scale_issue(id: &str, slug: &str, n: u64) -> nask_core::issue::Issue {
 
 #[test]
 fn fold_100k_line_archive_stays_within_perf_budget() {
-    let dir = std::env::temp_dir().join(format!("nask-perf-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!("nask-perf-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -2855,7 +2869,8 @@ fn concurrent_unified_comment_adds_on_archived_issue_do_not_silently_lose_a_comm
 /// starts AFTER the fixture is written (only the compaction is timed).
 #[test]
 fn compact_250k_line_archive_stays_within_perf_budget() {
-    let dir = std::env::temp_dir().join(format!("nask-perf-compact-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-perf-compact-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();

@@ -83,7 +83,8 @@ fn every_checked_in_output_is_current() {
 /// browses is what a client receives.
 #[test]
 fn runtime_pages_serve_their_wiki_mirror_bytes() {
-    let dir = std::env::temp_dir().join(format!("nask-guide-fresh-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-guide-fresh-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let vault = Vault::init(&dir, "TEST").expect("vault init");
     let root = repo_root();

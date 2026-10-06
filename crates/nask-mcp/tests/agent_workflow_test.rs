@@ -70,7 +70,7 @@ fn args(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value>
 /// A fresh temp vault for ONE gate (no cross-gate coupling). Returns
 /// the scratch root (cleaned up by the gate) and the vault handle.
 fn temp_vault(name: &str) -> (std::path::PathBuf, Vault) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = nask_core::test_support::scratch_path(format!(
         "nask-mcp-agent-workflow-{name}-{}",
         std::process::id()
     ));

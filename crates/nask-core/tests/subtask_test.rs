@@ -727,7 +727,10 @@ fn set_subtask_history_uses_reason_only_form_without_actor() {
 // ---------------------------------------------------------------------------
 
 fn temp_vault(name: &str) -> nask_core::vault::Vault {
-    let dir = std::env::temp_dir().join(format!("nask-subtask-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-subtask-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     nask_core::vault::Vault::init(&dir, "NASK").unwrap()

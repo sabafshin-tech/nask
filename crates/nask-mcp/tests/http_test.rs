@@ -53,7 +53,10 @@ fn args(value: &Value) -> serde_json::Map<String, Value> {
 
 /// Create a fresh temp vault (`.nask/` skeleton only).
 fn temp_vault(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-http-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-http-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     Vault::init(&dir, "TEST").expect("vault init");
     dir

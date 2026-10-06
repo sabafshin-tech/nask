@@ -1383,7 +1383,7 @@ fn temp_fixture_vault() -> PathBuf {
 /// parallel.
 fn temp_fixture_vault_named(name: &str) -> PathBuf {
     let src = eval_dir().join(FIXTURES_SUBDIR);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = nask_core::test_support::scratch_path(format!(
         "nask-mcp-surface-eval-{name}-{}",
         std::process::id()
     ));

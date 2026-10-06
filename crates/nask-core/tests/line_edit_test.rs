@@ -507,7 +507,10 @@ mod doc_e2e {
     use super::*;
 
     fn init_vault(name: &str) -> Vault {
-        let root = std::env::temp_dir().join(format!("nask-line-{name}-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-line-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&root);
         Vault::init(&root, "NASK").expect("init")
     }

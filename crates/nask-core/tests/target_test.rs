@@ -23,7 +23,8 @@ use nask_core::target::{
 use nask_core::vault::Vault;
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-target-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-target-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()
@@ -58,8 +59,10 @@ fn ignores_external_symlinked_doc_candidates() {
     let source = fs::read_to_string(&created.path).unwrap();
     fs::remove_file(&created.path).unwrap();
 
-    let external_dir =
-        std::env::temp_dir().join(format!("nask-target-external-doc-{}", std::process::id()));
+    let external_dir = nask_core::test_support::scratch_path(format!(
+        "nask-target-external-doc-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&external_dir);
     fs::create_dir_all(&external_dir).unwrap();
     let external_path = external_dir.join("candidate.md");
@@ -89,8 +92,10 @@ fn ignores_external_symlinked_issue_candidates() {
     let source = fs::read_to_string(&source_path).unwrap();
     fs::remove_file(&source_path).unwrap();
 
-    let external_dir =
-        std::env::temp_dir().join(format!("nask-target-external-issue-{}", std::process::id()));
+    let external_dir = nask_core::test_support::scratch_path(format!(
+        "nask-target-external-issue-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&external_dir);
     fs::create_dir_all(&external_dir).unwrap();
     let external_path = external_dir.join(format!("{}.md", created.id));
@@ -128,7 +133,7 @@ fn ignores_external_symlinked_archive_candidates() {
     let source = fs::read_to_string(&global_archive).unwrap();
     fs::remove_file(&global_archive).unwrap();
 
-    let external_dir = std::env::temp_dir().join(format!(
+    let external_dir = nask_core::test_support::scratch_path(format!(
         "nask-target-external-archive-{}",
         std::process::id()
     ));
@@ -331,7 +336,7 @@ fn resolves_live_issue_by_full_slug_stem_like_show() {
 #[test]
 fn rejects_not_found_and_unsafe_paths() {
     let vault = temp_vault("errors");
-    let outside = std::env::temp_dir().join(format!(
+    let outside = nask_core::test_support::scratch_path(format!(
         "nask-target-outside-does-not-exist-{}.md",
         std::process::id()
     ));
@@ -614,7 +619,8 @@ fn canonicalize_produces_verbatim_paths_containment_still_holds() {
     // The real canonicalize round-trip: `fs::canonicalize` yields a
     // `\\?\`-prefixed path on Windows; the containment comparison must
     // survive it.
-    let base = std::env::temp_dir().join(format!("nask-verbatim-{}", std::process::id()));
+    let base =
+        nask_core::test_support::scratch_path(format!("nask-verbatim-{}", std::process::id()));
     fs::create_dir_all(&base).unwrap();
     let canonical = fs::canonicalize(&base).unwrap();
     let normalized = normalize_verbatim(&canonical);
@@ -637,7 +643,7 @@ fn containment_rejects_external_paths_without_symlink_creation() {
     // symlink-creation variants above stay `#[cfg(unix)]`.
     let vault = temp_vault("containment-no-symlink");
     let external_dir =
-        std::env::temp_dir().join(format!("nask-target-ext-ns-{}", std::process::id()));
+        nask_core::test_support::scratch_path(format!("nask-target-ext-ns-{}", std::process::id()));
     let _ = fs::remove_dir_all(&external_dir);
     fs::create_dir_all(&external_dir).unwrap();
     let external_file = external_dir.join("outside.md");

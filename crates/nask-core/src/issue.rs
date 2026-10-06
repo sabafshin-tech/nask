@@ -4137,7 +4137,8 @@ mod tests {
 
     #[test]
     fn set_title_regenerates_the_slug_and_records_history() {
-        let dir = std::env::temp_dir().join(format!("nask-title-slug-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-title-slug-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
         let mut issue = create_issue(&vault, "Original Title", Some("Body.")).unwrap();
@@ -4195,7 +4196,8 @@ mod tests {
         // the parser accepts only `- ` items, so a raw break in the
         // `title: A -> B` entry leaves the materialized issue
         // unparseable — after the write has already landed.
-        let dir = std::env::temp_dir().join(format!("nask-title-break-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-title-break-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
         let mut issue = create_issue(&vault, "Original Title", Some("Body.")).unwrap();
@@ -4233,7 +4235,10 @@ mod tests {
         // parsed old title holds real breaks; the `title: A -> B` entry
         // must stay one physical line — the shape that broke the corpus.
         let text = "---\nid: NASK-ml02\ntitle: \"[A]\\n[B]\"\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels: []\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n";
-        let dir = std::env::temp_dir().join(format!("nask-title-multiline-{}", std::process::id()));
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-title-multiline-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
         let mut issue = parse_issue("issues/NASK-ml02.md", text).expect("the fixture parses");
@@ -4257,7 +4262,8 @@ mod tests {
 
     #[test]
     fn set_title_slug_collision_reuses_the_create_disambiguation() {
-        let dir = std::env::temp_dir().join(format!("nask-title-collide-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-title-collide-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
         let mut issue = create_issue(&vault, "First Title", Some("a")).unwrap();
@@ -4288,7 +4294,8 @@ mod write_seam_tests {
     use super::*;
 
     fn temp_vault(name: &str) -> crate::vault::Vault {
-        let dir = std::env::temp_dir().join(format!("nask-seam-{name}-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-seam-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         crate::vault::Vault::init(&dir, "NASK").unwrap()
     }
@@ -4604,7 +4611,8 @@ mod repair_lock_tests {
         // blocks (it cannot proceed to its read-modify-write); releasing
         // the lock lets it complete.
         use std::time::Duration;
-        let dir = std::env::temp_dir().join(format!("nask-repair-lock-{}", std::process::id()));
+        let dir =
+            crate::test_support::scratch_path(format!("nask-repair-lock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
         let issue = create_issue(&vault, "Lock probe", Some("body")).unwrap();

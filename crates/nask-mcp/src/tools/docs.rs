@@ -1161,7 +1161,10 @@ mod lock_order_tests {
     /// deadlock this order prevents.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn edit_acquires_target_lock_before_mutation_lock() -> anyhow::Result<()> {
-        let root = std::env::temp_dir().join(format!("nask-mcp-lock-order-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-lock-order-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let server =
             NaskServer::with_vault(Vault::init(&root, "TEST")?).expect("server with vault");

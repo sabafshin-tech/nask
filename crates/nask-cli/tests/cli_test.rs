@@ -49,17 +49,19 @@ fn nask() -> Command {
     command
 }
 
-/// Fresh scratch dir under `std::env::temp_dir()` and the registered
-/// thread-local slot that `nask()` pins `NASK_VAULT` to.
+/// Fresh scratch dir under the shared containment root
+/// (`<temp>/nask-test-env`, the `nask_core::test_support` seam) and the
+/// registered thread-local slot that `nask()` pins `NASK_VAULT` to.
 ///
 /// The scratch deliberately stays OFF `target/tmp` for vault-carrying
 /// placements: `Vault::discover` walks up from the `NASK_VAULT` start
 /// path, and a fresh scratch inside the repo tree still resolves the
 /// workspace's OWN vault at the repo root before `nask init` can create
-/// one there — so init refuses ("already initialized"). /tmp has no
-/// vault ancestor, so init and discovery are genuine.
+/// one there — so init refuses ("already initialized"). The temp root has
+/// no vault ancestor, so init and discovery are genuine.
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-cli-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-cli-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     SCRATCH.with(|slot| *slot.borrow_mut() = Some(dir.clone()));
@@ -72,7 +74,8 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 /// up-walk itself. Clears any earlier registration so a prior
 /// [`temp_dir`] in the same test cannot leak a pin.
 fn temp_dir_docs_walk(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-cli-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-cli-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     SCRATCH.with(|slot| *slot.borrow_mut() = None);
@@ -113,8 +116,10 @@ fn nask_fixture_pins_nask_vault_independent_of_cwd() {
     // that cwd fails with "no nask vault found".
     let dir = temp_dir("zbfg-pin-precedence");
     init_ok(&dir);
-    let other =
-        std::env::temp_dir().join(format!("nask-cli-zbfg-other-cwd-{}", std::process::id()));
+    let other = nask_core::test_support::scratch_path(format!(
+        "nask-cli-zbfg-other-cwd-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&other);
     fs::create_dir_all(&other).unwrap();
 

@@ -225,8 +225,10 @@ mod tests {
     use nask_core::vault::Vault;
 
     fn temp_server(name: &str) -> NaskServer {
-        let root =
-            std::env::temp_dir().join(format!("nask-mcp-http-{name}-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-http-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let vault = Vault::init(&root, "TEST").expect("vault init");
         NaskServer::with_vault(vault).expect("server with vault")
@@ -311,7 +313,10 @@ mod tests {
 
         impl ClientHandler for ProbeClient {}
 
-        let root = std::env::temp_dir().join(format!("nask-mcp-http-lock-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-http-lock-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         Vault::init(&root, "TEST").expect("vault init");
         let server = NaskServer::with_vault(Vault::discover(&root).expect("discover vault"))

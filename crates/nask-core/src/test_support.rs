@@ -33,8 +33,8 @@ pub fn scratch_root() -> PathBuf {
 /// or removed here; the path is registered for cleanup when the test thread
 /// exits, so a file written at it is reaped like a directory.
 #[must_use]
-pub fn scratch_path(leaf: &str) -> PathBuf {
-    let path = scratch_root().join(leaf);
+pub fn scratch_path(leaf: impl Into<PathBuf>) -> PathBuf {
+    let path = scratch_root().join(leaf.into());
     register(path.clone());
     path
 }
@@ -43,7 +43,7 @@ pub fn scratch_path(leaf: &str) -> PathBuf {
 /// same name is cleared first, then the directory is created and registered
 /// for cleanup when the test thread exits.
 #[must_use]
-pub fn scratch_dir(leaf: &str) -> PathBuf {
+pub fn scratch_dir(leaf: impl Into<PathBuf>) -> PathBuf {
     let path = scratch_path(leaf);
     let _ = fs::remove_dir_all(&path);
     let _ = fs::create_dir_all(&path);
