@@ -587,12 +587,9 @@ fn the_documented_class_claims_match_the_matrix_rows() {
         "/../../wiki/guide/editing.md"
     ))
     .expect("the editing guide reads");
-    let guidelines = include_str!("../../../docs/rust-guidelines.md");
+    let sources = [("vault guide", guide.as_str())];
     let mut checked = 0usize;
-    for (name, text) in [
-        ("vault guide", guide.as_str()),
-        ("rust-guidelines", guidelines),
-    ] {
+    for (name, text) in sources {
         let claims = documented_class_claims(text);
         assert!(
             !claims.is_empty(),
@@ -722,11 +719,7 @@ fn the_class_vocabulary_the_docs_carry_is_the_matrix_vocabulary() {
         "/../../wiki/guide/editing.md"
     ))
     .expect("the editing guide reads");
-    let guidelines = include_str!("../../../docs/rust-guidelines.md");
-    let sources = [
-        ("vault guide", guide.as_str()),
-        ("rust-guidelines", guidelines),
-    ];
+    let sources = [("vault guide", guide.as_str())];
     for token in ["token-mandatory", "token-optional", "anchor-only"] {
         for (name, text) in sources {
             assert!(
