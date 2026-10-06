@@ -5922,7 +5922,7 @@ fn cmd_mcp(
     let exe = std::env::current_exe().context("resolve current executable")?;
     let sibling = exe.with_file_name("nask-mcp");
     // Which lookup arm fired decides the failure wording: blaming the
-    // sibling path when the failed candidate was the PATH fallback
+    // sibling path when the failed candidate is the PATH fallback
     // misdirects the remediation.
     let via_sibling = sibling.is_file();
     let mut command = if via_sibling {

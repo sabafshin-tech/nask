@@ -2275,8 +2275,8 @@ pub enum ResourceCommands {
 
 /// Whether ANSI color may be emitted (`NO_COLOR` spec, <https://no-color.org>).
 ///
-/// Nask currently emits no ANSI colors; this is the single decision point
-/// that future color output must go through so `NO_COLOR` keeps working
+/// Nask emits no ANSI colors; this is the single decision point
+/// all color output must go through so `NO_COLOR` keeps working
 /// (any value, including empty, disables color).
 #[must_use]
 pub fn color_enabled() -> bool {

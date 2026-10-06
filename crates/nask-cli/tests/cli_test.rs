@@ -3122,8 +3122,8 @@ fn edit_splice_that_would_demote_the_next_issue_heading_is_refused() {
 
 #[test]
 fn issue_update_title_regenerates_the_slug_and_clears_slug_mismatch() {
-    // A raw-file retitle leaves `SLUG-MISMATCH` (the slug no longer
-    // derives from the title); the tool retitle regenerates the slug
+    // A raw-file retitle leaves `SLUG-MISMATCH` (the slug does not
+    // derive from the title); the tool retitle regenerates the slug
     // through the create path's rules, moves the file within its status
     // directory, records `title: A -> B` in History, and clears the
     // finding.
@@ -3228,7 +3228,7 @@ fn issue_update_title_regenerates_the_slug_and_clears_slug_mismatch() {
 fn issue_update_title_rejects_line_break_titles_without_writing() {
     // The retitle records `title: A -> B` in `## History`, which the
     // parser accepts only as `- ` list items: a raw break rendered an
-    // entry the issue can no longer parse, and the write landed before
+    // entry the issue cannot parse, and the write landed before
     // the parse error surfaced, so every later call on the issue failed.
     let dir = temp_dir("title-line-break");
     init_ok(&dir);
@@ -5327,7 +5327,7 @@ fn doc_create_adr_frontmatter_has_real_keys_and_validates() {
     }
     assert!(
         !frontmatter.contains("category:"),
-        "the category placeholder must not persist (NASK-5i69): {file}"
+        "the category placeholder must not persist: {file}"
     );
     // The frontmatter must be parsed into the doc's frontmatter block,
     // never dumped into the body.
@@ -5674,9 +5674,8 @@ fn issue_list_accepts_fsm_status_filters() {
 }
 
 /// `issue list --type` filters on the issue type — the shared
-/// `IssueListParams` field the CLI gains via the single-source seam —
-/// and an unknown type is a LOUD error naming the valid types (never a
-/// silent empty list).
+/// `IssueListParams` field the CLI gains — and an unknown type is a LOUD
+/// error naming the valid types (never a silent empty list).
 #[test]
 fn issue_list_type_filter_matches_and_rejects_unknown_loudly() {
     let dir = temp_dir("issue-list-type");
@@ -6517,8 +6516,8 @@ fn doctor_prints_derived_archive_protections_for_a_simple_vault() {
 
 #[test]
 fn doctor_prints_the_fsm_archive_protections_unchanged() {
-    // The explicit FSM derivation reproduces the historical static list
-    // byte-for-byte (the dev-vault byte-parity anchor).
+    // The explicit FSM derivation reproduces the static list
+    // byte-for-byte.
     let dir = temp_dir("doctor-archive-fsm");
     init_fsm_ok(&dir);
     let out = nask()
@@ -6555,7 +6554,7 @@ fn doctor_fix_migrates_flat_issue_and_repairs_stale_hash_in_one_run() {
 
     // A single doctor --fix must move the file AND repair the hash:
     // the repair pass re-resolves paths after the layout move instead
-    // of walking pre-move paths (which no longer exist).
+    // of walking pre-move paths (which do not exist).
     let fix = nask()
         .current_dir(&dir)
         .args(["vault", "doctor", "fix"])
@@ -6764,7 +6763,7 @@ fn doctor_flags_readonly_mutation_target() {
     // must flag readonly managed files. The probe
     // (`Permissions::readonly`) reads the Unix write bits and the Windows
     // `FILE_ATTRIBUTE_READONLY` flag alike — the probe is
-    // platform-neutral; the Unix leg is exercised today and a Windows CI
+    // platform-neutral; the Unix leg is exercised and a Windows CI
     // leg would validate the same probe. The `#[cfg(unix)]` guards only
     // the mode-bit setup (`PermissionsExt`), not the probe.
     use std::os::unix::fs::PermissionsExt;
@@ -8184,7 +8183,7 @@ fn doc_line_insert_anchored_tokenless_applies_but_numbered_rejects() {
         .unwrap();
     assert!(
         tokenless.status.success(),
-        "tokenless anchored insert must apply (ADR-0015 B1): {}",
+        "tokenless anchored insert must apply: {}",
         String::from_utf8_lossy(&tokenless.stderr)
     );
     let file = fs::read_to_string(&doc_path).unwrap();
@@ -9589,7 +9588,7 @@ fn unified_edit_minimizes_update_deltas_and_reports_no_op_writes() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Run `nask edit <target> --version <version> --batch -` with `batch`
+/// Run `nask edit <target> --expect-version <version> --batch -` with `batch`
 /// on stdin; `json` toggles `--json`.
 fn spawn_batch_edit(
     dir: &std::path::Path,
@@ -10015,7 +10014,7 @@ fn vault_doctor_fix_dry_run_plans_without_writing() {
     );
     assert!(
         !dir.join("issues").exists(),
-        "a dry run must not materialise the layout scaffolding (NASK-5ytuzr)"
+        "a dry run must not materialise the layout scaffolding"
     );
     assert!(
         !dir.join(".nask/index").join("meta.json").exists(),
@@ -10024,7 +10023,7 @@ fn vault_doctor_fix_dry_run_plans_without_writing() {
     assert_eq!(
         tree_snapshot(&dir),
         before,
-        "a dry run writes zero bytes anywhere in the vault (NASK-5ytuzr)"
+        "a dry run writes zero bytes anywhere in the vault"
     );
 
     // The real fix still scaffolds the layout.
@@ -10068,7 +10067,7 @@ fn vault_doctor_fix_dry_run_plans_without_writing() {
     assert_eq!(
         tree_snapshot(&dir),
         after_fix,
-        "a second fix run writes zero bytes (NASK-5ytuzr idempotency)"
+        "a second fix run writes zero bytes"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -21279,7 +21278,7 @@ fn doc_category_get_text_appends_sha256_version_footer() {
 /// neutralized, so the exec handover fails loudly.
 ///
 /// The failure context must not name `sibling.display()`
-/// unconditionally — when the failed candidate was the PATH fallback,
+/// unconditionally — when the failed candidate is the PATH fallback,
 /// that misdirects the remediation ("why is it talking about
 /// <install>/nask-mcp?"). The context branches on the lookup arm: blame
 /// PATH when PATH was searched.
@@ -21342,7 +21341,7 @@ fn mcp_exec_failure_names_path_fallback_and_exits_nonzero() {
     assert!(
         !stderr.contains(dir.to_str().expect("utf-8 temp dir")),
         "failure context names the sibling path even though the failed \
-         candidate was the PATH fallback: {stderr}"
+         candidate is the PATH fallback: {stderr}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -24125,7 +24124,7 @@ fn validate_default_samples_the_human_report_and_json_stays_uncapped() {
 }
 
 // ---------------------------------------------------------------------------
-// `vault archive` (B6a): hydrate + the read-only list/inspect/verify reports
+// `vault archive`: hydrate + the read-only list/inspect/verify reports
 // ---------------------------------------------------------------------------
 
 /// Create an issue, move it to `in_progress`, and close it — the archived

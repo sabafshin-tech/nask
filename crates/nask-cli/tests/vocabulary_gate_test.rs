@@ -8,15 +8,14 @@
 //! gate `scripts/help-text-hygiene.sh`):
 //!
 //! - **Coverage**: every file in the repo that derives a clap parser
-//!   type must appear in the shell gate's scan targets. A new clap source
-//!   can never be added unscanned — the class of gap that let
-//!   `element_ops.rs` carry a decision reference.
+//!   type must appear in the shell gate's scan targets, so a new clap
+//!   source can never be added unscanned.
 //! - **Rendered goldens**: the frozen help goldens
 //!   (`tests/help_snapshots/*.txt`) are the CLI's rendered text. They are
 //!   scanned line-by-line, so a leak is caught even if its source slips
 //!   past the comment scan.
-//! - **README**: the shipped README is user-facing. Clean
-//!   today; the guard is for regressions.
+//! - **README**: the shipped README is user-facing; the
+//!   guard is for regressions.
 //!
 //! The golden compose header (the `# ...` metadata lines the test itself
 //! writes) is NOT rendered help and is exempt — the scan skips lines
