@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 //! rumdl lockstep guard: one version across the crate pin, the resolved
-//! lockfile entry, and the aqua-pinned CLI.
+//! lockfile entry, and the mise-pinned CLI.
 //!
 //! The drift class this guards against: the workspace pin in `Cargo.toml`,
-//! the `Cargo.lock` resolution, and the aqua manifest's `rumdl` entry are
+//! the `Cargo.lock` resolution, and the mise manifest's `rumdl` entry are
 //! three separate declarations that can move without one another — the
 //! in-process rule set (`nask lint` via `rumdl_lib`) then disagrees with the
 //! `rumdl check` prek hook rule-for-rule.
 //!
 //! The pin and the lockfile are always-on checks (CI runs them). The
-//! worktree `aqua.yaml` and the aqua-proxied CLI probe is `#[ignore]`d on
-//! purpose: an aqua bump can be carried uncommitted ahead of the crate
-//! bump, so a default-run comparison would redden the committed tree
-//! during that window. Run it at every lockstep bump:
+//! worktree `mise.toml` and the mise-managed CLI probe is `#[ignore]`d on
+//! purpose: a manifest bump can be carried ahead of the crate bump, so a
+//! default-run comparison would redden the tree during that window. Run it
+//! at every lockstep bump:
 //!
 //! ```text
 //! cargo test -p nask-core --test rumdl_lockstep_test -- --ignored
@@ -32,6 +32,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,6 +56,12 @@ struct ManifestDeps {
 #[derive(serde::Deserialize)]
 struct RumdlSpec {
     version: String,
+}
+
+/// The mise manifest: only the fields the guard reads.
+#[derive(serde::Deserialize)]
+struct MiseManifest {
+    tools: BTreeMap<String, toml::Value>,
 }
 
 /// The lockfile: only the package name/version pairs the guard reads.
@@ -100,17 +107,16 @@ fn lockfile_version(root: &Path) -> String {
         .expect("Cargo.lock resolves the rumdl package")
 }
 
-/// The `rumdl` version the aqua manifest pins (`rvben/rumdl@vX.Y.Z`;
-/// commented lines are skipped).
-fn aqua_version(root: &Path) -> String {
-    let text = fs::read_to_string(root.join("aqua.yaml")).expect("read aqua.yaml");
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .find_map(|line| {
-            line.split_once("rvben/rumdl@v")
-                .map(|(_, version)| version.trim().to_string())
-        })
-        .expect("aqua.yaml pins rvben/rumdl")
+/// The `rumdl` version the mise manifest pins — any backend-qualified
+/// `.../rumdl` entry (e.g. `aqua:rvben/rumdl`) or the `rumdl` shorthand.
+fn mise_version(root: &Path) -> String {
+    let text = fs::read_to_string(root.join("mise.toml")).expect("read mise.toml");
+    let mise: MiseManifest = toml::from_str(&text).expect("parse mise.toml");
+    mise.tools
+        .into_iter()
+        .find(|(tool, _)| tool == "rumdl" || tool.ends_with("/rumdl"))
+        .and_then(|(_, value)| value.as_str().map(str::to_owned))
+        .expect("mise.toml pins rumdl to a plain version string")
 }
 
 #[test]
@@ -133,34 +139,36 @@ fn linked_engine_carries_the_lockstep_marker_rule() {
     let rules = rumdl_lib::rules::all_rules(&rumdl_lib::config::Config::default());
     assert!(
         rules.iter().any(|rule| rule.name() == "MD094"),
-        "the linked rumdl engine lacks the MD094 marker rule (rumdl >= 0.2.76); the crate pin has fallen behind the aqua-pinned CLI"
+        "the linked rumdl engine lacks the MD094 marker rule (rumdl >= 0.2.76); the crate pin has fallen behind the mise-pinned CLI"
     );
 }
 
 #[test]
-#[ignore = "manual bump-time check: reads the worktree aqua.yaml and the aqua-proxied CLI"]
-fn aqua_pin_and_cli_name_the_manifest_pin() {
+#[ignore = "manual bump-time check: reads the worktree mise.toml and the mise-managed CLI"]
+fn mise_pin_and_cli_name_the_manifest_pin() {
     let root = workspace_root();
     let pin = manifest_pin(&root);
-    let aqua = aqua_version(&root);
+    let manifest = mise_version(&root);
     assert_eq!(
-        aqua, pin,
-        "aqua.yaml pins rumdl v{aqua} but Cargo.toml pins ={pin}; bump both together"
+        manifest, pin,
+        "mise.toml pins rumdl {manifest} but Cargo.toml pins ={pin}; bump both together"
     );
-    let output = Command::new("rumdl")
-        .arg("--version")
+    let output = Command::new("mise")
+        .args(["exec", "--", "rumdl", "--version"])
+        .current_dir(&root)
         .output()
         .unwrap_or_else(|error| {
             panic!(
-                "the rumdl CLI must be runnable for this bump-time leg (provision the \
-                 aqua-pinned CLI): {error}"
+                "the mise binary must be on PATH for this bump-time leg (provision the \
+                 mise-managed CLI via `mise install` in the repository root): {error}"
             )
         });
     assert!(
         output.status.success(),
-        "the rumdl CLI is not runnable ({}); this bump-time leg fails without the CLI ≡ \
-         pin check",
-        output.status
+        "the mise-managed rumdl CLI is not runnable ({}); this bump-time leg fails without \
+         the CLI ≡ pin check\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8_lossy(&output.stdout);
     let cli = text
@@ -170,6 +178,7 @@ fn aqua_pin_and_cli_name_the_manifest_pin() {
         .to_string();
     assert_eq!(
         cli, pin,
-        "the rumdl CLI reports {cli} but Cargo.toml pins ={pin}"
+        "the mise-managed rumdl CLI reports {cli} but Cargo.toml pins ={pin}; run \
+         `mise install` to resync the provisioned CLI"
     );
 }
