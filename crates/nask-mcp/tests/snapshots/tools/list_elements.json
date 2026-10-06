@@ -1,0 +1,97 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
+  "inputSchema": {
+    "$defs": {
+      "ListElement": {
+        "description": "The element kind a [`list_elements`] call lists: comments, code\nblocks, details blocks, links, wikilinks, related entries,\nsupersedes edges, and subtasks. The wire values are stable lowercase\ntags — renames are breaking changes.\n\nFrontmatter is deliberately NOT an element kind: frontmatter reads\nabsorb into the `read` tool's `meta` view, and the supersedes edges\nare listed here as a kind of their own.",
+        "oneOf": [
+          {
+            "const": "comment",
+            "description": "Threaded `## Comments` entries (docs AND issues).",
+            "type": "string"
+          },
+          {
+            "const": "codeblock",
+            "description": "Fenced code blocks (docs only).",
+            "type": "string"
+          },
+          {
+            "const": "details",
+            "description": "Top-level `<details>` blocks (docs only).",
+            "type": "string"
+          },
+          {
+            "const": "link",
+            "description": "Markdown links of one section (docs only; section-scoped).",
+            "type": "string"
+          },
+          {
+            "const": "wikilink",
+            "description": "Wikilinks of one section (docs only; section-scoped).",
+            "type": "string"
+          },
+          {
+            "const": "related",
+            "description": "`## Related` entries (docs AND issues).",
+            "type": "string"
+          },
+          {
+            "const": "supersedes",
+            "description": "The `supersedes` / `superseded_by` frontmatter edge lists\n(docs AND issues; the lists ride the envelope, `items` stays\nempty).",
+            "type": "string"
+          },
+          {
+            "const": "subtask",
+            "description": "The `## Subtasks` checklist (issues only).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "element": {
+        "$ref": "#/$defs/ListElement",
+        "description": "The element kind to list."
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "item_id": {
+        "default": null,
+        "description": "Select one comment by its id (e.g. `c1`; a reply is `c1-r1`): the\nresult carries just that item — a top-level comment with its\nreply subtree, or the reply itself. Applies to the comment\nelement only; an unknown id rejects loudly naming the target,\nthe id, and the thread's comment count.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "section": {
+        "default": [],
+        "description": "Root-anchored heading path of the target section (link/wikilink\nlistings only).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target": {
+        "description": "Doc id/stem/path under docs/, or an issue id (live or archived).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "target",
+      "element"
+    ],
+    "type": "object"
+  },
+  "name": "list_elements"
+}

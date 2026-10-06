@@ -1,0 +1,260 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: Apache-2.0
+
+//! The unified `list` tool: ONE listing surface
+//! over docs and issues, kind-discriminated on the wire.
+//!
+//! The doc arm is a per-file resilient listing with a loud `doc_type`
+//! gate and a limit/offset window; the issue arm offers the
+//! filter/sort/limit seam plus `issue_type` filter and `label`/`reverse`,
+//! all running through the shared core `filter_issues`/`sort_issues` so
+//! the transports cannot drift. Kind-scoped parameters are rejected
+//! loudly on the wrong kind, and the result is the kind-tagged
+//! [`nask_api::ListResult`] union.
+
+use nask_api::{DocListError, ListResult, UnimportedDocSummary};
+use nask_core::{doc, issue, unified, workflow::TypeMachine};
+use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
+use serde::Deserialize;
+
+use crate::{
+    NaskServer, list_issues_on_disk,
+    tools::{
+        docs::summarize_doc,
+        issues::{list_issues_with_archive, summarize_issue},
+    },
+};
+
+// The `#[tool]`/`#[tool_router]` macros generate a public surface (router
+// module + per-tool fns) that cannot carry rustdoc; the MCP-facing doc
+// surface is the `#[tool(description = ...)]` strings instead.
+#[allow(missing_docs)]
+#[tool_router(router = listing_tools_router, vis = "pub(crate)")]
+impl NaskServer {
+    /// List docs or issues, selected by `kind`.
+    #[tool(
+        description = "List docs or issues by kind, with type/status/label/parent filters, sort, and limit/offset pagination; unparseable files ride `errors`. Details: nask://guide/search.",
+        annotations(
+            read_only_hint = true,
+            idempotent_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn list(
+        &self,
+        Parameters(args): Parameters<ListArgs>,
+    ) -> Result<Json<ListResult>, crate::tools::ToolError> {
+        // Both arms walk and read the corpus — the doc arm parses every
+        // doc file, the issue arm reads every issue plus the archive log
+        // — blocking work that must not sit on a runtime thread: run it
+        // on the blocking pool.
+        let vault = self.vault.clone();
+        let result =
+            tokio::task::spawn_blocking(move || -> Result<ListResult, crate::tools::ToolError> {
+                match args.kind {
+                    ListKind::Doc => {
+                        args.reject_issue_side_params()?;
+                        if let Some(wanted) = args.doc_type.as_deref() {
+                            doc::validate_doc_type(&vault, wanted)
+                                .map_err(crate::tools::ToolError::rejection)?;
+                        }
+                        let window = args.window();
+                        let report = doc::list_docs(&vault, args.doc_type.as_deref())
+                            .map_err(crate::tools::ToolError::rejection)?;
+                        let docs = unified::paginate(report.docs, window.0, window.1)
+                            // List failures ride the ONE envelope.
+                            .map_err(crate::tools::ToolError::rejection)?
+                            .iter()
+                            .map(summarize_doc)
+                            .collect();
+                        Ok(ListResult::Doc {
+                            docs,
+                            unimported: report
+                                .unimported
+                                .iter()
+                                .map(|entry| UnimportedDocSummary {
+                                    id: entry.id.clone(),
+                                    path: entry.path.display().to_string(),
+                                    title: entry.title.clone(),
+                                    reason: entry.reason.clone(),
+                                })
+                                .collect(),
+                            errors: report
+                                .errors
+                                .iter()
+                                .map(|(path, message)| DocListError {
+                                    path: path.display().to_string(),
+                                    message: message.clone(),
+                                })
+                                .collect(),
+                        })
+                    }
+                    ListKind::Issue => {
+                        args.reject_doc_side_params()?;
+                        let window = args.window();
+                        let machine: TypeMachine = vault
+                            .type_machine()
+                            .map_err(crate::tools::ToolError::rejection)?;
+                        let status_filter = match args.status.as_deref() {
+                            Some(status) => Some(
+                                status
+                                    .parse::<issue::IssueStatus>()
+                                    // List failures ride the ONE envelope (an unknown
+                                    // status is a tool-level failure, not bare prose).
+                                    .map_err(crate::tools::ToolError::rejection)?,
+                            ),
+                            None => None,
+                        };
+                        // Same pipeline and semantics as the CLI `issue list`
+                        // handler, single-sourced in core: filter (status ∧ type
+                        // ∧ labels ∧ parent, the type validated loudly) → sort →
+                        // the limit/offset window.
+                        let mut issues = list_issues_on_disk(&vault)?;
+                        issue::filter_issues(
+                            &mut issues,
+                            status_filter,
+                            args.issue_type.as_deref(),
+                            &args.label,
+                            args.parent.as_deref(),
+                            &machine,
+                        )
+                        .map_err(crate::tools::ToolError::rejection)?;
+                        let sort = args.sort.as_deref().unwrap_or("severity");
+                        let declared = vault
+                            .declared_enum_fields()
+                            .map_err(crate::tools::ToolError::rejection)?;
+                        issue::sort_issues(
+                            &mut issues,
+                            sort,
+                            args.reverse.unwrap_or(false),
+                            &declared,
+                        )
+                        .map_err(crate::tools::ToolError::rejection)?;
+                        let issues = unified::paginate(issues, window.0, window.1)
+                            .map_err(crate::tools::ToolError::rejection)?;
+                        let pool = list_issues_with_archive(&vault)?;
+                        let hierarchy = nask_core::hierarchy::build(&pool);
+                        Ok(ListResult::Issue {
+                            issues: issues
+                                .iter()
+                                .map(|issue| summarize_issue(issue, &machine, &hierarchy))
+                                .collect(),
+                        })
+                    }
+                }
+            })
+            .await
+            .map_err(|join| crate::tools::blocking_join_error("list", &join))??;
+        Ok(Json(result))
+    }
+}
+
+/// Which corpus the unified `list` tool serves. The values are stable
+/// wire identifiers — renames are breaking changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    /// List docs under `docs/`.
+    Doc,
+    /// List issues under `issues/`.
+    Issue,
+}
+
+/// Arguments for the unified `list` tool (mirrors `nask doc list` /
+/// `nask issue list`). Kind-scoped parameters are rejected loudly on
+/// the wrong kind — never silently ignored.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListArgs {
+    /// Which corpus to list.
+    pub kind: ListKind,
+    /// (`kind: doc`) Only docs of this type; unknown types error
+    /// loudly.
+    #[serde(default)]
+    pub doc_type: Option<String>,
+    /// (`kind: issue`) Only issues with this status (open,
+    /// `in_progress`, review, `needs_changes`, fix, `re_review`,
+    /// integrate, blocked, deferred, closed)
+    #[serde(default)]
+    pub status: Option<String>,
+    /// (`kind: issue`) Only issues of this type (a vault `types:` name;
+    /// unknown types error loudly).
+    #[serde(default)]
+    pub issue_type: Option<String>,
+    /// (`kind: issue`) Only the live children of this issue id. An id
+    /// that names no issue, or one with no children, yields an empty
+    /// list rather than an error.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// (`kind: issue`) Sort column: id, severity, priority, status,
+    /// created, updated (default: severity, highest impact first)
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// (`kind: issue`) Only issues carrying this label (a string or a
+    /// list; matches any)
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::issues::deserialize_string_or_vec"
+    )]
+    pub label: Vec<String>,
+    /// (`kind: issue`) Reverse the sort order
+    #[serde(default)]
+    pub reverse: Option<bool>,
+    /// Maximum results (default 20; 0 is rejected)
+    #[serde(default = "default_list_limit")]
+    pub limit: usize,
+    /// Skip this many results before `limit` (default 0)
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+/// The default `limit` of the unified `list` tool — the `search`
+/// precedent, single-sourced on
+/// [`nask_core::unified::DEFAULT_PAGE_LIMIT`] so both paginated read
+/// surfaces share one constant (the served docs all promise
+/// "default 20" and the wire must honor that by default, not run
+/// unbounded).
+const fn default_list_limit() -> usize {
+    nask_core::unified::DEFAULT_PAGE_LIMIT
+}
+
+impl ListArgs {
+    /// The resolved (limit, offset) window. `limit` already carries its
+    /// default (the `search` precedent, 20) from deserialization; 0
+    /// stays a loud [`nask_core::unified::PaginateError::LimitZero`].
+    fn window(&self) -> (Option<usize>, usize) {
+        (Some(self.limit), self.offset.unwrap_or(0))
+    }
+
+    /// Loud rejection of the issue-side parameters on a `kind: doc`
+    /// call (never a silent ignore).
+    fn reject_issue_side_params(&self) -> Result<(), crate::tools::ToolError> {
+        for (set, name) in [
+            (self.status.is_some(), "status"),
+            (self.issue_type.is_some(), "issue_type"),
+            (self.parent.is_some(), "parent"),
+            (self.sort.is_some(), "sort"),
+            (!self.label.is_empty(), "label"),
+            (self.reverse.is_some(), "reverse"),
+        ] {
+            if set {
+                return Err(crate::tools::ToolError::rejection(format!(
+                    "the {name} parameter does not apply to kind=doc listings — see the tool schema"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Loud rejection of the doc-side parameters on a `kind: issue`
+    /// call.
+    fn reject_doc_side_params(&self) -> Result<(), crate::tools::ToolError> {
+        if self.doc_type.is_some() {
+            return Err(crate::tools::ToolError::rejection(
+                "the doc_type parameter does not apply to kind=issue listings — see the tool schema",
+            ));
+        }
+        Ok(())
+    }
+}

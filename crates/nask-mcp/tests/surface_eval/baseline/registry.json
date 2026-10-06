@@ -1,0 +1,2704 @@
+{
+  "captured_from": "NaskServer::tool_router().list_all()",
+  "confusability_rule": "flag pair iff dsim >= 0.25 AND nsim >= 0.5 (conjunction, owner-ratified spec v2); ssim persisted but NOT flagging",
+  "tokenizer_note": "descriptions: lowercase, non-alnum split, >=3 chars, committed stopwords.txt, one trailing-s strip; names: underscore tokens",
+  "tfidf_note": "cosine over tf*ln(N/df)",
+  "bill_note": "UTF-8 bytes of compact serde_json of the full tool-record array (authoritative); tokens_est = ceil(bytes/4) labeled approximation",
+  "tool_count": 23,
+  "bill_bytes": 72897,
+  "tokens_est_ceiled": 18225,
+  "tools": [
+    {
+      "name": "archive_hydrate",
+      "props": [
+        "dry_run",
+        "force",
+        "full_payload",
+        "ids",
+        "if_missing"
+      ],
+      "name_tokens": [
+        "archive",
+        "hydrate"
+      ],
+      "desc_token_count": 17,
+      "desc_unique_tokens": 16,
+      "read_only_hint": false
+    },
+    {
+      "name": "config",
+      "props": [
+        "action",
+        "file_only",
+        "full_payload",
+        "key"
+      ],
+      "name_tokens": [
+        "config"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 18,
+      "read_only_hint": true
+    },
+    {
+      "name": "config_set",
+      "props": [
+        "dry_run",
+        "expect_version",
+        "full_payload",
+        "key",
+        "op",
+        "value"
+      ],
+      "name_tokens": [
+        "config",
+        "set"
+      ],
+      "desc_token_count": 20,
+      "desc_unique_tokens": 19,
+      "read_only_hint": false
+    },
+    {
+      "name": "delete",
+      "props": [
+        "expect_version",
+        "full_payload",
+        "target"
+      ],
+      "name_tokens": [
+        "delete"
+      ],
+      "desc_token_count": 17,
+      "desc_unique_tokens": 17,
+      "read_only_hint": false
+    },
+    {
+      "name": "doc_create",
+      "props": [
+        "body",
+        "category",
+        "doc_type",
+        "fields",
+        "full_payload",
+        "title"
+      ],
+      "name_tokens": [
+        "doc",
+        "create"
+      ],
+      "desc_token_count": 17,
+      "desc_unique_tokens": 16,
+      "read_only_hint": false
+    },
+    {
+      "name": "doc_import",
+      "props": [
+        "dry_run",
+        "expect_version",
+        "full_payload",
+        "paths",
+        "raw",
+        "skeleton_only"
+      ],
+      "name_tokens": [
+        "doc",
+        "import"
+      ],
+      "desc_token_count": 21,
+      "desc_unique_tokens": 18,
+      "read_only_hint": false
+    },
+    {
+      "name": "doc_rename",
+      "props": [
+        "expect_version",
+        "full_payload",
+        "id",
+        "new_stem"
+      ],
+      "name_tokens": [
+        "doc",
+        "rename"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 19,
+      "read_only_hint": false
+    },
+    {
+      "name": "doctor_fix",
+      "props": [
+        "dry_run",
+        "full_payload",
+        "only",
+        "paths",
+        "skeleton_only"
+      ],
+      "name_tokens": [
+        "doctor",
+        "fix"
+      ],
+      "desc_token_count": 20,
+      "desc_unique_tokens": 19,
+      "read_only_hint": false
+    },
+    {
+      "name": "edit",
+      "props": [
+        "dry_run",
+        "expect_version",
+        "full_payload",
+        "include_text",
+        "operations",
+        "target"
+      ],
+      "name_tokens": [
+        "edit"
+      ],
+      "desc_token_count": 17,
+      "desc_unique_tokens": 17,
+      "read_only_hint": false
+    },
+    {
+      "name": "issue_archive",
+      "props": [
+        "closed_only",
+        "dry_run",
+        "full_payload",
+        "ids"
+      ],
+      "name_tokens": [
+        "issue",
+        "archive"
+      ],
+      "desc_token_count": 18,
+      "desc_unique_tokens": 15,
+      "read_only_hint": false
+    },
+    {
+      "name": "issue_create",
+      "props": [
+        "body",
+        "fields",
+        "full_payload",
+        "issue_type",
+        "label",
+        "parent",
+        "priority",
+        "project",
+        "slug",
+        "template",
+        "title"
+      ],
+      "name_tokens": [
+        "issue",
+        "create"
+      ],
+      "desc_token_count": 16,
+      "desc_unique_tokens": 14,
+      "read_only_hint": false
+    },
+    {
+      "name": "issue_links",
+      "props": [
+        "full_payload",
+        "id"
+      ],
+      "name_tokens": [
+        "issue",
+        "links"
+      ],
+      "desc_token_count": 14,
+      "desc_unique_tokens": 13,
+      "read_only_hint": true
+    },
+    {
+      "name": "issue_update",
+      "props": [
+        "allow_replace",
+        "body",
+        "close",
+        "expect_version",
+        "fields",
+        "force",
+        "full_payload",
+        "id",
+        "issue_type",
+        "label",
+        "parent",
+        "priority",
+        "remove_label",
+        "reopen",
+        "status",
+        "subtask",
+        "title"
+      ],
+      "name_tokens": [
+        "issue",
+        "update"
+      ],
+      "desc_token_count": 20,
+      "desc_unique_tokens": 18,
+      "read_only_hint": false
+    },
+    {
+      "name": "list",
+      "props": [
+        "doc_type",
+        "full_payload",
+        "issue_type",
+        "kind",
+        "label",
+        "limit",
+        "offset",
+        "parent",
+        "reverse",
+        "sort",
+        "status"
+      ],
+      "name_tokens": [
+        "list"
+      ],
+      "desc_token_count": 20,
+      "desc_unique_tokens": 20,
+      "read_only_hint": true
+    },
+    {
+      "name": "list_elements",
+      "props": [
+        "element",
+        "full_payload",
+        "item_id",
+        "section",
+        "target"
+      ],
+      "name_tokens": [
+        "list",
+        "elements"
+      ],
+      "desc_token_count": 26,
+      "desc_unique_tokens": 22,
+      "read_only_hint": true
+    },
+    {
+      "name": "read",
+      "props": [
+        "all",
+        "depth",
+        "direction",
+        "edge",
+        "full_payload",
+        "map_free",
+        "range",
+        "refresh",
+        "rows",
+        "section",
+        "target",
+        "to",
+        "view"
+      ],
+      "name_tokens": [
+        "read"
+      ],
+      "desc_token_count": 26,
+      "desc_unique_tokens": 23,
+      "read_only_hint": true
+    },
+    {
+      "name": "reindex",
+      "props": [
+        "full_payload"
+      ],
+      "name_tokens": [
+        "reindex"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 18,
+      "read_only_hint": false
+    },
+    {
+      "name": "resource_get",
+      "props": [
+        "full_payload",
+        "uri"
+      ],
+      "name_tokens": [
+        "resource",
+        "get"
+      ],
+      "desc_token_count": 11,
+      "desc_unique_tokens": 10,
+      "read_only_hint": true
+    },
+    {
+      "name": "restore",
+      "props": [
+        "full_payload",
+        "target"
+      ],
+      "name_tokens": [
+        "restore"
+      ],
+      "desc_token_count": 16,
+      "desc_unique_tokens": 15,
+      "read_only_hint": false
+    },
+    {
+      "name": "search",
+      "props": [
+        "full_payload",
+        "limit",
+        "query",
+        "scope"
+      ],
+      "name_tokens": [
+        "search"
+      ],
+      "desc_token_count": 20,
+      "desc_unique_tokens": 19,
+      "read_only_hint": true
+    },
+    {
+      "name": "validate",
+      "props": [
+        "findings_only",
+        "full_payload",
+        "paths"
+      ],
+      "name_tokens": [
+        "validate"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 19,
+      "read_only_hint": true
+    },
+    {
+      "name": "vault_fmt",
+      "props": [
+        "check",
+        "full_payload",
+        "no_exclude",
+        "paths",
+        "rules"
+      ],
+      "name_tokens": [
+        "vault",
+        "fmt"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 18,
+      "read_only_hint": false
+    },
+    {
+      "name": "vault_info",
+      "props": [
+        "full_payload"
+      ],
+      "name_tokens": [
+        "vault",
+        "info"
+      ],
+      "desc_token_count": 19,
+      "desc_unique_tokens": 19,
+      "read_only_hint": true
+    }
+  ],
+  "pairs": [
+    [
+      "archive_hydrate",
+      "config",
+      0.0,
+      0.00001704286179328638,
+      0.25
+    ],
+    [
+      "archive_hydrate",
+      "config_set",
+      0.0,
+      0.000015192437573638655,
+      0.4
+    ],
+    [
+      "archive_hydrate",
+      "delete",
+      0.0,
+      0.009434555751912651,
+      0.3333333333333333
+    ],
+    [
+      "archive_hydrate",
+      "doc_create",
+      0.0,
+      0.0009167130966531722,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "doc_import",
+      0.0,
+      0.02372229226220696,
+      0.4
+    ],
+    [
+      "archive_hydrate",
+      "doc_rename",
+      0.0,
+      0.026661682963285183,
+      0.25
+    ],
+    [
+      "archive_hydrate",
+      "doctor_fix",
+      0.0,
+      0.0007382898663209917,
+      0.4
+    ],
+    [
+      "archive_hydrate",
+      "edit",
+      0.0,
+      0.037261429475105814,
+      0.4
+    ],
+    [
+      "archive_hydrate",
+      "issue_archive",
+      0.5,
+      0.021791433758983743,
+      0.75
+    ],
+    [
+      "archive_hydrate",
+      "issue_create",
+      0.0,
+      0.03146452152285425,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "issue_links",
+      0.0,
+      0.008697081967048787,
+      0.5
+    ],
+    [
+      "archive_hydrate",
+      "issue_update",
+      0.0,
+      0.01602399158143971,
+      0.4
+    ],
+    [
+      "archive_hydrate",
+      "list",
+      0.0,
+      0.03741187048631793,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "list_elements",
+      0.0,
+      0.033424206412538175,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "read",
+      0.0,
+      0.020263619523389148,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "reindex",
+      0.0,
+      0.0007353390179278933,
+      1.0
+    ],
+    [
+      "archive_hydrate",
+      "resource_get",
+      0.0,
+      0.0008537200964348988,
+      0.5
+    ],
+    [
+      "archive_hydrate",
+      "restore",
+      0.0,
+      0.008478360772939522,
+      0.5
+    ],
+    [
+      "archive_hydrate",
+      "search",
+      0.0,
+      0.0071628881152303705,
+      0.25
+    ],
+    [
+      "archive_hydrate",
+      "validate",
+      0.0,
+      0.037528193225245796,
+      0.3333333333333333
+    ],
+    [
+      "archive_hydrate",
+      "vault_fmt",
+      0.0,
+      0.05055434799957809,
+      0.2
+    ],
+    [
+      "archive_hydrate",
+      "vault_info",
+      0.0,
+      0.008940319228884067,
+      1.0
+    ],
+    [
+      "config",
+      "config_set",
+      1.0,
+      0.24886522087475596,
+      0.5
+    ],
+    [
+      "config",
+      "delete",
+      0.0,
+      0.000018881451886019778,
+      0.3333333333333333
+    ],
+    [
+      "config",
+      "doc_create",
+      0.0,
+      0.00001847166388478128,
+      0.25
+    ],
+    [
+      "config",
+      "doc_import",
+      0.0,
+      0.00001415178612838555,
+      0.25
+    ],
+    [
+      "config",
+      "doc_rename",
+      0.0,
+      0.000015905310960203565,
+      0.25
+    ],
+    [
+      "config",
+      "doctor_fix",
+      0.0,
+      0.039647110572692955,
+      0.25
+    ],
+    [
+      "config",
+      "edit",
+      0.0,
+      0.04500062062821597,
+      0.25
+    ],
+    [
+      "config",
+      "issue_archive",
+      0.0,
+      0.000015567939752368017,
+      0.25
+    ],
+    [
+      "config",
+      "issue_create",
+      0.0,
+      0.000022478455562977408,
+      0.25
+    ],
+    [
+      "config",
+      "issue_links",
+      0.0,
+      0.020531419013739415,
+      0.5
+    ],
+    [
+      "config",
+      "issue_update",
+      0.0,
+      0.000016872361688571942,
+      0.25
+    ],
+    [
+      "config",
+      "list",
+      0.0,
+      0.02075449358446295,
+      0.25
+    ],
+    [
+      "config",
+      "list_elements",
+      0.0,
+      0.06765660887603644,
+      0.25
+    ],
+    [
+      "config",
+      "read",
+      0.0,
+      0.1276196118376886,
+      0.25
+    ],
+    [
+      "config",
+      "reindex",
+      0.0,
+      0.03112581406091238,
+      1.0
+    ],
+    [
+      "config",
+      "resource_get",
+      0.0,
+      0.02071298790082328,
+      0.5
+    ],
+    [
+      "config",
+      "restore",
+      0.0,
+      0.000016967811226736514,
+      0.5
+    ],
+    [
+      "config",
+      "search",
+      0.0,
+      0.008978039736210862,
+      0.25
+    ],
+    [
+      "config",
+      "validate",
+      0.0,
+      0.009979088635199463,
+      0.3333333333333333
+    ],
+    [
+      "config",
+      "vault_fmt",
+      0.0,
+      0.032152933521821324,
+      0.25
+    ],
+    [
+      "config",
+      "vault_info",
+      0.0,
+      0.09183576269516086,
+      1.0
+    ],
+    [
+      "config_set",
+      "delete",
+      0.0,
+      0.12770148972168593,
+      0.6666666666666666
+    ],
+    [
+      "config_set",
+      "doc_create",
+      0.0,
+      0.00001646610785527361,
+      0.16666666666666666
+    ],
+    [
+      "config_set",
+      "doc_import",
+      0.0,
+      0.000012615259685769267,
+      0.5
+    ],
+    [
+      "config_set",
+      "doc_rename",
+      0.0,
+      0.042816160120145504,
+      0.5
+    ],
+    [
+      "config_set",
+      "doctor_fix",
+      0.0,
+      0.007498016722564665,
+      0.4
+    ],
+    [
+      "config_set",
+      "edit",
+      0.0,
+      0.00851046649105742,
+      0.5
+    ],
+    [
+      "config_set",
+      "issue_archive",
+      0.0,
+      0.000013877654803912572,
+      0.5
+    ],
+    [
+      "config_set",
+      "issue_create",
+      0.0,
+      0.000020037863184859685,
+      0.16666666666666666
+    ],
+    [
+      "config_set",
+      "issue_links",
+      0.0,
+      0.00001551573782406698,
+      0.5
+    ],
+    [
+      "config_set",
+      "issue_update",
+      0.0,
+      0.000015040449472779136,
+      0.3333333333333333
+    ],
+    [
+      "config_set",
+      "list",
+      0.0,
+      0.000015684316846892752,
+      0.16666666666666666
+    ],
+    [
+      "config_set",
+      "list_elements",
+      0.0,
+      0.000022420554348314996,
+      0.2
+    ],
+    [
+      "config_set",
+      "read",
+      0.0,
+      0.04064303763928866,
+      0.16666666666666666
+    ],
+    [
+      "config_set",
+      "reindex",
+      0.0,
+      0.000013208245440800824,
+      1.0
+    ],
+    [
+      "config_set",
+      "resource_get",
+      0.0,
+      -0.0,
+      0.5
+    ],
+    [
+      "config_set",
+      "restore",
+      0.0,
+      0.023436461048212395,
+      0.5
+    ],
+    [
+      "config_set",
+      "search",
+      0.0,
+      0.00800325144218218,
+      0.25
+    ],
+    [
+      "config_set",
+      "validate",
+      0.0,
+      0.008895611721254268,
+      0.3333333333333333
+    ],
+    [
+      "config_set",
+      "vault_fmt",
+      0.0,
+      0.0412026954014159,
+      0.2
+    ],
+    [
+      "config_set",
+      "vault_info",
+      0.0,
+      0.033715563958584896,
+      1.0
+    ],
+    [
+      "delete",
+      "doc_create",
+      0.0,
+      0.02017134107373066,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "doc_import",
+      0.0,
+      0.022791905652248957,
+      0.6666666666666666
+    ],
+    [
+      "delete",
+      "doc_rename",
+      0.0,
+      0.047988699883456144,
+      0.6666666666666666
+    ],
+    [
+      "delete",
+      "doctor_fix",
+      0.0,
+      0.000817936844055562,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "edit",
+      0.0,
+      0.04128120596012085,
+      1.0
+    ],
+    [
+      "delete",
+      "issue_archive",
+      0.0,
+      0.012499128740686264,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "issue_create",
+      0.0,
+      0.018047417605834025,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "issue_links",
+      0.0,
+      0.005296158572717643,
+      0.5
+    ],
+    [
+      "delete",
+      "issue_update",
+      0.0,
+      0.009340170620873863,
+      0.6666666666666666
+    ],
+    [
+      "delete",
+      "list",
+      0.0,
+      0.057472005636771545,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "list_elements",
+      0.0,
+      0.04041562858933028,
+      0.6666666666666666
+    ],
+    [
+      "delete",
+      "read",
+      0.0,
+      0.05287128725272308,
+      0.6666666666666666
+    ],
+    [
+      "delete",
+      "reindex",
+      0.0,
+      0.0008146676570708284,
+      1.0
+    ],
+    [
+      "delete",
+      "resource_get",
+      0.0,
+      0.0009458197291322036,
+      0.5
+    ],
+    [
+      "delete",
+      "restore",
+      0.0,
+      0.2052306059572132,
+      1.0
+    ],
+    [
+      "delete",
+      "search",
+      0.0,
+      0.012210510075090636,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "validate",
+      0.0,
+      0.014521834268747705,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "vault_fmt",
+      0.0,
+      0.0008415508416555922,
+      0.3333333333333333
+    ],
+    [
+      "delete",
+      "vault_info",
+      0.0,
+      0.00544427987528258,
+      1.0
+    ],
+    [
+      "doc_create",
+      "doc_import",
+      0.5,
+      0.06878315446947594,
+      0.16666666666666666
+    ],
+    [
+      "doc_create",
+      "doc_rename",
+      0.5,
+      0.016991884638890665,
+      0.25
+    ],
+    [
+      "doc_create",
+      "doctor_fix",
+      0.0,
+      0.03636407488057799,
+      0.2
+    ],
+    [
+      "doc_create",
+      "edit",
+      0.0,
+      0.05805546313008194,
+      0.16666666666666666
+    ],
+    [
+      "doc_create",
+      "issue_archive",
+      0.0,
+      0.000837378982004369,
+      0.25
+    ],
+    [
+      "doc_create",
+      "issue_create",
+      0.5,
+      0.24909799928972398,
+      0.6666666666666666
+    ],
+    [
+      "doc_create",
+      "issue_links",
+      0.0,
+      0.0009362210638429239,
+      0.5
+    ],
+    [
+      "doc_create",
+      "issue_update",
+      0.0,
+      0.06040012112630238,
+      0.6666666666666666
+    ],
+    [
+      "doc_create",
+      "list",
+      0.0,
+      0.018796632714309505,
+      0.3333333333333333
+    ],
+    [
+      "doc_create",
+      "list_elements",
+      0.0,
+      0.04285060814957428,
+      0.2
+    ],
+    [
+      "doc_create",
+      "read",
+      0.0,
+      0.000014174222534657699,
+      0.16666666666666666
+    ],
+    [
+      "doc_create",
+      "reindex",
+      0.0,
+      0.08714630743769808,
+      1.0
+    ],
+    [
+      "doc_create",
+      "resource_get",
+      0.0,
+      0.000925292410646701,
+      0.5
+    ],
+    [
+      "doc_create",
+      "restore",
+      0.0,
+      0.01812696976881304,
+      0.5
+    ],
+    [
+      "doc_create",
+      "search",
+      0.0,
+      0.016127611140083646,
+      0.25
+    ],
+    [
+      "doc_create",
+      "validate",
+      0.0,
+      0.0795177720993227,
+      0.3333333333333333
+    ],
+    [
+      "doc_create",
+      "vault_fmt",
+      0.0,
+      0.0008232864921010984,
+      0.2
+    ],
+    [
+      "doc_create",
+      "vault_info",
+      0.0,
+      0.0009624050010421429,
+      1.0
+    ],
+    [
+      "doc_import",
+      "doc_rename",
+      0.5,
+      0.019199389377627926,
+      0.5
+    ],
+    [
+      "doc_import",
+      "doctor_fix",
+      0.0,
+      0.0006130496401164748,
+      0.8
+    ],
+    [
+      "doc_import",
+      "edit",
+      0.0,
+      0.000014728812033497256,
+      0.5
+    ],
+    [
+      "doc_import",
+      "issue_archive",
+      0.0,
+      0.016646540664243613,
+      0.5
+    ],
+    [
+      "doc_import",
+      "issue_create",
+      0.0,
+      0.031288201414508866,
+      0.16666666666666666
+    ],
+    [
+      "doc_import",
+      "issue_links",
+      0.0,
+      0.0007172716192237889,
+      0.5
+    ],
+    [
+      "doc_import",
+      "issue_update",
+      0.0,
+      0.046274639991270836,
+      0.3333333333333333
+    ],
+    [
+      "doc_import",
+      "list",
+      0.0,
+      0.0212386017289868,
+      0.16666666666666666
+    ],
+    [
+      "doc_import",
+      "list_elements",
+      0.0,
+      0.014683874338113885,
+      0.2
+    ],
+    [
+      "doc_import",
+      "read",
+      0.0,
+      0.016826188768070974,
+      0.16666666666666666
+    ],
+    [
+      "doc_import",
+      "reindex",
+      0.0,
+      0.015843569964833836,
+      1.0
+    ],
+    [
+      "doc_import",
+      "resource_get",
+      0.0,
+      0.0007088987967390931,
+      0.5
+    ],
+    [
+      "doc_import",
+      "restore",
+      0.0,
+      0.03792610635949275,
+      0.5
+    ],
+    [
+      "doc_import",
+      "search",
+      0.0,
+      0.06034056566641094,
+      0.25
+    ],
+    [
+      "doc_import",
+      "validate",
+      0.0,
+      0.03944948494541172,
+      0.6666666666666666
+    ],
+    [
+      "doc_import",
+      "vault_fmt",
+      0.0,
+      0.0419785320932329,
+      0.4
+    ],
+    [
+      "doc_import",
+      "vault_info",
+      0.0,
+      0.0007373320469986643,
+      1.0
+    ],
+    [
+      "doc_rename",
+      "doctor_fix",
+      0.0,
+      0.04471695920625778,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "edit",
+      0.0,
+      0.000016553835207929854,
+      0.5
+    ],
+    [
+      "doc_rename",
+      "issue_archive",
+      0.0,
+      0.0007210380820804925,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "issue_create",
+      0.0,
+      0.001041102595787953,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "issue_links",
+      0.0,
+      0.020917571189079755,
+      1.0
+    ],
+    [
+      "doc_rename",
+      "issue_update",
+      0.0,
+      0.0007814531341724778,
+      0.75
+    ],
+    [
+      "doc_rename",
+      "list",
+      0.0,
+      0.035210009244651126,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "list_elements",
+      0.0,
+      0.020048254827084278,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "read",
+      0.0,
+      0.08808574499115718,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "reindex",
+      0.0,
+      0.0006862577355360074,
+      1.0
+    ],
+    [
+      "doc_rename",
+      "resource_get",
+      0.0,
+      0.0007967372951484611,
+      0.5
+    ],
+    [
+      "doc_rename",
+      "restore",
+      0.0,
+      0.043125031144553766,
+      0.5
+    ],
+    [
+      "doc_rename",
+      "search",
+      0.0,
+      0.025298661916580333,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "validate",
+      0.0,
+      0.0353194858535395,
+      0.3333333333333333
+    ],
+    [
+      "doc_rename",
+      "vault_fmt",
+      0.0,
+      0.0007089035263895068,
+      0.25
+    ],
+    [
+      "doc_rename",
+      "vault_info",
+      0.0,
+      0.0008286936632623538,
+      1.0
+    ],
+    [
+      "doctor_fix",
+      "edit",
+      0.0,
+      0.00875422953482703,
+      0.4
+    ],
+    [
+      "doctor_fix",
+      "issue_archive",
+      0.0,
+      0.04376845750290252,
+      0.5
+    ],
+    [
+      "doctor_fix",
+      "issue_create",
+      0.0,
+      0.04425200926080699,
+      0.2
+    ],
+    [
+      "doctor_fix",
+      "issue_links",
+      0.0,
+      0.0007540009263476219,
+      0.5
+    ],
+    [
+      "doctor_fix",
+      "issue_update",
+      0.0,
+      0.0007309038708793739,
+      0.2
+    ],
+    [
+      "doctor_fix",
+      "list",
+      0.0,
+      0.0007621931722346493,
+      0.2
+    ],
+    [
+      "doctor_fix",
+      "list_elements",
+      0.0,
+      0.00002306274036440354,
+      0.2
+    ],
+    [
+      "doctor_fix",
+      "read",
+      0.0,
+      0.040915510771390336,
+      0.2
+    ],
+    [
+      "doctor_fix",
+      "reindex",
+      0.0,
+      0.021680163571964266,
+      1.0
+    ],
+    [
+      "doctor_fix",
+      "resource_get",
+      0.0,
+      0.025698615215791393,
+      0.5
+    ],
+    [
+      "doctor_fix",
+      "restore",
+      0.0,
+      0.0007350387061920489,
+      0.5
+    ],
+    [
+      "doctor_fix",
+      "search",
+      0.0,
+      0.008232486459281397,
+      0.25
+    ],
+    [
+      "doctor_fix",
+      "validate",
+      0.0,
+      0.043879471670908256,
+      0.6666666666666666
+    ],
+    [
+      "doctor_fix",
+      "vault_fmt",
+      0.0,
+      0.059600764510940096,
+      0.4
+    ],
+    [
+      "doctor_fix",
+      "vault_info",
+      0.0,
+      0.13449650917574146,
+      1.0
+    ],
+    [
+      "edit",
+      "issue_archive",
+      0.0,
+      0.00001620270800316262,
+      0.5
+    ],
+    [
+      "edit",
+      "issue_create",
+      0.0,
+      0.000023394993662767072,
+      0.16666666666666666
+    ],
+    [
+      "edit",
+      "issue_links",
+      0.0,
+      0.021368568510781887,
+      0.5
+    ],
+    [
+      "edit",
+      "issue_update",
+      0.0,
+      0.000017560316529494274,
+      0.3333333333333333
+    ],
+    [
+      "edit",
+      "list",
+      0.0,
+      0.0000183120570218853,
+      0.16666666666666666
+    ],
+    [
+      "edit",
+      "list_elements",
+      0.0,
+      0.17692002486925287,
+      0.4
+    ],
+    [
+      "edit",
+      "read",
+      0.0,
+      0.049802041239347984,
+      0.3333333333333333
+    ],
+    [
+      "edit",
+      "reindex",
+      0.0,
+      0.000015421146233660703,
+      1.0
+    ],
+    [
+      "edit",
+      "resource_get",
+      0.0,
+      -0.0,
+      0.5
+    ],
+    [
+      "edit",
+      "restore",
+      0.0,
+      0.00001765965793372099,
+      1.0
+    ],
+    [
+      "edit",
+      "search",
+      0.0,
+      0.028821877269755613,
+      0.25
+    ],
+    [
+      "edit",
+      "validate",
+      0.0,
+      0.010385976684501324,
+      0.3333333333333333
+    ],
+    [
+      "edit",
+      "vault_fmt",
+      0.0,
+      0.000015930028005399054,
+      0.2
+    ],
+    [
+      "edit",
+      "vault_info",
+      0.0,
+      0.010528958114360562,
+      1.0
+    ],
+    [
+      "issue_archive",
+      "issue_create",
+      0.5,
+      0.042602772199472824,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "issue_links",
+      0.5,
+      0.011522105548256044,
+      0.5
+    ],
+    [
+      "issue_archive",
+      "issue_update",
+      0.5,
+      0.02157342801658853,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "list",
+      0.0,
+      0.011647293619635254,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "list_elements",
+      0.0,
+      0.007778876997511734,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "read",
+      0.0,
+      0.000011946051196720385,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "reindex",
+      0.0,
+      0.01742901853075834,
+      1.0
+    ],
+    [
+      "issue_archive",
+      "resource_get",
+      0.0,
+      0.0007798375171897394,
+      0.5
+    ],
+    [
+      "issue_archive",
+      "restore",
+      0.0,
+      0.030422123936880974,
+      0.5
+    ],
+    [
+      "issue_archive",
+      "search",
+      0.0,
+      0.009806878478637473,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "validate",
+      0.0,
+      0.03164408992791442,
+      0.3333333333333333
+    ],
+    [
+      "issue_archive",
+      "vault_fmt",
+      0.0,
+      0.08937025615240372,
+      0.25
+    ],
+    [
+      "issue_archive",
+      "vault_info",
+      0.0,
+      0.011844352183938369,
+      1.0
+    ],
+    [
+      "issue_create",
+      "issue_links",
+      0.5,
+      0.016636699632590297,
+      0.5
+    ],
+    [
+      "issue_create",
+      "issue_update",
+      0.5,
+      0.2998401957887582,
+      0.7272727272727273
+    ],
+    [
+      "issue_create",
+      "list",
+      0.0,
+      0.14792101804031316,
+      0.36363636363636365
+    ],
+    [
+      "issue_create",
+      "list_elements",
+      0.0,
+      0.011231874204281742,
+      0.2
+    ],
+    [
+      "issue_create",
+      "read",
+      0.0,
+      0.000017248832231489508,
+      0.09090909090909091
+    ],
+    [
+      "issue_create",
+      "reindex",
+      0.0,
+      0.04407513974603317,
+      1.0
+    ],
+    [
+      "issue_create",
+      "resource_get",
+      0.0,
+      0.0011260027502242734,
+      0.5
+    ],
+    [
+      "issue_create",
+      "restore",
+      0.0,
+      0.01621830656426418,
+      0.5
+    ],
+    [
+      "issue_create",
+      "search",
+      0.0,
+      0.04008989362881261,
+      0.25
+    ],
+    [
+      "issue_create",
+      "validate",
+      0.0,
+      0.01686974757130246,
+      0.3333333333333333
+    ],
+    [
+      "issue_create",
+      "vault_fmt",
+      0.0,
+      0.0010018701587322229,
+      0.2
+    ],
+    [
+      "issue_create",
+      "vault_info",
+      0.0,
+      0.09837169770073527,
+      1.0
+    ],
+    [
+      "issue_links",
+      "issue_update",
+      0.5,
+      0.008610074667213969,
+      1.0
+    ],
+    [
+      "issue_links",
+      "list",
+      0.0,
+      0.027182722367574342,
+      0.5
+    ],
+    [
+      "issue_links",
+      "list_elements",
+      0.0,
+      0.050620851745042474,
+      0.5
+    ],
+    [
+      "issue_links",
+      "read",
+      0.0,
+      0.03149619318226934,
+      0.5
+    ],
+    [
+      "issue_links",
+      "reindex",
+      0.0,
+      0.0007509872828948211,
+      1.0
+    ],
+    [
+      "issue_links",
+      "resource_get",
+      0.0,
+      0.023093739951825374,
+      0.5
+    ],
+    [
+      "issue_links",
+      "restore",
+      0.0,
+      0.00475939135566543,
+      0.5
+    ],
+    [
+      "issue_links",
+      "search",
+      0.0,
+      0.043822152645582216,
+      0.5
+    ],
+    [
+      "issue_links",
+      "validate",
+      0.0,
+      0.004950561912550551,
+      0.5
+    ],
+    [
+      "issue_links",
+      "vault_fmt",
+      0.0,
+      0.0007757690814253552,
+      0.5
+    ],
+    [
+      "issue_links",
+      "vault_info",
+      0.0,
+      0.0050187151967688234,
+      1.0
+    ],
+    [
+      "issue_update",
+      "list",
+      0.0,
+      0.13544411920174862,
+      0.45454545454545453
+    ],
+    [
+      "issue_update",
+      "list_elements",
+      0.0,
+      0.045110699118566196,
+      0.2
+    ],
+    [
+      "issue_update",
+      "read",
+      0.0,
+      0.00001294699875175232,
+      0.07692307692307693
+    ],
+    [
+      "issue_update",
+      "reindex",
+      0.0,
+      0.0007279825433476263,
+      1.0
+    ],
+    [
+      "issue_update",
+      "resource_get",
+      0.0,
+      0.0008451793145166702,
+      0.5
+    ],
+    [
+      "issue_update",
+      "restore",
+      0.0,
+      0.008393541602478233,
+      0.5
+    ],
+    [
+      "issue_update",
+      "search",
+      0.0,
+      0.08679871274411959,
+      0.25
+    ],
+    [
+      "issue_update",
+      "validate",
+      0.0,
+      0.04727040290146821,
+      0.3333333333333333
+    ],
+    [
+      "issue_update",
+      "vault_fmt",
+      0.0,
+      0.0007520052094218712,
+      0.2
+    ],
+    [
+      "issue_update",
+      "vault_info",
+      0.0,
+      0.05959510407197295,
+      1.0
+    ],
+    [
+      "list",
+      "list_elements",
+      1.0,
+      0.05373528754747555,
+      0.2
+    ],
+    [
+      "list",
+      "read",
+      0.0,
+      0.000013501247486408166,
+      0.09090909090909091
+    ],
+    [
+      "list",
+      "reindex",
+      0.0,
+      0.03449911053241385,
+      1.0
+    ],
+    [
+      "list",
+      "resource_get",
+      0.0,
+      0.023344654227292986,
+      0.5
+    ],
+    [
+      "list",
+      "restore",
+      0.0,
+      0.013009592094642128,
+      0.5
+    ],
+    [
+      "list",
+      "search",
+      0.0,
+      0.14648410186040264,
+      0.5
+    ],
+    [
+      "list",
+      "validate",
+      0.0,
+      0.04317093915481598,
+      0.3333333333333333
+    ],
+    [
+      "list",
+      "vault_fmt",
+      0.0,
+      0.000784197839062796,
+      0.2
+    ],
+    [
+      "list",
+      "vault_info",
+      0.0,
+      0.057989781402777364,
+      1.0
+    ],
+    [
+      "list_elements",
+      "read",
+      0.0,
+      0.022765967397637855,
+      0.6
+    ],
+    [
+      "list_elements",
+      "reindex",
+      0.0,
+      0.02413841971643198,
+      1.0
+    ],
+    [
+      "list_elements",
+      "resource_get",
+      0.0,
+      0.016055512638842473,
+      0.5
+    ],
+    [
+      "list_elements",
+      "restore",
+      0.0,
+      0.00870347930920391,
+      1.0
+    ],
+    [
+      "list_elements",
+      "search",
+      0.0,
+      0.03715801451669522,
+      0.25
+    ],
+    [
+      "list_elements",
+      "validate",
+      0.0,
+      0.00905307211677962,
+      0.3333333333333333
+    ],
+    [
+      "list_elements",
+      "vault_fmt",
+      0.0,
+      0.00002372856621584073,
+      0.2
+    ],
+    [
+      "list_elements",
+      "vault_info",
+      0.0,
+      0.0029985964416596816,
+      1.0
+    ],
+    [
+      "read",
+      "reindex",
+      0.0,
+      0.02388437867988922,
+      1.0
+    ],
+    [
+      "read",
+      "resource_get",
+      0.0,
+      -0.0,
+      0.5
+    ],
+    [
+      "read",
+      "restore",
+      0.0,
+      0.02017438591086403,
+      1.0
+    ],
+    [
+      "read",
+      "search",
+      0.0,
+      0.0356107148884146,
+      0.25
+    ],
+    [
+      "read",
+      "validate",
+      0.0,
+      0.048541969252182626,
+      0.3333333333333333
+    ],
+    [
+      "read",
+      "vault_fmt",
+      0.0,
+      0.03638516978623816,
+      0.2
+    ],
+    [
+      "read",
+      "vault_info",
+      0.0,
+      0.0704701290149444,
+      1.0
+    ],
+    [
+      "reindex",
+      "resource_get",
+      0.0,
+      0.025595901199422382,
+      1.0
+    ],
+    [
+      "reindex",
+      "restore",
+      0.0,
+      0.01899623848764039,
+      1.0
+    ],
+    [
+      "reindex",
+      "search",
+      0.0,
+      0.030464235042172102,
+      1.0
+    ],
+    [
+      "reindex",
+      "validate",
+      0.0,
+      0.019759260735449858,
+      1.0
+    ],
+    [
+      "reindex",
+      "vault_fmt",
+      0.0,
+      0.0006603971109228803,
+      1.0
+    ],
+    [
+      "reindex",
+      "vault_info",
+      0.0,
+      0.060386146992239514,
+      1.0
+    ],
+    [
+      "resource_get",
+      "restore",
+      0.0,
+      0.0008499606235429878,
+      0.5
+    ],
+    [
+      "resource_get",
+      "search",
+      0.0,
+      -0.0,
+      0.5
+    ],
+    [
+      "resource_get",
+      "validate",
+      0.0,
+      0.0008841010069640145,
+      0.5
+    ],
+    [
+      "resource_get",
+      "vault_fmt",
+      0.0,
+      0.0007667134090220344,
+      0.5
+    ],
+    [
+      "resource_get",
+      "vault_info",
+      0.0,
+      0.03090844741135552,
+      1.0
+    ],
+    [
+      "restore",
+      "search",
+      0.0,
+      0.010972971315288883,
+      0.5
+    ],
+    [
+      "restore",
+      "validate",
+      0.0,
+      0.03480548264813123,
+      0.5
+    ],
+    [
+      "restore",
+      "vault_fmt",
+      0.0,
+      0.0007562594182434665,
+      0.5
+    ],
+    [
+      "restore",
+      "vault_info",
+      0.0,
+      0.0048925005209855535,
+      1.0
+    ],
+    [
+      "search",
+      "validate",
+      0.0,
+      0.10958152888632497,
+      0.3333333333333333
+    ],
+    [
+      "search",
+      "vault_fmt",
+      0.0,
+      0.000014980614722139828,
+      0.25
+    ],
+    [
+      "search",
+      "vault_info",
+      0.0,
+      0.06140890054865047,
+      1.0
+    ],
+    [
+      "validate",
+      "vault_fmt",
+      0.0,
+      0.03574835118905424,
+      0.6666666666666666
+    ],
+    [
+      "validate",
+      "vault_info",
+      0.0,
+      0.01607500420669272,
+      1.0
+    ],
+    [
+      "vault_fmt",
+      "vault_info",
+      0.5,
+      0.0007974655478835649,
+      1.0
+    ]
+  ],
+  "resources": {
+    "captured_from": "nask_mcp::resource_listing(&vault) + nask_core::resources::read_resource_uri",
+    "listing_note": "listing_bytes = UTF-8 bytes of the compact [{uri, name, description_bytes}] projection (the wire listing carries the same entries plus caching hints); served_bytes per entry is the read dispatch's text length",
+    "entry_count": 85,
+    "static_count": 28,
+    "template_count": 57,
+    "listing_bytes": 7780,
+    "served_total_bytes": 324204,
+    "entries": [
+      {
+        "uri": "nask://schema",
+        "name": "Effective vault schema",
+        "description_bytes": 126,
+        "served_bytes": 37391
+      },
+      {
+        "uri": "nask://guide",
+        "name": "Nask vault guide",
+        "description_bytes": 63,
+        "served_bytes": 6550
+      },
+      {
+        "uri": "nask://guide/overview",
+        "name": "Overview: the vault, docs, and issues",
+        "description_bytes": 129,
+        "served_bytes": 2354
+      },
+      {
+        "uri": "nask://guide/getting-started",
+        "name": "Getting started",
+        "description_bytes": 96,
+        "served_bytes": 2442
+      },
+      {
+        "uri": "nask://guide/issues",
+        "name": "Issues: statuses, transitions, and types",
+        "description_bytes": 182,
+        "served_bytes": 7835
+      },
+      {
+        "uri": "nask://guide/docs",
+        "name": "Docs: types, templates, and conformance",
+        "description_bytes": 106,
+        "served_bytes": 4270
+      },
+      {
+        "uri": "nask://guide/editing",
+        "name": "Editing: batches, line surgery, and tokens",
+        "description_bytes": 80,
+        "served_bytes": 7503
+      },
+      {
+        "uri": "nask://guide/links",
+        "name": "Links and references",
+        "description_bytes": 107,
+        "served_bytes": 2984
+      },
+      {
+        "uri": "nask://guide/search",
+        "name": "Search and listing",
+        "description_bytes": 75,
+        "served_bytes": 2474
+      },
+      {
+        "uri": "nask://guide/validation",
+        "name": "Validation, lint, and doctor",
+        "description_bytes": 81,
+        "served_bytes": 4021
+      },
+      {
+        "uri": "nask://guide/troubleshooting",
+        "name": "Troubleshooting and recovery",
+        "description_bytes": 75,
+        "served_bytes": 2664
+      },
+      {
+        "uri": "nask://guide/scenarios",
+        "name": "Scenarios: end-to-end walks",
+        "description_bytes": 116,
+        "served_bytes": 2364
+      },
+      {
+        "uri": "nask://guide/agents",
+        "name": "Notes for agents",
+        "description_bytes": 103,
+        "served_bytes": 3107
+      },
+      {
+        "uri": "nask://reference/op",
+        "name": "Unified edit — element-op reference",
+        "description_bytes": 126,
+        "served_bytes": 15127
+      },
+      {
+        "uri": "nask://reference/read",
+        "name": "The read surface: views and parameters",
+        "description_bytes": 90,
+        "served_bytes": 6218
+      },
+      {
+        "uri": "nask://reference/query-dsl",
+        "name": "Query DSL reference",
+        "description_bytes": 107,
+        "served_bytes": 6653
+      },
+      {
+        "uri": "nask://reference/doc-types",
+        "name": "Nask doc types",
+        "description_bytes": 193,
+        "served_bytes": 6470
+      },
+      {
+        "uri": "nask://reference/cli",
+        "name": "CLI command index",
+        "description_bytes": 67,
+        "served_bytes": 2567
+      },
+      {
+        "uri": "nask://reference/lint",
+        "name": "Lint rules: nask policy and the rumdl catalogue",
+        "description_bytes": 138,
+        "served_bytes": 21084
+      },
+      {
+        "uri": "nask://config/reference",
+        "name": "Configuration reference",
+        "description_bytes": 199,
+        "served_bytes": 9749
+      },
+      {
+        "uri": "nask://config/overview",
+        "name": "Configuration overview",
+        "description_bytes": 74,
+        "served_bytes": 4725
+      },
+      {
+        "uri": "nask://config/doc-types",
+        "name": "Configuring doc types",
+        "description_bytes": 107,
+        "served_bytes": 3150
+      },
+      {
+        "uri": "nask://config/issue-types",
+        "name": "Configuring issue types and fields",
+        "description_bytes": 97,
+        "served_bytes": 3031
+      },
+      {
+        "uri": "nask://config/workflows",
+        "name": "Configuring workflows",
+        "description_bytes": 79,
+        "served_bytes": 4565
+      },
+      {
+        "uri": "nask://config/templates",
+        "name": "Configuring templates",
+        "description_bytes": 66,
+        "served_bytes": 2284
+      },
+      {
+        "uri": "nask://config/conformance",
+        "name": "Configuring conformance, sections, and lint",
+        "description_bytes": 72,
+        "served_bytes": 3904
+      },
+      {
+        "uri": "nask://config/paths",
+        "name": "Configuring paths and multi-board layout",
+        "description_bytes": 81,
+        "served_bytes": 2598
+      },
+      {
+        "uri": "nask://config/gating",
+        "name": "Configuring tool gating",
+        "description_bytes": 75,
+        "served_bytes": 2257
+      },
+      {
+        "uri": "nask://template/adr",
+        "name": "adr template",
+        "description_bytes": 60,
+        "served_bytes": 3713
+      },
+      {
+        "uri": "nask://template/agents",
+        "name": "agents template",
+        "description_bytes": 60,
+        "served_bytes": 2839
+      },
+      {
+        "uri": "nask://template/api-reference",
+        "name": "api-reference template",
+        "description_bytes": 60,
+        "served_bytes": 6239
+      },
+      {
+        "uri": "nask://template/architecture",
+        "name": "architecture template",
+        "description_bytes": 60,
+        "served_bytes": 2343
+      },
+      {
+        "uri": "nask://template/bug",
+        "name": "bug template",
+        "description_bytes": 60,
+        "served_bytes": 1465
+      },
+      {
+        "uri": "nask://template/bug-report",
+        "name": "bug-report template",
+        "description_bytes": 60,
+        "served_bytes": 1823
+      },
+      {
+        "uri": "nask://template/changelog",
+        "name": "changelog template",
+        "description_bytes": 60,
+        "served_bytes": 1789
+      },
+      {
+        "uri": "nask://template/chore",
+        "name": "chore template",
+        "description_bytes": 60,
+        "served_bytes": 769
+      },
+      {
+        "uri": "nask://template/code-of-conduct",
+        "name": "code-of-conduct template",
+        "description_bytes": 60,
+        "served_bytes": 5719
+      },
+      {
+        "uri": "nask://template/contributing-guide",
+        "name": "contributing-guide template",
+        "description_bytes": 60,
+        "served_bytes": 1902
+      },
+      {
+        "uri": "nask://template/decision",
+        "name": "decision template",
+        "description_bytes": 60,
+        "served_bytes": 1861
+      },
+      {
+        "uri": "nask://template/decision-brief",
+        "name": "decision-brief template",
+        "description_bytes": 60,
+        "served_bytes": 3839
+      },
+      {
+        "uri": "nask://template/decision-log",
+        "name": "decision-log template",
+        "description_bytes": 60,
+        "served_bytes": 1202
+      },
+      {
+        "uri": "nask://template/design",
+        "name": "design template",
+        "description_bytes": 60,
+        "served_bytes": 4592
+      },
+      {
+        "uri": "nask://template/design-doc",
+        "name": "design-doc template",
+        "description_bytes": 60,
+        "served_bytes": 3997
+      },
+      {
+        "uri": "nask://template/design-doc-desktop-app",
+        "name": "design-doc-desktop-app template",
+        "description_bytes": 60,
+        "served_bytes": 6365
+      },
+      {
+        "uri": "nask://template/design-doc-mobile-app",
+        "name": "design-doc-mobile-app template",
+        "description_bytes": 60,
+        "served_bytes": 6881
+      },
+      {
+        "uri": "nask://template/design-doc-universal-app",
+        "name": "design-doc-universal-app template",
+        "description_bytes": 60,
+        "served_bytes": 6903
+      },
+      {
+        "uri": "nask://template/design-doc-web-app",
+        "name": "design-doc-web-app template",
+        "description_bytes": 60,
+        "served_bytes": 6265
+      },
+      {
+        "uri": "nask://template/doc",
+        "name": "doc template",
+        "description_bytes": 60,
+        "served_bytes": 1225
+      },
+      {
+        "uri": "nask://template/epic",
+        "name": "epic template",
+        "description_bytes": 60,
+        "served_bytes": 1048
+      },
+      {
+        "uri": "nask://template/experiment-report",
+        "name": "experiment-report template",
+        "description_bytes": 60,
+        "served_bytes": 2818
+      },
+      {
+        "uri": "nask://template/faq",
+        "name": "faq template",
+        "description_bytes": 60,
+        "served_bytes": 1259
+      },
+      {
+        "uri": "nask://template/feature",
+        "name": "feature template",
+        "description_bytes": 60,
+        "served_bytes": 884
+      },
+      {
+        "uri": "nask://template/glossary",
+        "name": "glossary template",
+        "description_bytes": 60,
+        "served_bytes": 1749
+      },
+      {
+        "uri": "nask://template/incident-report",
+        "name": "incident-report template",
+        "description_bytes": 60,
+        "served_bytes": 1500
+      },
+      {
+        "uri": "nask://template/journal",
+        "name": "journal template",
+        "description_bytes": 60,
+        "served_bytes": 1538
+      },
+      {
+        "uri": "nask://template/meeting",
+        "name": "meeting template",
+        "description_bytes": 60,
+        "served_bytes": 2085
+      },
+      {
+        "uri": "nask://template/migration-guide",
+        "name": "migration-guide template",
+        "description_bytes": 60,
+        "served_bytes": 2265
+      },
+      {
+        "uri": "nask://template/onboarding",
+        "name": "onboarding template",
+        "description_bytes": 60,
+        "served_bytes": 1732
+      },
+      {
+        "uri": "nask://template/plan",
+        "name": "plan template",
+        "description_bytes": 60,
+        "served_bytes": 2857
+      },
+      {
+        "uri": "nask://template/plan-release",
+        "name": "plan-release template",
+        "description_bytes": 60,
+        "served_bytes": 1075
+      },
+      {
+        "uri": "nask://template/plan-sprint",
+        "name": "plan-sprint template",
+        "description_bytes": 60,
+        "served_bytes": 1246
+      },
+      {
+        "uri": "nask://template/postmortem",
+        "name": "postmortem template",
+        "description_bytes": 60,
+        "served_bytes": 4381
+      },
+      {
+        "uri": "nask://template/postmortem-lite",
+        "name": "postmortem-lite template",
+        "description_bytes": 60,
+        "served_bytes": 1290
+      },
+      {
+        "uri": "nask://template/prd",
+        "name": "prd template",
+        "description_bytes": 60,
+        "served_bytes": 3864
+      },
+      {
+        "uri": "nask://template/protocol",
+        "name": "protocol template",
+        "description_bytes": 60,
+        "served_bytes": 2117
+      },
+      {
+        "uri": "nask://template/qa-review",
+        "name": "qa-review template",
+        "description_bytes": 60,
+        "served_bytes": 2366
+      },
+      {
+        "uri": "nask://template/raw",
+        "name": "raw template",
+        "description_bytes": 60,
+        "served_bytes": 31
+      },
+      {
+        "uri": "nask://template/readme",
+        "name": "readme template",
+        "description_bytes": 60,
+        "served_bytes": 2011
+      },
+      {
+        "uri": "nask://template/readme-cli",
+        "name": "readme-cli template",
+        "description_bytes": 60,
+        "served_bytes": 1900
+      },
+      {
+        "uri": "nask://template/readme-internal",
+        "name": "readme-internal template",
+        "description_bytes": 60,
+        "served_bytes": 1694
+      },
+      {
+        "uri": "nask://template/readme-library",
+        "name": "readme-library template",
+        "description_bytes": 60,
+        "served_bytes": 1409
+      },
+      {
+        "uri": "nask://template/readme-monorepo",
+        "name": "readme-monorepo template",
+        "description_bytes": 60,
+        "served_bytes": 1539
+      },
+      {
+        "uri": "nask://template/readme-service",
+        "name": "readme-service template",
+        "description_bytes": 60,
+        "served_bytes": 1303
+      },
+      {
+        "uri": "nask://template/research-brief",
+        "name": "research-brief template",
+        "description_bytes": 60,
+        "served_bytes": 3009
+      },
+      {
+        "uri": "nask://template/research-note",
+        "name": "research-note template",
+        "description_bytes": 60,
+        "served_bytes": 4511
+      },
+      {
+        "uri": "nask://template/runbook",
+        "name": "runbook template",
+        "description_bytes": 60,
+        "served_bytes": 3575
+      },
+      {
+        "uri": "nask://template/security-policy",
+        "name": "security-policy template",
+        "description_bytes": 60,
+        "served_bytes": 1754
+      },
+      {
+        "uri": "nask://template/security-review",
+        "name": "security-review template",
+        "description_bytes": 60,
+        "served_bytes": 2341
+      },
+      {
+        "uri": "nask://template/session-note",
+        "name": "session-note template",
+        "description_bytes": 60,
+        "served_bytes": 2085
+      },
+      {
+        "uri": "nask://template/spec-openspec",
+        "name": "spec-openspec template",
+        "description_bytes": 60,
+        "served_bytes": 2512
+      },
+      {
+        "uri": "nask://template/spec-spec-kit",
+        "name": "spec-spec-kit template",
+        "description_bytes": 60,
+        "served_bytes": 1957
+      },
+      {
+        "uri": "nask://template/sub-issue",
+        "name": "sub-issue template",
+        "description_bytes": 60,
+        "served_bytes": 339
+      },
+      {
+        "uri": "nask://template/task",
+        "name": "task template",
+        "description_bytes": 60,
+        "served_bytes": 815
+      },
+      {
+        "uri": "nask://template/tutorial",
+        "name": "tutorial template",
+        "description_bytes": 60,
+        "served_bytes": 1308
+      },
+      {
+        "uri": "nask://template/vulnerability-advisory",
+        "name": "vulnerability-advisory template",
+        "description_bytes": 60,
+        "served_bytes": 1965
+      }
+    ],
+    "advisory": {
+      "listing_bytes_min": 6224.0,
+      "listing_bytes_max": 9336.0,
+      "note": "vault-derived resources listing; advisory +/-20% drift band (findings input, never an auto-trigger)"
+    }
+  }
+}

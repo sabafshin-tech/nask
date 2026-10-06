@@ -1,0 +1,53 @@
+# Surface-eval stopword list (spec v2, committed — never regen).
+# ~45 function words + the domain meta-words {mcp, cli, tool, nask}.
+# Applied by the harness tokenizer after the >=3-chars filter, before the
+# one trailing-s strip. One word per line; '#' opens a comment.
+the
+and
+for
+with
+not
+its
+are
+was
+has
+had
+can
+will
+must
+when
+into
+from
+that
+this
+per
+via
+any
+all
+new
+use
+used
+using
+each
+both
+but
+nor
+too
+very
+than
+then
+they
+them
+their
+you
+your
+out
+off
+over
+under
+been
+have
+mcp
+cli
+tool
+nask

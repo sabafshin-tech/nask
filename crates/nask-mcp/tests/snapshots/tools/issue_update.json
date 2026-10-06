@@ -1,0 +1,222 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Update an issue: title, type, status, priority, labels, parent, body, close/reopen, or the subtask op; `body` replaces the whole Description container. Details: nask://guide/issues.",
+  "inputSchema": {
+    "$defs": {
+      "Priority": {
+        "description": "The issue's relative-prioritisation value: the named, ordered set\n(`High` … `PriorityUnassigned`).\n\nDeclaration order is rank order — `High` is the most urgent and the\nexplicit `PriorityUnassigned` sentinel ranks lowest. An absent\nfrontmatter value parses as `PriorityUnassigned`: absence and the\nsentinel are one state. The set is fixed by the core and mirrored by\nthe vault's `issue_fields:` declaration.",
+        "oneOf": [
+          {
+            "const": "High",
+            "description": "Do next.",
+            "type": "string"
+          },
+          {
+            "const": "Medium",
+            "description": "Ahead of the ordinary queue.",
+            "type": "string"
+          },
+          {
+            "const": "Low",
+            "description": "The ordinary queue.",
+            "type": "string"
+          },
+          {
+            "const": "PriorityUnassigned",
+            "description": "No relative-prioritisation claim (the default).",
+            "type": "string"
+          }
+        ]
+      },
+      "SubtaskOp": {
+        "description": "The subtask checklist op of `issue_update`. The `subtask` op value is\na stable wire identifier — renames are breaking changes.",
+        "oneOf": [
+          {
+            "description": "Toggle one `## Subtasks` item by 1-based index.",
+            "properties": {
+              "done": {
+                "default": true,
+                "description": "Check the subtask (`- [x]`); defaults to true.",
+                "type": "boolean"
+              },
+              "index": {
+                "description": "1-based index within `## Subtasks`; index 1 on a\nsection-less issue creates the section (with an empty item —\nthe op carries no item text).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "subtask",
+                "type": "string"
+              },
+              "reason": {
+                "default": null,
+                "description": "Reason recorded in the issue History; must not be empty.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "allow_replace": {
+        "default": null,
+        "description": "Confirm the wholesale replacement: `body` replaces the whole\n`## Description` content container and destroys every sibling\nsection inside it; without this opt-in the write is refused.\n`force` bypasses the close guard-rail only — a separate axis.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "body": {
+        "default": null,
+        "description": "Replace the whole `## Description` content container with this\ncontent: a leading `## Description` heading is normalized away\nand empty clears the container; every sibling section inside the\ncontainer (for example `## Context` or `## Subtasks`) is\ndestroyed. Frontmatter, `## History`, and `## Comments` are the\nonly protected regions. Refused unless `allow_replace` is true.\nRequires a `version` token.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "close": {
+        "default": null,
+        "description": "Close the issue with a single-line reason.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expect_version": {
+        "default": null,
+        "description": "Expect-version token for the issue's current bytes (the update\nclass is MANDATORY — no internal fresh-version substitution; a\nsupplied token is compared against the current bytes and a stale\none is rejected with the current token). The wire field is\nOPTIONAL so an omitted token reaches the typed\n`precondition_required` envelope, never a deserialize transport\nerror.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fields": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Extra frontmatter fields keyed by name (the CLI's repeatable\n`--field KEY=VALUE`); values use JSON scalar semantics. Reserved\nkeys are rejected loudly; declared `issue_fields:` mandatory\nfields must all be present after the update; undeclared keys\npass through.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "force": {
+        "default": null,
+        "description": "Bypass the close guard-rail: allow closing with unchecked\n`## Subtasks` items (mirrors `issue update --force`).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Issue id.",
+        "type": "string"
+      },
+      "issue_type": {
+        "default": null,
+        "description": "New issue type (Jira's \"move\" pattern): the current status is\nre-validated against the new type's machine and the change is\nrejected with the allowed targets when it is not reachable.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "label": {
+        "default": [],
+        "description": "Add a label (repeatable; a single string or a list).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "parent": {
+        "default": null,
+        "description": "Set or clear the parent issue (hierarchy link): the parent must\nexist (id aliases resolve to the canonical id, which is stored)\nand must not be a leaf-type or trashed issue; the edge must not\nform a cycle. An empty string clears a non-leaf issue's edge (the\nCLI `--parent \"\"`); clearing a leaf-type issue's parent is\nrejected (leaf types require a parent).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "priority": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Priority"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "New priority (`High`, `Medium`, `Low`, or `PriorityUnassigned`)."
+      },
+      "remove_label": {
+        "default": [],
+        "description": "Remove a label (repeatable; a single string or a list).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "reopen": {
+        "default": null,
+        "description": "Reopen a closed issue.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "status": {
+        "default": null,
+        "description": "New status. The valid set and the allowed transitions come from\nthis vault's status machine: the simple default accepts `open`,\n`in_progress`, `blocked`, and `deferred`, plus the `closed` exit;\nan FSM vault adds `review`, `needs_changes`, `fix`, `re_review`,\nand `integrate`. A transition error lists the allowed targets.\nSee the workflow walk-through in `nask://guide`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "subtask": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SubtaskOp"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Toggle one `## Subtasks` checklist item:\n`{\"op\": \"subtask\", \"index\": <1-based>, \"done\": <bool, default\ntrue>, \"reason\": \"...\"}`. Applies inside this update's versioned\nwrite, before a same-call close. The op carries no item text: the\nchecklist item is seeded by the issue template (or the body), and\nindex 1 on a section-less issue creates an empty item."
+      },
+      "title": {
+        "default": null,
+        "description": "New issue title. The filename slug is regenerated from the new\ntitle with the create path's rules (lowercase ASCII alphanumerics\nand hyphens, truncated; a collision within the status directory\ngets a `-2`, `-3`, … suffix) and the file moves to the new slug\nwithin its status directory, so a `SLUG-MISMATCH` finding left by\na hand-edited title clears. A slug pinned at create time\n(`slug`) does not persist across a retitle — the regenerated slug\nreplaces it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  },
+  "name": "issue_update"
+}

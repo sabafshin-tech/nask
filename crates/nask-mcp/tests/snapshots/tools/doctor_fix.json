@@ -1,0 +1,59 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Repair vault health: doctor checks plus the selected repairs (workflow pin, tool names, layout, slugs, sections, templates, archive, index). Details: nask://guide/validation.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "dry_run": {
+        "default": null,
+        "description": "Plan the repairs and report without writing anything.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "only": {
+        "default": null,
+        "description": "Restrict the run to these repair areas (`workflow`, `gating`,\n`layout`, `slugs`, `sections`, `templates`, `archive`, `index`).\nOmitted = every area.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "paths": {
+        "default": null,
+        "description": "Files to repair (paths under `docs/` or `issues/`, relative to the\nvault root; a directory recurses). Paths select the document scope:\nonly the `sections` area runs, and combining paths with a\nvault-level `only` area is rejected.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "skeleton_only": {
+        "default": null,
+        "description": "Strip template-verbatim placeholder prose from existing sections\n(destructive; explicit consent), in addition to the section\nbackfill.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "name": "doctor_fix"
+}

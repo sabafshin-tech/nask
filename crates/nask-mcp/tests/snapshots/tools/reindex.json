@@ -1,0 +1,20 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Rebuild the derived full-text index (forced, idempotent; only derived state is written); use it after bulk writes or on a stale warning. Details: nask://guide/search.",
+  "inputSchema": {
+    "properties": {
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "name": "reindex"
+}

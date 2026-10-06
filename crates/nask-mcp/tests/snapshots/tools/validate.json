@@ -1,0 +1,40 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Validate and lint docs and issues; `paths` scopes both phases, `findings_only` trims clean files, a whole-vault call summarises. Details: nask://guide/validation.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "findings_only": {
+        "default": null,
+        "description": "Keep only files with lint findings or failing blocks (clean-file\nreports are omitted; the `validated` count is unchanged).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "paths": {
+        "default": null,
+        "description": "Files to validate and lint (paths under `docs/` or `issues/`,\nrelative to the vault root; a directory recurses through its\nmarkdown files). Default: every doc and issue.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "name": "validate"
+}

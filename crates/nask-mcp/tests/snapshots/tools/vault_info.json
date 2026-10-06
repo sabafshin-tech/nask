@@ -1,0 +1,20 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Vault facts: root, counts, parser mode, index state, and the effective workflow (status machine plus issue type map). Details: nask://guide/overview.",
+  "inputSchema": {
+    "properties": {
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "name": "vault_info"
+}

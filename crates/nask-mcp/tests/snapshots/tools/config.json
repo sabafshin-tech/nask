@@ -1,0 +1,76 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "List or inspect the vault configuration (.nask/nask.yaml): registry keys with values and sources, one key in full, the effective view, or a loader check. Details: nask://config/overview.",
+  "inputSchema": {
+    "$defs": {
+      "ConfigAction": {
+        "description": "The `config` tool's action enum.",
+        "oneOf": [
+          {
+            "const": "list",
+            "description": "Every registry key with its resolved value and source.",
+            "type": "string"
+          },
+          {
+            "const": "get",
+            "description": "One key with its value, default, source, and verdict.",
+            "type": "string"
+          },
+          {
+            "const": "effective",
+            "description": "The loader-resolved runtime view.",
+            "type": "string"
+          },
+          {
+            "const": "where",
+            "description": "Discovery facts and env overrides.",
+            "type": "string"
+          },
+          {
+            "const": "check",
+            "description": "Run every loader against the file (never writes).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "action": {
+        "$ref": "#/$defs/ConfigAction",
+        "description": "The action: `list` | `get` | `effective` | `where` | `check`."
+      },
+      "file_only": {
+        "default": null,
+        "description": "`list`: keep only keys present in the config file.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "key": {
+        "default": null,
+        "description": "The dotted key for `get`, e.g. `archive.hard_limit`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "type": "object"
+  },
+  "name": "config"
+}

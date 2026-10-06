@@ -1,0 +1,1168 @@
+{
+  "stage": "post_8gfh_s5_list_kind",
+  "signals": {
+    "bill_bytes": {
+      "measured": 72897.0,
+      "expected_min": 71835.0,
+      "expected_max": 145393.0,
+      "expected_note": "final band 71835-145393 B (B10 re-derivation, 2026-10-03): floor = the final measured bill, cap = the owner-authorized ceiling. The v4 corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed the pre-T1a surface; the item-13 documented overrun (projected ~148.6 KB; B2/B3 readings 149,444/152,898 B) was reclaimed by the outputSchema drop + the description diet. Final headroom 73,558 B."
+    },
+    "tokens_est_ceiled": {
+      "measured": 18225.0,
+      "expected_min": null,
+      "expected_max": null,
+      "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
+    },
+    "sdr_core": {
+      "measured": 1.0,
+      "expected_min": 1.0,
+      "expected_max": null,
+      "expected_note": "no core case loses UNIQUE resolution post-fold; per-case diff finding otherwise"
+    },
+    "ar_all": {
+      "measured": 0.0,
+      "expected_min": null,
+      "expected_max": 0.1,
+      "expected_note": "ambiguous rate trending down across stages; program aim <= 0.10"
+    },
+    "mgr_all": {
+      "measured": 0.0,
+      "expected_min": null,
+      "expected_max": 0.0,
+      "expected_note": "missing selections should vanish as folds land; probes may legitimately sit at MISS"
+    },
+    "misselected_total": {
+      "measured": 0.0,
+      "expected_min": null,
+      "expected_max": 0.0,
+      "expected_note": "unique winner != expected tool; investigate before folding"
+    },
+    "p_flag_pairs": {
+      "measured": 1.0,
+      "expected_min": null,
+      "expected_max": 11.0,
+      "expected_note": "ratified conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
+    },
+    "mean_c": {
+      "measured": 0.50278338262528,
+      "expected_min": null,
+      "expected_max": null,
+      "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
+    }
+  },
+  "cases": [
+    {
+      "id": "doc-create",
+      "class": "core",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "doc_create"
+      ],
+      "expect_tool": "doc_create",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "doc-import",
+      "class": "core",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "doc_import"
+      ],
+      "expect_tool": "doc_import",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "doc-rename",
+      "class": "core",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "doc_rename"
+      ],
+      "expect_tool": "doc_rename",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "doc-list",
+      "class": "core",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "list/doc"
+      ],
+      "expect_tool": "doc_list",
+      "relaxed": false,
+      "candidates": 2
+    },
+    {
+      "id": "issue-list",
+      "class": "core",
+      "family": "issues",
+      "outcome": "UNIQUE",
+      "winners": [
+        "list/issue"
+      ],
+      "expect_tool": "issue_list",
+      "relaxed": false,
+      "candidates": 2
+    },
+    {
+      "id": "read-section-view",
+      "class": "probe",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read/section"
+      ],
+      "expect_tool": "doc_section_read",
+      "relaxed": false,
+      "candidates": 14
+    },
+    {
+      "id": "unified-edit",
+      "class": "probe",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit"
+      ],
+      "expect_tool": "edit",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "archive-hydrate",
+      "class": "core",
+      "family": "lifecycle",
+      "outcome": "UNIQUE",
+      "winners": [
+        "archive_hydrate"
+      ],
+      "expect_tool": "archive_hydrate",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "frontmatter-get",
+      "class": "core",
+      "family": "frontmatter",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read/meta"
+      ],
+      "expect_tool": "doc_frontmatter_get",
+      "relaxed": false,
+      "candidates": 14
+    },
+    {
+      "id": "frontmatter-set",
+      "class": "core",
+      "family": "frontmatter",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/frontmatter_set"
+      ],
+      "expect_tool": "doc_frontmatter_set",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "frontmatter-remove",
+      "class": "core",
+      "family": "frontmatter",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/frontmatter_remove"
+      ],
+      "expect_tool": "doc_frontmatter_remove",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "codeblock-add",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/codeblock_add"
+      ],
+      "expect_tool": "doc_codeblock_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "codeblock-edit",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/codeblock_edit"
+      ],
+      "expect_tool": "doc_codeblock_edit",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "codeblock-remove",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/codeblock_remove"
+      ],
+      "expect_tool": "doc_codeblock_remove",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "callout-add",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/callout_add"
+      ],
+      "expect_tool": "doc_callout_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "details-add",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/details_add"
+      ],
+      "expect_tool": "doc_details_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "table-row-insert",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/table_insert_row"
+      ],
+      "expect_tool": "doc_table_insert_row",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "table-column-insert",
+      "class": "core",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/table_insert_column"
+      ],
+      "expect_tool": "doc_table_insert_column",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "toc-compute",
+      "class": "probe",
+      "family": "block_elements",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read/toc"
+      ],
+      "expect_tool": "doc_toc",
+      "relaxed": false,
+      "candidates": 14
+    },
+    {
+      "id": "line-insert",
+      "class": "core",
+      "family": "line_surgery",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/line_insert"
+      ],
+      "expect_tool": "doc_line_insert",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "line-replace",
+      "class": "core",
+      "family": "line_surgery",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/line_replace"
+      ],
+      "expect_tool": "doc_line_replace",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "section-delete",
+      "class": "core",
+      "family": "line_surgery",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/section_delete"
+      ],
+      "expect_tool": "doc_section_delete",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "section-move",
+      "class": "core",
+      "family": "line_surgery",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/section_move"
+      ],
+      "expect_tool": "doc_section_move",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "wikilink-add",
+      "class": "core",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/wikilink_add"
+      ],
+      "expect_tool": "doc_wikilink_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "wikilink-remove",
+      "class": "core",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/wikilink_remove"
+      ],
+      "expect_tool": "doc_wikilink_remove",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "link-list-trio",
+      "class": "probe",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "list_elements/link"
+      ],
+      "expect_tool": "doc_link_list",
+      "relaxed": false,
+      "candidates": 8
+    },
+    {
+      "id": "link-graph-view",
+      "class": "probe",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read/links"
+      ],
+      "expect_tool": "doc_links",
+      "relaxed": false,
+      "candidates": 14
+    },
+    {
+      "id": "link-add-external",
+      "class": "probe",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/link_add"
+      ],
+      "expect_tool": "doc_link_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "related-add",
+      "class": "probe",
+      "family": "relations",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/related_add"
+      ],
+      "expect_tool": "doc_related_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "supersedes-add",
+      "class": "core",
+      "family": "relations",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/supersedes_add"
+      ],
+      "expect_tool": "doc_supersedes_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "doc-comment-add",
+      "class": "core",
+      "family": "relations",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/comment_add"
+      ],
+      "expect_tool": "doc_comment_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "issue-create",
+      "class": "core",
+      "family": "issues",
+      "outcome": "UNIQUE",
+      "winners": [
+        "issue_create"
+      ],
+      "expect_tool": "issue_create",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "issue-update",
+      "class": "core",
+      "family": "issues",
+      "outcome": "UNIQUE",
+      "winners": [
+        "issue_update"
+      ],
+      "expect_tool": "issue_update",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "issue-comment-add",
+      "class": "core",
+      "family": "issues",
+      "outcome": "UNIQUE",
+      "winners": [
+        "edit/comment_add"
+      ],
+      "expect_tool": "issue_comment_add",
+      "relaxed": false,
+      "candidates": 31
+    },
+    {
+      "id": "subtask-set",
+      "class": "core",
+      "family": "issues",
+      "outcome": "UNIQUE",
+      "winners": [
+        "issue_update/subtask"
+      ],
+      "expect_tool": "issue_subtask_set",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "search-all",
+      "class": "core",
+      "family": "query_search_vault",
+      "outcome": "UNIQUE",
+      "winners": [
+        "search"
+      ],
+      "expect_tool": "search",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "validate-vault",
+      "class": "core",
+      "family": "query_search_vault",
+      "outcome": "UNIQUE",
+      "winners": [
+        "validate"
+      ],
+      "expect_tool": "validate",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "query-doc-boundary",
+      "class": "probe",
+      "family": "query_search_vault",
+      "outcome": "UNIQUE",
+      "winners": [
+        "search/docs"
+      ],
+      "expect_tool": "doc_query",
+      "relaxed": false,
+      "candidates": 3
+    },
+    {
+      "id": "query-issue-boundary",
+      "class": "probe",
+      "family": "query_search_vault",
+      "outcome": "UNIQUE",
+      "winners": [
+        "search/issues"
+      ],
+      "expect_tool": "issue_query",
+      "relaxed": false,
+      "candidates": 3
+    },
+    {
+      "id": "vault-overview",
+      "class": "probe",
+      "family": "query_search_vault",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read"
+      ],
+      "expect_tool": "read",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "config-read",
+      "class": "core",
+      "family": "config",
+      "outcome": "UNIQUE",
+      "winners": [
+        "config"
+      ],
+      "expect_tool": "config",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "config-write",
+      "class": "core",
+      "family": "config",
+      "outcome": "UNIQUE",
+      "winners": [
+        "config_set"
+      ],
+      "expect_tool": "config_set",
+      "relaxed": false,
+      "candidates": 1
+    },
+    {
+      "id": "doctor-fix-repair",
+      "class": "probe",
+      "family": "health",
+      "outcome": "UNIQUE",
+      "winners": [
+        "doctor_fix"
+      ],
+      "expect_tool": "doctor_fix",
+      "relaxed": false,
+      "candidates": 1
+    }
+  ],
+  "families": {
+    "block_elements": {
+      "core": 7,
+      "core_unique": 7,
+      "all": 8,
+      "sdr": 1.0
+    },
+    "config": {
+      "core": 2,
+      "core_unique": 2,
+      "all": 2,
+      "sdr": 1.0
+    },
+    "frontmatter": {
+      "core": 3,
+      "core_unique": 3,
+      "all": 3,
+      "sdr": 1.0
+    },
+    "health": {
+      "core": 0,
+      "core_unique": 0,
+      "all": 1,
+      "sdr": 0.0
+    },
+    "issues": {
+      "core": 5,
+      "core_unique": 5,
+      "all": 5,
+      "sdr": 1.0
+    },
+    "lifecycle": {
+      "core": 5,
+      "core_unique": 5,
+      "all": 7,
+      "sdr": 1.0
+    },
+    "line_surgery": {
+      "core": 4,
+      "core_unique": 4,
+      "all": 4,
+      "sdr": 1.0
+    },
+    "links": {
+      "core": 2,
+      "core_unique": 2,
+      "all": 5,
+      "sdr": 1.0
+    },
+    "query_search_vault": {
+      "core": 2,
+      "core_unique": 2,
+      "all": 5,
+      "sdr": 1.0
+    },
+    "relations": {
+      "core": 2,
+      "core_unique": 2,
+      "all": 3,
+      "sdr": 1.0
+    }
+  },
+  "flagged_pairs": [
+    {
+      "a": "issue_create",
+      "b": "issue_update",
+      "nsim": 0.5,
+      "dsim": 0.2998401957887582,
+      "ssim": 0.7272727272727273
+    }
+  ],
+  "resources": {
+    "captured_from": "nask_mcp::resource_listing(&vault) + nask_core::resources::read_resource_uri",
+    "listing_note": "listing_bytes = UTF-8 bytes of the compact [{uri, name, description_bytes}] projection (the wire listing carries the same entries plus caching hints); served_bytes per entry is the read dispatch's text length",
+    "entry_count": 85,
+    "static_count": 28,
+    "template_count": 57,
+    "listing_bytes": 7780,
+    "served_total_bytes": 324204,
+    "entries": [
+      {
+        "uri": "nask://schema",
+        "name": "Effective vault schema",
+        "description_bytes": 126,
+        "served_bytes": 37391
+      },
+      {
+        "uri": "nask://guide",
+        "name": "Nask vault guide",
+        "description_bytes": 63,
+        "served_bytes": 6550
+      },
+      {
+        "uri": "nask://guide/overview",
+        "name": "Overview: the vault, docs, and issues",
+        "description_bytes": 129,
+        "served_bytes": 2354
+      },
+      {
+        "uri": "nask://guide/getting-started",
+        "name": "Getting started",
+        "description_bytes": 96,
+        "served_bytes": 2442
+      },
+      {
+        "uri": "nask://guide/issues",
+        "name": "Issues: statuses, transitions, and types",
+        "description_bytes": 182,
+        "served_bytes": 7835
+      },
+      {
+        "uri": "nask://guide/docs",
+        "name": "Docs: types, templates, and conformance",
+        "description_bytes": 106,
+        "served_bytes": 4270
+      },
+      {
+        "uri": "nask://guide/editing",
+        "name": "Editing: batches, line surgery, and tokens",
+        "description_bytes": 80,
+        "served_bytes": 7503
+      },
+      {
+        "uri": "nask://guide/links",
+        "name": "Links and references",
+        "description_bytes": 107,
+        "served_bytes": 2984
+      },
+      {
+        "uri": "nask://guide/search",
+        "name": "Search and listing",
+        "description_bytes": 75,
+        "served_bytes": 2474
+      },
+      {
+        "uri": "nask://guide/validation",
+        "name": "Validation, lint, and doctor",
+        "description_bytes": 81,
+        "served_bytes": 4021
+      },
+      {
+        "uri": "nask://guide/troubleshooting",
+        "name": "Troubleshooting and recovery",
+        "description_bytes": 75,
+        "served_bytes": 2664
+      },
+      {
+        "uri": "nask://guide/scenarios",
+        "name": "Scenarios: end-to-end walks",
+        "description_bytes": 116,
+        "served_bytes": 2364
+      },
+      {
+        "uri": "nask://guide/agents",
+        "name": "Notes for agents",
+        "description_bytes": 103,
+        "served_bytes": 3107
+      },
+      {
+        "uri": "nask://reference/op",
+        "name": "Unified edit — element-op reference",
+        "description_bytes": 126,
+        "served_bytes": 15127
+      },
+      {
+        "uri": "nask://reference/read",
+        "name": "The read surface: views and parameters",
+        "description_bytes": 90,
+        "served_bytes": 6218
+      },
+      {
+        "uri": "nask://reference/query-dsl",
+        "name": "Query DSL reference",
+        "description_bytes": 107,
+        "served_bytes": 6653
+      },
+      {
+        "uri": "nask://reference/doc-types",
+        "name": "Nask doc types",
+        "description_bytes": 193,
+        "served_bytes": 6470
+      },
+      {
+        "uri": "nask://reference/cli",
+        "name": "CLI command index",
+        "description_bytes": 67,
+        "served_bytes": 2567
+      },
+      {
+        "uri": "nask://reference/lint",
+        "name": "Lint rules: nask policy and the rumdl catalogue",
+        "description_bytes": 138,
+        "served_bytes": 21084
+      },
+      {
+        "uri": "nask://config/reference",
+        "name": "Configuration reference",
+        "description_bytes": 199,
+        "served_bytes": 9749
+      },
+      {
+        "uri": "nask://config/overview",
+        "name": "Configuration overview",
+        "description_bytes": 74,
+        "served_bytes": 4725
+      },
+      {
+        "uri": "nask://config/doc-types",
+        "name": "Configuring doc types",
+        "description_bytes": 107,
+        "served_bytes": 3150
+      },
+      {
+        "uri": "nask://config/issue-types",
+        "name": "Configuring issue types and fields",
+        "description_bytes": 97,
+        "served_bytes": 3031
+      },
+      {
+        "uri": "nask://config/workflows",
+        "name": "Configuring workflows",
+        "description_bytes": 79,
+        "served_bytes": 4565
+      },
+      {
+        "uri": "nask://config/templates",
+        "name": "Configuring templates",
+        "description_bytes": 66,
+        "served_bytes": 2284
+      },
+      {
+        "uri": "nask://config/conformance",
+        "name": "Configuring conformance, sections, and lint",
+        "description_bytes": 72,
+        "served_bytes": 3904
+      },
+      {
+        "uri": "nask://config/paths",
+        "name": "Configuring paths and multi-board layout",
+        "description_bytes": 81,
+        "served_bytes": 2598
+      },
+      {
+        "uri": "nask://config/gating",
+        "name": "Configuring tool gating",
+        "description_bytes": 75,
+        "served_bytes": 2257
+      },
+      {
+        "uri": "nask://template/adr",
+        "name": "adr template",
+        "description_bytes": 60,
+        "served_bytes": 3713
+      },
+      {
+        "uri": "nask://template/agents",
+        "name": "agents template",
+        "description_bytes": 60,
+        "served_bytes": 2839
+      },
+      {
+        "uri": "nask://template/api-reference",
+        "name": "api-reference template",
+        "description_bytes": 60,
+        "served_bytes": 6239
+      },
+      {
+        "uri": "nask://template/architecture",
+        "name": "architecture template",
+        "description_bytes": 60,
+        "served_bytes": 2343
+      },
+      {
+        "uri": "nask://template/bug",
+        "name": "bug template",
+        "description_bytes": 60,
+        "served_bytes": 1465
+      },
+      {
+        "uri": "nask://template/bug-report",
+        "name": "bug-report template",
+        "description_bytes": 60,
+        "served_bytes": 1823
+      },
+      {
+        "uri": "nask://template/changelog",
+        "name": "changelog template",
+        "description_bytes": 60,
+        "served_bytes": 1789
+      },
+      {
+        "uri": "nask://template/chore",
+        "name": "chore template",
+        "description_bytes": 60,
+        "served_bytes": 769
+      },
+      {
+        "uri": "nask://template/code-of-conduct",
+        "name": "code-of-conduct template",
+        "description_bytes": 60,
+        "served_bytes": 5719
+      },
+      {
+        "uri": "nask://template/contributing-guide",
+        "name": "contributing-guide template",
+        "description_bytes": 60,
+        "served_bytes": 1902
+      },
+      {
+        "uri": "nask://template/decision",
+        "name": "decision template",
+        "description_bytes": 60,
+        "served_bytes": 1861
+      },
+      {
+        "uri": "nask://template/decision-brief",
+        "name": "decision-brief template",
+        "description_bytes": 60,
+        "served_bytes": 3839
+      },
+      {
+        "uri": "nask://template/decision-log",
+        "name": "decision-log template",
+        "description_bytes": 60,
+        "served_bytes": 1202
+      },
+      {
+        "uri": "nask://template/design",
+        "name": "design template",
+        "description_bytes": 60,
+        "served_bytes": 4592
+      },
+      {
+        "uri": "nask://template/design-doc",
+        "name": "design-doc template",
+        "description_bytes": 60,
+        "served_bytes": 3997
+      },
+      {
+        "uri": "nask://template/design-doc-desktop-app",
+        "name": "design-doc-desktop-app template",
+        "description_bytes": 60,
+        "served_bytes": 6365
+      },
+      {
+        "uri": "nask://template/design-doc-mobile-app",
+        "name": "design-doc-mobile-app template",
+        "description_bytes": 60,
+        "served_bytes": 6881
+      },
+      {
+        "uri": "nask://template/design-doc-universal-app",
+        "name": "design-doc-universal-app template",
+        "description_bytes": 60,
+        "served_bytes": 6903
+      },
+      {
+        "uri": "nask://template/design-doc-web-app",
+        "name": "design-doc-web-app template",
+        "description_bytes": 60,
+        "served_bytes": 6265
+      },
+      {
+        "uri": "nask://template/doc",
+        "name": "doc template",
+        "description_bytes": 60,
+        "served_bytes": 1225
+      },
+      {
+        "uri": "nask://template/epic",
+        "name": "epic template",
+        "description_bytes": 60,
+        "served_bytes": 1048
+      },
+      {
+        "uri": "nask://template/experiment-report",
+        "name": "experiment-report template",
+        "description_bytes": 60,
+        "served_bytes": 2818
+      },
+      {
+        "uri": "nask://template/faq",
+        "name": "faq template",
+        "description_bytes": 60,
+        "served_bytes": 1259
+      },
+      {
+        "uri": "nask://template/feature",
+        "name": "feature template",
+        "description_bytes": 60,
+        "served_bytes": 884
+      },
+      {
+        "uri": "nask://template/glossary",
+        "name": "glossary template",
+        "description_bytes": 60,
+        "served_bytes": 1749
+      },
+      {
+        "uri": "nask://template/incident-report",
+        "name": "incident-report template",
+        "description_bytes": 60,
+        "served_bytes": 1500
+      },
+      {
+        "uri": "nask://template/journal",
+        "name": "journal template",
+        "description_bytes": 60,
+        "served_bytes": 1538
+      },
+      {
+        "uri": "nask://template/meeting",
+        "name": "meeting template",
+        "description_bytes": 60,
+        "served_bytes": 2085
+      },
+      {
+        "uri": "nask://template/migration-guide",
+        "name": "migration-guide template",
+        "description_bytes": 60,
+        "served_bytes": 2265
+      },
+      {
+        "uri": "nask://template/onboarding",
+        "name": "onboarding template",
+        "description_bytes": 60,
+        "served_bytes": 1732
+      },
+      {
+        "uri": "nask://template/plan",
+        "name": "plan template",
+        "description_bytes": 60,
+        "served_bytes": 2857
+      },
+      {
+        "uri": "nask://template/plan-release",
+        "name": "plan-release template",
+        "description_bytes": 60,
+        "served_bytes": 1075
+      },
+      {
+        "uri": "nask://template/plan-sprint",
+        "name": "plan-sprint template",
+        "description_bytes": 60,
+        "served_bytes": 1246
+      },
+      {
+        "uri": "nask://template/postmortem",
+        "name": "postmortem template",
+        "description_bytes": 60,
+        "served_bytes": 4381
+      },
+      {
+        "uri": "nask://template/postmortem-lite",
+        "name": "postmortem-lite template",
+        "description_bytes": 60,
+        "served_bytes": 1290
+      },
+      {
+        "uri": "nask://template/prd",
+        "name": "prd template",
+        "description_bytes": 60,
+        "served_bytes": 3864
+      },
+      {
+        "uri": "nask://template/protocol",
+        "name": "protocol template",
+        "description_bytes": 60,
+        "served_bytes": 2117
+      },
+      {
+        "uri": "nask://template/qa-review",
+        "name": "qa-review template",
+        "description_bytes": 60,
+        "served_bytes": 2366
+      },
+      {
+        "uri": "nask://template/raw",
+        "name": "raw template",
+        "description_bytes": 60,
+        "served_bytes": 31
+      },
+      {
+        "uri": "nask://template/readme",
+        "name": "readme template",
+        "description_bytes": 60,
+        "served_bytes": 2011
+      },
+      {
+        "uri": "nask://template/readme-cli",
+        "name": "readme-cli template",
+        "description_bytes": 60,
+        "served_bytes": 1900
+      },
+      {
+        "uri": "nask://template/readme-internal",
+        "name": "readme-internal template",
+        "description_bytes": 60,
+        "served_bytes": 1694
+      },
+      {
+        "uri": "nask://template/readme-library",
+        "name": "readme-library template",
+        "description_bytes": 60,
+        "served_bytes": 1409
+      },
+      {
+        "uri": "nask://template/readme-monorepo",
+        "name": "readme-monorepo template",
+        "description_bytes": 60,
+        "served_bytes": 1539
+      },
+      {
+        "uri": "nask://template/readme-service",
+        "name": "readme-service template",
+        "description_bytes": 60,
+        "served_bytes": 1303
+      },
+      {
+        "uri": "nask://template/research-brief",
+        "name": "research-brief template",
+        "description_bytes": 60,
+        "served_bytes": 3009
+      },
+      {
+        "uri": "nask://template/research-note",
+        "name": "research-note template",
+        "description_bytes": 60,
+        "served_bytes": 4511
+      },
+      {
+        "uri": "nask://template/runbook",
+        "name": "runbook template",
+        "description_bytes": 60,
+        "served_bytes": 3575
+      },
+      {
+        "uri": "nask://template/security-policy",
+        "name": "security-policy template",
+        "description_bytes": 60,
+        "served_bytes": 1754
+      },
+      {
+        "uri": "nask://template/security-review",
+        "name": "security-review template",
+        "description_bytes": 60,
+        "served_bytes": 2341
+      },
+      {
+        "uri": "nask://template/session-note",
+        "name": "session-note template",
+        "description_bytes": 60,
+        "served_bytes": 2085
+      },
+      {
+        "uri": "nask://template/spec-openspec",
+        "name": "spec-openspec template",
+        "description_bytes": 60,
+        "served_bytes": 2512
+      },
+      {
+        "uri": "nask://template/spec-spec-kit",
+        "name": "spec-spec-kit template",
+        "description_bytes": 60,
+        "served_bytes": 1957
+      },
+      {
+        "uri": "nask://template/sub-issue",
+        "name": "sub-issue template",
+        "description_bytes": 60,
+        "served_bytes": 339
+      },
+      {
+        "uri": "nask://template/task",
+        "name": "task template",
+        "description_bytes": 60,
+        "served_bytes": 815
+      },
+      {
+        "uri": "nask://template/tutorial",
+        "name": "tutorial template",
+        "description_bytes": 60,
+        "served_bytes": 1308
+      },
+      {
+        "uri": "nask://template/vulnerability-advisory",
+        "name": "vulnerability-advisory template",
+        "description_bytes": 60,
+        "served_bytes": 1965
+      }
+    ],
+    "advisory": {
+      "listing_bytes_min": 6224.0,
+      "listing_bytes_max": 9336.0,
+      "note": "vault-derived resources listing; advisory +/-20% drift band (findings input, never an auto-trigger)"
+    }
+  }
+}
