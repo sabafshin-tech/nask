@@ -1,0 +1,327 @@
+// Copyright 2026 sabafshin-tech
+// SPDX-License-Identifier: Apache-2.0
+
+//! Archive result DTOs (`nask vault archive ...` and the `archive_hydrate`
+//! tool).
+//!
+//! ONE mapping from the core archive reports ([`nask_core::archive`]) to
+//! the wire shapes both frontends serialize: the CLI's `--json` output and
+//! the MCP tool's structured content, so the two faces cannot drift.
+
+use nask_core::archive::{
+    ArchiveInspectReport, ArchiveLineKind, ArchiveLogStats, ArchiveVerifyReport, ArchivedRecordRow,
+    HydrateReport,
+};
+use serde::Serialize;
+
+/// One issue materialized by `archive hydrate`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveHydratedIssue {
+    /// The issue id.
+    pub id: String,
+    /// The markdown file written (for a dry run: the path that would be
+    /// written).
+    pub path: String,
+    /// The record's stored status (hydrate never changes it).
+    pub status: String,
+    /// The live file's read-back version token (its raw bytes, the token
+    /// the unified read serves); empty on a dry run.
+    pub version: String,
+}
+
+/// Result of `archive hydrate`: materialize archived records back to
+/// markdown files, from the parsed record (slug, comments, history,
+/// linked commits, and passthrough fields intact). The archive record is
+/// kept — the live file shadows it ("markdown wins" on read).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveHydrateResult {
+    /// Ids materialized, in requested order (for a dry run: the ids that
+    /// would materialize).
+    pub hydrated: Vec<ArchiveHydratedIssue>,
+    /// Ids skipped because a live file already exists (`if_missing`).
+    pub already_live: Vec<String>,
+    /// Whether this was a dry run (nothing written).
+    pub dry_run: bool,
+}
+
+impl ArchiveHydrateResult {
+    /// Map a core hydrate report to the wire shape.
+    #[must_use]
+    pub fn from_report(report: &HydrateReport) -> Self {
+        Self {
+            hydrated: report
+                .hydrated
+                .iter()
+                .map(|row| ArchiveHydratedIssue {
+                    id: row.id.clone(),
+                    path: row.path.display().to_string(),
+                    status: row.status.to_string(),
+                    version: row.version.clone(),
+                })
+                .collect(),
+            already_live: report.already_live.clone(),
+            dry_run: report.dry_run,
+        }
+    }
+}
+
+/// One effective archived record row (`vault archive list`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveListRow {
+    /// The issue id.
+    pub id: String,
+    /// The record title.
+    pub title: String,
+    /// The record's stored status.
+    pub status: String,
+    /// The record's project, when it has one.
+    pub project: Option<String>,
+    /// The effective `updated_at` (the fold's).
+    pub updated_at: String,
+    /// The carrying closed log.
+    pub log: String,
+    /// Snapshot lines for the id in the carrying log (including
+    /// superseded ones).
+    pub snapshots: usize,
+    /// Delta lines folded onto the id's last snapshot.
+    pub deltas: usize,
+    /// Whether a live markdown file exists for the id (shadowed record).
+    pub shadowed: bool,
+}
+
+/// Result of `vault archive list` (rows mode).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveListResult {
+    /// Rows matching the selection before pagination.
+    pub total: usize,
+    /// The returned page of rows, sorted by id.
+    pub rows: Vec<ArchiveListRow>,
+}
+
+impl ArchiveListResult {
+    /// Map a page of core rows to the wire shape.
+    #[must_use]
+    pub fn from_rows(rows: &[ArchivedRecordRow], total: usize) -> Self {
+        Self {
+            total,
+            rows: rows
+                .iter()
+                .map(|row| ArchiveListRow {
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    status: row.status.to_string(),
+                    project: row.project.clone(),
+                    updated_at: row.updated_at.clone(),
+                    log: row.log.clone(),
+                    snapshots: row.snapshots,
+                    deltas: row.deltas,
+                    shadowed: row.shadowed,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Per-log statistics row (`vault archive list --summary` and `verify`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveLogStatsResult {
+    /// The log path.
+    pub path: String,
+    /// Non-empty record lines.
+    pub lines: usize,
+    /// The log's byte size.
+    pub bytes: u64,
+    /// Distinct ids with an effective record.
+    pub ids: usize,
+    /// Legacy v2 snapshot lines (no `kind` key).
+    pub v2_snapshots: usize,
+    /// v3 snapshot lines.
+    pub snapshots: usize,
+    /// Delta lines.
+    pub deltas: usize,
+    /// Lines that do not parse.
+    pub invalid: usize,
+    /// Effective records shadowed by a live markdown file.
+    pub shadowed: usize,
+    /// `(deltas + superseded snapshots) / lines`.
+    pub dirty_ratio: f64,
+}
+
+impl ArchiveLogStatsResult {
+    /// Map one core stats row to the wire shape.
+    #[must_use]
+    pub fn from_stats(stats: &ArchiveLogStats) -> Self {
+        Self {
+            path: stats.path.clone(),
+            lines: stats.lines,
+            bytes: stats.bytes,
+            ids: stats.ids,
+            v2_snapshots: stats.v2_snapshots,
+            snapshots: stats.snapshots,
+            deltas: stats.deltas,
+            invalid: stats.invalid,
+            shadowed: stats.shadowed,
+            dirty_ratio: stats.dirty_ratio,
+        }
+    }
+}
+
+/// Result of `vault archive list --summary`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveSummaryResult {
+    /// One row per log.
+    pub logs: Vec<ArchiveLogStatsResult>,
+}
+
+impl ArchiveSummaryResult {
+    /// Map core stats rows to the wire shape.
+    #[must_use]
+    pub fn from_stats(stats: &[ArchiveLogStats]) -> Self {
+        Self {
+            logs: stats
+                .iter()
+                .map(ArchiveLogStatsResult::from_stats)
+                .collect(),
+        }
+    }
+}
+
+/// One archive line in an `inspect` report.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveRecordLineResult {
+    /// The carrying log.
+    pub log: String,
+    /// 1-based line number in the log.
+    pub line: usize,
+    /// The record generation: `v2_snapshot`, `snapshot`, or `delta`.
+    pub kind: String,
+    /// Delta timestamp (absent for snapshots).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Delta action name (absent for snapshots).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Whether the stored content hash matches the canonical line;
+    /// absent when the line carries no marker (legacy v2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash_ok: Option<bool>,
+}
+
+/// Result of `vault archive inspect`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveInspectResult {
+    /// The issue id.
+    pub id: String,
+    /// Every archive line for the id (closed logs first, then trash).
+    pub lines: Vec<ArchiveRecordLineResult>,
+    /// The effective record's canonical snapshot-line digest.
+    pub digest: String,
+    /// Whether a live markdown file shadows the record.
+    pub shadowed: bool,
+    /// The live markdown path when shadowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_path: Option<String>,
+    /// The linked commits captured on the effective record.
+    pub linked_commits: Vec<nask_core::git_links::LinkedCommit>,
+}
+
+impl ArchiveInspectResult {
+    /// Map a core inspect report to the wire shape.
+    #[must_use]
+    pub fn from_report(report: &ArchiveInspectReport) -> Self {
+        Self {
+            id: report.id.clone(),
+            lines: report
+                .lines
+                .iter()
+                .map(|line| ArchiveRecordLineResult {
+                    log: line.log.clone(),
+                    line: line.line,
+                    kind: match line.kind {
+                        ArchiveLineKind::V2Snapshot => "v2_snapshot",
+                        ArchiveLineKind::Snapshot => "snapshot",
+                        ArchiveLineKind::Delta => "delta",
+                    }
+                    .to_string(),
+                    at: line.at.clone(),
+                    action: line.action.clone(),
+                    hash_ok: line.hash_ok,
+                })
+                .collect(),
+            digest: report.digest.clone(),
+            shadowed: report.shadowed,
+            live_path: report
+                .live_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            linked_commits: report.linked_commits.clone(),
+        }
+    }
+}
+
+/// One finding row of `vault archive verify`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveVerifyFindingResult {
+    /// The carrying log.
+    pub log: String,
+    /// 1-based line number.
+    pub line: usize,
+    /// The finding class: `invalid_record`, `bad_kind`, `orphan_delta`, or
+    /// `hash_mismatch`.
+    pub kind: String,
+    /// The record id, when the line parsed far enough to know one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Human-readable detail.
+    pub detail: String,
+}
+
+/// Result of `vault archive verify`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveVerifyResult {
+    /// Per-log statistics.
+    pub logs: Vec<ArchiveLogStatsResult>,
+    /// Corruption-class findings in log/line order.
+    pub findings: Vec<ArchiveVerifyFindingResult>,
+    /// Ids carrying more than one snapshot (informational).
+    pub duplicate_ids: Vec<String>,
+    /// Ids present in both a closed and a trash log (informational).
+    pub cross_log_ids: Vec<String>,
+}
+
+impl ArchiveVerifyResult {
+    /// Map a core verify report to the wire shape.
+    #[must_use]
+    pub fn from_report(report: &ArchiveVerifyReport) -> Self {
+        Self {
+            logs: report
+                .logs
+                .iter()
+                .map(ArchiveLogStatsResult::from_stats)
+                .collect(),
+            findings: report
+                .findings
+                .iter()
+                .map(|finding| ArchiveVerifyFindingResult {
+                    log: finding.log.clone(),
+                    line: finding.line,
+                    kind: match finding.kind {
+                        nask_core::archive::ArchiveVerifyFindingKind::InvalidRecord => {
+                            "invalid_record"
+                        }
+                        nask_core::archive::ArchiveVerifyFindingKind::BadKind => "bad_kind",
+                        nask_core::archive::ArchiveVerifyFindingKind::OrphanDelta => "orphan_delta",
+                        nask_core::archive::ArchiveVerifyFindingKind::HashMismatch => {
+                            "hash_mismatch"
+                        }
+                    }
+                    .to_string(),
+                    id: finding.id.clone(),
+                    detail: finding.detail.clone(),
+                })
+                .collect(),
+            duplicate_ids: report.duplicate_ids.clone(),
+            cross_log_ids: report.cross_log_ids.clone(),
+        }
+    }
+}

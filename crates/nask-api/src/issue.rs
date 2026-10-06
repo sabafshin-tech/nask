@@ -1,0 +1,131 @@
+// Copyright 2026 sabafshin-tech
+// SPDX-License-Identifier: Apache-2.0
+
+//! Issue-domain result DTOs (`issue_*` tools / `nask issue *` commands).
+//!
+//! The subtask toggle is an op of `issue_update`. The
+//! [`IssueListResult`] envelope is the CLI `--json` face of the listing
+//! (the MCP face is the unified `list` tool's kind-discriminated
+//! [`crate::list::ListResult::Issue`] arm; the envelope keeps
+//! `issue list --json` byte-stable).
+
+use serde::Serialize;
+
+use nask_core::issue::Priority;
+
+/// An issue's summary fields.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct IssueSummary {
+    /// Issue id.
+    pub id: String,
+    /// Issue title.
+    pub title: String,
+    /// Issue type (frontmatter `type`; mandatory).
+    pub r#type: String,
+    /// Parent issue id, when the issue declares a `parent` link.
+    pub parent: Option<String>,
+    /// How many issues link to this one as their parent (computed at
+    /// read time; never stored).
+    pub child_count: usize,
+    /// Children progress for `done_when_children_done` types
+    /// (epic-style rollup: closed children over total children), present
+    /// when the type rolls up and the issue has children.
+    pub progress: Option<RollupProgress>,
+    /// Lifecycle status: open, `in_progress`, blocked, deferred, closed.
+    pub status: String,
+    /// Relative prioritisation: `High`, `Medium`, `Low`, or
+    /// `PriorityUnassigned` (the default).
+    pub priority: Priority,
+    /// Labels.
+    pub labels: Vec<String>,
+    /// RFC3339 creation time.
+    pub created_at: String,
+    /// RFC3339 last-update time.
+    pub updated_at: String,
+    /// Subtask rollup (done/total), present when the issue has a
+    /// `## Subtasks` section with checklist items (computed at read
+    /// time; never stored).
+    pub subtasks: Option<SubtaskRollup>,
+    /// SHA-256 version token of the issue's current rendered bytes
+    /// — for a mutation result this is
+    /// the token of the persisted state, so the agent can thread it
+    /// into the next mutating call without re-reading the body.
+    pub version: String,
+    /// The artifact findings of the create/update, as bounded structured
+    /// warnings (the cheap set: schema, conformance, and markdown
+    /// rules). Omitted when empty so `issue list --json` bytes stay
+    /// stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<nask_core::warning::Warning>,
+    /// Total warnings before truncation; omitted when there are none.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
+    pub warnings_count: usize,
+    /// Whether [`Self::warnings`] was truncated to the cap; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
+    pub warnings_truncated: bool,
+}
+
+impl IssueSummary {
+    /// Assign a bounded warning set onto the payload companions.
+    pub fn set_warnings(&mut self, bounded: nask_core::warning::BoundedWarnings) {
+        self.warnings = bounded.warnings;
+        self.warnings_count = bounded.count;
+        self.warnings_truncated = bounded.truncated;
+    }
+}
+
+/// The children progress of a `done_when_children_done` issue type
+/// computed at read time.
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema)]
+pub struct RollupProgress {
+    /// Number of closed children.
+    pub done: usize,
+    /// Number of children.
+    pub total: usize,
+}
+
+/// The subtask rollup of an issue, computed at read time.
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema)]
+pub struct SubtaskRollup {
+    /// Number of checked items (`- [x]`).
+    pub done: usize,
+    /// Number of checkbox items in the `## Subtasks` section.
+    pub total: usize,
+}
+
+/// The CLI `--json` face of the issue listing (the MCP face is the
+/// unified `list` tool's kind-discriminated
+/// [`crate::list::ListResult::Issue`] arm; this envelope stays so the
+/// `issue list --json` porcelain is byte-stable).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct IssueListResult {
+    /// Issues sorted by path.
+    pub issues: Vec<IssueSummary>,
+}
+
+/// Result of `issue_links`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct IssueLinksResult {
+    /// The queried issue id.
+    pub id: String,
+    /// Commits whose messages reference this issue, newest first.
+    pub commits: Vec<nask_core::git_links::LinkedCommit>,
+    /// True when the commit walk stopped at `git_links.max_commits`
+    /// before exhausting history — `commits` may be incomplete.
+    pub truncated: bool,
+}
+
+/// Result of `issue archive`: the operator compaction of
+/// closed issue markdown files into the JSONL closed archive.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct IssueArchiveResult {
+    /// Ids compacted into the closed archive (for a dry run: the ids that
+    /// would be compacted).
+    pub archived: Vec<String>,
+    /// Named ids already archived (no live markdown file) — idempotent
+    /// no-ops.
+    pub already_archived: Vec<String>,
+    /// Whether this was a dry run (nothing written).
+    pub dry_run: bool,
+}
