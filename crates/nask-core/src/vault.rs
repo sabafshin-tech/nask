@@ -662,7 +662,7 @@ fn init_inner(
             // ([`crate::resources::INIT_CONFIG_FULL`]) — nothing inline.
             // The `types:`/`archive:` fragment is machine-derived
             // the chosen workflow's archive policy,
-            // never the static FSM-era block.
+            // never the static compiled block.
             let (machine, custom, sequence, exit_rules) = match workflow {
                 crate::workflow::InitWorkflow::Simple => (
                     crate::workflow::default_simple(),

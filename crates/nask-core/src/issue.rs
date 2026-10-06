@@ -1427,7 +1427,7 @@ pub fn set_title_checked(
 /// (`status_fsm: false`) every status. Each created directory carries a
 /// `.gitkeep` so empty status dirs stay trackable in git. Idempotent and
 /// ADDITIVE — existing directories (including ones outside the reachable
-/// set, e.g. from an older FSM-era vault) are never pruned.
+/// set, e.g. from a full-FSM vault) are never pruned.
 ///
 /// When `project` is `Some`, the layout is `issues/<project>/<status>/`.
 ///

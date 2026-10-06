@@ -1233,7 +1233,7 @@ fn init_write_full_writes_archive_block() {
     );
     assert!(
         !yaml.contains("needs_changes"),
-        "the FSM-era chain must not surface: {yaml}"
+        "the full-FSM chain must not surface: {yaml}"
     );
     fs::remove_dir_all(&dir).ok();
 }

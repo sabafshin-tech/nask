@@ -1134,7 +1134,7 @@ fn default_config_fragment_derives_archive_from_the_machine() {
     // `--write-full` writes the machine-derived `types:`/`archive:`
     // fragment. The full-FSM fragment is byte-identical to the static
     // `default-config.yaml`; the simple fragment carries the simple
-    // machine's derived lists — the FSM-era chain never surfaces.
+    // machine's derived lists — the full-FSM chain never surfaces.
     use nask_core::workflow::{
         DEFAULT_CONFIG_YAML, default_config_fragment, default_fsm, default_simple,
     };
@@ -1154,7 +1154,7 @@ fn default_config_fragment_derives_archive_from_the_machine() {
     );
     assert!(
         !simple.contains("needs_changes"),
-        "the FSM-era chain must never surface in a simple vault: {simple}"
+        "the full-FSM chain must never surface in a simple vault: {simple}"
     );
 }
 

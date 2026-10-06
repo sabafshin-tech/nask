@@ -757,7 +757,7 @@ pub const DEFAULT_CONFIG_YAML: &str = include_str!("../resources/misc/default-co
 /// `machine` — what `nask init --write-full` writes (the
 /// machine-derived set). The types half is the static built-in map
 /// (workflow-independent); the archive half is derived from the active
-/// machine, so a simple vault never writes the FSM-era protection list.
+/// machine, so a simple vault never writes the full-machine protection list.
 /// The full-FSM output is byte-identical to the static fragment.
 #[must_use]
 pub fn default_config_fragment(machine: &StatusMachine) -> String {

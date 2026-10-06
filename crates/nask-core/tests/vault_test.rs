@@ -552,7 +552,7 @@ fn init_write_full_renders_the_resource_template() {
     // prefix_yaml mirrors serde_yaml::to_string("NASK") exactly
     // (plain ASCII scalar → plain style, trailing newline). The
     // `types:`/`archive:` fragment is machine-derived: the simple
-    // workflow's archive block, not a static FSM-era one.
+    // workflow's archive block, not a static compiled one.
     let expected = format!(
         include_str!("../resources/misc/init-config-full.tmpl"),
         nask_core::workflow::SIMPLE_CUSTOM,

@@ -1906,7 +1906,7 @@ fn bundled_templates_have_no_third_party_tool_names() {
 // ── design-doc variants + AI-era convention types ──
 
 #[test]
-fn builtin_library_includes_nask_62ia_types() {
+fn builtin_library_includes_expected_types() {
     let names: Vec<&str> = BUILTIN_TEMPLATES.iter().map(|(name, _)| *name).collect();
     for required in [
         // Design-doc platform variants.
@@ -1932,8 +1932,8 @@ fn builtin_library_includes_nask_62ia_types() {
     clippy::too_many_lines,
     reason = "end-to-end template scenario: layout walk plus render assertions read as one checklist"
 )]
-fn nask_62ia_templates_render_researched_sections() {
-    let dir = temp_dir("nask62ia");
+fn templates_render_researched_sections() {
+    let dir = temp_dir("variants");
     let vault = bare_vault(&dir);
     let ctx = template::ctx_for("T", "NASK-0001", "2026-08-03T00:00:00Z");
     let cases: &[(&str, &[&str])] = &[
@@ -2074,8 +2074,8 @@ fn nask_62ia_templates_render_researched_sections() {
 }
 
 #[test]
-fn nask_62ia_templates_carry_template_source_and_version() {
-    let dir = temp_dir("nask62ia-fm");
+fn templates_carry_template_source_and_version() {
+    let dir = temp_dir("source-and-version");
     let vault = bare_vault(&dir);
     let ctx = template::ctx_for("T", "NASK-0001", "2026-08-03T00:00:00Z");
     for name in [
@@ -2117,8 +2117,8 @@ fn nask_62ia_templates_carry_template_source_and_version() {
 }
 
 #[test]
-fn nask_62ia_design_template_has_google_design_md_token_fields() {
-    let dir = temp_dir("nask62ia-design");
+fn design_template_has_google_design_md_token_fields() {
+    let dir = temp_dir("design-token-fields");
     let vault = bare_vault(&dir);
     let source = template::resolve_template(&vault, "design").unwrap();
     let (fm_source, _body) = template::split_frontmatter(&source)
@@ -2157,8 +2157,8 @@ fn nask_62ia_design_template_has_google_design_md_token_fields() {
 }
 
 #[test]
-fn nask_62ia_templates_use_nask_frontmatter_placeholders() {
-    let dir = temp_dir("nask62ia-placeholders");
+fn templates_use_nask_frontmatter_placeholders() {
+    let dir = temp_dir("frontmatter-placeholders");
     let vault = bare_vault(&dir);
     let ctx = template::ctx_for("My Feature Spec", "NASK-0001", "2026-08-03T00:00:00Z");
     for name in [
@@ -2186,7 +2186,7 @@ fn nask_62ia_templates_use_nask_frontmatter_placeholders() {
 }
 
 #[test]
-fn nask_62ia_templates_live_in_per_type_subdirs() {
+fn templates_live_in_per_type_subdirs() {
     let root = templates_root();
     let new_dirs: &[(&str, &str)] = &[
         ("spec-spec-kit", "spec-spec-kit.md"),
