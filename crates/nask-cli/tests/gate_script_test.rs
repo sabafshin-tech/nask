@@ -506,7 +506,7 @@ fn the_test_step_sweeps_aged_scratch_and_spares_fresh_scratch() {
     for path in [&aged_child, &fresh_child, &aged_bare, &fresh_bare] {
         fs::write(path, "scratch").expect("write a scratch entry");
     }
-    let three_hours_ago = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+    let three_hours_ago = SystemTime::now() - Duration::from_hours(3);
     for path in [&aged_child, &aged_bare] {
         fs::File::options()
             .write(true)
