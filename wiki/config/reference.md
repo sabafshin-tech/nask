@@ -1,0 +1,150 @@
+# Configuration reference
+
+Every key `nask.yaml` can carry, generated from the same registry that drives
+`nask config list`. **Set** is the
+writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),
+`file` (file authoring only), `read-only` (init-owned), or `rejected`.
+
+## archive
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `archive.format` | enum: jsonl | jsonl | set | fatal | Append-log format (only jsonl implemented) |
+| `archive.archive_statuses` | list | [closed] | file | fatal | Statuses that compact on write |
+| `archive.protected_statuses` | list | the machine's active set | file | fatal | Statuses the hard cap never evicts |
+| `archive.hydrate_statuses` | list | every status | file | fatal | Statuses that may materialize on edit |
+| `archive.hard_limit` | int | 1000 | set | fatal | Markdown issue cap before eviction |
+| `archive.compact_dirty_ratio` | number | unset (auto compaction off) | set | fatal | Dirty-ratio compaction trigger in (0, 1] |
+| `archive.retention.max_lines` | int | unset (unbounded) | set | fatal | Closed-log line retention bound |
+| `archive.retention.max_age_days` | int | unset (unbounded) | set | fatal | Closed-log age retention bound |
+
+## conformance
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `conformance.sections` | enum: error / warn / silent | error | set | lenient | Missing required section / strict extra severity |
+| `conformance.frontmatter` | enum: error / warn / silent | error | set | lenient | Field-type / out-of-set mismatch severity |
+| `conformance.empty_section` | enum: error / warn / silent | warn | set | lenient | Empty required section severity |
+| `conformance.frontmatter_duplicate` | enum: error / warn / silent | error | set | lenient | Duplicate frontmatter key severity |
+| `conformance.frontmatter_style` | enum: error / warn / silent | warn | set | lenient | Ambiguous bare scalar / non-string key severity |
+| `conformance.relissue` | enum: error / warn / silent | error | set | lenient | issues/... Related link severity |
+| `conformance.reltarget` | enum: error / warn / silent | error | set | lenient | Unresolvable Related target severity |
+| `conformance.supersede_cycle` | enum: error / warn / silent | error | set | lenient | Supersedes cycle severity |
+| `conformance.supersede_orphan` | enum: error / warn / silent | error | set | lenient | Supersedes orphan target severity |
+| `conformance.supersede_self` | enum: error / warn / silent | error | set | lenient | Supersedes self-link severity |
+| `conformance.supersede_symmetry` | enum: error / warn / silent | warn | set | lenient | Asymmetric supersedes pair severity |
+| `conformance.supersede_adr` | enum: error / warn / silent | error | set | lenient | Non-monotonic ADR chain severity |
+| `conformance.details_summary` | enum: error / warn / silent | warn | set | lenient | <details> without <summary> severity |
+| `conformance.table_separator` | enum: error / warn / silent | error | set | lenient | Over-long table delimiter severity |
+| `conformance.stem_ambiguity` | enum: error / warn / silent | warn | set | lenient | Ambiguous wikilink stem severity |
+| `conformance.slug_mismatch` | enum: error / warn / silent | warn | set | lenient | Filename slug drift severity |
+| `conformance.writes` | enum: report / block | report | set | lenient | Write-time artifact policy: report demotes findings to warnings, block rejects newly introduced markdown and conformance findings |
+| `conformance.missing_project` | enum: error / warn / silent | error | set | lenient | Multi-board missing project severity |
+| `conformance.unknown_project` | enum: error / warn / silent | error | set | lenient | Multi-board unknown project severity |
+| `conformance.link_self` | enum: error / warn / silent | silent | set | lenient | Self-link finding severity (opt-in) |
+| `conformance.strict` | bool | false | set | lenient | Undeclared headings become findings |
+
+## doc-types
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `doc_types.<name>.fields.<field>.kind` | enum: mandatory / optional / custom | — | file | fatal | Per-type frontmatter manifest field kind |
+| `doc_types.<name>.fields.<field>.field_type` | enum: string / int / bool / list / map | — | file | fatal | FRONTMATTER value-type enforcement |
+| `doc_types.<name>.fields.<field>.enum_values` | list | — | file | fatal | FRONTMATTER closed value set (implies a string field) |
+| `doc_types.<name>.sections` | list | — | file | fatal | SECTIONS skeleton (shallow-replace per type) |
+
+## git-links
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `git_links.prefixes` | list | [<prefix>-[a-z0-9]+] | file | fatal | Commit-message issue-key patterns |
+| `git_links.case_insensitive` | bool | true | set | lenient | Case-insensitive issue-key matching |
+| `git_links.max_commits` | int | 5000 | set | lenient | Commit walk bound (truncation warned) |
+
+## graph
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `graph.stale_policy` | enum: rebuild / notify / off | rebuild | set | fatal | Graph cache staleness policy |
+
+## index
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `index.auto` | bool | true | set | fatal | Auto-refresh the FTS index before searches |
+
+## issue-fields
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `issue_fields.<name>.kind` | enum: mandatory / optional / custom | — | file | fatal | Additive issue field over the frozen core |
+| `issue_fields.<name>.field_type` | enum: string / int / bool / list / map | — | file | fatal | Issue field type enforcement |
+| `issue_fields.<name>.enum_values` | list | — | file | fatal | Issue field closed value set (implies a string field) |
+
+## lint
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `lint.blocks` | enum: strict / heuristic | heuristic | set | fatal | Embedded-block parser mode |
+
+## paths
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `paths.docs` | string | <root>/docs | file | lenient | Docs content root |
+| `paths.issues` | string | <root>/issues | file | lenient | Issues content root (archive follows) |
+
+## sections
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `doc_sections.default.<toggle>` | bool | history/comments/related on; toc/numbering off | set | fatal | Auto-section and format toggles for unlisted types |
+| `doc_sections.<type>.<toggle>` | bool | inherits default | set | fatal | Per-type auto-section and format toggle override |
+
+## templates
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `disabled_templates` | list | — | set-list | fatal | Disables built-in doc/issue templates (shadows still win) |
+
+## tools
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `tools.preset` | enum: all / safe / all-write | all | file | fatal | Baseline gating (safe denies destructive tools) |
+| `tools.deny` | list | — | file | fatal | Explicit disabled tool names (beats the preset) |
+| `tools.enable` | list | — | file | fatal | Explicit enabled tool names (beats deny/preset) |
+| `tools.clients.<id>` | map | inherits the default | file | fatal | Per-client preset/deny/enable block keyed by MCP client name |
+
+## types
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `types.<name>.initial` | string | first of the effective sequence | file | fatal | Create status for the issue type |
+| `types.<name>.sequence` | csv | flat machine's sequence | file | fatal | Per-type forward path |
+| `types.<name>.exit_rules` | rules | flat machine's rules | file | fatal | Per-type allowed targets |
+| `types.<name>.leaf` | bool | false | file | fatal | Leaf types require a parent and may not parent |
+| `types.<name>.done_when_children_done` | bool | false | file | fatal | Rollup display + doctor close suggestion (never auto-transition) |
+
+## vault
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `version` | string | "1" | read-only | lenient | Config-format marker; init-owned, no runtime reader |
+| `prefix` | string | NASK | read-only | lenient | Id prefix for new docs/issues; changing it splits id identity |
+| `author` | string | — | set | lenient | Author chain stage 2 (NASK_ACTOR -> author -> git identity) |
+| `projects` | list | — | file | lenient | Multi-board mode: issues/<project>/<status>/, project required at create |
+| `id_length` | int | — | rejected | fatal | Rejected: ids are always 6 chars; remove the key |
+
+## workflow
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `status_fsm` | bool | false (absent = simple machine) | set | mixed | Enables/disables transition enforcement |
+| `status_custom` | csv | — | set | fatal | Extra statuses beyond the base set |
+| `status_sequence` | csv | — | set | fatal | Forward path for rule-less statuses |
+| `status_exit_rules` | rules | — | set | fatal | Allowed targets per status (overrides the sequence) |
+| `status_oslc_state.<status>` | string | the core mapping | file | fatal | OSLC-CM State individual each nask status refines (fixed by the core) |
+
+Env shadows (`NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR` / `NASK_VAULT`)
+win over the file; `nask config where` lists the ones in effect.

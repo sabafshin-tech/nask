@@ -1,0 +1,259 @@
+# Unified edit — element-op reference
+
+The `edit` tool applies versioned batches of typed element operations
+(`{"op": "<name>", ...}`) to a resolved target. The target's entity (a
+doc or an issue) comes from the batch's `target` reference; every op
+below runs on docs, and on issues the relationships ops (`related_add`,
+`related_remove`, `supersedes_add`, `supersedes_remove`, `comment_add`),
+the line ops (`line_insert`, `line_replace`, `line_remove`), the link
+ops (`link_add`, `link_edit`, `link_remove`, `wikilink_add`,
+`wikilink_edit`, `wikilink_remove`), and the body-content ops
+(`section_add`, `section_move`, `section_delete`, `table_insert_row`,
+`table_insert_column`, `item_add`, `callout_add`, `codeblock_add`/
+`edit`/`remove`, `details_add`/`edit`/`remove`) also run — the link and
+body-content ops on live issues only. Frontmatter and category stay
+doc-only; `## Related` stays with `related_add`, `## Subtasks` with
+issue_update's `subtask` op, and the History/Comments tail stays
+protected. This document is the full per-op reference: wire shape,
+validation rules, and effective defaults. Mechanics such as the version
+gate, per-op verdict shape, and the mixed-batch rule live in the tool's
+input schema (`target` / `version` / `operations` / `dry_run` property
+descriptions).
+
+Batch rules (shared by every op):
+
+- One vocabulary per batch: coordinate splices and element ops cannot mix.
+- A coordinate splice's payload is written exactly as supplied by
+  `replace`, and a section selector's range carries its trailing blank
+  separator — so a payload that would merge the following heading into
+  its last line (the separator is not re-supplied) is refused as a
+  structural error naming the separator contract.
+- Ops are classified before anything writes; a rejected batch writes zero
+  bytes and carries one structured verdict per input op.
+- One output lint gate for every seam: the edit output is
+  lint-checked against the INPUT's pre-existing findings — pre-existing
+  rumdl findings pass through (a lint-dirty doc is not a locked door),
+  and only findings the batch INTRODUCES are rejected, loudly, naming
+  the rule. Element ops enforce the same rule as coordinate splices
+  (equal footing), and the block/link transforms self-canonicalize the
+  seams they write (blank lines around inserted sections and lists).
+  Creates have no lint gate, so the tool can never mint bytes that its
+  own editors refuse to touch.
+- Solo ops — `category_set`, `supersedes_add`, `supersedes_remove`,
+  `line_insert`, `line_replace`, `line_remove`, and `search_replace` —
+  must be the sole op of their batch: each writes outside the ordinary
+  text chain (a file move, a two-entity write, a fresh-snapshot line
+  resolution, or a re-read of the target for the prose anchor). Under
+  `dry_run` the delegated ops (`category_set`, the supersedes pair, the
+  line trio) are not simulated — the report says so; `search_replace`
+  rejects `dry_run` loudly (it applies through the single-op line seam).
+- `related_add` and the link/wikilink adds validate written targets
+  against the vault-wide link-target context, resolved once per batch.
+
+## Frontmatter & category (docs)
+
+- `frontmatter_set` — `{field, value, string?}`. `value` parses as YAML
+  (flow scalars, lists, maps); `string: true` stores it verbatim.
+  Reserved keys (`id`, `type`, `title`, auto fields) are rejected; a
+  malformed `id` value is rejected loudly.
+- `frontmatter_set_json` — `{json}`. A JSON object merged into the
+  frontmatter (converted via serde — nested objects become nested
+  mappings). Every merged key passes the same reserved-key guard.
+- `frontmatter_remove` — `{field}`. Removing an absent field is a no-op
+  with an unchanged note.
+- `category_set` — `{category}`. Relocates a research-note doc into
+  `docs/research/<category>/` (frontmatter + directory placement,
+  atomic). Delegated: runs alone; not simulated under `dry_run`.
+
+## Links & wikilinks (docs AND issues)
+
+- On issues these ops edit the issue body through the same constructors
+  as on docs, on live issues only. The managed `## Related` section
+  stays with the relationships ops and the `## Subtasks` checklist with
+  issue_update's `subtask` op: on an issue, a link op refuses the
+  `related: true` placement and a `## Related` or `## Subtasks` heading
+  path, pointing at the dedicated op. A changed batch records one
+  `body: updated` History entry.
+- `link_add` — `{label, uri, related?, path?}`. `related: true` writes
+  into the managed `## Related` section and rejects a non-empty `path`
+  (THE placement rule, one site); otherwise the link lands in the
+  heading-path-named section. `uri` must be an external `http(s)://`
+  URL or a path that resolves — vault-root-relative (`docs/...`) or
+  source-relative (`./foo.md`, `../family/foo.md`); the write persists
+  the canonical source-relative form; self-links are rejected.
+- `link_edit` — `{index, label?, uri?, path}`. Replaces label and/or uri
+  of the 1-based indexed link; a new uri validates like `link_add` and
+  is written in the canonical source-relative form.
+- `link_remove` — `{index, path}`. Removing an absent index is a no-op.
+- `wikilink_add` — `{target, alias?, path?}`. `target` must resolve
+  (exact path or stem) or be a closed-archived issue id; refs to deleted
+  issues error loudly; self-links are rejected.
+- `wikilink_edit` — `{index, target?, alias?, path}`. An empty alias
+  clears it; a new target validates like `wikilink_add`.
+- `wikilink_remove` — `{index, path}`.
+
+## Block elements (docs AND issues)
+
+- On issues these ops address the issue body — the `## Description`
+  container's content — through the same constructors as on docs, and a
+  changed batch records one `body: updated` History entry. Live issues
+  only: an archived record rejects the family.
+- `section_add` — `{content, position?, path?}`. `position` accepts
+  `after` (default; inserts after the section named by `path`) or `end`
+  (append at the document end). The content must carry a heading; its
+  level normalizes to parent + 1.
+- `section_move` — `{from, to}`. Moves a section with its children.
+  Moving a section after itself is a no-op.
+- `section_delete` — `{path}`. Children included.
+- `table_insert_row` — `{row, path?}`. One cell per column; the row
+  appends after the last data row. An identical trailing row is a no-op.
+- `table_insert_column` — `{header, values?, path?}`. `values` defaults
+  to `[]` (a 0-row table); otherwise exactly one cell per existing data
+  row is required, and the transform enforces the count loudly.
+- `item_add` — `{item, bullet?, path?}`. `bullet` defaults to `-` (on
+  the wire the field is nullable; the constructor supplies the default).
+  Single-line, non-empty item text.
+- `callout_add` — `{kind, text, path?}`. `kind` is case-insensitive
+  (NOTE, TIP, WARNING, DANGER); the detail line reports the uppercased
+  kind.
+- `codeblock_add` — `{lang, content, index?}`. `lang` is REQUIRED (the
+  MD040 rule is enforced here at the constructor, not schema-level): the
+  fence must carry an info string from the curated language list —
+  `rust`, `python`, `sh`, `bash`, `yaml`, `json`, `toml`, `markdown`,
+  `text`, `mermaid`, `katex`, `math`, `plantuml`, `gantt`, `sql`, `go`,
+  `typescript`, `javascript`, `html`, `css`, `dockerfile`, `makefile`.
+  `text` is the default for plain code. `index` inserts before that
+  1-based block; omitted appends at the end.
+- `codeblock_edit` — `{index, lang?, content?}`. New language/content
+  for the block; `lang` validates against the curated list above (when
+  omitted, guessed from the new content).
+- `codeblock_remove` — `{index}`. 1-based.
+- `details_add` — `{summary, content, index?}`. Single-line non-empty
+  summary; content may be empty.
+- `details_edit` — `{index, summary?, content?}`. An empty summary
+  removes it; omitted fields keep the current values.
+- `details_remove` — `{index}`. 1-based.
+
+## Line surgery (docs AND issues)
+
+- `line_insert` — `{anchor?, line?, content, before?}`. Inserts `content`
+  after the target line (or before it with `before: true`), addressed by
+  a unique anchor substring, a 1-based line number, or both (they must
+  resolve to the same line). The anchor resolves through the
+  deterministic tolerant cascade (exact, then whitespace-normalized,
+  then bounded similarity) — approximate matches surface their match
+  class, similarity score, and a `verify the edit` hint on the result;
+  suggestions are advisory only, nothing fuzzy is applied. Multi-line
+  content allowed; a trailing newline is not doubled. Delegated: runs
+  alone; not simulated under `dry_run`.
+- `line_replace` — `{anchor?, line?, content}`. Replaces the target
+  line's full content; the line's termination is preserved. Same
+  address resolution and protection rules as `line_insert`.
+- `line_remove` — `{anchor?, line?}`. Removes the target line entirely.
+- Every line op routes through the protected-range-aware machinery: a
+  line inside the managed History/Comments sections or a managed
+  frontmatter field is rejected loudly. An anchor miss or ambiguity
+  fails the op's verdict with the scored closest lines and the recovery
+  action (re-read, or pass a line number).
+
+## Prose replacement (docs AND issues)
+
+- `search_replace` — `{op: "search_replace", anchor, content, anchor_only?}`.
+  Replaces the ONE line the unique `anchor` string identifies with
+  `content`, atomically, through the versioned snapshot. `anchor` resolves
+  exact-first, then through the whitespace/similarity tolerant tier —
+  an ambiguous or missing anchor is a loud rejection with the scored
+  closest-line suggestions, and approximate matches surface their match
+  class (`match_kind`), the `similarity` score, and a `verify the edit`
+  hint on the result. The result carries the same verification report as
+  every other op (`reparse_ok`, `new_lint_findings`, link counts,
+  `version`). Runs ALONE in its batch; `dry_run` is not supported for it
+  (rejected loudly). Protected-range guards apply: an anchor inside a
+  managed History/Comments section or managed frontmatter is rejected,
+  never edited.
+
+  By default the op is token-bound: the call needs a matching
+  `expect_version` (an absent token is the typed
+  `precondition_required` rejection). The opt-out `anchor_only: true`
+  makes the live unique anchor the only freshness carrier when no token
+  is supplied — whole-file freshness is knowingly given up for that call
+  (only the matched region is replaced), while a SUPPLIED token is still
+  enforced and an ambiguous or missing anchor still rejects loudly. The
+  anchor-only default stays token-bound; the opt-out applies only when
+  the call sets `anchor_only: true`.
+
+## Element listing (docs AND issues)
+
+`list_elements` reads one element kind of any target. Docs serve
+`codeblock`, `details`, `link`, `wikilink`, `comment`, `related`, and
+`supersedes`; issues serve `comment`, `related`, `supersedes`, and
+`subtask` — any other combination rejects loudly. `section` (a
+root-anchored heading path) scopes the `link`/`wikilink` listings only;
+the other kinds cover the whole entity and reject a non-empty section.
+
+`item_id` selects one comment by its id (`c1`, `c2`, ...; a reply is
+`c1-r1`, `c1-r2`, ...): the result carries just that item — a top-level
+comment with its reply subtree, or the reply itself. The selector
+applies to the `comment` element only; an unknown id rejects loudly
+naming the target, the id, and the thread's comment count. Selection
+addresses the parsed comment list, so ids stay stable across the stored
+comment format.
+
+The listed indexes are the ones the write ops address: `codeblock` and
+`details` items carry 1-based indexes, line ranges, and byte offsets;
+`link`/`wikilink` items are in source order and carry the indexes the
+`link_edit`/`link_remove` and `wikilink_edit`/`wikilink_remove` ops
+use; `subtask` items carry the 1-based indexes that `issue_update`'s
+`subtask` op addresses. Related entries are matched by target (via
+`related_remove`),
+never by index, and `supersedes` returns the entity's lists on the
+envelope. Every result carries the target's SHA-256 `version` token —
+the same token the write boundary compares.
+
+## Relationships (docs AND issues)
+
+- `related_add` — `{issue? , doc?, uri?, label?}`. Exactly one of
+  `issue` / `doc` / `uri` is required — the trio rule is enforced at the
+  one shared resolver (the CLI grammar and this constructor are the same
+  rule). `issue` targets resolve live or closed-archived; deleted issues
+  are rejected; self-links (including an issue relating to itself) are
+  rejected. `label` defaults to the target doc's title (`doc`) or the
+  uri (`uri`). Entry lines: `[[PREFIX-xxxx]]` (issue, alias via
+  `label`), `[label](path)` (doc, written in the canonical
+  source-relative form — `docs/...` input is accepted and
+  canonicalised), `[label](url)` (uri). On docs the `## Related`
+  section honors the `doc_sections:` config gate; on issues a history
+  entry (`related: <kind> <target>`) is recorded.
+- `related_remove` — `{issue?, doc?, uri?}`. Exactly one of the trio;
+  removes every matching entry (wikilink targets for `issue`, link uris
+  for `doc`/`uri` — a path entry matches in either the vault-root or the
+  source-relative form); no match is a no-op. A matching entry is its
+  list item: the item's whole line is removed — every link the item
+  carries and any trailing annotation go with it. Issues record
+  `related: -<kind> <target>` when entries were removed.
+- `supersedes_add` — `{target}`. Writes `supersedes: [target]` on the
+  source and `superseded_by: [source]` on the target (both ID-based and
+  kept in sync). Validated: the target resolves (archive-aware; deleted
+  rejected), no self-links, no cycles (the error names the cycle path),
+  and ADR chains stay monotonic. Re-adding an existing edge is a no-op.
+  Delegated: runs alone; the links seam writes both entities. On issues
+  a `supersedes: <id>` history entry is recorded.
+- `supersedes_remove` — `{target}`. The target leaves the source's
+  `supersedes` and, when it still resolves, the source leaves the
+  target's `superseded_by`. No-op when the edge is absent. Delegated:
+  runs alone.
+- `comment_add` — `{body, reply_to?}`. Appends to the managed
+  `## Comments` thread (ids `c1`, `c2`, ...; with `reply_to` a nested
+  reply `c1-r1` — one level deep). The author resolves through the
+  git-identity chain (NASK_ACTOR env, then the vault `author:` config,
+  then git user.name). Append-only: comments cannot be edited or
+  deleted. On docs the `## Comments` section honors the `doc_sections:`
+  config gate; on issues the comment threads through the issue struct
+  and records `comment added: <id>` in the history (archived issues
+  append the corrected archive record directly).
+
+## See also
+
+- [Nask vault guide](../guide/README.md) — the atomic-edit walkthrough.
+- [Nask doc types](./doc-types.md) — the doc model the doc-side ops edit.
+- `nask://schema` — the effective doc-type manifest.

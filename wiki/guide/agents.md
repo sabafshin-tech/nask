@@ -1,0 +1,65 @@
+# Notes for agents
+
+An MCP client sees three channels — tools, resources, and prompts — plus
+the server's instruction text. This page covers what lands on each
+channel, how results are shaped, and where gating applies.
+
+## Instructions and discovery
+
+The server's instruction text is directive-shaped: the close wall,
+template-following, no hand-editing managed sections, anchor uniqueness,
+validate-after-write, and a pointer to `nask://guide`. It enumerates no
+tool names — the harness already lists the tools. Clients discover the
+server's capabilities through the discovery handshake.
+
+## Tools, resources, prompts
+
+- **Tools** are the actions: `read`, `edit`, `doc_*`, `issue_*`,
+  `search`, `list`, `list_elements`, `delete`, `restore`, `validate`,
+  `vault_info`, and the rest of the registry.
+- **Resources** are read-only context by URI: the guide and reference
+  pages, the effective schema (`nask://schema`), and rendered templates
+  (`nask://template/{name}`). `resource_get` fetches any served resource
+  for clients that cannot read resources directly.
+- **Prompts** are user-invoked templates: `new_adr`, `triage_issue`,
+  and `vault_guide` (a router to the guide index).
+
+The resource listing carries per-entry discovery metadata: a display
+title, the `text/markdown` MIME type (YAML for the effective schema),
+and audience/priority annotations derived from the page registry, so
+tree and list UIs can order and label entries. The server declares the
+`completions` capability: the advertised template reference completes
+its `name` variable with this vault's live template names, and any
+other `nask://` reference completes with the served resource URIs —
+page names included — filtered by the typed prefix and capped at the
+protocol's 100-value maximum.
+
+## Tool results
+
+Every tool call returns its full result as structured content
+(`structuredContent` on the protocol wire; typed JSON from the CLI). A
+result over 2 KiB ships a compact summary in the text `content` field
+instead of a second copy of the serialized JSON — the summary names
+where the payload lives, its byte size, its version token when it
+carries one, and its top-level keys. Pass `full_payload: true` on the
+call to receive the full serialized JSON in `content` as well,
+regardless of size; `structuredContent` always carries the complete
+result. CLI output is never summarised: `--json` always prints the full
+serialized result.
+
+## Gating and configuration
+
+A vault's `tools:` block gates tool surfaces per client; a gated tool is
+reported as disabled with the configuration pointer, never as an
+unknown tool. Resource URIs and prompts are not gated. The gating keys
+are documented on [Configuring tool gating](../config/gating.md).
+
+## See also
+
+- [Overview: the vault, docs, and issues](overview.md) — the vault
+  model.
+- [Getting started](getting-started.md) — a first run with exact
+  commands.
+- [The read surface: views and parameters](../reference/read.md) — the
+  read contract agents use most.
+- [CLI command index](../reference/cli.md) — the human-facing mirror.

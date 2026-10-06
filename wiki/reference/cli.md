@@ -1,0 +1,59 @@
+# CLI command index
+
+The CLI mirrors the MCP tool surface and adds host-side leaves
+(`nask mcp`, `nask completion`). This page is the command index: the
+top-level tree, the vault family, and the exit-code contract. Every
+command's full grammar, flags, and defaults are one `nask <command>
+--help` away.
+
+## Command tree
+
+| Command | What it does |
+| --- | --- |
+| `nask init` | initialise a vault in the current repository |
+| `nask config` | inspect and change `.nask/nask.yaml` |
+| `nask read` | the unified numbered read (`--mode map` for the cheap path) |
+| `nask edit` | the unified versioned edit (splices and element ops) |
+| `nask delete` / `nask restore` | soft-delete into trash and undo it |
+| `nask doc` | document operations (create, show, read, list, query, toc, import, rename, and the doc-scoped edit families) |
+| `nask issue` | issue operations (create, show, read, list, update, archive, links, and the issue-scoped edit families) |
+| `nask search` | the ranked query DSL over docs and issues |
+| `nask vault` | vault-scoped operator commands (below) |
+| `nask resource get` | fetch any served resource by URI |
+| `nask mcp` | hand over to the MCP server |
+| `nask completion` | generate a shell completion script |
+
+The `vault` family groups the operator surfaces:
+
+| Command | What it does |
+| --- | --- |
+| `nask vault info` | vault facts and the effective workflow |
+| `nask vault overview` | the deterministic vault summary |
+| `nask vault index` | report or rebuild the derived search index |
+| `nask vault archive` | hydrate, list, inspect, and verify archived issues |
+| `nask vault fmt` | the fix-based formatter (`--check` to preview) |
+| `nask vault lint` | the Markdown and native lint run |
+| `nask vault validate` | schema and conformance validation |
+| `nask vault doctor` | health checks and the repair catalogue |
+| `nask vault resources list` | list the served resources (pages, schema, templates) |
+
+## Exit codes
+
+The rg-style contract, documented per command where it differs:
+
+- `0` — success.
+- `1` — a check outcome: no matches, no links, lint findings, or (for
+  `fmt --check`) pending changes.
+- `2` — any error.
+
+`--json` prints the full serialized result on the shared typed DTOs —
+the same field names the MCP tools return.
+
+## See also
+
+- [Notes for agents](../guide/agents.md) — the same surfaces on the MCP
+  channel.
+- [Getting started](../guide/getting-started.md) — the first-run
+  commands in context.
+- [Validation, lint, and doctor](../guide/validation.md) — the operator
+  surfaces in depth.
