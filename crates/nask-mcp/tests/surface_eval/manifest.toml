@@ -1,0 +1,642 @@
+# Surface-eval manifest: 43 cases = 32 core + 11 probe.
+#
+# Each case is an authored selection-prompt proxy `{verb, object, entity}`
+# over the closed verb lexicon, plus the tool the author expected to win.
+# CORE cases must stay UNIQUE-resolved across fold stages; PROBE cases are
+# deliberately confusable today and are kept as fold-disambiguation evidence.
+# Param VALUES reference committed fixture-vault objects (grounded at test
+# time); param KEYS feed the params-subset-properties score component and are
+# asserted against the live tool schema.
+#
+# Families (aggregation): lifecycle, frontmatter, block_elements,
+# line_surgery, links, relations, issues, query_search_vault.
+
+# ---- lifecycle (core x4, probe x2) ----
+
+[[case]]
+id = "doc-create"
+class = "core"
+family = "lifecycle"
+verb = "create"
+object = "doc"
+entity = "doc"
+expect_tool = "doc_create"
+
+[case.params]
+doc_type = "doc"
+title = "Eval scratch doc"
+body = "Scratch body for the eval."
+
+[[case]]
+id = "doc-import"
+class = "core"
+family = "lifecycle"
+verb = "import"
+object = "markdown"
+entity = "doc"
+expect_tool = "doc_import"
+
+[case.params]
+paths = "docs/design-notes.md"
+expect_version = "w1"
+
+[[case]]
+id = "doc-rename"
+class = "core"
+family = "lifecycle"
+verb = "rename"
+object = "doc"
+entity = "doc"
+expect_tool = "doc_rename"
+
+[case.params]
+id = "TEST-doc003"
+new_stem = "release-runbook"
+
+[[case]]
+id = "doc-list"
+class = "core"
+family = "lifecycle"
+verb = "list"
+object = "docs"
+entity = "doc"
+# The entity listings route through `list` — the probe's expect_tool
+# routes via op_map (tool = list, op = doc; the kind value is the route
+# discriminator).
+expect_tool = "doc_list"
+
+[[case]]
+id = "issue-list"
+class = "core"
+family = "issues"
+verb = "list"
+object = "issues"
+entity = "issue"
+# Routes via op_map (tool = list, op = issue).
+expect_tool = "issue_list"
+
+[[case]]
+id = "read-section-view"
+class = "probe"
+family = "lifecycle"
+verb = "read"
+object = "section"
+entity = "doc"
+# The read family routes through `read` — the probe's expect_tool
+# routes via op_map (tool = read, op = section); the wire params name
+# the folded arg keys (target/section).
+expect_tool = "doc_section_read"
+
+[case.params]
+target = "TEST-doc001"
+section = "Components"
+
+[[case]]
+id = "unified-edit"
+class = "probe"
+family = "lifecycle"
+verb = "edit"
+object = "target"
+entity = "vault"
+expect_tool = "edit"
+
+[case.params]
+target = "docs/runbook.md"
+operations = '[{"op": "line_replace", "find": "Build the artifacts.", "set": "Build reproducible artifacts."}]'
+expect_version = "w1"
+
+[[case]]
+id = "archive-hydrate"
+class = "core"
+family = "lifecycle"
+verb = "hydrate"
+object = "archive"
+entity = "issue"
+expect_tool = "archive_hydrate"
+
+[case.params]
+ids = "TEST-iss001"
+
+# ---- frontmatter (core x3) ----
+
+[[case]]
+id = "frontmatter-get"
+class = "core"
+family = "frontmatter"
+verb = "get"
+# The frontmatter get/list pair routes through read(view=meta) — the
+# object re-anchors frontmatter -> meta, the route goes through op_map
+# (tool = read, op = meta), and the params name the folded wire keys
+# (the meta view serves BOTH the single-field
+# get lookup and the list inventory).
+object = "meta"
+entity = "doc"
+expect_tool = "doc_frontmatter_get"
+
+[case.params]
+target = "TEST-doc001"
+view = "meta"
+
+[[case]]
+id = "frontmatter-set"
+class = "core"
+family = "frontmatter"
+verb = "set"
+object = "frontmatter"
+entity = "doc"
+expect_tool = "doc_frontmatter_set"
+
+[case.params]
+target = "TEST-doc001"
+field = "status"
+value = "reviewed"
+expect_version = "w1"
+
+[[case]]
+id = "frontmatter-remove"
+class = "core"
+family = "frontmatter"
+verb = "remove"
+object = "frontmatter"
+entity = "doc"
+expect_tool = "doc_frontmatter_remove"
+
+[case.params]
+target = "TEST-doc002"
+field = "updated"
+
+# NOTE: a frontmatter-json-merge probe (set|json|doc -> doc_frontmatter_set_json)
+# was considered and dropped at baseline: after desc-honest phrasing it
+# resolves cleanly via the params-subset score, adding no novel ambiguity
+# signal beyond the frontmatter-set core case. Fold PRs may re-add it when
+# op-level variants land.
+
+# ---- block elements (core x7, probe x1) ----
+
+[[case]]
+id = "codeblock-add"
+class = "core"
+family = "block_elements"
+verb = "add"
+object = "codeblock"
+entity = "doc"
+expect_tool = "doc_codeblock_add"
+
+[case.params]
+target = "TEST-doc001"
+lang = "rust"
+content = "fn main() {}"
+
+[[case]]
+id = "codeblock-edit"
+class = "core"
+family = "block_elements"
+verb = "edit"
+object = "codeblock"
+entity = "doc"
+expect_tool = "doc_codeblock_edit"
+
+[case.params]
+target = "TEST-doc001"
+index = "1"
+content = "fn fixed() {}"
+
+[[case]]
+id = "codeblock-remove"
+class = "core"
+family = "block_elements"
+verb = "remove"
+object = "codeblock"
+entity = "doc"
+expect_tool = "doc_codeblock_remove"
+
+[case.params]
+target = "TEST-doc002"
+index = "1"
+
+[[case]]
+id = "callout-add"
+class = "core"
+family = "block_elements"
+verb = "add"
+object = "callout"
+entity = "doc"
+expect_tool = "doc_callout_add"
+
+[case.params]
+target = "TEST-doc003"
+kind = "NOTE"
+text = "Check gates twice"
+
+[[case]]
+id = "details-add"
+class = "core"
+family = "block_elements"
+verb = "add"
+object = "details"
+entity = "doc"
+expect_tool = "doc_details_add"
+
+[case.params]
+target = "TEST-doc003"
+summary = "Gate output"
+content = "All green."
+
+[[case]]
+id = "table-row-insert"
+class = "core"
+family = "block_elements"
+verb = "insert"
+object = "table-row"
+entity = "doc"
+expect_tool = "doc_table_insert_row"
+
+[case.params]
+target = "TEST-doc001"
+path = "Components"
+row = "nask-api | shared DTO layer | leaf crate"
+expect_version = "w1"
+
+[[case]]
+id = "table-column-insert"
+class = "core"
+family = "block_elements"
+verb = "insert"
+object = "table-column"
+entity = "doc"
+expect_tool = "doc_table_insert_column"
+
+[case.params]
+target = "TEST-doc001"
+path = "Components"
+header = "owner"
+values = '["sabafshin"]'
+expect_version = "w1"
+
+[[case]]
+id = "toc-compute"
+class = "probe"
+family = "block_elements"
+verb = "get"
+object = "toc"
+entity = "doc"
+# Routes via op_map (tool = read, op = toc) — the toc-compute probe
+# stays UNIQUE through the view discriminator.
+expect_tool = "doc_toc"
+
+[case.params]
+target = "TEST-doc003"
+
+# ---- line & section surgery (core x4) ----
+
+[[case]]
+id = "line-insert"
+class = "core"
+family = "line_surgery"
+verb = "insert"
+object = "line"
+entity = "doc"
+expect_tool = "doc_line_insert"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level);
+# the address/payload ride the line_insert variant.
+target = "TEST-doc003"
+anchor = "Tag the release commit."
+content = "Announce the freeze first."
+
+[[case]]
+id = "line-replace"
+class = "core"
+family = "line_surgery"
+verb = "replace"
+object = "line"
+entity = "doc"
+expect_tool = "doc_line_replace"
+
+[case.params]
+# Same batch-level target + line_replace variant.
+target = "TEST-doc003"
+anchor = "Build the artifacts."
+content = "Build reproducible artifacts."
+
+[[case]]
+id = "section-delete"
+class = "core"
+family = "line_surgery"
+verb = "delete"
+object = "section"
+entity = "doc"
+expect_tool = "doc_section_delete"
+
+[case.params]
+target = "TEST-doc001"
+path = "Details"
+
+[[case]]
+id = "section-move"
+class = "core"
+family = "line_surgery"
+verb = "move"
+object = "section"
+entity = "doc"
+expect_tool = "doc_section_move"
+
+[case.params]
+target = "TEST-doc001"
+from = "Details"
+to = "Components"
+
+# ---- links (core x2, probe x3: the link trio ambiguity evidence) ----
+
+[[case]]
+id = "wikilink-add"
+class = "core"
+family = "links"
+verb = "add"
+object = "wikilink"
+entity = "doc"
+expect_tool = "doc_wikilink_add"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level);
+# the op-level param is the wikilink destination.
+target = "design-notes"
+
+[[case]]
+id = "wikilink-remove"
+class = "core"
+family = "links"
+verb = "remove"
+object = "wikilink"
+entity = "doc"
+expect_tool = "doc_wikilink_remove"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level).
+index = "1"
+
+[[case]]
+id = "link-list-trio"
+class = "probe"
+family = "links"
+verb = "list"
+object = "links"
+entity = "doc"
+expect_tool = "doc_link_list"
+
+[case.params]
+# The list family routes through `list_elements` — the probe's
+# expect_tool routes via op_map (tool = list_elements, op = link); the
+# wire params name the folded arg keys (target/section).
+target = "TEST-doc001"
+section = "References"
+
+[[case]]
+id = "link-graph-view"
+class = "probe"
+family = "links"
+verb = "get"
+# The graph view routes through read(view=links) — the object re-anchors
+# backlinks -> links (the view value), the route goes through op_map
+# (tool = read, op = links).
+object = "links"
+entity = "doc"
+expect_tool = "doc_links"
+
+[case.params]
+target = "TEST-doc001"
+
+[[case]]
+id = "link-add-external"
+class = "probe"
+family = "links"
+verb = "add"
+object = "link"
+entity = "doc"
+expect_tool = "doc_link_add"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level).
+label = "spec"
+uri = "https://example.com/spec"
+
+# ---- relations & comments (core x2) ----
+
+# PROBE kept as evidence of its OWN resolution: the doc/issue mirror pair
+# tied mechanically pre-fold; the fold resolved it — both retired names
+# route to edit/related_add and the op-level sim now wins UNIQUE.
+[[case]]
+id = "related-add"
+class = "probe"
+family = "relations"
+verb = "add"
+object = "related"
+entity = "doc"
+expect_tool = "doc_related_add"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level);
+# the trio rides the related_add variant.
+target = "TEST-doc001"
+doc = "TEST-doc003"
+issue = "TEST-iss001"
+label = "tracked by"
+
+[[case]]
+id = "supersedes-add"
+class = "core"
+family = "relations"
+verb = "add"
+object = "supersedes"
+entity = "doc"
+expect_tool = "doc_supersedes_add"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level);
+# the `target` value doubles as the edge target (the supersedes_add
+# variant's field) for the key-fit check.
+target = "TEST-doc003"
+
+[[case]]
+id = "doc-comment-add"
+class = "core"
+family = "relations"
+verb = "add"
+object = "comment"
+entity = "doc"
+expect_tool = "doc_comment_add"
+
+[case.params]
+# The edited doc rides the `edit` tool's `target` arg (batch-level).
+target = "TEST-doc002"
+body = "Fixture comment."
+
+# ---- issues (core x4) ----
+
+[[case]]
+id = "issue-create"
+class = "core"
+family = "issues"
+verb = "create"
+object = "issue"
+entity = "issue"
+expect_tool = "issue_create"
+
+[case.params]
+title = "Eval child task"
+project = "eval"
+body = "Child body."
+
+[[case]]
+id = "issue-update"
+class = "core"
+family = "issues"
+verb = "update"
+object = "issue"
+entity = "issue"
+expect_tool = "issue_update"
+
+[case.params]
+id = "TEST-iss002"
+status = "in_progress"
+expect_version = "w1"
+
+[[case]]
+id = "issue-comment-add"
+class = "core"
+family = "issues"
+verb = "add"
+object = "comment"
+entity = "issue"
+expect_tool = "issue_comment_add"
+
+[case.params]
+# The edited issue rides the `edit` tool's `target` arg (batch-level);
+# the op tag is shared with the doc mirror.
+target = "TEST-iss001"
+body = "Fixture issue comment."
+
+[[case]]
+id = "subtask-set"
+class = "core"
+family = "issues"
+verb = "set"
+object = "subtask"
+entity = "issue"
+expect_tool = "issue_subtask_set"
+
+[case.params]
+id = "TEST-iss001"
+index = "2"
+done = "true"
+reason = "landed"
+expect_version = "w1"
+
+# ---- query / search / vault (core x2, probe x3) ----
+
+[[case]]
+id = "search-all"
+class = "core"
+family = "query_search_vault"
+verb = "search"
+object = "whole vault"
+entity = "vault"
+expect_tool = "search"
+
+[case.params]
+query = "status:open"
+limit = "5"
+
+[[case]]
+id = "validate-vault"
+class = "core"
+family = "query_search_vault"
+verb = "validate"
+object = "vault"
+entity = "vault"
+expect_tool = "validate"
+
+[[case]]
+id = "query-doc-boundary"
+class = "probe"
+family = "query_search_vault"
+verb = "query"
+object = "docs"
+entity = "doc"
+expect_tool = "doc_query"
+
+[case.params]
+query = "type:adr"
+
+[[case]]
+id = "query-issue-boundary"
+class = "probe"
+family = "query_search_vault"
+verb = "query"
+object = "issues"
+entity = "issue"
+expect_tool = "issue_query"
+
+[case.params]
+query = "type:task"
+
+[[case]]
+id = "vault-overview"
+class = "probe"
+family = "query_search_vault"
+verb = "get"
+object = "overview"
+entity = "vault"
+# The deterministic whole-vault overview is served by the `read`
+# tool's `overview` view (the vault-overview surface lives in the read
+# record — parity.rs maps `nask vault-overview` to the read tool), so
+# the probe's expected winner is `read`, not `vault_info`.
+expect_tool = "read"
+
+# ---- config (core x2) ----
+
+[[case]]
+id = "config-read"
+class = "core"
+family = "config"
+verb = "list"
+object = "registry key"
+entity = "vault"
+expect_tool = "config"
+
+[case.params]
+action = "list"
+
+[[case]]
+id = "config-write"
+class = "core"
+family = "config"
+verb = "set"
+object = "configuration"
+entity = "vault"
+expect_tool = "config_set"
+
+[case.params]
+key = "author"
+value = "eval"
+expect_version = "w1"
+
+# ---- health/doctor (probe x1) ----
+#
+# The doctor repair catalogue's MCP face. The read-only diagnose path is
+# deferred, so `vault_info` and `validate` stay the health reads;
+# this probe pins the repair verb's winner (the probe class carries the
+# deliberate confusability with `validate` as disambiguation evidence).
+
+[[case]]
+id = "doctor-fix-repair"
+class = "probe"
+family = "health"
+verb = "check"
+object = "vault health"
+entity = "vault"
+expect_tool = "doctor_fix"
+
+[case.params]
+only = "index"

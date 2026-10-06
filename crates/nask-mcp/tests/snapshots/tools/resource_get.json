@@ -1,0 +1,28 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Fetch any nask:// resource by URI; unknown URIs list the valid families. Wiki index: nask://guide.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "uri": {
+        "description": "Resource URI to fetch: `nask://guide` (vault orientation +\ntool usage), `nask://schema` (the effective doc-type schema YAML),\n`nask://reference/op` (the unified edit tool's element-op\nreference), `nask://reference/query-dsl` (the search grammar),\n`nask://reference/doc-types` (the built-in doc-type catalog and override\nmodel), or `nask://template/{name}` (a rendered template\nskeleton, e.g. `nask://template/adr`).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uri"
+    ],
+    "type": "object"
+  },
+  "name": "resource_get"
+}

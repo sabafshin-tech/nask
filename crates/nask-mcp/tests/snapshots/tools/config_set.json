@@ -1,0 +1,90 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Set the vault configuration (.nask/nask.yaml): set, unset, add, or remove a key — validated, lossless, atomic, token-mandatory; structured blocks are refused. Details: nask://config/overview.",
+  "inputSchema": {
+    "$defs": {
+      "ConfigSetOpArg": {
+        "description": "The `config_set` op enum.",
+        "oneOf": [
+          {
+            "const": "set",
+            "description": "Set/replace a scalar value.",
+            "type": "string"
+          },
+          {
+            "const": "unset",
+            "description": "Remove a key (defaults resume).",
+            "type": "string"
+          },
+          {
+            "const": "add",
+            "description": "Append one item to a list-managed key.",
+            "type": "string"
+          },
+          {
+            "const": "remove",
+            "description": "Remove one item from a list-managed key.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "dry_run": {
+        "default": null,
+        "description": "Validate and report without writing.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "expect_version": {
+        "default": null,
+        "description": "Expect-version token for the config file's current bytes (the\nwrite class is MANDATORY; a stale token rejects loudly with the\ncurrent one). The wire field is OPTIONAL so an omitted token\nreaches the typed `precondition_required` envelope, never a\ndeserialize transport error.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "key": {
+        "description": "The dotted key, e.g. `archive.hard_limit`.",
+        "type": "string"
+      },
+      "op": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ConfigSetOpArg"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The op: `set` (default) | `unset` | `add` | `remove`."
+      },
+      "value": {
+        "default": null,
+        "description": "The value (YAML scalar semantics) or the list item.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "key"
+    ],
+    "type": "object"
+  },
+  "name": "config_set"
+}

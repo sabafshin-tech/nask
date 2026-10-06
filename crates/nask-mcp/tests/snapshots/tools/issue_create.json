@@ -1,0 +1,133 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Details: nask://guide/issues.",
+  "inputSchema": {
+    "$defs": {
+      "Priority": {
+        "description": "The issue's relative-prioritisation value: the named, ordered set\n(`High` … `PriorityUnassigned`).\n\nDeclaration order is rank order — `High` is the most urgent and the\nexplicit `PriorityUnassigned` sentinel ranks lowest. An absent\nfrontmatter value parses as `PriorityUnassigned`: absence and the\nsentinel are one state. The set is fixed by the core and mirrored by\nthe vault's `issue_fields:` declaration.",
+        "oneOf": [
+          {
+            "const": "High",
+            "description": "Do next.",
+            "type": "string"
+          },
+          {
+            "const": "Medium",
+            "description": "Ahead of the ordinary queue.",
+            "type": "string"
+          },
+          {
+            "const": "Low",
+            "description": "The ordinary queue.",
+            "type": "string"
+          },
+          {
+            "const": "PriorityUnassigned",
+            "description": "No relative-prioritisation claim (the default).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "body": {
+        "default": null,
+        "description": "Optional body for the `## Description` section.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fields": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Extra frontmatter fields keyed by name (the CLI's repeatable\n`--field KEY=VALUE`); values use JSON scalar semantics. Reserved\nkeys (the fixed issue core) are rejected loudly; declared\n`issue_fields:` mandatory fields must all be present; undeclared\nkeys pass through.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "issue_type": {
+        "default": null,
+        "description": "Issue type (one of the vault's configured `types:`; defaults to\nthe type inferred from the template name when that name is a\ndeclared type, else the vault default, `task`). An explicit value\nalways wins. Unknown types error listing the valid types.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "label": {
+        "default": [],
+        "description": "Birth-state labels (a single string or a list, mirroring\n`issue_update`'s `label`): the issue is born with them — no\nupdate history entries are written. Values are trimmed, must be\nnon-empty, and duplicates collapse.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "parent": {
+        "default": null,
+        "description": "Parent issue id (hierarchy link). The parent must exist and must\nnot be a leaf-type issue (a type declared child-only, for example\nthe default `sub-issue`, whose own parent is required); the\nvault's issue-type map is described in `nask://guide`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "priority": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Priority"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Birth-state priority (`High`, `Medium`, `Low`, or\n`PriorityUnassigned`; default: `PriorityUnassigned`): the issue\nis born with the value in its frontmatter — no update history\nentry is written. A value outside the set errors loudly."
+      },
+      "project": {
+        "default": null,
+        "description": "Project name: required when `projects:` is configured in\nnask.yaml; must be a known project name.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "slug": {
+        "default": null,
+        "description": "Stable filename slug: overrides the auto-derived slug from the\ntitle; sanitized and must be unique within the status dir.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "template": {
+        "default": null,
+        "description": "Optional bundled issue template (Built-in templates: task, epic,\nbug, ...) or a user override in `.nask/templates/issues/`;\nmutually exclusive with `body`. A template named after a declared\ntype infers that type; an explicit `issue_type` always wins.\nUnknown names error loudly.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "description": "Issue title.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "title"
+    ],
+    "type": "object"
+  },
+  "name": "issue_create"
+}

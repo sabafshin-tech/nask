@@ -1,0 +1,55 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Import foreign markdown under docs/ as nask docs: auto fields added, body preserved; `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "default": false,
+        "description": "Print what would change without writing (nothing is written).",
+        "type": "boolean"
+      },
+      "expect_version": {
+        "default": null,
+        "description": "Caller-supplied expect-version token for the doc's current\nbytes — required for the overwrite path (re-import that\nrewrites an existing nask doc's frontmatter). The fresh-\nconversion path (foreign file → nask doc) needs no token\nbecause the freshly generated artifact IS the version. An empty\nor omitted token is allowed when no per-file input takes the\noverwrite path.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "paths": {
+        "description": "Files to convert: paths under docs/, relative to the vault root.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "raw": {
+        "default": false,
+        "description": "Import as the shape-free `raw` caliber: no required sections,\ntitle optional, no backfill (a declared type of another name is\npreserved verbatim as `original_type`).",
+        "type": "boolean"
+      },
+      "skeleton_only": {
+        "default": false,
+        "description": "Backfill the doc type's missing required sections as bare\nheadings — skeleton-only, never template placeholder prose (off\nby default — the body is preserved byte-for-byte).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "paths"
+    ],
+    "type": "object"
+  },
+  "name": "doc_import"
+}

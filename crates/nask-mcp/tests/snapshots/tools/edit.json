@@ -1,0 +1,1147 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Details: nask://reference/op.",
+  "inputSchema": {
+    "$defs": {
+      "EditOpArg": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ElementOp",
+            "description": "A typed element operation (`{\"op\": \"<name>\", ...}`)."
+          },
+          {
+            "$ref": "#/$defs/SpliceArgs",
+            "description": "A coordinate splice (`{\"kind\", \"range\"|\"section\", \"text\"}`)."
+          },
+          {
+            "$ref": "#/$defs/SearchReplaceArgs",
+            "description": "The prose-level `search_replace` fast-follow:\n`{\"op\": \"search_replace\", \"anchor\", \"content\"}` — replace a\nUNIQUE anchor (exact-first, then the whitespace/similarity\ntolerant tier) with `content`, atomically, through the versioned\nsnapshot. Must run ALONE in its batch."
+          }
+        ],
+        "description": "One operation of the unified `edit` tool: EITHER a typed element\noperation tagged with its `\"op\"` discriminator OR a coordinate\nsplice over snapshot lines/sections. The untagged outer form keeps\nboth vocabularies strictly separate (splice objects reject unknown\nkeys such as `op`; element objects reject splice keys like `kind`)."
+      },
+      "ElementOp": {
+        "description": "One folded element operation of a unified edit batch.\n\nInternally tagged (`\"op\": <name>`); variant structs are the wire\nshapes the golden schema freezes. Adding a family's ops means adding\nvariants HERE plus their executor arm in the unified seam — never a\nsecond tool.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Set one frontmatter field of a doc.",
+            "properties": {
+              "field": {
+                "description": "Frontmatter field name.",
+                "type": "string"
+              },
+              "op": {
+                "const": "frontmatter_set",
+                "type": "string"
+              },
+              "string": {
+                "default": null,
+                "description": "Store the value verbatim as a scalar string (no YAML parsing).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "The value, parsed as YAML — flow scalars, lists, and maps\n(`[a, b]` stores a list, `3` stores a number). Values that parse\nto null only because they are comments (`# hash`) are stored as\nstrings.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "field",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Merge a JSON object into a doc's frontmatter.",
+            "properties": {
+              "json": {
+                "description": "A JSON object merged into the frontmatter (converted to YAML via\nserde — no hand-rolled conversion; nested objects become nested\nmappings).",
+                "type": "string"
+              },
+              "op": {
+                "const": "frontmatter_set_json",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "json"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove one frontmatter field of a doc.",
+            "properties": {
+              "field": {
+                "description": "Frontmatter field name.",
+                "type": "string"
+              },
+              "op": {
+                "const": "frontmatter_remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "field"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Relocate a research-note doc into another category directory\n(frontmatter + directory placement, atomic).",
+            "properties": {
+              "category": {
+                "description": "The category subdir under docs/research/ — one safe path segment\n(no whitespace, separators, `..`, or leading dot).",
+                "type": "string"
+              },
+              "op": {
+                "const": "category_set",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "category"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add a markdown link to a doc section, or to the `## Related`\nsection when `related` is set (mutually exclusive with `path`).",
+            "properties": {
+              "label": {
+                "description": "Link label (single line, no brackets).",
+                "type": "string"
+              },
+              "op": {
+                "const": "link_add",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "related": {
+                "default": null,
+                "description": "Add to the `## Related` section instead (created at the end of\nthe doc when missing); mutually exclusive with `path`.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "uri": {
+                "description": "Link destination: an `http(s)://` URL or a path that resolves to\nan existing doc — a vault-root-relative path like `docs/foo.md`,\nor the canonical source-relative form (`./foo.md`,\n`../family/foo.md`). The written link uses the canonical\nsource-relative form; self-links are rejected.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "label",
+              "uri"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the label and/or uri of a markdown link by index.",
+            "properties": {
+              "index": {
+                "description": "1-based link index within the section.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "label": {
+                "default": null,
+                "description": "New label; omitted keeps the current one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "link_edit",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "uri": {
+                "default": null,
+                "description": "New uri (validated like `link_add`; written in the canonical\nsource-relative form); omitted keeps the current one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a markdown link by index.",
+            "properties": {
+              "index": {
+                "description": "1-based link index within the section.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "link_remove",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add a `[[target]]` wikilink to a doc section.",
+            "properties": {
+              "alias": {
+                "default": null,
+                "description": "Optional alias shown in place of the target.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "wikilink_add",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "description": "Link target (must resolve to a doc or issue in the vault, exact\npath or stem match, or a closed-archived issue id; self-links\nare rejected).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the target and/or alias of a wikilink by index.",
+            "properties": {
+              "alias": {
+                "default": null,
+                "description": "New alias; an empty value clears the alias; omitted keeps the\ncurrent one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "1-based wikilink index within the section.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "wikilink_edit",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "default": null,
+                "description": "New target (validated like `wikilink_add`); omitted keeps the\ncurrent one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a wikilink by index.",
+            "properties": {
+              "index": {
+                "description": "1-based wikilink index within the section.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "wikilink_remove",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the target section.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Insert a new section after the section named by `path` (or at\nthe end of the document with `position: \"end\"`).",
+            "properties": {
+              "content": {
+                "description": "Section content: must contain a heading; the level of its first\nheading is normalized to the derived level.",
+                "type": "string"
+              },
+              "op": {
+                "const": "section_add",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the section to insert after (required\nwith `after`; errors when the path resolves to nothing).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "position": {
+                "default": null,
+                "description": "Where to insert: `after` the section named by `path` (default;\nerrors when the path resolves to nothing) or `end` of the\ndocument. At `end` the section is a sibling of the last H2+\ncontent section (level matches it; falls back to level 2 with no\nH2+ section) and lands before the managed History/Comments tail.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "content"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Move a section (with its children) so it follows another section.",
+            "properties": {
+              "from": {
+                "default": [],
+                "description": "Heading path segments of the section to move (with its children).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "op": {
+                "const": "section_move",
+                "type": "string"
+              },
+              "to": {
+                "default": [],
+                "description": "Heading path segments of the section to move after.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a section by heading path (children included).",
+            "properties": {
+              "op": {
+                "const": "section_delete",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Heading path segments of the section to delete (with its\nchildren).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a row to the first GFM table of a doc section.",
+            "properties": {
+              "op": {
+                "const": "table_insert_row",
+                "type": "string"
+              },
+              "path": {
+                "description": "Heading path segments of the section containing the table\n(required — the op is section-scoped).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "row": {
+                "description": "One cell per column (the table's column count); the row is\nappended after the last data row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "row",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a column to the first GFM table of a doc section.",
+            "properties": {
+              "header": {
+                "description": "New column header (must not already exist in the table).",
+                "type": "string"
+              },
+              "op": {
+                "const": "table_insert_column",
+                "type": "string"
+              },
+              "path": {
+                "description": "Heading path segments of the section containing the table\n(required — the op is section-scoped).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "values": {
+                "default": [],
+                "description": "Exactly one cell per existing data row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "header",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a list item to the last list of a doc section.",
+            "properties": {
+              "bullet": {
+                "default": null,
+                "description": "List marker: `-`, `*`, `+`, or a numbered marker like `1.`\n(default `-`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "item": {
+                "description": "Item text (single line; must not be empty).",
+                "type": "string"
+              },
+              "op": {
+                "const": "item_add",
+                "type": "string"
+              },
+              "path": {
+                "description": "Heading path segments of the target section (required — the op\nis section-scoped).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "item",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a `> [!KIND]` callout at the end of a doc section.",
+            "properties": {
+              "kind": {
+                "description": "Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive).",
+                "type": "string"
+              },
+              "op": {
+                "const": "callout_add",
+                "type": "string"
+              },
+              "path": {
+                "description": "Heading path segments of the target section (required — the op\nis section-scoped).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "text": {
+                "description": "Callout text (may span lines; blank lines become a bare `>`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "kind",
+              "text",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add a fenced code block to a doc (the MD040 language rule\napplies).",
+            "properties": {
+              "content": {
+                "description": "Block content (free text; may be empty).",
+                "type": "string"
+              },
+              "index": {
+                "default": null,
+                "description": "Insert before block `index` (1-based); omitted appends at the\nend. Mutually exclusive with `path`.",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "lang": {
+                "default": null,
+                "description": "Block language from the curated list — REQUIRED (MD040); the\nlist is enumerated at `nask://reference/op`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "codeblock_add",
+                "type": "string"
+              },
+              "path": {
+                "default": [],
+                "description": "Root-anchored heading path of the section to receive the block:\nthe block lands at the end of that section, clamped against the\nmanaged History/Comments tail. Omit to keep the document-end /\n`index` behaviors. Mutually exclusive with `index`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "op",
+              "content"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the language and/or content of a fenced code block.",
+            "properties": {
+              "content": {
+                "default": null,
+                "description": "New block content (when omitted, the current content is kept).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "1-based block index.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lang": {
+                "default": null,
+                "description": "New language from the curated list (when omitted, guessed from\nthe new content); the list is enumerated at `nask://reference/op`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "codeblock_edit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a fenced code block by index.",
+            "properties": {
+              "index": {
+                "description": "1-based block index.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "codeblock_remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add a collapsible `<details>` block to a doc.",
+            "properties": {
+              "content": {
+                "description": "Block content (free text; may be empty).",
+                "type": "string"
+              },
+              "index": {
+                "default": null,
+                "description": "Insert before block `index` (1-based); omitted appends at the\nend.",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "details_add",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Summary text (single line; must not be empty).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "summary",
+              "content"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the summary and/or content of a details block.",
+            "properties": {
+              "content": {
+                "default": null,
+                "description": "New content (when omitted, the current content is kept).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "1-based block index.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "details_edit",
+                "type": "string"
+              },
+              "summary": {
+                "default": null,
+                "description": "New summary (an empty string removes the summary; when omitted,\nthe current summary is kept).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a details block by index.",
+            "properties": {
+              "index": {
+                "description": "1-based block index.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "details_remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a `## Related` entry to the batch target's body — a doc OR\nan issue. The related-target trio grammar (exactly one of\n`issue` / `doc` / `uri`) is enforced at one constructor site.",
+            "properties": {
+              "doc": {
+                "default": null,
+                "description": "Vault-root-relative `docs/...` path (the source-relative form is\naccepted too): written as `[label](path)` in the canonical\nsource-relative form (must resolve; no self-links).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "default": null,
+                "description": "Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]` — live or\nclosed-archived issues resolve; deleted issues are rejected.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "default": null,
+                "description": "Entry label (the wikilink alias for `issue`); defaults to the\ntarget doc's title (`doc`) or the uri (`uri`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "related_add",
+                "type": "string"
+              },
+              "uri": {
+                "default": null,
+                "description": "External `http(s)://` url: written as `[label](url)`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove every `## Related` entry of the given kind matching the\ntrio target from the batch target's body (doc or issue). An\nentry is its list item: a matched item's whole line is removed —\nevery link the item carries and any trailing annotation go with\nit, so a multi-link or annotated item is never left mangled.",
+            "properties": {
+              "doc": {
+                "default": null,
+                "description": "Vault-root-relative `docs/...` path (matches link entries\nwritten in either the vault-root or the source-relative form).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "issue": {
+                "default": null,
+                "description": "Issue id (matches `[[PREFIX-xxxx]]` wikilink entries).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "related_remove",
+                "type": "string"
+              },
+              "uri": {
+                "default": null,
+                "description": "External `http(s)://` url (matches link entries).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add a `supersedes` edge to the batch target's frontmatter and\nkeep the target's inverse `superseded_by` in sync (two entities\nwritten — the op runs ALONE in its batch).",
+            "properties": {
+              "op": {
+                "const": "supersedes_add",
+                "type": "string"
+              },
+              "target": {
+                "description": "The superseded doc id / issue id (PREFIX-xxxx).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a `supersedes` edge from the batch target's frontmatter\n(and the target's inverse list when it still resolves). Runs\nALONE like `supersedes_add`.",
+            "properties": {
+              "op": {
+                "const": "supersedes_remove",
+                "type": "string"
+              },
+              "target": {
+                "description": "The superseded doc id / issue id (PREFIX-xxxx).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Append a comment (or nested reply) to the batch target's managed\n`## Comments` — a doc body section OR an issue's struct-threaded\ncomments. The issue side funnels through the same core function,\nso validation matches the doc side exactly.",
+            "properties": {
+              "body": {
+                "description": "Comment body (free text; may span lines).",
+                "type": "string"
+              },
+              "op": {
+                "const": "comment_add",
+                "type": "string"
+              },
+              "reply_to": {
+                "default": null,
+                "description": "Reply to an existing top-level comment id (e.g. `c1`); replies\nnest one level deep.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "body"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Insert line(s) after (or, with `before`, before) a target line\nof the batch target's text — doc or issue. The address is\nresolved tolerantly against a fresh snapshot, so the op runs\nALONE in its batch.",
+            "properties": {
+              "anchor": {
+                "default": null,
+                "description": "Unique anchor substring of the target line (alternative to\n`line`). An anchor matching nothing or several lines is a loud\nerror; the ambiguity error lists the candidates.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "before": {
+                "default": false,
+                "description": "Insert before the target line instead of after it (default\nfalse).",
+                "type": "boolean"
+              },
+              "content": {
+                "description": "The new line content (multi-line allowed; a trailing newline is\nnot doubled).",
+                "type": "string"
+              },
+              "line": {
+                "default": null,
+                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "line_insert",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "content"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the full content of a target line (doc or issue).\nRuns ALONE like `line_insert`.",
+            "properties": {
+              "anchor": {
+                "default": null,
+                "description": "Unique anchor substring of the target line (alternative to\n`line`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "content": {
+                "description": "The new line content (multi-line allowed; a trailing newline is\nnot doubled).",
+                "type": "string"
+              },
+              "line": {
+                "default": null,
+                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "line_replace",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "content"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a target line entirely (doc or issue). Runs ALONE like\n`line_insert`.",
+            "properties": {
+              "anchor": {
+                "default": null,
+                "description": "Unique anchor substring of the target line (alternative to\n`line`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "default": null,
+                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "line_remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SearchReplaceArgs": {
+        "additionalProperties": false,
+        "description": "Payload of the `search_replace` op: the prose fast-follow edit.\n`anchor` is the unique string to find (a non-unique or missing anchor\nis a loud per-op rejection with closest-line suggestions); `content`\nreplaces the unique matched line, preserving every protected-range\nguard and returning the full verification report.\n\n`anchor_only` with no `expect_version` makes the live unique anchor\nthe only freshness carrier — the call knowingly gives up whole-file\nfreshness (a\nsemantic-dependency risk, never a data-loss risk: only the matched\nregion is replaced). A SUPPLIED `expect_version` is still enforced,\nand an ambiguous or missing anchor still rejects loudly. Only the\ntoken-bound default applies without it.",
+        "properties": {
+          "anchor": {
+            "description": "The unique anchor string to find and replace.",
+            "type": "string"
+          },
+          "anchor_only": {
+            "default": null,
+            "description": "Anchor-only: run under the live unique\nanchor as the only freshness carrier when no `expect_version` is\nsupplied. Omitted/`false` keeps the token-bound default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "content": {
+            "description": "The replacement text.",
+            "type": "string"
+          },
+          "op": {
+            "description": "The discriminator — always `search_replace`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "anchor",
+          "content"
+        ],
+        "type": "object"
+      },
+      "SpliceArgs": {
+        "additionalProperties": false,
+        "description": "One coordinate-splice operation of the unified `edit` tool (the\nlegacy flat form: kind/range/section/text).",
+        "properties": {
+          "kind": {
+            "default": "update",
+            "description": "Operation kind: insert | update | replace | delete\n(default update). `update` preserves the selected range's line\ntermination (following lines keep their numbers); `replace`\nwrites the payload exactly as supplied, so a payload that drops\nor adds the range's trailing newline changes the following line\nstructure (the result carries an advisory naming the class and\nthe real shift). A payload that would merge a following heading\ninto its last line (a section or byte range whose trailing\nseparator is not re-supplied) is refused as a structural error\nnaming the separator contract.",
+            "type": "string"
+          },
+          "range": {
+            "default": null,
+            "description": "1-based inclusive line range for the operation\n(`[lo, hi]`); for insert, one cursor line\n(`line_count + 1` addresses EOF). Mutually exclusive with\n`section`.",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "section": {
+            "default": null,
+            "description": "Root-anchored section path selector for the operation (heading\ntitles, matched exactly, first match wins), e.g.\n`[\"Example\", \"Summary\"]`. Mutually exclusive with `range`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "default": "",
+            "description": "Replacement or insertion payload; delete operations ignore it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "default": false,
+        "description": "Validate and report without writing anything. Text mutations\nreport their would-be result; the delegated ops (`category_set`,\nthe supersedes pair, the line trio) are not simulated — their\nreport says so; `search_replace` rejects `dry_run` loudly.",
+        "type": "boolean"
+      },
+      "expect_version": {
+        "default": null,
+        "description": "Expect-version token for the target's current bytes: the\nwrite boundary compares it against the current content, and a\nstale token rejects the whole batch with per-op verdicts carrying\n`expected` and `current` tokens. Any surface that serves the\ntoken works; read before editing is guidance, not a gate.\nOptional on the append/insert operations (without a token the\nwrite proceeds safely on its own; a supplied token is still\nenforced) and required on the guarded operations — an absent\ntoken where the operation requires one is the typed\n`precondition_required` outcome, never a transport error.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "include_text": {
+        "default": false,
+        "description": "Response text policy: the resulting document is OMITTED from a\nsuccessful result by default (`text_omitted: true` reports the\nomission) — the version token and per-op verdicts suffice, and a\nre-read on demand is one `read` call (a compacted caller can\nrecover the text with `read {refresh: true}`). `include_text:\ntrue` echoes the full resulting document in the result's `text`\nfield.",
+        "type": "boolean"
+      },
+      "operations": {
+        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`line_insert`, `line_replace`, `line_remove`, and\n`search_replace` must be the sole op of their batch (each writes\noutside the ordinary text chain). The delegated ops\n(`category_set`, the supersedes pair, and the line trio) are not\nsimulated under `dry_run` — the report says so; `search_replace`\nrejects `dry_run` loudly.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. `comment_add: unknown field 'text',\nexpected one of 'body', 'reply_to' (shape reference:\nnask://reference/op)` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
+        "items": {
+          "$ref": "#/$defs/EditOpArg"
+        },
+        "type": "array"
+      },
+      "target": {
+        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a\nplain Markdown path under the vault. The resolved entity is the\nbatch's target. On issues: live issues accept the link and\nwikilink ops, the body-content ops (sections, tables, items,\ncallouts, code blocks, details), the relationships ops (related,\nsupersedes), the line ops, and `comment_add`; archived issues keep\nthe relationships, line, and comment ops. Frontmatter and\ncategory stay doc-only; `## Related` stays with `related_add`,\n`## Subtasks` with `issue_update`'s subtask op, and the\nHistory/Comments tail stays protected.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "target",
+      "operations"
+    ],
+    "type": "object"
+  },
+  "name": "edit"
+}

@@ -1,0 +1,59 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Create a typed doc from its template or an explicit body; conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "body": {
+        "default": null,
+        "description": "Optional body override; rendered instead of the type's template.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "category": {
+        "default": null,
+        "description": "Research category for `research-note` docs: the\n`docs/research/<category>/` subdir (default `projects`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "doc_type": {
+        "description": "Doc type — a built-in type or one registered/shaped via\n`doc_types:` in this vault's `nask.yaml`. The effective type\nmanifest (built-ins with the vault's overrides applied) is\nserved at `nask://schema`; `nask://reference/doc-types` is the static\ncatalog.",
+        "type": "string"
+      },
+      "fields": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Extra frontmatter fields keyed by name (the CLI's repeatable\n`--field KEY=VALUE`); values use JSON scalar semantics (a number\nis an int, a string stays a string). Reserved keys (id, type,\ntitle, created, updated) are rejected loudly; values win over\ntemplate defaults; undeclared keys pass through.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "title": {
+        "description": "Doc title (also used for the slugged file name).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "doc_type",
+      "title"
+    ],
+    "type": "object"
+  },
+  "name": "doc_create"
+}

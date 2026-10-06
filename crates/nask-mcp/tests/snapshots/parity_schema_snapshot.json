@@ -1,0 +1,969 @@
+{
+  "archive_hydrate": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--force",
+          "required": false
+        },
+        {
+          "name": "--if-missing",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "ids",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "vault",
+      "archive",
+      "hydrate"
+    ],
+    "mcp": {
+      "properties": [
+        "ids",
+        "force",
+        "if_missing",
+        "dry_run",
+        "full_payload"
+      ],
+      "required": [
+        "ids"
+      ]
+    }
+  },
+  "config": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--file-only",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": []
+    },
+    "cli_path": [
+      "config",
+      "list"
+    ],
+    "mcp": {
+      "properties": [
+        "action",
+        "key",
+        "file_only",
+        "full_payload"
+      ],
+      "required": [
+        "action"
+      ]
+    }
+  },
+  "config_set": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--add",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--expect-version",
+          "required": true
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--remove",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "key",
+          "required": true
+        },
+        {
+          "name": "value",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "config",
+      "set"
+    ],
+    "mcp": {
+      "properties": [
+        "key",
+        "value",
+        "op",
+        "dry_run",
+        "expect_version",
+        "full_payload"
+      ],
+      "required": [
+        "key"
+      ]
+    }
+  },
+  "delete": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--expect-version",
+          "required": true
+        },
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "target",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "delete"
+    ],
+    "mcp": {
+      "properties": [
+        "target",
+        "expect_version",
+        "full_payload"
+      ],
+      "required": [
+        "target"
+      ]
+    }
+  },
+  "doc_create": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--body-file",
+          "required": false
+        },
+        {
+          "name": "--category",
+          "required": false
+        },
+        {
+          "name": "--field",
+          "required": false
+        },
+        {
+          "name": "--title",
+          "required": true
+        },
+        {
+          "name": "--type",
+          "required": true
+        }
+      ],
+      "positionals": []
+    },
+    "cli_path": [
+      "doc",
+      "create"
+    ],
+    "mcp": {
+      "properties": [
+        "doc_type",
+        "title",
+        "body",
+        "category",
+        "fields",
+        "full_payload"
+      ],
+      "required": [
+        "doc_type",
+        "title"
+      ]
+    }
+  },
+  "doc_import": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--expect-version",
+          "required": false
+        },
+        {
+          "name": "--raw",
+          "required": false
+        },
+        {
+          "name": "--skeleton-only",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "paths",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "doc",
+      "import"
+    ],
+    "mcp": {
+      "properties": [
+        "paths",
+        "dry_run",
+        "skeleton_only",
+        "raw",
+        "expect_version",
+        "full_payload"
+      ],
+      "required": [
+        "paths"
+      ]
+    }
+  },
+  "doc_rename": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--expect-version",
+          "required": false
+        },
+        {
+          "name": "--new-stem",
+          "required": true
+        }
+      ],
+      "positionals": [
+        {
+          "name": "id",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "doc",
+      "rename"
+    ],
+    "mcp": {
+      "properties": [
+        "id",
+        "new_stem",
+        "expect_version",
+        "full_payload"
+      ],
+      "required": [
+        "id",
+        "new_stem"
+      ]
+    }
+  },
+  "doctor_fix": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--only",
+          "required": false
+        },
+        {
+          "name": "--skeleton-only",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "paths",
+          "required": false
+        }
+      ]
+    },
+    "cli_path": [
+      "vault",
+      "doctor",
+      "fix"
+    ],
+    "mcp": {
+      "properties": [
+        "paths",
+        "only",
+        "dry_run",
+        "skeleton_only",
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "edit": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--anchor",
+          "required": false
+        },
+        {
+          "name": "--anchor-only",
+          "required": false
+        },
+        {
+          "name": "--batch",
+          "required": false
+        },
+        {
+          "name": "--content",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--expect-version",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--kind",
+          "required": false
+        },
+        {
+          "name": "--range",
+          "required": false
+        },
+        {
+          "name": "--section",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "target",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "edit"
+    ],
+    "mcp": {
+      "properties": [
+        "target",
+        "expect_version",
+        "operations",
+        "dry_run",
+        "include_text",
+        "full_payload"
+      ],
+      "required": [
+        "target",
+        "operations"
+      ]
+    }
+  },
+  "issue_archive": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--closed-only",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "ids",
+          "required": false
+        }
+      ]
+    },
+    "cli_path": [
+      "issue",
+      "archive"
+    ],
+    "mcp": {
+      "properties": [
+        "ids",
+        "closed_only",
+        "dry_run",
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "issue_create": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--body-file",
+          "required": false
+        },
+        {
+          "name": "--field",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--label",
+          "required": false
+        },
+        {
+          "name": "--parent",
+          "required": false
+        },
+        {
+          "name": "--priority",
+          "required": false
+        },
+        {
+          "name": "--project",
+          "required": false
+        },
+        {
+          "name": "--slug",
+          "required": false
+        },
+        {
+          "name": "--template",
+          "required": false
+        },
+        {
+          "name": "--title",
+          "required": true
+        },
+        {
+          "name": "--type",
+          "required": false
+        }
+      ],
+      "positionals": []
+    },
+    "cli_path": [
+      "issue",
+      "create"
+    ],
+    "mcp": {
+      "properties": [
+        "title",
+        "body",
+        "template",
+        "issue_type",
+        "parent",
+        "slug",
+        "project",
+        "priority",
+        "label",
+        "fields",
+        "full_payload"
+      ],
+      "required": [
+        "title"
+      ]
+    }
+  },
+  "issue_links": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "id",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "issue",
+      "links"
+    ],
+    "mcp": {
+      "properties": [
+        "id",
+        "full_payload"
+      ],
+      "required": [
+        "id"
+      ]
+    }
+  },
+  "issue_update": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--allow-replace",
+          "required": false
+        },
+        {
+          "name": "--body-file",
+          "required": false
+        },
+        {
+          "name": "--close",
+          "required": false
+        },
+        {
+          "name": "--expect-version",
+          "required": true
+        },
+        {
+          "name": "--field",
+          "required": false
+        },
+        {
+          "name": "--force",
+          "required": false
+        },
+        {
+          "name": "--label",
+          "required": false
+        },
+        {
+          "name": "--parent",
+          "required": false
+        },
+        {
+          "name": "--priority",
+          "required": false
+        },
+        {
+          "name": "--remove-label",
+          "required": false
+        },
+        {
+          "name": "--reopen",
+          "required": false
+        },
+        {
+          "name": "--status",
+          "required": false
+        },
+        {
+          "name": "--title",
+          "required": false
+        },
+        {
+          "name": "--type",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "id",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "issue",
+      "update"
+    ],
+    "mcp": {
+      "properties": [
+        "id",
+        "expect_version",
+        "issue_type",
+        "status",
+        "parent",
+        "title",
+        "body",
+        "allow_replace",
+        "priority",
+        "label",
+        "remove_label",
+        "close",
+        "reopen",
+        "force",
+        "subtask",
+        "fields",
+        "full_payload"
+      ],
+      "required": [
+        "id"
+      ]
+    }
+  },
+  "list": {
+    "cli": null,
+    "mcp": {
+      "properties": [
+        "kind",
+        "doc_type",
+        "status",
+        "issue_type",
+        "parent",
+        "sort",
+        "label",
+        "reverse",
+        "limit",
+        "offset",
+        "full_payload"
+      ],
+      "required": [
+        "kind"
+      ]
+    }
+  },
+  "list_elements": {
+    "cli": null,
+    "mcp": {
+      "properties": [
+        "target",
+        "element",
+        "section",
+        "item_id",
+        "full_payload"
+      ],
+      "required": [
+        "target",
+        "element"
+      ]
+    }
+  },
+  "read": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--all",
+          "required": false
+        },
+        {
+          "name": "--depth",
+          "required": false
+        },
+        {
+          "name": "--direction",
+          "required": false
+        },
+        {
+          "name": "--edge",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--map-free",
+          "required": false
+        },
+        {
+          "name": "--mode",
+          "required": false
+        },
+        {
+          "name": "--range",
+          "required": false
+        },
+        {
+          "name": "--section",
+          "required": false
+        },
+        {
+          "name": "--to",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "target",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "read"
+    ],
+    "mcp": {
+      "properties": [
+        "target",
+        "view",
+        "range",
+        "all",
+        "section",
+        "rows",
+        "depth",
+        "edge",
+        "direction",
+        "to",
+        "refresh",
+        "map_free",
+        "full_payload"
+      ],
+      "required": [
+        "target"
+      ]
+    }
+  },
+  "reindex": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": []
+    },
+    "cli_path": [
+      "vault",
+      "index",
+      "rebuild"
+    ],
+    "mcp": {
+      "properties": [
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "resource_get": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "uri",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "resource",
+      "get"
+    ],
+    "mcp": {
+      "properties": [
+        "uri",
+        "full_payload"
+      ],
+      "required": [
+        "uri"
+      ]
+    }
+  },
+  "restore": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--json",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "target",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "restore"
+    ],
+    "mcp": {
+      "properties": [
+        "target",
+        "full_payload"
+      ],
+      "required": [
+        "target"
+      ]
+    }
+  },
+  "search": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--explain",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--limit",
+          "required": false
+        },
+        {
+          "name": "--quiet",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "query",
+          "required": true
+        }
+      ]
+    },
+    "cli_path": [
+      "search"
+    ],
+    "mcp": {
+      "properties": [
+        "query",
+        "scope",
+        "limit",
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "validate": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--findings-only",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--schema-only",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "paths",
+          "required": false
+        }
+      ]
+    },
+    "cli_path": [
+      "vault",
+      "validate"
+    ],
+    "mcp": {
+      "properties": [
+        "paths",
+        "findings_only",
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "vault_fmt": {
+    "cli": {
+      "flags": [
+        {
+          "name": "--check",
+          "required": false
+        },
+        {
+          "name": "--diff",
+          "required": false
+        },
+        {
+          "name": "--dry-run",
+          "required": false
+        },
+        {
+          "name": "--json",
+          "required": false
+        },
+        {
+          "name": "--no-exclude",
+          "required": false
+        },
+        {
+          "name": "--rules",
+          "required": false
+        }
+      ],
+      "positionals": [
+        {
+          "name": "paths",
+          "required": false
+        }
+      ]
+    },
+    "cli_path": [
+      "vault",
+      "fmt"
+    ],
+    "mcp": {
+      "properties": [
+        "paths",
+        "check",
+        "rules",
+        "no_exclude",
+        "full_payload"
+      ],
+      "required": []
+    }
+  },
+  "vault_info": {
+    "cli": {
+      "flags": [],
+      "positionals": []
+    },
+    "cli_path": [
+      "vault",
+      "info"
+    ],
+    "mcp": {
+      "properties": [
+        "full_payload"
+      ],
+      "required": []
+    }
+  }
+}

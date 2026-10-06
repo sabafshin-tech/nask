@@ -1,0 +1,458 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Transport/lifecycle side of the Nask MCP server: the `ServerHandler`
+//! impl (capabilities, gating overrides, resources), template resource
+//! enumeration, and the stdio entrypoints. The `NaskServer` type lives
+//! at the crate root so its private fields remain visible to the tool
+//! modules.
+
+use nask_core::{resources, vault::Vault};
+use rmcp::{
+    ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
+    model::{
+        Annotations, CacheScope, CallToolRequestParams, CallToolResponse, CompleteRequestParams,
+        CompleteResult, CompletionInfo, Implementation, ListResourceTemplatesResult,
+        ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+        ResourceContents, ResourceTemplate, ResultType, Role, ServerCapabilities, ServerConfig,
+        Tool,
+    },
+    prompt_handler,
+    service::RequestContext,
+    tool_handler,
+};
+use serde_json::json;
+
+use crate::{ALWAYS_ENABLED, NaskServer};
+
+/// The advertised resource-template URI — the one variable-bearing
+/// resource reference the completion handler serves.
+const TEMPLATE_URI: &str = "nask://template/{name}";
+
+#[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = self.prompt_router)]
+impl ServerHandler for NaskServer {
+    /// Override `list_tools` to apply tool gating (per-client), hot-reload,
+    /// and fire `notifications/tools/list_changed` when the filter changes.
+    /// The `#[tool_handler]` macro detects this manual method and skips
+    /// generating its own.
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        // Capture the peer for out-of-request notification delivery.
+        {
+            let mut guard = self.peer.lock().await;
+            if guard.is_none() {
+                *guard = Some(context.peer.clone());
+            }
+        }
+
+        // Extract client identity for per-client config.
+        let client_id = Self::client_id_from_ctx(&context);
+
+        // Hot-reload: check if nask.yaml changed since last read.
+        let filter_changed = self.maybe_reload_filter();
+
+        // Fire listChanged notification when hot-reload alters the filter.
+        if filter_changed {
+            let peer_guard = self.peer.lock().await;
+            if let Some(ref peer) = *peer_guard
+                && let Err(e) = peer.notify_tool_list_changed().await
+            {
+                tracing::warn!("failed to send tools/list_changed notification: {e}");
+            }
+        }
+
+        let supports_cache_hints = Self::supports_cache_hints(&context);
+
+        let filter = self
+            .tool_filter
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let tools: Vec<Tool> = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .filter(|tool| {
+                ALWAYS_ENABLED.contains(&tool.name.as_ref())
+                    || filter.is_enabled(&tool.name, client_id.as_deref())
+            })
+            .collect();
+
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(CacheScope::Public),
+        })
+    }
+
+    /// Override `call_tool` to reject disabled tools (per-client) before dispatch.
+    /// The `#[tool_handler]` macro detects this manual method and skips
+    /// generating its own.
+    ///
+    /// The content policy's per-call `full_payload` escape hatch is
+    /// consumed here — the shared result boundary: the raw argument is
+    /// read (and stripped, so no handler's args need to declare it) and
+    /// the completed response passes through the `content_policy`
+    /// boundary once.
+    async fn call_tool(
+        &self,
+        mut request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let client_id = Self::client_id_from_ctx(&context);
+        if !self.is_tool_enabled(&request.name, client_id.as_deref()) {
+            // A gated tool must not masquerade as an unknown one —
+            // name the gating config and the recovery pointer
+            // (mirroring the CLI wording) while keeping the -32602 wire
+            // error class; the data payload carries the structured
+            // gating state for machine consumers.
+            return Err(McpError::invalid_params(
+                format!(
+                    "tool `{}` is disabled by the vault's tools config; \
+                     remove the gate in .nask/nask.yaml to enable it",
+                    request.name
+                ),
+                Some(json!({
+                    "tool": request.name,
+                    "gated": true,
+                    "config": "tools",
+                })),
+            ));
+        }
+
+        let full_payload = request
+            .arguments
+            .as_mut()
+            .and_then(|arguments| arguments.remove(crate::content_policy::FULL_PAYLOAD_ARG))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let response = self.tool_router.call(tcc).await?;
+        Ok(crate::content_policy::apply_content_policy(
+            response,
+            full_payload,
+        ))
+    }
+
+    /// Override `get_tool` to reject disabled tools.
+    ///
+    /// Note: `get_tool` has no `RequestContext`, so per-client config
+    /// cannot be resolved here — the default (non-client-specific)
+    /// config is used. Per-client gating is enforced at `list_tools`
+    /// and `call_tool` where the client identity is available.
+    /// The `#[tool_handler]` macro detects this manual method and skips
+    /// generating its own.
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        if !self.is_tool_enabled(name, None) {
+            return None;
+        }
+        self.tool_router.get(name).cloned()
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .enable_completions()
+                .build(),
+        )
+        .with_server_info(Implementation::new("nask", env!("CARGO_PKG_VERSION")))
+        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+        // Directive-shaped instructions, zero tool-name enumeration —
+        // the harness already lists the tools; the field carries the
+        // five workflow directives and the long-form guide pointer. The
+        // text is static (no per-vault templating); the vault root is
+        // one `vault_info` call away. Reaches both protocol eras: the
+        // 2026-07-28 `server/discover` copies the field via
+        // `DiscoverResult::from_server_info`.
+        .with_instructions(nask_core::resources::INSTRUCTIONS.trim())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        // The listing assembly is shared with the surface-eval resources
+        // census: the measured listing IS the served listing, never a
+        // shadow. Per the 2026-07-28 caching spec (SEP-2549), the
+        // listing is vault-derived (the template names reflect this
+        // vault's config and shadows), so it caches per-recipient and
+        // expires quickly.
+        // The listing assembly reads the config and the template
+        // directories — blocking work on the blocking pool.
+        let vault = self.vault.clone();
+        let resources = tokio::task::spawn_blocking(move || resource_listing(&vault))
+            .await
+            .map_err(|join| crate::blocking_join_mcp_error("resource listing", &join))??;
+        Ok(ListResourcesResult {
+            resources,
+            ttl_ms: Self::supports_cache_hints(&context).then_some(TTL_VAULT_DERIVED_MS),
+            cache_scope: Self::supports_cache_hints(&context).then_some(CacheScope::Private),
+            ..Default::default()
+        })
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        // The template listing derives from the vault
+        // (disabled filters + user shadows) — vault-derived caching.
+        Ok(ListResourceTemplatesResult {
+            resource_templates: vec![
+                ResourceTemplate::new(TEMPLATE_URI, "Doc and issue template").with_description(
+                    "A built-in or user template (doc, adr, task, epic, decision, \
+                         journal), rendered with an empty context.",
+                ),
+            ],
+            ttl_ms: Self::supports_cache_hints(&context).then_some(TTL_VAULT_DERIVED_MS),
+            cache_scope: Self::supports_cache_hints(&context).then_some(CacheScope::Private),
+            ..Default::default()
+        })
+    }
+
+    /// Answer `completion/complete` for resource references.
+    ///
+    /// The advertised template's `name` variable completes to this
+    /// vault's live template names (built-ins minus the disabled set
+    /// plus user shadows); any other `nask://` reference completes
+    /// against the served resource URIs, so page names complete too.
+    /// Values are prefix-filtered by the client's partial input and
+    /// capped at the protocol's 100-value maximum. Prompt references
+    /// carry no resource suggestions.
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, McpError> {
+        // The completion values derive from the vault (live template
+        // names, the served resource listing) — blocking work on the
+        // blocking pool.
+        let vault = self.vault.clone();
+        let info = tokio::task::spawn_blocking(move || completion_info_for(&vault, &request))
+            .await
+            .map_err(|join| crate::blocking_join_mcp_error("completion", &join))??;
+        Ok(CompleteResult::new(info))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let uri = request.uri;
+        // The read arms are single-sourced in core
+        // (`resources::read_resource_uri`) — the exact dispatch the
+        // `resource_get` tool and the CLI `resource get` command
+        // compose, so one URI serves byte-identical content through
+        // every channel (no parallel implementation to drift). The
+        // vault-derived arms read the config, schema, and templates:
+        // blocking work on the blocking pool.
+        let vault = self.vault.clone();
+        let uri_label = uri.clone();
+        let read_uri = uri.clone();
+        let (text, caching) =
+            tokio::task::spawn_blocking(move || resources::read_resource_uri(&vault, &read_uri))
+                .await
+                .map_err(|join| crate::blocking_join_mcp_error("resource read", &join))?
+                .map_err(|error| match &error {
+                    // Unknown families and bare template URIs carry the URI
+                    // as the protocol error data; everything else maps with
+                    // no data — the same wire shape the hand-written arms
+                    // had (only the messages are now shared).
+                    resources::ResourceReadError::Unknown { .. }
+                    | resources::ResourceReadError::EmptyTemplateName => McpError::invalid_params(
+                        error.to_string(),
+                        Some(json!({ "uri": uri_label })),
+                    ),
+                    _ => McpError::invalid_params(error.to_string(), None),
+                })?;
+        // Per the 2026-07-28 caching spec (SEP-2549): every read
+        // result carries ttlMs + cacheScope — static bundled references
+        // cache long and public (identical for every recipient);
+        // vault-derived results (schema, templates) cache briefly and
+        // privately. The hints only ride 2026-07-28+ negotiations, the
+        // same gate tools/list applies.
+        let hints = Self::supports_cache_hints(&context);
+        let cache_scope = match caching {
+            resources::ResourceCaching::Static => CacheScope::Public,
+            resources::ResourceCaching::VaultDerived => CacheScope::Private,
+        };
+        Ok(read_resource_with_hints(
+            vec![ResourceContents::text(text, uri)],
+            hints,
+            caching.ttl_ms(),
+            cache_scope,
+        )
+        .into())
+    }
+}
+
+/// The ttlMs hint (milliseconds) for the VAULT-DERIVED results (the
+/// effective schema, the template resources, and both listings): they
+/// reflect this vault's config and shadows, so they cache briefly and
+/// per-recipient. Aliased from the core decision table
+/// ([`resources::ResourceCaching`]) so the values
+/// stay single-sourced across frontends.
+const TTL_VAULT_DERIVED_MS: u64 = resources::ResourceCaching::VaultDerived.ttl_ms();
+
+impl NaskServer {
+    /// Whether the negotiated protocol version understands the
+    /// 2026-07-28 caching hints (`ttlMs`/`cacheScope`) — the same gate
+    /// `list_tools` applies before setting its own hints.
+    fn supports_cache_hints(context: &RequestContext<RoleServer>) -> bool {
+        context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+    }
+}
+
+/// The completion values for one request: the template `name` variable
+/// with this vault's live template names, or any other `nask://`
+/// resource reference with the served resource URIs. Prefix-filtered by
+/// the partial value, capped at the protocol's 100-value maximum. A
+/// free function (not a method) so the blocking pool can own it — the
+/// values derive from vault reads.
+fn completion_info_for(
+    vault: &Vault,
+    request: &CompleteRequestParams,
+) -> Result<CompletionInfo, McpError> {
+    const MAX_VALUES: usize = CompletionInfo::MAX_VALUES;
+    let Some(uri_template) = request.r#ref.as_resource_uri() else {
+        // Prompt references carry no resource suggestions.
+        return Ok(CompletionInfo::default());
+    };
+    if !uri_template.starts_with("nask://") {
+        return Ok(CompletionInfo::default());
+    }
+    let partial = request.argument.value.as_str();
+    let mut values: Vec<String> = if uri_template == TEMPLATE_URI && request.argument.name == "name"
+    {
+        resources::template_resource_names(vault)
+            .map_err(|error| McpError::invalid_params(format!("templates: {error}"), None))?
+    } else {
+        resource_listing(vault)?
+            .into_iter()
+            .map(|resource| resource.uri)
+            .collect()
+    };
+    values.retain(|value| value.starts_with(partial));
+    let total = values.len();
+    let truncated = total > MAX_VALUES;
+    values.truncate(MAX_VALUES);
+    let cap_error = |error: String| McpError::internal_error(error, None);
+    if truncated {
+        let total = u32::try_from(total).unwrap_or(u32::MAX);
+        CompletionInfo::with_pagination(values, Some(total), true).map_err(cap_error)
+    } else {
+        CompletionInfo::with_all_values(values).map_err(cap_error)
+    }
+}
+
+/// Build a `ReadResourceResult` with the caching hints applied (omitted
+/// entirely on pre-2026-07-28 negotiations — the field stays `None`,
+/// never `0`).
+fn read_resource_with_hints(
+    contents: Vec<ResourceContents>,
+    hints: bool,
+    ttl_ms: u64,
+    cache_scope: CacheScope,
+) -> ReadResourceResult {
+    let result = ReadResourceResult::new(contents);
+    if hints {
+        result.with_ttl_ms(ttl_ms).with_cache_scope(cache_scope)
+    } else {
+        result
+    }
+}
+
+/// The full resource listing for a vault, mapped from the core listing
+/// assembly ([`nask_core::resources::resource_listing`] — the same
+/// entries the CLI `vault resources list` porcelain serves): the
+/// effective schema, one entry per page-registry row, and one entry per
+/// enabled/visible template name. The `list_resources` handler composes
+/// this function, and the surface-eval resources census measures it
+/// directly — the measured listing IS the served listing, never a
+/// shadow.
+///
+/// # Errors
+///
+/// [`McpError`] when the `disabled_templates:` config block is malformed
+/// (the same loud config error the handler returns).
+pub fn resource_listing(vault: &Vault) -> Result<Vec<Resource>, McpError> {
+    let entries = resources::resource_listing(vault)
+        // Typed at the protocol boundary: the resources/list
+        // channel is protocol-level (rmcp resource semantics), so the
+        // config error surfaces as an McpError — never a bare String.
+        .map_err(|error| McpError::invalid_params(format!("templates: {error}"), None))?;
+    Ok(entries.into_iter().map(resource_from_entry).collect())
+}
+
+/// Map one core listing entry to the protocol resource shape: every
+/// entry carries a display title and MIME type; the registry pages add
+/// audience/priority annotations (the entry audience as protocol roles,
+/// the order key scaled into the `0.0..=1.0` attention range).
+fn resource_from_entry(entry: resources::ResourceEntry) -> Resource {
+    let roles = entry.audience_roles();
+    let priority = entry.scaled_priority();
+    let mut resource = Resource::new(entry.uri, entry.name)
+        .with_title(entry.title)
+        .with_mime_type(entry.mime_type)
+        .with_description(entry.description);
+    if let Some(roles) = roles {
+        let mut annotations = Annotations::default();
+        annotations.audience = Some(
+            roles
+                .into_iter()
+                .map(|role| match role {
+                    "user" => Role::User,
+                    _ => Role::Assistant,
+                })
+                .collect(),
+        );
+        annotations.priority = priority;
+        resource = resource.with_annotations(annotations);
+    }
+    resource
+}
+
+/// Run the stdio MCP server (used by `nask mcp` and MCP clients directly).
+///
+/// The `RunningService` returned by `serve()` must be awaited via
+/// `waiting()` (Finding 9) or the server exits immediately.
+///
+/// # Errors
+///
+/// [`anyhow::Error`] when the server cannot be constructed or the rmcp
+/// stdio transport fails to serve or shut down cleanly.
+pub async fn run_stdio_async() -> anyhow::Result<()> {
+    let server = NaskServer::new()?;
+    let service = server.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}
+
+/// Blocking entrypoint for the CLI shim (`nask mcp`).
+///
+/// # Errors
+///
+/// [`anyhow::Error`] when the tokio runtime cannot be built or when
+/// [`run_stdio_async`] fails.
+pub fn run_stdio() -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(run_stdio_async())
+}

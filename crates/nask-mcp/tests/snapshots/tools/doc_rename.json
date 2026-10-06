@@ -1,0 +1,42 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Rename a doc's file stem and rewrite every inbound link atomically; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "expect_version": {
+        "default": null,
+        "description": "Expect-version token for the doc's current bytes (the rename\nclass is MANDATORY — the seam validates a supplied token against\nthe current doc before any rename or inbound-link rewrite, and a\nstale inbound-link file blocks the rename). The field is OPTIONAL\non both transports so an omitted token reaches the typed\n`precondition_required` outcome, never a deserialize or clap\ntransport error (absence rides the empty-token convention).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Doc id, file stem, or path under docs/ (the source).",
+        "type": "string"
+      },
+      "new_stem": {
+        "description": "The new file stem (sans `.md`); the doc moves to\n`docs/<stem>.md`. Must be a safe slug (lowercase alnum +\nhyphens, no leading dot, no path separators).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "new_stem"
+    ],
+    "type": "object"
+  },
+  "name": "doc_rename"
+}

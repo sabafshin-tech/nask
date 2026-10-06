@@ -1,0 +1,59 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Format markdown with the fix-based engine (markdown + rumdl rules); `check: true` previews without writing, protected ranges are refused. Details: nask://guide/validation.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "check": {
+        "default": null,
+        "description": "Report what would change without writing anything. Default: true —\na write is an explicit opt-in (pass false).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "no_exclude": {
+        "default": null,
+        "description": "Also format files matched by the vault `.rumdl.toml` `exclude`\nglobs.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "paths": {
+        "default": null,
+        "description": "Files to format (paths under `docs/` or `issues/`, relative to the\nvault root; a directory recurses). Default: every doc and issue.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "rules": {
+        "default": null,
+        "description": "Restrict the fix pass to these markdown rule ids (canonical ids or\naliases; an unknown id is an error). Default: every active rule.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "name": "vault_fmt"
+}

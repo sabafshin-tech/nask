@@ -1,0 +1,1294 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Document lifecycle tools: create/import/rename, the unified
+//! `read`/`edit` surface, and the element listings.
+//!
+//! The per-view payloads render through the core seam
+//! (`nask_core::unified::read_view`); the doc listing summary renders
+//! in the `tools::listing` module behind the unified `list` tool.
+
+use nask_api::{DocImportFileResult, DocImportResult, DocRenameResult, DocSummary};
+use nask_core::{doc, params, unified::UnifiedEditResult, vault::Vault};
+use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
+use serde::Deserialize;
+
+use crate::{NaskServer, field_args};
+
+// The `#[tool]`/`#[tool_router]` macros generate a public surface (router
+// module + per-tool fns) that cannot carry rustdoc; the MCP-facing doc
+// surface is the `#[tool(description = ...)]` strings instead.
+#[allow(missing_docs)]
+#[tool_router(router = docs_tools_router, vis = "pub(crate)")]
+impl NaskServer {
+    /// Create a typed doc from its template or an explicit body.
+    #[tool(
+        description = "Create a typed doc from its template or an explicit body; conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+        annotations(
+            read_only_hint = false,
+            idempotent_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn doc_create(
+        &self,
+        Parameters(args): Parameters<DocCreateArgs>,
+    ) -> Result<Json<DocSummary>, crate::tools::ToolError> {
+        // The create is a mutation: serialize it so two concurrent
+        // creates with the same title/type cannot generate the same id
+        // and clobber each other.
+        let _guard = self.mutation_lock.lock().await;
+        let fields = field_args(args.fields.as_ref())?;
+        let doc = doc::create_doc_with_fields(
+            &self.vault,
+            &args.doc_type,
+            &args.title,
+            args.body.as_deref(),
+            args.category.as_deref(),
+            &fields,
+        )
+        // ONE envelope on the issue/doc mutation family.
+        .map_err(crate::tools::ToolError::rejection)?;
+        let mut summary = summarize_doc(&doc);
+        // The produced artifact's findings ride the payload as bounded
+        // structured warnings — the cheap set (schema, conformance,
+        // markdown rules), so the agent sees what still needs filling
+        // instead of discovering it at validate time.
+        summary.set_warnings(crate::tools::file_warnings(&self.vault, &doc.path));
+        Ok(Json(summary))
+    }
+
+    /// Unified read of any target, switched by view.
+    #[tool(
+        description = "Read any vault target by view (full, map, slice, markdown, version, meta, section, table, toc, links, integrity, neighbors, path, overview); get the token from a version-returning view. Details: nask://reference/read.",
+        annotations(
+            read_only_hint = true,
+            idempotent_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn read(
+        &self,
+        Parameters(args): Parameters<ReadArgs>,
+    ) -> Result<Json<nask_core::unified::ReadViewResult>, crate::tools::ToolError> {
+        let options = nask_core::unified::ReadViewOptions {
+            range: args.range,
+            all: args.all,
+            section: args.section,
+            rows: args.rows,
+            depth: args.depth,
+            edge: args.edge,
+            direction: args.direction,
+            to: args.to,
+            refresh: args.refresh,
+            map_free: args.map_free,
+        };
+        // Every view resolves the target (a vault scan) and reads files;
+        // the graph views additionally walk and parse the vault when
+        // cold — blocking work on the blocking pool.
+        let vault = self.vault.clone();
+        let target = args.target;
+        let view = args.view;
+        let result = tokio::task::spawn_blocking(move || {
+            nask_core::unified::read_view(&vault, &target, view, &options)
+                // Read failures ride the ONE envelope shape.
+                .map_err(crate::tools::ToolError::rejection)
+        })
+        .await
+        .map_err(|join| crate::tools::blocking_join_error("read", &join))??;
+        Ok(Json(result))
+    }
+
+    /// Unified versioned edit of any target.
+    // The tool description carries the op-vocabulary summary only
+    // (<=400 chars); the mutation
+    // MECHANICS (version comparison, per-op verdict shape, mixed-batch
+    // rule, dry-run semantics, per-op validation rules) live in the
+    // inputSchema property descriptions (EditArgs/EditOpArg docs) and
+    // the nask://reference/op resource.
+    #[tool(
+        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Details: nask://reference/op.",
+        annotations(
+            read_only_hint = false,
+            idempotent_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn edit(
+        &self,
+        Parameters(args): Parameters<EditArgs>,
+    ) -> Result<Json<UnifiedEditResult>, crate::tools::ToolError> {
+        // Classify each raw operation by KEY PRESENCE
+        // (`op` wins, then `kind`) BEFORE any conversion — the
+        // mixed-batch routing rule re-derives membership per raw value,
+        // preserving the loud mixed-batch rejection with its per-op
+        // verdicts. Membership is ONE class per op: an element op that
+        // legitimately carries a `kind` payload field (`callout_add`'s
+        // NOTE/TIP/... kind) is an ELEMENT op — `op` presence decides,
+        // matching the untagged-deserialize precedence this routing
+        // replaces; `kind` only marks a splice when `op` is absent.
+        let mut element_count = 0usize;
+        let mut splice_count = 0usize;
+        for raw in &args.operations {
+            match classify_raw_op(raw) {
+                Some(RawOpClass::Element) => element_count += 1,
+                Some(RawOpClass::Splice) => splice_count += 1,
+                None => {}
+            }
+        }
+        if element_count > 0 && splice_count > 0 {
+            return Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                mixed_batch_rejection(args.operations.len()),
+                &self.vault,
+                &args.target,
+            )));
+        }
+        // Convert each raw value PER OP so a malformed operation becomes
+        // a structured verdict naming its index, its op token, the
+        // offending field, and the shape reference — no untagged-enum
+        // bisect. Surviving ops pass through unchanged.
+        let mut converted: Vec<Option<ConvertedOp>> = Vec::with_capacity(args.operations.len());
+        let mut verdicts: Vec<nask_core::edit_batch::OpVerdict> =
+            Vec::with_capacity(args.operations.len());
+        let mut shape_failed = false;
+        for (index, raw) in args.operations.iter().enumerate() {
+            match convert_raw_op(index, raw) {
+                Ok(op) => {
+                    let kind = match &op {
+                        ConvertedOp::Element(op) => op.edit_kind(),
+                        ConvertedOp::Splice(op) => nask_core::edit_batch::EditKind::from(op.kind),
+                        ConvertedOp::SearchReplace(_) => nask_core::edit_batch::EditKind::Update,
+                    };
+                    verdicts.push(nask_core::edit_batch::OpVerdict::pass(index, kind));
+                    converted.push(Some(op));
+                }
+                Err(verdict) => {
+                    shape_failed = true;
+                    verdicts.push(verdict);
+                    converted.push(None);
+                }
+            }
+        }
+        if shape_failed {
+            return Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                nask_core::unified::UnifiedEditRejection::from(verdicts),
+                &self.vault,
+                &args.target,
+            )));
+        }
+        // Same-target mutations are ordered by the target's lock before
+        // the per-vault lock (target → vault order): take the target
+        // lock FIRST, then the per-vault mutation lock, so no task ever
+        // holds the vault lock while waiting on a target lock — the
+        // same order every other mutating handler uses.
+        let _target = self.target_lock(&args.target).await;
+        // The edit is a read-modify-write: hold the per-vault mutation
+        // lock across the whole cycle so a concurrent tool call cannot
+        // write a stale snapshot over this one (snapshot read → batch
+        // apply → write).
+        let _guard = self.mutation_lock.lock().await;
+        // The prose `search_replace` fast-follow must run
+        // ALONE in its batch (like the delegated supersedes/category
+        // ops) — it re-reads its target through the line seam. A mixed
+        // batch is rejected loudly.
+        let search_replace_ops: Vec<&SearchReplaceArgs> = converted
+            .iter()
+            .filter_map(|slot| match slot {
+                Some(ConvertedOp::SearchReplace(args)) => Some(args),
+                _ => None,
+            })
+            .collect();
+        if !search_replace_ops.is_empty() {
+            if converted
+                .iter()
+                .any(|slot| !matches!(slot, Some(ConvertedOp::SearchReplace(_))))
+                || converted.len() > 1
+            {
+                return Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                    nask_core::unified::UnifiedEditRejection::from(
+                        (0..converted.len())
+                            .map(|index| {
+                                nask_core::edit_batch::OpVerdict::fail(
+                                    index,
+                                    nask_core::edit_batch::EditKind::Update,
+                                    "search_replace must run alone in its batch (it re-reads \
+                                         the target)"
+                                        .to_string(),
+                                    "send a single search_replace operation per edit call"
+                                        .to_string(),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    &self.vault,
+                    &args.target,
+                )));
+            }
+            let args_ = &search_replace_ops[0];
+            // The fast-follow applies through the single-op line seam,
+            // which has no dry-run mode (the CLI
+            // rejects `--dry-run` for `--kind search_replace` the same
+            // way). Never silently write on a dry run.
+            if args.dry_run {
+                return Err(crate::tools::ToolError::rejection(
+                    "dry_run is not supported for search_replace — the prose fast-follow applies \
+                     through the single-op line seam; drop dry_run to apply it, or use a batch \
+                     op for a simulated edit",
+                ));
+            }
+            // The op-level `anchor_only` opt-out. With it set and no
+            // token, the live unique anchor
+            // is the only freshness carrier; a SUPPLIED token is still
+            // enforced. Without it the mandatory class is unchanged.
+            if args_.anchor_only.unwrap_or(false) {
+                return match nask_core::unified::search_replace_anchor_only_with_text_policy(
+                    &self.vault,
+                    &args.target,
+                    args.expect_version.as_deref().unwrap_or(""),
+                    &args_.anchor,
+                    &args_.content,
+                    args.include_text,
+                ) {
+                    Ok(result) => Ok(Json(result)),
+                    Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                        rejection_of(error),
+                        &self.vault,
+                        &args.target,
+                    ))),
+                };
+            }
+            let Some(expect_version) = args.expect_version.as_deref() else {
+                // `search_replace` is a mandatory class: an absent
+                // token is the typed `precondition_required`
+                // outcome through the ONE policy seam, never bespoke
+                // envelope text.
+                let precondition = nask_core::mutation::PreconditionError::required(&args.target);
+                // The event's `doc_type` resolves the live target kind
+                // like every other edit seam — the hardcoded `unknown`
+                // was a telemetry asymmetry on this one branch.
+                let doc_type = nask_core::target::resolve(&self.vault, &args.target).map_or_else(
+                    |_| "unknown".to_string(),
+                    |target| target.kind().wire_name().to_string(),
+                );
+                let _ = nask_core::telemetry::edit_outcome_precondition(
+                    "edit",
+                    &doc_type,
+                    &precondition,
+                );
+                let rejection = nask_core::unified::UnifiedEditRejection {
+                    applied: false,
+                    error: precondition.to_string(),
+                    ops: Vec::new(),
+                    version: Some(precondition.current().unwrap_or_default().to_string()),
+                    class: Some(precondition.class().to_string()),
+                };
+                return Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                    rejection,
+                    &self.vault,
+                    &args.target,
+                )));
+            };
+            return match nask_core::unified::search_replace_with_text_policy(
+                &self.vault,
+                &args.target,
+                expect_version,
+                &args_.anchor,
+                &args_.content,
+                args.include_text,
+            ) {
+                Ok(result) => Ok(Json(result)),
+                Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                    rejection_of(error),
+                    &self.vault,
+                    &args.target,
+                ))),
+            };
+        }
+        if element_count > 0 {
+            let element_ops: Vec<nask_core::element_ops::ElementOp> = converted
+                .iter()
+                .filter_map(|slot| match slot {
+                    Some(ConvertedOp::Element(op)) => Some(op.clone()),
+                    _ => None,
+                })
+                .collect();
+            let expect_version = args.expect_version.as_deref().unwrap_or("");
+            return match nask_core::unified::edit_elements(
+                &self.vault,
+                &args.target,
+                expect_version,
+                &element_ops,
+                args.dry_run,
+                args.include_text,
+            ) {
+                Ok(outcome) => Ok(Json(outcome.result)),
+                // ONE envelope for every tool-level edit failure — the
+                // error text is the structured rejection JSON
+                // (applied:false + per-op verdicts + snapshot version),
+                // never an opaque message.
+                Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                    rejection_of(error),
+                    &self.vault,
+                    &args.target,
+                ))),
+            };
+        }
+        let operations: Vec<nask_core::unified::UnifiedEditOp> = converted
+            .into_iter()
+            .filter_map(|slot| match slot {
+                Some(ConvertedOp::Splice(op)) => Some(op),
+                _ => None,
+            })
+            .collect();
+        let request = nask_core::unified::UnifiedEditRequest {
+            target: args.target.clone(),
+            version: args.expect_version.clone().unwrap_or_default(),
+            operations,
+            dry_run: args.dry_run,
+            include_text: args.include_text,
+        };
+        match nask_core::unified::edit(&self.vault, &request) {
+            Ok(result) => Ok(Json(result)),
+            // ONE envelope for every tool-level edit failure — the
+            // error text is the structured rejection JSON
+            // (applied:false + per-op verdicts + snapshot version),
+            // never an opaque single-op message.
+            Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                rejection_of(error),
+                &self.vault,
+                &args.target,
+            ))),
+        }
+    }
+
+    /// Convert foreign markdown files under docs/ into nask docs, in
+    /// place.
+    #[tool(
+        description = "Import foreign markdown under docs/ as nask docs: auto fields added, body preserved; `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+        annotations(
+            read_only_hint = false,
+            idempotent_hint = true,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn doc_import(
+        &self,
+        Parameters(args): Parameters<DocImportArgs>,
+    ) -> Result<Json<DocImportResult>, crate::tools::ToolError> {
+        // Import writes files: hold the per-vault mutation lock so
+        // concurrent tool calls cannot interleave read-modify-write
+        // cycles on the same tree.
+        let _guard = self.mutation_lock.lock().await;
+        let opts = nask_core::doc::ImportOptions {
+            dry_run: args.dry_run,
+            skeleton_only: args.skeleton_only,
+            raw: args.raw,
+        };
+        // Thread the caller version into the checked seam: an empty or
+        // omitted token is allowed on a fully fresh batch (no overwrite
+        // path); a stale token on any per-file overwrite path is
+        // rejected loudly.
+        let token = args.expect_version.as_deref().unwrap_or("");
+        let mut files = Vec::with_capacity(args.paths.len());
+        for input in &args.paths {
+            let path = match doc::import_target(&self.vault, input) {
+                Ok(path) => path,
+                Err(error) => {
+                    files.push(DocImportFileResult {
+                        path: input.clone(),
+                        outcome: "error".to_string(),
+                        doc_type: String::new(),
+                        added: Vec::new(),
+                        sections_added: Vec::new(),
+                        error: Some(error.to_string()),
+                        warnings: Vec::new(),
+                        warnings_count: 0,
+                        warnings_truncated: false,
+                    });
+                    continue;
+                }
+            };
+            match doc::import_doc_opts_with_schema_checked(&self.vault, &path, opts, token) {
+                Ok(doc::ImportOutcome::Converted {
+                    added,
+                    sections_added,
+                    doc_type,
+                }) => {
+                    // The converted file's artifact findings ride this
+                    // file's payload as bounded structured warnings.
+                    let mut result = DocImportFileResult {
+                        path: path.display().to_string(),
+                        outcome: "converted".to_string(),
+                        doc_type,
+                        added,
+                        sections_added,
+                        error: None,
+                        warnings: Vec::new(),
+                        warnings_count: 0,
+                        warnings_truncated: false,
+                    };
+                    result.set_warnings(crate::tools::file_warnings(&self.vault, &path));
+                    files.push(result);
+                }
+                Ok(doc::ImportOutcome::AlreadyNote) => files.push(DocImportFileResult {
+                    path: path.display().to_string(),
+                    outcome: "already_doc".to_string(),
+                    doc_type: String::new(),
+                    added: Vec::new(),
+                    sections_added: Vec::new(),
+                    error: None,
+                    warnings: Vec::new(),
+                    warnings_count: 0,
+                    warnings_truncated: false,
+                }),
+                Err(error) => files.push(DocImportFileResult {
+                    path: path.display().to_string(),
+                    outcome: "error".to_string(),
+                    doc_type: String::new(),
+                    added: Vec::new(),
+                    sections_added: Vec::new(),
+                    error: Some(error.to_string()),
+                    warnings: Vec::new(),
+                    warnings_count: 0,
+                    warnings_truncated: false,
+                }),
+            }
+        }
+        Ok(Json(DocImportResult { files }))
+    }
+
+    /// Rename a doc to a new stem under `docs/` and rewrite every
+    /// inbound `wikilink/markdown_link` in the vault atomically.
+    #[tool(
+        description = "Rename a doc's file stem and rewrite every inbound link atomically; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        annotations(
+            read_only_hint = false,
+            idempotent_hint = true,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn doc_rename(
+        &self,
+        Parameters(args): Parameters<params::DocRenameParams>,
+    ) -> Result<Json<DocRenameResult>, crate::tools::ToolError> {
+        // Per-target serialization: same-target mutations are ordered
+        // by the target's lock before the per-vault lock.
+        let _target = self.target_lock(&args.id).await;
+        // Rename + inbound rewrites: hold the per-vault mutation lock
+        // across the whole cycle so a concurrent tool call cannot
+        // interleave inbound-link rewrites.
+        let _guard = self.mutation_lock.lock().await;
+        let doc = doc::read_doc(&self.vault, &args.id)
+            // ONE envelope on the issue/doc mutation family.
+            .map_err(crate::tools::ToolError::rejection)?;
+        let old_path = doc.path;
+        // The pre-rename inbound set (files whose links the rename will
+        // rewrite), computed from a FRESH graph — the same snapshot
+        // discipline the seam uses for the rewrites.
+        let old_rel = nask_core::graph::vault_relative_path(&self.vault, &old_path);
+        let inbound = nask_core::graph::build_vault_graph(&self.vault)
+            .map_err(crate::tools::ToolError::rejection)?
+            .inbound_files(&old_rel);
+        let new_path = doc::doc_rename_checked(
+            &self.vault,
+            &args.id,
+            &args.new_stem,
+            args.expect_version.as_deref().unwrap_or(""),
+        )
+        .map_err(crate::tools::ToolError::rejection)?;
+        let after = doc::read_doc(&self.vault, &new_path.display().to_string())
+            .map_err(crate::tools::ToolError::rejection)?;
+        let verification = nask_core::graph::rename_report(
+            &self.vault,
+            &old_path,
+            &new_path,
+            &inbound,
+            &doc.doc.to_markdown(),
+        )
+        .map_err(crate::tools::ToolError::rejection)?;
+        Ok(Json(DocRenameResult {
+            id: after.field_str("id").unwrap_or_default(),
+            from: old_path.display().to_string(),
+            to: new_path.display().to_string(),
+            changed: old_path != new_path,
+            version: after.version(),
+            verification,
+        }))
+    }
+}
+
+/// Arguments for `doc_create` (mirrors `nask doc create`).
+//
+// Stays dual-defined: the CLI takes the body via
+// `--body-file` (`-`/stdin transport rule — complex content never
+// travels through argv) and repeatable `--field KEY=VALUE` pairs parsed
+// with YAML scalar semantics; the wire carries `body` and a JSON-value
+// `fields` map. Unifying on either shape drifts the wire contract or
+// changes the CLI UX.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocCreateArgs {
+    /// Doc type — a built-in type or one registered/shaped via
+    /// `doc_types:` in this vault's `nask.yaml`. The effective type
+    /// manifest (built-ins with the vault's overrides applied) is
+    /// served at `nask://schema`; `nask://reference/doc-types` is the static
+    /// catalog.
+    pub doc_type: String,
+    /// Doc title (also used for the slugged file name).
+    pub title: String,
+    /// Optional body override; rendered instead of the type's template.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Research category for `research-note` docs: the
+    /// `docs/research/<category>/` subdir (default `projects`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Extra frontmatter fields keyed by name (the CLI's repeatable
+    /// `--field KEY=VALUE`); values use JSON scalar semantics (a number
+    /// is an int, a string stays a string). Reserved keys (id, type,
+    /// title, created, updated) are rejected loudly; values win over
+    /// template defaults; undeclared keys pass through.
+    #[serde(default)]
+    pub fields: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+}
+
+/// Arguments for `read` (mirrors the top-level `nask read` command — the
+/// unified read surface over any target, switched by view).
+//
+// The `view` enum values are LOAD-BEARING on the wire: they are the
+// fold-route discriminators the surface-eval harness extracts (the
+// scope/element convention, generalized) — do not rename them.
+//
+// Stays dual-defined: field descriptions differ per
+// frontend (the CLI documents `--range LO HI` / `protected` flag UX,
+// the wire documents `[lo, hi]` / `protected: true`), so a shared doc
+// comment would change one of the two gated surfaces.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadArgs {
+    /// Target reference: doc id/file stem/documented path, issue id,
+    /// archived issue id, or a plain Markdown path under the vault.
+    pub target: String,
+    /// Which view to render: `full` (the default — the numbered read of
+    /// any target, leading with the canonical section map), `map` (the
+    /// section map only — bounded structure, no body), `slice` (the map
+    /// plus one targeted slice by `section` or `range`), `meta` (doc and
+    /// live-issue metadata), the doc-scoped views
+    /// `section`/`table`/`toc`/`links`, `integrity` (the
+    /// link-integrity report of a file target), `neighbors` (the typed
+    /// N-hop neighborhood of any resolvable target), `path` (the
+    /// shortest typed path to `to`), or `overview` (the deterministic
+    /// whole-vault summary — the `target` param is ignored). Each view
+    /// value's description lists the parameters it accepts; a parameter
+    /// that does not apply to the chosen view is rejected loudly.
+    #[serde(default)]
+    pub view: nask_core::unified::ReadView,
+    /// 1-based inclusive line range in full-document coordinates
+    /// (`[lo, hi]`, e.g. `[1, 100]`); disables the 2,048-line cap.
+    /// `full` and `slice` only.
+    #[serde(default)]
+    pub range: Option<(usize, usize)>,
+    /// Include hidden protected lines (managed History/Comments
+    /// sections and managed frontmatter fields), each flagged
+    /// `protected: true`. `full` and `slice` only.
+    #[serde(default)]
+    pub all: bool,
+    /// Root-anchored heading path of the target section (each segment
+    /// a heading title, matched exactly against a section-map entry —
+    /// unknown or ambiguous paths error loudly with line context).
+    /// `section`, `table`, and `slice` only.
+    #[serde(default)]
+    pub section: Vec<String>,
+    /// 1-based inclusive data-row range (`[lo, hi]`) slicing the
+    /// section's table rows below the header; omitted returns every
+    /// row. `table` only.
+    #[serde(default)]
+    pub rows: Option<(usize, usize)>,
+    /// The hop depth (`1..=3`); `neighbors` only. Defaults to 1.
+    #[serde(default)]
+    pub depth: Option<usize>,
+    /// The edge filter name (`all` | `wikilink` | `related` |
+    /// `supersedes`); `neighbors` and `path` only. Defaults to `all`.
+    #[serde(default)]
+    pub edge: Option<String>,
+    /// The direction name (`both` | `in` | `out`); `neighbors` only.
+    /// Defaults to `both`.
+    #[serde(default)]
+    pub direction: Option<String>,
+    /// The other endpoint reference; `path` only.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// Bypass the `file_unchanged` stub: serve the body even when this
+    /// session already received the same version and span (the recovery
+    /// path after session churn or compaction). `full` and `slice` only.
+    #[serde(default)]
+    pub refresh: bool,
+    /// Omit the canonical section map from the payload (the map-free
+    /// mode): `full` and `slice` serve `map: []` instead of the section
+    /// inventory — a smaller per-call payload when the caller only needs
+    /// the lines. The `map` view serves the map by definition and
+    /// rejects the flag.
+    #[serde(default)]
+    pub map_free: bool,
+}
+
+/// Arguments for `edit` (mirrors the top-level `nask edit` command — the
+/// unified versioned edit surface over any target).
+///
+/// The doc comments here are LOAD-BEARING wire descriptions: the tool
+/// description carries only the op-vocabulary summary, and the mutation
+/// MECHANICS live in these inputSchema property descriptions (full
+/// per-op validation rules are served at the `nask://reference/op`
+/// resource).
+//
+// Stays dual-defined: the CLI binds operations via
+// single-op flags or a `batch` JSON payload read from stdin/`@file`
+// (the argv transport rule), while the wire carries the typed
+// `operations` array directly — different input transports by design.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditArgs {
+    /// Target reference: doc id/stem/path under docs/, an issue id, or a
+    /// plain Markdown path under the vault. The resolved entity is the
+    /// batch's target. On issues: live issues accept the link and
+    /// wikilink ops, the body-content ops (sections, tables, items,
+    /// callouts, code blocks, details), the relationships ops (related,
+    /// supersedes), the line ops, and `comment_add`; archived issues keep
+    /// the relationships, line, and comment ops. Frontmatter and
+    /// category stay doc-only; `## Related` stays with `related_add`,
+    /// `## Subtasks` with `issue_update`'s subtask op, and the
+    /// History/Comments tail stays protected.
+    pub target: String,
+    /// Expect-version token for the target's current bytes: the
+    /// write boundary compares it against the current content, and a
+    /// stale token rejects the whole batch with per-op verdicts carrying
+    /// `expected` and `current` tokens. Any surface that serves the
+    /// token works; read before editing is guidance, not a gate.
+    /// Optional on the append/insert operations (without a token the
+    /// write proceeds safely on its own; a supplied token is still
+    /// enforced) and required on the guarded operations — an absent
+    /// token where the operation requires one is the typed
+    /// `precondition_required` outcome, never a transport error.
+    #[serde(default)]
+    pub expect_version: Option<String>,
+    /// The operations, in caller order. One vocabulary per batch — a
+    /// batch cannot mix coordinate splices and typed element ops.
+    ///
+    /// Typed element ops (`{"op": "<name>", ...}`) run on the target
+    /// entity through one constructor; per-op validation rules and
+    /// defaults are served at the `nask://reference/op` resource.
+    ///
+    /// Solo ops: `category_set`, `supersedes_add`, `supersedes_remove`,
+    /// `line_insert`, `line_replace`, `line_remove`, and
+    /// `search_replace` must be the sole op of their batch (each writes
+    /// outside the ordinary text chain). The delegated ops
+    /// (`category_set`, the supersedes pair, and the line trio) are not
+    /// simulated under `dry_run` — the report says so; `search_replace`
+    /// rejects `dry_run` loudly.
+    ///
+    /// Every operation is classified BEFORE anything is written: a
+    /// rejected batch (stale token, malformed op, rejected input,
+    /// protected managed content, payload limit) writes ZERO bytes and
+    /// returns an error whose message is the JSON rejection envelope
+    /// `{applied: false, error, ops: [{op, kind, ok, reason?,
+    /// suggestion?}], version?}` — one verdict per input operation in
+    /// input order, each failure with its reason and a recovery
+    /// suggestion, plus the target's pre-edit snapshot version whenever
+    /// a snapshot exists.
+    ///
+    /// Each element is converted per op: a malformed operation is named
+    /// by its batch index, its op token, the offending field, and the
+    /// expected shape — e.g. `comment_add: unknown field 'text',
+    /// expected one of 'body', 'reply_to' (shape reference:
+    /// nask://reference/op)` — never an opaque untagged-enum message,
+    /// so a dense batch never needs an op-by-op bisect.
+    #[schemars(schema_with = "edit_ops_arg_schema")]
+    #[serde(deserialize_with = "deserialize_operations")]
+    pub operations: Vec<serde_json::Value>,
+    /// Validate and report without writing anything. Text mutations
+    /// report their would-be result; the delegated ops (`category_set`,
+    /// the supersedes pair, the line trio) are not simulated — their
+    /// report says so; `search_replace` rejects `dry_run` loudly.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Response text policy: the resulting document is OMITTED from a
+    /// successful result by default (`text_omitted: true` reports the
+    /// omission) — the version token and per-op verdicts suffice, and a
+    /// re-read on demand is one `read` call (a compacted caller can
+    /// recover the text with `read {refresh: true}`). `include_text:
+    /// true` echoes the full resulting document in the result's `text`
+    /// field.
+    #[serde(default)]
+    pub include_text: bool,
+}
+
+/// The wire schema of the raw `operations` array: the field carries
+/// raw JSON values at the
+/// args boundary (so a malformed op reaches the handler for per-op
+/// diagnosis), but the SCHEMA is exactly the generated `Vec<EditOpArg>`
+/// array schema — `{"type":"array","items":{"$ref":"#/$defs/EditOpArg"}}`.
+fn edit_ops_arg_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    <Vec<EditOpArg> as schemars::JsonSchema>::json_schema(generator)
+}
+
+/// Deserialize the raw `operations` array:
+/// a proper JSON array passes through unchanged; a JSON-ENCODED STRING of
+/// an array (a flattened shape agent clients may emit) is decoded and
+/// accepted; every other shape keeps
+/// serde's sequence-oriented error, and a string that is not valid JSON,
+/// or that decodes to a non-array, fails loudly naming the decode
+/// failure.
+fn deserialize_operations<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Array(operations) => Ok(operations),
+        serde_json::Value::String(encoded) => {
+            let decoded = serde_json::from_str::<serde_json::Value>(&encoded).map_err(|error| {
+                serde::de::Error::custom(format!(
+                    "`operations` is a JSON-encoded string that does not decode: {error}; \
+                     send a JSON array of operations"
+                ))
+            })?;
+            serde_json::from_value::<Vec<serde_json::Value>>(decoded).map_err(|error| {
+                serde::de::Error::custom(format!(
+                    "`operations` is a JSON-encoded string that decodes to a non-array value: \
+                     {error}; send a JSON array of operations"
+                ))
+            })
+        }
+        other => serde_json::from_value::<Vec<serde_json::Value>>(other)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+/// One converted `operations` element: a typed element op or
+/// a coordinate splice already lowered to the core unified operation.
+enum ConvertedOp {
+    /// A typed element op (`{"op": "<name>", ...}`).
+    Element(nask_core::element_ops::ElementOp),
+    /// A coordinate splice lowered to the unified operation.
+    Splice(nask_core::unified::UnifiedEditOp),
+    /// The prose `search_replace` fast-follow.
+    SearchReplace(SearchReplaceArgs),
+}
+
+/// The membership class of one RAW operation, derived by key presence
+/// (`op` = element, `kind` = splice) BEFORE conversion — the Design A
+/// mixed-batch routing rule.
+enum RawOpClass {
+    /// Typed element op (`{"op": ...}`).
+    Element,
+    /// Coordinate splice (`{"kind": ...}`).
+    Splice,
+}
+
+fn classify_raw_op(raw: &serde_json::Value) -> Option<RawOpClass> {
+    if raw.get("op").is_some() {
+        Some(RawOpClass::Element)
+    } else if raw.get("kind").is_some() {
+        Some(RawOpClass::Splice)
+    } else {
+        None
+    }
+}
+
+/// The per-op shape-failure verdict: names the op token
+/// from the wire, serde's field-level diagnostic, and the shape
+/// reference — the diagnostic the 11-op bisect session needed.
+fn op_shape_verdict(
+    index: usize,
+    raw: &serde_json::Value,
+    error: &serde_json::Error,
+) -> nask_core::edit_batch::OpVerdict {
+    let name = raw
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| raw.get("kind").and_then(serde_json::Value::as_str))
+        .unwrap_or("unrecognized shape");
+    nask_core::edit_batch::OpVerdict::fail(
+        index,
+        nask_core::edit_batch::EditKind::Update,
+        format!("{name}: {error} (shape reference: nask://reference/op)"),
+        "match the op's documented fields at nask://reference/op — check field names and types"
+            .to_string(),
+    )
+}
+
+/// Convert ONE raw operation with per-op diagnostics.
+/// A shape failure becomes a structured verdict; the batch never fails
+/// with an opaque untagged-enum message.
+fn convert_raw_op(
+    index: usize,
+    raw: &serde_json::Value,
+) -> Result<ConvertedOp, nask_core::edit_batch::OpVerdict> {
+    match classify_raw_op(raw) {
+        Some(RawOpClass::Element) => {
+            // The prose search_replace fast-follow is
+            // discriminated by its `op` name and routed to its own seam.
+            if raw.get("op").and_then(serde_json::Value::as_str) == Some("search_replace") {
+                return serde_json::from_value::<SearchReplaceArgs>(raw.clone())
+                    .map(ConvertedOp::SearchReplace)
+                    .map_err(|error| op_shape_verdict(index, raw, &error));
+            }
+            serde_json::from_value::<nask_core::element_ops::ElementOp>(raw.clone())
+                .map(ConvertedOp::Element)
+                .map_err(|error| op_shape_verdict(index, raw, &error))
+        }
+        Some(RawOpClass::Splice) => serde_json::from_value::<SpliceArgs>(raw.clone())
+            .map_err(|error| op_shape_verdict(index, raw, &error))
+            .and_then(|splice| {
+                splice
+                    .to_unified_op()
+                    .map(ConvertedOp::Splice)
+                    .map_err(|message| {
+                        nask_core::edit_batch::OpVerdict::fail(
+                        index,
+                        nask_core::edit_batch::EditKind::Update,
+                        message,
+                        "fix the operation's kind/selector fields — the shapes are documented at \
+                         nask://reference/op"
+                            .to_string(),
+                    )
+                    })
+            }),
+        None => Err(nask_core::edit_batch::OpVerdict::fail(
+            index,
+            nask_core::edit_batch::EditKind::Update,
+            "an operation needs an `op` key (typed element op) or a `kind` key (coordinate \
+             splice)"
+                .to_string(),
+            "see both vocabularies at nask://reference/op; send ONE vocabulary per batch"
+                .to_string(),
+        )),
+    }
+}
+
+/// Map a core edit error onto the ONE rejection envelope (single
+/// source): a core `Rejected` rides its own verdicts; every other
+/// tool-level failure wraps into the same shape. A failure carrying the
+/// typed mutation precondition contributes the CURRENT token as the
+/// envelope version (the agent needs it to re-read and retry).
+fn rejection_of(
+    error: nask_core::unified::UnifiedEditError,
+) -> nask_core::unified::UnifiedEditRejection {
+    let version = precondition_current(&error);
+    match error {
+        nask_core::unified::UnifiedEditError::Rejected(rejection) => rejection,
+        other => nask_core::unified::UnifiedEditRejection {
+            version,
+            applied: false,
+            error: other.to_string(),
+            ops: Vec::new(),
+            class: nask_core::telemetry::precondition_of(&other)
+                .map(|precondition| precondition.class().to_string()),
+        },
+    }
+}
+
+/// The current token a typed precondition outcome carries, wherever the
+/// unified error folded it (the seam outcome; the envelope needs it to
+/// re-read and retry).
+fn precondition_current(error: &nask_core::unified::UnifiedEditError) -> Option<String> {
+    use nask_core::unified::UnifiedEditError;
+    let (UnifiedEditError::Precondition(precondition)
+    | UnifiedEditError::Batch(nask_core::edit_batch::EditBatchError::Precondition(
+        precondition,
+    ))
+    | UnifiedEditError::Docs(nask_core::doc::DocError::Precondition(precondition))
+    | UnifiedEditError::Issues(nask_core::issue::IssueError::Precondition(precondition))
+    | UnifiedEditError::Links(nask_core::links::LinksError::Precondition(precondition))) = error
+    else {
+        return None;
+    };
+    precondition.current().map(str::to_string)
+}
+
+/// Serialize a rejection envelope, stamping the target's pre-edit
+/// snapshot version when the rejection does not already carry one and a
+/// snapshot exists (the failure path carries the version the agent
+/// needs to re-read).
+fn edit_rejection_json(
+    mut rejection: nask_core::unified::UnifiedEditRejection,
+    vault: &Vault,
+    target: &str,
+) -> String {
+    if rejection.version.is_none() {
+        rejection.version = snapshot_version(vault, target);
+    }
+    serde_json::to_string(&rejection).unwrap_or_else(|_| rejection.error.clone())
+}
+
+/// Best-effort pre-edit snapshot version of a target reference
+/// (`None` when the target itself cannot be resolved or read — the
+/// envelope's `version` is present only when a snapshot exists).
+fn snapshot_version(vault: &Vault, target: &str) -> Option<String> {
+    nask_core::target::resolve(vault, target)
+        .ok()
+        .and_then(|resolved| nask_core::edit_batch::Snapshot::read(vault, &resolved).ok())
+        .map(|snapshot| snapshot.version().to_string())
+}
+
+/// One coordinate-splice operation of the unified `edit` tool (the
+/// legacy flat form: kind/range/section/text).
+//
+// Rides [`EditArgs`] — see the dual-definition note there.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpliceArgs {
+    /// Operation kind: insert | update | replace | delete
+    /// (default update). `update` preserves the selected range's line
+    /// termination (following lines keep their numbers); `replace`
+    /// writes the payload exactly as supplied, so a payload that drops
+    /// or adds the range's trailing newline changes the following line
+    /// structure (the result carries an advisory naming the class and
+    /// the real shift). A payload that would merge a following heading
+    /// into its last line (a section or byte range whose trailing
+    /// separator is not re-supplied) is refused as a structural error
+    /// naming the separator contract.
+    #[serde(default = "default_edit_kind")]
+    pub kind: String,
+    /// 1-based inclusive line range for the operation
+    /// (`[lo, hi]`); for insert, one cursor line
+    /// (`line_count + 1` addresses EOF). Mutually exclusive with
+    /// `section`.
+    #[serde(default)]
+    pub range: Option<(usize, usize)>,
+    /// Root-anchored section path selector for the operation (heading
+    /// titles, matched exactly, first match wins), e.g.
+    /// `["Example", "Summary"]`. Mutually exclusive with `range`.
+    #[serde(default)]
+    pub section: Option<Vec<String>>,
+    /// Replacement or insertion payload; delete operations ignore it.
+    #[serde(default)]
+    pub text: String,
+}
+
+fn default_edit_kind() -> String {
+    "update".to_string()
+}
+
+impl SpliceArgs {
+    /// Convert to the core unified operation.
+    fn to_unified_op(&self) -> Result<nask_core::unified::UnifiedEditOp, String> {
+        let kind = match self.kind.as_str() {
+            "insert" => nask_core::unified::UnifiedEditKind::Insert,
+            "update" => nask_core::unified::UnifiedEditKind::Update,
+            "replace" => nask_core::unified::UnifiedEditKind::Replace,
+            "delete" => nask_core::unified::UnifiedEditKind::Delete,
+            other => {
+                return Err(format!(
+                    "unknown edit kind {other:?}; expected insert, update, replace, or delete"
+                ));
+            }
+        };
+        if self.range.is_some() && self.section.is_some() {
+            return Err(
+                "an edit operation cannot carry both a line range and a section path".to_string(),
+            );
+        }
+        Ok(nask_core::unified::UnifiedEditOp {
+            kind,
+            text: self.text.clone(),
+            range: self.range,
+            section: self.section.clone(),
+        })
+    }
+}
+
+/// One operation of the unified `edit` tool: EITHER a typed element
+/// operation tagged with its `"op"` discriminator OR a coordinate
+/// splice over snapshot lines/sections. The untagged outer form keeps
+/// both vocabularies strictly separate (splice objects reject unknown
+/// keys such as `op`; element objects reject splice keys like `kind`).
+//
+// Discriminator convention: `ElementOp` is serde-internally tagged, so
+// schemars emits its `oneOf` members each carrying an
+// `properties.op.const` — the machine-readable surface the
+// surface-eval harness extracts.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum EditOpArg {
+    /// A typed element operation (`{"op": "<name>", ...}`).
+    Element(nask_core::element_ops::ElementOp),
+    /// A coordinate splice (`{"kind", "range"|"section", "text"}`).
+    Splice(SpliceArgs),
+    /// The prose-level `search_replace` fast-follow:
+    /// `{"op": "search_replace", "anchor", "content"}` — replace a
+    /// UNIQUE anchor (exact-first, then the whitespace/similarity
+    /// tolerant tier) with `content`, atomically, through the versioned
+    /// snapshot. Must run ALONE in its batch.
+    SearchReplace(SearchReplaceArgs),
+}
+
+/// Payload of the `search_replace` op: the prose fast-follow edit.
+/// `anchor` is the unique string to find (a non-unique or missing anchor
+/// is a loud per-op rejection with closest-line suggestions); `content`
+/// replaces the unique matched line, preserving every protected-range
+/// guard and returning the full verification report.
+///
+/// `anchor_only` with no `expect_version` makes the live unique anchor
+/// the only freshness carrier — the call knowingly gives up whole-file
+/// freshness (a
+/// semantic-dependency risk, never a data-loss risk: only the matched
+/// region is replaced). A SUPPLIED `expect_version` is still enforced,
+/// and an ambiguous or missing anchor still rejects loudly. Only the
+/// token-bound default applies without it.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchReplaceArgs {
+    /// The discriminator — always `search_replace`.
+    #[serde(rename = "op")]
+    pub op: String,
+    /// The unique anchor string to find and replace.
+    pub anchor: String,
+    /// The replacement text.
+    pub content: String,
+    /// Anchor-only: run under the live unique
+    /// anchor as the only freshness carrier when no `expect_version` is
+    /// supplied. Omitted/`false` keeps the token-bound default.
+    #[serde(default)]
+    pub anchor_only: Option<bool>,
+}
+
+/// The structured rejection for a batch that MIXES coordinate splices
+/// and typed element ops (element ops run on the document level while
+/// splices address frozen snapshot coordinates; a single batch cannot
+/// order them against each other safely).
+#[must_use]
+fn mixed_batch_rejection(count: usize) -> nask_core::unified::UnifiedEditRejection {
+    let reason = "a batch cannot mix coordinate-range operations and typed element ops".to_string();
+    let suggestion = "split into two edit calls: one with line/section splices,                       one with op-tagged element ops"
+        .to_string();
+    let verdicts: Vec<nask_core::edit_batch::OpVerdict> = (0..count)
+        .map(|index| {
+            nask_core::edit_batch::OpVerdict::fail(
+                index,
+                nask_core::edit_batch::EditKind::Update,
+                reason.clone(),
+                suggestion.clone(),
+            )
+        })
+        .collect();
+    nask_core::unified::UnifiedEditRejection::from(verdicts)
+}
+
+/// Arguments for `doc_import` (mirrors `nask doc import`).
+//
+// Stays dual-defined: the CLI takes `PathBuf`
+// positionals with positionally-matched `--version` tokens; the wire
+// takes string paths plus a single optional version — the shapes
+// diverge by design.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocImportArgs {
+    /// Files to convert: paths under docs/, relative to the vault root.
+    pub paths: Vec<String>,
+    /// Print what would change without writing (nothing is written).
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Backfill the doc type's missing required sections as bare
+    /// headings — skeleton-only, never template placeholder prose (off
+    /// by default — the body is preserved byte-for-byte).
+    #[serde(default)]
+    pub skeleton_only: bool,
+    /// Import as the shape-free `raw` caliber: no required sections,
+    /// title optional, no backfill (a declared type of another name is
+    /// preserved verbatim as `original_type`).
+    #[serde(default)]
+    pub raw: bool,
+    /// Caller-supplied expect-version token for the doc's current
+    /// bytes — required for the overwrite path (re-import that
+    /// rewrites an existing nask doc's frontmatter). The fresh-
+    /// conversion path (foreign file → nask doc) needs no token
+    /// because the freshly generated artifact IS the version. An empty
+    /// or omitted token is allowed when no per-file input takes the
+    /// overwrite path.
+    #[serde(default)]
+    pub expect_version: Option<String>,
+}
+
+/// Summarize a doc's frontmatter. The warning companions start empty;
+/// callers that write a file populate them from the produced artifact
+/// ([`crate::tools::file_warnings`]). The title is the display title
+/// (frontmatter → first H1 → stem), so the `list` tool's
+/// doc arm never renders an empty title for a title-less doc.
+pub(crate) fn summarize_doc(doc: &doc::Doc) -> DocSummary {
+    DocSummary {
+        id: doc.field_str("id").unwrap_or_default(),
+        path: doc.path.display().to_string(),
+        doc_type: doc.field_str("type").unwrap_or_else(|| "doc".into()),
+        title: doc::display_title(doc),
+        status: doc.field_str("status"),
+        warnings: Vec::new(),
+        warnings_count: 0,
+        warnings_truncated: false,
+    }
+}
+
+#[cfg(test)]
+mod lock_order_tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths; module-level exemption per rust-guidelines §Lints"
+    )]
+    use super::*;
+    use std::time::Duration;
+
+    /// Lock-order regression guard: the unified `edit` tool must acquire
+    /// the per-target lock BEFORE the per-vault `mutation_lock` (target
+    /// → vault order), matching every other mutating handler
+    /// (`issue_update`, `issue_create`, ...). The vault → target order
+    /// is the documented-forbidden inversion, deadlocking a concurrent
+    /// same-target `edit` + `issue_update` (a task holding the vault
+    /// lock waits on target A while another holds target A and waits on
+    /// the vault lock).
+    ///
+    /// The proof is deterministic: hold the per-vault `mutation_lock`,
+    /// then spawn the real `edit` handler for a target and poll whether
+    /// it takes the target lock. In target → vault order the handler
+    /// takes the target lock FIRST and then parks on the held vault lock,
+    /// so the target lock is observed held. In the inverted vault → target
+    /// order the handler parks on the held vault lock before ever touching
+    /// the target lock, so the target lock is observed free — the
+    /// deadlock this order prevents.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn edit_acquires_target_lock_before_mutation_lock() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("nask-mcp-lock-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server =
+            NaskServer::with_vault(Vault::init(&root, "TEST")?).expect("server with vault");
+
+        // Prime the per-target lock entry for the record (keyed by target
+        // id); release it so the spawned edit can claim it.
+        let target = "some-target".to_string();
+        drop(server.target_lock(&target).await);
+
+        // Hold the per-vault mutation lock for the whole test.
+        let vault_guard = server.mutation_lock.lock().await;
+
+        // Spawn the real `edit` handler for the same target. Its lock
+        // acquisitions are the only part under test — a stale-version
+        // body would fail the write, but it cannot even reach the write
+        // while the vault lock is held.
+        let server_for_edit = server.clone();
+        let target_for_edit = target.clone();
+        let edit_handle = tokio::spawn(async move {
+            server_for_edit
+                .edit(Parameters(EditArgs {
+                    target: target_for_edit,
+                    expect_version: Some("sha256:0000".to_string()),
+                    operations: Vec::new(),
+                    dry_run: true,
+                    include_text: false,
+                }))
+                .await
+        });
+
+        // Poll the target lock: in the correct order the spawned edit owns
+        // it (it took the target lock, then parked on the held vault
+        // lock). If it is never observed held, the edit must have parked
+        // on the vault lock first — the inversion.
+        let entry = {
+            let map = server.target_locks.lock().await;
+            map.get(&target).expect("primed target lock").clone()
+        };
+        let mut observed_held = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if entry.clone().try_lock_owned().is_err() {
+                // Held by the spawned edit: it got the target lock first.
+                observed_held = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            observed_held,
+            "edit did not take the target lock while the vault lock was held \
+             (it must have acquired vault → target — the lock inversion)"
+        );
+
+        // Cleanup: stop the parked handler and release the vault lock.
+        edit_handle.abort();
+        drop(vault_guard);
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod edit_operations_tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths; module-level exemption per rust-guidelines §Lints"
+    )]
+    use super::*;
+    use serde_json::json;
+
+    /// Parse one `operations` value through the real [`EditArgs`] boundary
+    /// — the same `Parameters<T>` deserialization the MCP router runs.
+    fn parse_operations(operations: &serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
+        serde_json::from_value::<EditArgs>(json!({
+            "target": "TEST-abc123",
+            "expect_version": "sha256:0000",
+            "operations": operations,
+        }))
+        .map(|args| args.operations)
+        .map_err(|error| error.to_string())
+    }
+
+    /// The primary contract: a proper JSON array still deserializes
+    /// untouched.
+    #[test]
+    fn proper_array_parses_unchanged() {
+        let operations = parse_operations(&json!([{"op": "comment_add", "body": "hi"}]))
+            .expect("a proper array deserializes");
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["op"], "comment_add");
+    }
+
+    /// Secondary defense: a JSON-encoded STRING of an array decodes to
+    /// the same operations.
+    #[test]
+    fn string_encoded_array_decodes() {
+        let encoded = json!([{"op": "comment_add", "body": "hi"}]).to_string();
+        let operations =
+            parse_operations(&json!(encoded)).expect("a JSON-encoded array decodes to operations");
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["op"], "comment_add");
+    }
+
+    /// A lone op object is NOT tolerated — the rejection stays the
+    /// sequence-oriented message today's clients observe.
+    #[test]
+    fn single_object_keeps_the_sequence_error() {
+        let error = parse_operations(&json!({"op": "comment_add", "body": "hi"}))
+            .expect_err("a lone object is not a sequence");
+        assert!(
+            error.contains("invalid type: map, expected a sequence"),
+            "the map rejection stays sequence-oriented: {error}"
+        );
+    }
+
+    /// A malformed encoded string fails loudly naming the decode
+    /// failure, never silently.
+    #[test]
+    fn malformed_string_names_the_decode_failure() {
+        let error =
+            parse_operations(&json!("not json")).expect_err("a malformed encoded string rejects");
+        assert!(
+            error.contains("`operations` is a JSON-encoded string that does not decode")
+                && error.contains("send a JSON array of operations"),
+            "the decode failure must be named: {error}"
+        );
+    }
+}

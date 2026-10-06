@@ -1,0 +1,37 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Soft-delete a doc or issue into trash — recoverable and lossless via `restore`; token-mandatory, other target kinds reject. Details: nask://guide/editing.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "expect_version": {
+        "default": null,
+        "description": "The target's expect-version token: a stale token rejects loudly.\nThe wire field is OPTIONAL so an omitted token reaches the typed\n`precondition_required` envelope (never a deserialize transport\nerror); a token from any read surface is accepted — the write\nboundary compares it against the current bytes.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "target": {
+        "description": "Target reference: a doc id / file stem / documented path, or an\nissue id (the same resolution as the `read` tool). Only live docs\nand issues can be deleted.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "target"
+    ],
+    "type": "object"
+  },
+  "name": "delete"
+}

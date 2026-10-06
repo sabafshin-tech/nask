@@ -1,0 +1,284 @@
+# Op map: old tool name -> surviving unified tool + operation
+# discriminator — one row per removed name.
+#
+# A non-empty [map] MUST also declare the landing stage in [meta] (the
+# metrics.json `stage` value and the findings-digest title — data here,
+# never hardcoded in surface_eval.rs).
+[meta]
+stage = "post_8gfh_s5_list_kind"
+title = "POST-8GFH S5 (list(kind) + subtask absorption)"
+#
+# Shape (one block per removed name):
+#
+# [map.<retired_name>]
+# tool = "edit"
+# op = "<discriminator>"
+#
+# Semantics for the harness:
+# - manifest `expect_tool` may name either a live tool or a key of [map];
+# - UNIQUE means one winner across BOTH levels (tool + op variant);
+# - op variants are extracted from the unified inputSchema $defs/oneOf
+#   const discriminators (the serde-tag convention).
+[map]
+[map.doc_frontmatter_set]
+tool = "edit"
+op = "frontmatter_set"
+
+[map.doc_frontmatter_set_json]
+tool = "edit"
+op = "frontmatter_set_json"
+
+[map.doc_frontmatter_remove]
+tool = "edit"
+op = "frontmatter_remove"
+
+[map.doc_category_set]
+tool = "edit"
+op = "category_set"
+
+[map.doc_link_add]
+tool = "edit"
+op = "link_add"
+
+[map.doc_link_edit]
+tool = "edit"
+op = "link_edit"
+
+[map.doc_link_remove]
+tool = "edit"
+op = "link_remove"
+
+[map.doc_wikilink_add]
+tool = "edit"
+op = "wikilink_add"
+
+[map.doc_wikilink_edit]
+tool = "edit"
+op = "wikilink_edit"
+
+[map.doc_wikilink_remove]
+tool = "edit"
+op = "wikilink_remove"
+
+# The block-elements mutation family routes through `edit`; the line
+# trio routes through the same seam.
+[map.doc_section_add]
+tool = "edit"
+op = "section_add"
+
+[map.doc_section_move]
+tool = "edit"
+op = "section_move"
+
+[map.doc_section_delete]
+tool = "edit"
+op = "section_delete"
+
+[map.doc_table_insert_row]
+tool = "edit"
+op = "table_insert_row"
+
+[map.doc_table_insert_column]
+tool = "edit"
+op = "table_insert_column"
+
+[map.doc_item_add]
+tool = "edit"
+op = "item_add"
+
+[map.doc_callout_add]
+tool = "edit"
+op = "callout_add"
+
+[map.doc_codeblock_add]
+tool = "edit"
+op = "codeblock_add"
+
+[map.doc_codeblock_edit]
+tool = "edit"
+op = "codeblock_edit"
+
+[map.doc_codeblock_remove]
+tool = "edit"
+op = "codeblock_remove"
+
+[map.doc_details_add]
+tool = "edit"
+op = "details_add"
+
+[map.doc_details_edit]
+tool = "edit"
+op = "details_edit"
+
+[map.doc_details_remove]
+tool = "edit"
+op = "details_remove"
+
+# The relationships mutation family routes through `edit` on BOTH
+# entities — the doc/issue mirror pairs share one op tag, the entity
+# rides the batch `target` arg. The read lists (doc/issue_related_list,
+# doc/issue_supersedes_list, doc/issue_comment_list) have their own rows.
+[map.doc_related_add]
+tool = "edit"
+op = "related_add"
+
+[map.issue_related_add]
+tool = "edit"
+op = "related_add"
+
+[map.doc_related_remove]
+tool = "edit"
+op = "related_remove"
+
+[map.issue_related_remove]
+tool = "edit"
+op = "related_remove"
+
+[map.doc_supersedes_add]
+tool = "edit"
+op = "supersedes_add"
+
+[map.issue_supersedes_add]
+tool = "edit"
+op = "supersedes_add"
+
+[map.doc_supersedes_remove]
+tool = "edit"
+op = "supersedes_remove"
+
+[map.issue_supersedes_remove]
+tool = "edit"
+op = "supersedes_remove"
+
+[map.doc_comment_add]
+tool = "edit"
+op = "comment_add"
+
+[map.issue_comment_add]
+tool = "edit"
+op = "comment_add"
+
+# The line-surgery trio routes through `edit` as delegated element ops
+# on the unified line seam.
+[map.doc_line_insert]
+tool = "edit"
+op = "line_insert"
+
+[map.doc_line_replace]
+tool = "edit"
+op = "line_replace"
+
+[map.doc_line_remove]
+tool = "edit"
+op = "line_remove"
+
+# The query pair routes through `search` via the `scope` enum param.
+# The harness extracts the scope values from the flat input schema and
+# resolves UNIQUE across (tool, scope).
+[map.doc_query]
+tool = "search"
+op = "docs"
+
+[map.issue_query]
+tool = "search"
+op = "issues"
+
+# The 11 element list reads route through the ONE `list_elements` tool
+# via the `element` enum param. The element value IS the route
+# discriminator; the entity-specific names collapse onto it
+# (related/supersedes/comment serve BOTH entities — the entity rides
+# the `target` arg, resolved by the target resolver).
+[map.doc_codeblock_list]
+tool = "list_elements"
+op = "codeblock"
+
+[map.doc_details_list]
+tool = "list_elements"
+op = "details"
+
+[map.doc_link_list]
+tool = "list_elements"
+op = "link"
+
+[map.doc_wikilink_list]
+tool = "list_elements"
+op = "wikilink"
+
+[map.doc_related_list]
+tool = "list_elements"
+op = "related"
+
+[map.issue_related_list]
+tool = "list_elements"
+op = "related"
+
+[map.doc_supersedes_list]
+tool = "list_elements"
+op = "supersedes"
+
+[map.issue_supersedes_list]
+tool = "list_elements"
+op = "supersedes"
+
+[map.doc_comment_list]
+tool = "list_elements"
+op = "comment"
+
+[map.issue_comment_list]
+tool = "list_elements"
+op = "comment"
+
+[map.issue_subtask_list]
+tool = "list_elements"
+op = "subtask"
+
+# The doc_read family routes through the ONE `read` tool via the `view`
+# enum param. The view value IS the route discriminator; category and
+# the frontmatter get/list pair land on view=meta (no dedicated views).
+[map.doc_read]
+tool = "read"
+op = "full"
+
+[map.doc_toc]
+tool = "read"
+op = "toc"
+
+[map.doc_section_read]
+tool = "read"
+op = "section"
+
+[map.doc_table_rows]
+tool = "read"
+op = "table"
+
+[map.doc_links]
+tool = "read"
+op = "links"
+
+[map.doc_category_get]
+tool = "read"
+op = "meta"
+
+[map.doc_frontmatter_get]
+tool = "read"
+op = "meta"
+
+[map.doc_frontmatter_list]
+tool = "read"
+op = "meta"
+
+# The entity listings route through the ONE `list(kind: doc|issue)`
+# tool; the kind value IS the route discriminator. The subtask toggle
+# routes through `issue_update` as the `subtask` op (the one-member
+# op-tagged SubtaskOp enum — the serde-tag convention on a flat schema).
+[map.doc_list]
+tool = "list"
+op = "doc"
+
+[map.issue_list]
+tool = "list"
+op = "issue"
+
+[map.issue_subtask_set]
+tool = "issue_update"
+op = "subtask"
