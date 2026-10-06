@@ -1,4 +1,5 @@
-# Repository tool pins (non-cargo). Rust stays rustup-managed per rust-toolchain.toml.
+# Repository tool pins (non-cargo). rustup is pinned here; the Rust toolchain
+# itself stays rustup-managed from rust-toolchain.toml.
 [tools]
 "aqua:j178/prek" = "0.5.5"
 "aqua:google/addlicense" = "1.2.0"
@@ -8,3 +9,4 @@
 "aqua:gitleaks/gitleaks" = "8.30.1"
 "aqua:EmbarkStudios/cargo-deny" = "0.20.2"
 "aqua:rustsec/rustsec/cargo-audit" = "0.22.2"
+"aqua:rust-lang/rustup" = "1.29.1"
