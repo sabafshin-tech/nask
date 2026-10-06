@@ -1,0 +1,62 @@
+# Search and listing
+
+Search is the ranked query DSL over the whole vault; listing is the
+structured inventory of docs, issues, and their elements. Both read the
+same graph and index state, and both paginate.
+
+## Search scopes
+
+`search` runs one query over the vault; the `scope` parameter narrows
+the corpus:
+
+- `all` — docs and issues together (the default).
+- `docs` — documents only.
+- `issues` — the issue queue only.
+
+## The query DSL
+
+The DSL combines free-text terms with field filters (`type:`,
+`status:`, `id:`, `links:`, `code:`, quoted phrases). An empty query
+matches everything in scope. The full grammar, every field, and the
+scope semantics are in [Query DSL reference](../reference/query-dsl.md).
+
+## Results
+
+Results are ranked hits with their paths and match context; `limit` and
+`offset` page through them. A hit names the file and the line context so
+a follow-up read can target it directly.
+
+## Listing
+
+`list` is the one listing surface: `kind: doc` with the `doc_type`
+filter, or `kind: issue` with status, issue type, sort, label, and
+reverse; both paginate with `limit` and `offset`. `list` with `parent`
+set enumerates the live children of one issue — the hierarchy read.
+The listing is per-file resilient: unparseable files ride an `errors`
+list instead of failing the call, and not-yet-imported docs are
+reported separately as `unimported`.
+
+`list_elements` lists one element kind of any doc or issue target:
+comments, codeblocks, details, links, wikilinks, related entries,
+supersedes edges, or subtasks. Each kind returns the durable inventory
+with the indexes the edit ops address.
+
+## Index staleness
+
+The full-text index is derived state under `.nask/`. With `index.auto:
+true` (the default) searches refresh it before answering; with
+`index.auto: false` searches use the last build and warn when it is
+stale. `nask vault index rebuild` rebuilds explicitly — forced,
+idempotent, and writing only the derived index, never vault content;
+concurrent rebuilds and search-path refreshes serialise on the
+index-build lock. `vault_info` reports the staleness classification
+plus the rebuild hint.
+
+## See also
+
+- [Query DSL reference](../reference/query-dsl.md) — the grammar and
+  fields.
+- [Links and references](links.md) — how hits resolve.
+- [Validation, lint, and doctor](validation.md) — repairing stale state.
+- [Troubleshooting and recovery](troubleshooting.md) — stale-index
+  recovery.

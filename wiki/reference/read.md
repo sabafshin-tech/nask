@@ -1,0 +1,109 @@
+# The read surface: views and parameters
+
+`read` is the single read surface for any target — a doc id, stem, or
+path, an issue id, an archived issue id, or a plain Markdown path —
+switched by its `view` parameter. This page is the full view matrix and
+the parameter contract; the write side is [Editing: batches, line
+surgery, and tokens](../guide/editing.md).
+
+## Views
+
+| View | Serves | Accepted parameters |
+| --- | --- | --- |
+| `full` | the numbered read: 1-based lines in full-document coordinates with byte-exact text, leading with the canonical section map | `range`, `all`, `refresh`, `map_free` |
+| `map` | the section map only — bounded structure, no body lines | none |
+| `slice` | the section map plus one targeted slice | exactly one of `section` / `range`, plus `all`, `refresh`, `map_free` |
+| `markdown` | the cooked read: the canonical document text (the version preimage) — frontmatter and folds included, no map, line numbers, caps, or markers | none |
+| `version` | the bare version-token fetch: `{view, id, version}` at constant cost, no body — live docs and issues, archived ids, and plain Markdown | none |
+| `meta` | doc or live-issue metadata, every frontmatter field in source order, and the research category | none |
+| `section` | one section's Markdown by heading path (children included) | `section` (optional; an empty path reads the whole body) |
+| `table` | the first GFM table of a section: header cells plus data rows | `section` (required), `rows` |
+| `toc` | the auto `## Table of Contents` entries and their presence | none |
+| `links` | the wikilink graph view: forward links, backlinks, orphans, dangling | none |
+| `integrity` | every wikilink and internal link classified resolved, self, archived, unresolved, or trash | none |
+| `neighbors` | the typed N-hop neighborhood, depth-, edge-, and direction-filtered | `depth`, `edge`, `direction` |
+| `path` | the shortest typed path to another target | `to` (required), `edge` |
+| `overview` | the whole-vault summary: counts, archive/orphan/dangling totals, clusters, link-integrity summary | none |
+
+`full` and `slice` lead with the canonical section map unless
+`map_free` drops it for a smaller payload. The doc-scoped views
+(`section`, `table`, `toc`, `links`) reject non-doc targets loudly,
+naming the working alternatives; `meta` serves docs and live issues.
+
+## Parameters
+
+- `target` names the entity; it accepts the forms above.
+- The opt-in flags are `map_free: true` (drop the section map),
+  `full_payload: true` (return the full serialized result in `content`
+  as well), `all: true` (include hidden protected lines, each flagged),
+  and `refresh: true` (serve the body even when this session already
+  received the same version and span).
+- `range` is a 1-based inclusive `[lo, hi]` line range in
+  full-document coordinates; it disables the line cap.
+- `section` is a root-anchored heading path — each segment a heading
+  title, matched exactly against the section map. It resolves
+  exact-first, then by a unique leaf across all sections; an ambiguous
+  leaf rejects naming its candidates. An empty path reads the whole
+  body.
+- `rows` slices one table's data rows by 1-based inclusive range.
+- `depth` (1–3), `edge` (`all`, `wikilink`, `related`, `supersedes`),
+  and `direction` (`both`, `in`, `out`) tune `neighbors`; `edge` also
+  filters `path`.
+- `to` names the other endpoint of a `path` read; a missing path is
+  reported loudly.
+
+## Result shape
+
+`full` line objects carry the byte-exact text; `terminator` rides only
+when the line does not end in LF, `protected` only when the line is a
+hidden protected line, and `section` only when it changes (absent keeps
+the previous value; the first line always carries it). Every `full`
+read carries bounded telemetry (`metrics`), and every result carries
+the `view` discriminator.
+
+A repeated read of an unchanged body (same version, covered span)
+serves a `file_unchanged` stub — `unchanged: true` plus the version and
+the previous range — instead of re-emitting the body; `refresh: true`
+serves the body anyway (the recovery after a long session). Instruction
+docs (AGENTS.md, CLAUDE.md, README.md, SKILL.md) and the metadata views
+never stub. The `toc` view serves the entries, the rendered block, and
+whether the section is present; with the per-type toggle off it adds a
+loud actionable note. The doc porcelain verbs (`nask doc show`, `toc`,
+`links`, `section read`, `table rows`, `frontmatter get`,
+`frontmatter list`, `category get`) route through these same readers.
+
+The `markdown` view serves the document verbatim in `content` with the
+`version` token — the token is the SHA-256 of `content`, so the payload
+is self-binding. It is never stubbed, and over the content gate the
+result ships a compact summary in `content` with the payload in
+`structuredContent`; `full_payload: true` restores the serialized
+JSON. On the CLI, `--mode markdown` prints the document verbatim with
+no `target:` / `version:` trailers.
+
+The `version` view is the bare-token fetch — distinct from the other
+version-RETURNING views, which serve their payloads alongside the
+token: it returns `{view, id, version}` only, at constant cost, and is
+never stubbed. On the CLI, `--mode version` prints the bare token line,
+so `nask read <target> --mode version | nask edit <target>
+--expect-version -` composes.
+
+## Version tokens
+
+Every version-returning view serves the target's current version token:
+`full`, `map`, `slice`, `markdown`, `meta`, `section`, `table`, `toc`,
+`links`, and
+`integrity` — plus the `version` view, which serves the token alone.
+`neighbors` and `path` serve no version, and the
+`overview` payload's `version` is a graph fingerprint, not the target's
+content version. Take the token for the next write from a
+version-returning view (or from a mutation's own result).
+
+## See also
+
+- [Editing: batches, line surgery, and tokens](../guide/editing.md) —
+  the write side of the contract.
+- [Search and listing](../guide/search.md) — finding targets to read.
+- [Links and references](../guide/links.md) — the graph views in
+  context.
+- [Overview: the vault, docs, and issues](../guide/overview.md) — the
+  vault model.

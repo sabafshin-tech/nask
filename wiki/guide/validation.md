@@ -1,0 +1,92 @@
+# Validation, lint, and doctor
+
+Validation checks every doc and issue against the schema and the
+conformance rules, and lints the files for Markdown and native findings.
+Doctor repairs the derived and structural state it can; lint reports.
+
+## The validate loop
+
+```console
+nask vault validate
+```
+
+A clean vault exits `0`; findings report their rule, severity, and line
+and exit `1`; a failure to run at all exits `2`. The scoped form takes
+paths, and `--findings-only` hides clean files. The loop is create →
+fill → validate → fix findings → re-validate clean.
+
+## Finding classes
+
+- **SECTIONS** — a required section is missing (or, under `strict`, an
+  undeclared heading appears at a declared level).
+- **FRONTMATTER** — a frontmatter value has the wrong type, or the raw
+  YAML has duplicate keys (`frontmatter_duplicate`).
+- **Schema** — the document fails the type's schema check.
+- **Link rules** — `RELATED`, `RELTARGET`, `RELISSUE`: path references
+  and link forms that must use a wikilink instead.
+- **Supersede graph** — cycles, orphans, self-references, and
+  asymmetric `supersedes`/`superseded_by` pairs.
+- **Native rules** — nask's own checks over the document, from parsing
+  through layout, hierarchy, tables, and archive integrity. Their ids
+  and the full lint policy are in [Lint rules: nask policy and the rumdl
+  catalogue](../reference/lint.md).
+
+Severities are configured per rule under `conformance:` — `error`,
+`warn`, or `silent` — and the config page
+[Configuring conformance, sections, and lint](../config/conformance.md)
+documents every key.
+
+## Embedded block validation
+
+Fenced blocks that render as content — mermaid, katex, math, plantuml,
+gantt — are validated by lint and `validate`. The mode is config-gated:
+
+```yaml
+lint:
+  blocks: heuristic   # strict | heuristic (default heuristic)
+```
+
+`heuristic` (the default) runs fast structural checks: known mermaid
+diagram types and directions, even `$` counts and brace balance for
+katex and math, and `@startuml`/`@enduml` framing for plantuml.
+`strict` runs the official parsers instead, reporting rule ids,
+severities, and source spans; plantuml stays structural. Comment-only
+mermaid diagrams are valid in both modes, and an unknown `lint.blocks`
+value is a loud error, never a silent fallback.
+
+## Doctor repair
+
+`nask vault doctor` reports; `nask vault doctor fix` repairs the
+catalogued areas — section backfill, workflow pinning, slug and layout
+normalisation, template and archive hygiene, index rebuild — and never
+touches content it cannot repair safely. Two findings stay report-only
+by design: `COLLISION` (two managed files differing only by case) and
+`READONLY` (a managed file without write bits) name the manual repair.
+
+## Formatting
+
+`vault_fmt` formats Markdown with the fix-based engine: every available
+fix — the Markdown rules and the rumdl `MD0xx` set — is applied over
+the vault or the named files, and only what a fix changes is rewritten
+(untouched bytes stay byte-identical). A file whose protected ranges
+(managed sections, folded tails, managed frontmatter) would change is
+refused and reported as a conflict, as are non-converged or
+newly-failing fixes. The CLI writes by default and previews with
+`--check`; the tool's `check: true` previews without writing, and its
+`rules` scope names the rule ids to apply.
+
+## Lint
+
+`nask lint` runs the Markdown rules plus the native rules over the vault
+or specific paths; a vault `.rumdl.toml` overrides the rule lists. Lint
+is the report-only half of the same engine `validate` uses.
+
+## See also
+
+- [Lint rules: nask policy and the rumdl catalogue](../reference/lint.md)
+  — every native rule id and the rumdl rule catalogue.
+- [Configuring conformance, sections, and lint](../config/conformance.md)
+  — severities and the block-parser mode.
+- [Troubleshooting and recovery](troubleshooting.md) — reading failures.
+- [Docs: types, templates, and conformance](docs.md) — the authoring
+  loop.
