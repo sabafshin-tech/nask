@@ -5896,8 +5896,7 @@ fn tool_annotations_for_cli() -> Vec<ToolAnnotation> {
         .collect()
 }
 
-/// `nask mcp`: run the MCP server in this process — the server ships
-/// inside `nask`, so there is no sibling binary to look up or exec.
+/// `nask mcp`: run the MCP server.
 ///
 /// stdio (default) serves the newline-delimited JSON-RPC frames on
 /// stdout with logs on stderr; HTTP mode (`--http`) passes the resolved

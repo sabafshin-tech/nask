@@ -286,38 +286,44 @@ fn folded_family_grammars_stay_frozen() {
     }
 }
 
-/// `nask mcp` runs the MCP server in this process — the single binary
-/// ships the server, so the subcommand's own help must state that and
-/// must not resurrect a sibling-binary requirement.
+/// `nask mcp`'s help states what the command does — the serving shape —
+/// and carries no packaging story: nothing about siblings, second or
+/// single binaries, install routes, or where the server is composed.
 #[test]
-fn mcp_help_states_in_process_serving() {
+fn mcp_help_states_the_serving_shape_without_packaging_narrative() {
     let help = render_help(&["mcp"]);
     let unwrapped = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        !unwrapped.contains("nask-mcp"),
-        "the mcp help must not name a sibling binary:\n{help}"
+        unwrapped.contains("Run the MCP server"),
+        "the mcp help must state what the command does:\n{help}"
     );
     assert!(
-        !unwrapped.contains("sibling"),
-        "the mcp help must not state a sibling-install requirement:\n{help}"
+        unwrapped.contains("stdio") && unwrapped.contains("streamable HTTP"),
+        "the mcp help must name both transports:\n{help}"
     );
-    assert!(
-        unwrapped.contains("in this process"),
-        "the mcp help must state in-process serving:\n{help}"
-    );
-    assert!(
-        unwrapped.contains("no second binary"),
-        "the mcp help must deny the second-binary requirement:\n{help}"
-    );
+    for phrase in [
+        "nask-mcp",
+        "sibling",
+        "second binary",
+        "single binary",
+        "ships inside",
+        "in this process",
+        "install",
+        "alongside",
+    ] {
+        assert!(
+            !unwrapped.contains(phrase),
+            "the mcp help must carry no packaging narrative ({phrase:?}):\n{help}"
+        );
+    }
 }
 
-/// The README quick start must document the single `nask` binary the same
-/// way the CLI help states it — `nask mcp` runs the server in process,
-/// with no second binary to install. The note must state an install route
-/// that exists (`cargo install --path crates/nask-cli`) and must not
-/// claim a release carrier that does not ship yet.
+/// The README quick start must document one install route and the
+/// `nask mcp` invocation — never a binary pair. The route must exist at
+/// HEAD (`cargo install --path crates/nask-cli`) and must not claim a
+/// release carrier that does not ship yet.
 #[test]
-#[ignore = "the README is not yet populated; re-enable when its Quick start documents the single binary"]
+#[ignore = "the README is not yet populated; re-enable when its Quick start lands"]
 fn readme_quick_start_documents_the_single_binary() {
     let readme = std::fs::read_to_string(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
