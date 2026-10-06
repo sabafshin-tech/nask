@@ -29,7 +29,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use nask_core::config;
-use nask_core::issue::{ALL_STATUSES, Issue, IssueStatus, Priority};
+use nask_core::issue::{Issue, IssueStatus, Priority};
 use nask_core::oslc::{
     BUILT_IN_TYPE_CLASSES, OslcState, OslcTypeClass, StatePredicate, StatePredicates, type_class,
 };
