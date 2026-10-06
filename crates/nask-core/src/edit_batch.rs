@@ -3360,7 +3360,7 @@ mod atomic_write_tests {
             fs::create_dir_all(&dir).unwrap();
             let target = dir.join("note.md");
             fs::write(&target, &old).unwrap();
-            let _guard = DirPermGuard(&dir);
+            let restore = DirPermGuard(&dir);
             if fail {
                 #[cfg(unix)]
                 {
@@ -3379,7 +3379,11 @@ mod atomic_write_tests {
                 leftover_temps(&dir, "note.md").is_empty(),
                 "no temp file is left behind"
             );
-            fs::remove_dir_all(&dir).ok();
+            // Restore permissions before the remove: the injected read-only
+            // case leaves the directory 0o555, and `remove_dir_all` needs the
+            // parent writable to succeed.
+            drop(restore);
+            fs::remove_dir_all(&dir).unwrap();
         }
     }
 }
