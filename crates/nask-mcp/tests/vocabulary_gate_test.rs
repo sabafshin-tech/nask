@@ -88,7 +88,7 @@ fn live_mcp_prompt_descriptors_carry_no_process_vocabulary() {
     );
 }
 
-/// G4c: the resource listing (the served `resources/list` records) carries
+/// The resource listing (the served `resources/list` records) carries
 /// zero banned vocabulary — the descriptors and every static resource
 /// name/title.
 #[test]
@@ -128,12 +128,12 @@ fn the_descriptor_scan_fails_on_the_pre_fix_schema_shape() {
     let findings = scan_text("mcp/tool/edit", pre_fix);
     assert!(
         findings.iter().any(|finding| finding.class == "adr-ref"),
-        "the descriptor scan must catch the pre-fix ADR ref: {findings:?}"
+        "the descriptor scan must catch the adr-ref class: {findings:?}"
     );
     assert!(
         findings
             .iter()
             .any(|finding| finding.class == "internal-contract"),
-        "the descriptor scan must catch the CAS-RMW jargon: {findings:?}"
+        "the descriptor scan must catch the internal-contract class: {findings:?}"
     );
 }

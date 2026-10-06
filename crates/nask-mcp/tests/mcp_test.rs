@@ -286,7 +286,7 @@ fn first_text(result: &rmcp::model::CallToolResult) -> String {
 /// Hard ceiling on one tool call inside a test:
 /// a regression that strands a pending request — a killed server task,
 /// a lost response frame — must fail in 30 s with the test and phase
-/// named, never hang the suite forever (the CI-killer class of failure).
+/// named, never hang the suite forever (the suite-killer class of failure).
 async fn bounded_call(
     phase: &'static str,
     client: &Client,
@@ -327,7 +327,7 @@ async fn ping_tool_is_deleted_and_unroutable() -> anyhow::Result<()> {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert!(
         !names.contains(&"ping"),
-        "ping must be gone from the registry after NASK-8gfh slice 1: {names:?}"
+        "ping must be gone from the registry: {names:?}"
     );
     // The call fails at the protocol level (unknown tool) or as an
     // isError result, depending on where the router rejects it.
@@ -3863,7 +3863,7 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
         .await?;
     assert!(
         rejected.is_error.unwrap_or(false),
-        "frontmatter is NOT an element kind (owner ruling): {}",
+        "frontmatter is NOT an element kind: {}",
         first_text(&rejected)
     );
 
@@ -6934,7 +6934,7 @@ async fn issue_update_rejects_line_break_labels_without_writing() -> anyhow::Res
 
     // Remove path: a hand-written frontmatter can carry an
     // escaped-newline label; removing it must be refused, not rendered
-    // into a History entry the issue can no longer parse.
+    // into a History entry the issue cannot parse.
     let id = create_issue(&client, "Carried label", "body").await?;
     let issue_path = nask_core::issue::find_issue_path(&vault, &id).expect("live issue path");
     let text = fs::read_to_string(&issue_path)?.replace("labels: []", "labels:\n- \"a\\nb\"");
@@ -8377,7 +8377,7 @@ async fn issue_update_subtask_op_on_archived_issue_refreshes_structured_state() 
     );
     assert!(
         line.contains(r#""subtasks":[{"text":"one","done":true},{"text":"two","done":true}]"#),
-        "structured subtasks must refresh with the body (NASK-g6i3): {line}"
+        "structured subtasks must refresh with the body: {line}"
     );
 
     teardown(server_handle, client).await;
@@ -8982,7 +8982,7 @@ async fn doctor_fix_runs_the_shared_catalogue() -> anyhow::Result<()> {
     );
     assert!(
         !vault.issues_dir().exists(),
-        "a dry run must not materialise the layout scaffolding (NASK-5ytuzr)"
+        "a dry run must not materialise the layout scaffolding"
     );
     assert!(
         !vault.index_dir().join("meta.json").exists(),
@@ -9713,7 +9713,7 @@ async fn resource_hints_ride_discover_ingress() -> anyhow::Result<()> {
         server.serve(server_transport).await?.waiting().await?;
         anyhow::Ok(())
     });
-    // The exact already-green discover pattern of the instructions test.
+    // The exact discover pattern of the instructions test.
     let client = TestClient
         .serve_with_lifecycle(
             client_transport,
@@ -12364,7 +12364,7 @@ async fn retired_query_pair_deleted_and_unroutable() -> anyhow::Result<()> {
     for retired in ["doc_query", "issue_query"] {
         assert!(
             !names.contains(&retired),
-            "{retired} must be gone from the registry after NASK-8gfh slice 2: {names:?}"
+            "{retired} must be gone from the registry: {names:?}"
         );
         let result = client.call_tool(CallToolRequestParams::new(retired)).await;
         match result {
@@ -12773,7 +12773,7 @@ async fn retired_read_family_deleted_and_unroutable() -> anyhow::Result<()> {
     ] {
         assert!(
             !names.contains(&retired),
-            "{retired} must be gone from the registry after NASK-8gfh slice 4: {names:?}"
+            "{retired} must be gone from the registry: {names:?}"
         );
         let result = client.call_tool(CallToolRequestParams::new(retired)).await;
         match result {
@@ -12815,7 +12815,7 @@ async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<
     for retired in RETIRED {
         assert!(
             !names.contains(retired),
-            "{retired} must be gone from the registry after NASK-8gfh slice 3: {names:?}"
+            "{retired} must be gone from the registry: {names:?}"
         );
         let result = client.call_tool(CallToolRequestParams::new(*retired)).await;
         match result {
@@ -12850,7 +12850,7 @@ async fn retired_listing_trio_deleted_and_unroutable() -> anyhow::Result<()> {
     for retired in RETIRED {
         assert!(
             !names.contains(retired),
-            "{retired} must be gone from the registry after NASK-8gfh slice 5: {names:?}"
+            "{retired} must be gone from the registry: {names:?}"
         );
         let result = client.call_tool(CallToolRequestParams::new(*retired)).await;
         match result {
@@ -15465,7 +15465,7 @@ fn relationships_family_tools_removed_and_ops_reachable() {
     ] {
         assert!(
             !names.contains(read),
-            "{read} folds into list_elements (NASK-8gfh slice 3)"
+            "{read} folds into list_elements"
         );
     }
     assert!(
@@ -15728,7 +15728,7 @@ async fn edit_decodes_string_encoded_operations_and_keeps_sequence_rejections() 
         "the encoded-array write landed: {text}"
     );
 
-    // (c) a lone object keeps today's sequence-oriented rejection.
+    // (c) a lone object keeps the sequence-oriented rejection.
     let version = read_version(&client, &id).await?;
     let lone = bounded_call(
         "edit lone object",
@@ -17753,7 +17753,7 @@ async fn issue_archive_compacts_closed_issues_and_round_trips() -> anyhow::Resul
 }
 
 // ---------------------------------------------------------------------------
-// archive hydrate verb (B6a): MCP `archive_hydrate` parity
+// archive hydrate verb: MCP `archive_hydrate` parity
 // ---------------------------------------------------------------------------
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 //!
 //! Contract: the committed files under `tests/surface_eval/` are the golden
 //! record of the surface's selection quality, measured mechanically
-//! (zero-LLM, CI-fast, in-process). Three instruments, one test each:
+//! (zero-LLM, fast, in-process). Three instruments, one test each:
 //!
 //! 1. `manifest_is_wellformed` — the 38-case eval manifest is internally
 //!    consistent: verbs from the closed lexicon, classes partitioned into
@@ -17,7 +17,7 @@
 //!    `serde_json` of the full tool-record array from the REAL registry walk
 //!    (`NaskServer::tool_router().list_all()`), plus per-tool derived fields
 //!    and pairwise nsim/dsim/ssim components persisted into `baseline/
-//!    registry.json` for future re-analysis WITHOUT regeneration. Bill and
+//!    registry.json` for re-analysis WITHOUT regeneration. Bill and
 //!    content drift between stages is REPORTED (finding-style), never
 //!    failed: a drift may be a deliberate fold landing. Byte-exact content
 //!    freezing remains `surface_snapshots.rs`' job.
@@ -140,7 +140,7 @@ struct Case {
     /// Stable case id (unique across the manifest).
     id: String,
     /// `core` (must stay UNIQUE-resolved) or `probe` (deliberately
-    /// confusable today; kept as fold-disambiguation evidence).
+    /// confusable; kept as fold-disambiguation evidence).
     class: String,
     /// One of the eight aggregation families.
     family: String,
@@ -215,7 +215,7 @@ fn load_manifest(dir: &Path) -> Manifest {
         .unwrap_or_else(|e| panic!("manifest {} must parse as TOML: {e}", path.display()))
 }
 
-/// Load the (currently empty) op map.
+/// Load the op map.
 fn load_op_map(dir: &Path) -> OpMap {
     let path = dir.join(OP_MAP_FILE);
     let text = fs::read_to_string(&path)
@@ -1893,7 +1893,7 @@ fn registry_bill_matches_baseline() {
     }
     if !unflagged.is_empty() {
         findings.push(format!(
-            "NO LONGER FLAGGED pairs ({}): {}",
+            "UNFLAGGED pairs ({}): {}",
             unflagged.len(),
             unflagged
                 .iter()
@@ -2251,7 +2251,7 @@ fn eval_metrics_match_baseline() {
         drift.push(format!("NEWLY FLAGGED pair: {a} ↔ {b}"));
     }
     for (a, b) in &lost {
-        drift.push(format!("NO LONGER FLAGGED pair: {a} ↔ {b}"));
+        drift.push(format!("UNFLAGGED pair: {a} ↔ {b}"));
     }
 
     // Top dsim movers naming the perturbed neighborhood.

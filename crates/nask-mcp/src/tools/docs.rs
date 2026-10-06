@@ -1268,7 +1268,7 @@ mod edit_operations_tests {
     }
 
     /// A lone op object is NOT tolerated — the rejection stays the
-    /// sequence-oriented message today's clients observe.
+    /// sequence-oriented message clients observe.
     #[test]
     fn single_object_keeps_the_sequence_error() {
         let error = parse_operations(&json!({"op": "comment_add", "body": "hi"}))

@@ -245,9 +245,8 @@ fn stdio_smoke_folded_block_element_ops() {
     assert_eq!(
         names.len(),
         23,
-        "18 router tools post-8gfh-s5 + resource_get + delete/restore + issue_archive + \
-         reindex + NASK-ahnt1m B2 config/config_set + NASK-2hmtjn B3 doctor_fix + \
-         vault_fmt + archive_hydrate: {names:?}"
+        "18 router tools + resource_get + delete/restore + issue_archive + \
+         reindex + config/config_set + doctor_fix + vault_fmt + archive_hydrate: {names:?}"
     );
     for retired in [
         "doc_read",
@@ -479,9 +478,8 @@ fn stdio_smoke_folded_relationship_ops() {
     assert_eq!(
         names.len(),
         23,
-        "18 router tools post-8gfh-s5 + resource_get + delete/restore + issue_archive + \
-         reindex + NASK-ahnt1m B2 config/config_set + NASK-2hmtjn B3 doctor_fix + \
-         vault_fmt + archive_hydrate: {names:?}"
+        "18 router tools + resource_get + delete/restore + issue_archive + \
+         reindex + config/config_set + doctor_fix + vault_fmt + archive_hydrate: {names:?}"
     );
     for retired in [
         "doc_related_add",

@@ -17,7 +17,7 @@
 //! Ok, no engine noise on the wire, exactly one completed rebuild,
 //! monotone catch-up. Each call is timeout-hardened with the
 //! `bounded_call` pattern (a stranded request fails named in 30 s
-//! instead of hanging the suite — the CI-killer class).
+//! instead of hanging the suite — the suite-killer class).
 //!
 //! Rebuild observability rides `nask_core::index::INDEX_BUILD_COUNTS`
 //! (a `#[doc(hidden)]` test counter): the single-flight invariant

@@ -3,7 +3,7 @@
 # Each case is an authored selection-prompt proxy `{verb, object, entity}`
 # over the closed verb lexicon, plus the tool the author expected to win.
 # CORE cases must stay UNIQUE-resolved across fold stages; PROBE cases are
-# deliberately confusable today and are kept as fold-disambiguation evidence.
+# deliberately confusable and are kept as fold-disambiguation evidence.
 # Param VALUES reference committed fixture-vault objects (grounded at test
 # time); param KEYS feed the params-subset-properties score component and are
 # asserted against the live tool schema.

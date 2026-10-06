@@ -11,7 +11,7 @@
 //! The mechanism is the shared `CallToolResult` boundary: rmcp's
 //! `CallToolResult::structured` writes the serialized payload into both
 //! `content` and `structuredContent`, so the gate lives once for every
-//! tool (present and future) rather than per handler. `content` is never
+//! tool rather than per handler. `content` is never
 //! absent — the policy is summary-or-JSON, never nothing.
 //!
 //! The escape hatch is not a capability switch: `tools/list` must not

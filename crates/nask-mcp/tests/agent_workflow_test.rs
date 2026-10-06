@@ -5,7 +5,7 @@
 //! the REAL `serve()` path over `tokio::io::duplex` (the established
 //! `mcp_test.rs` / `concurrent_search_test.rs` shape — no stdio, no
 //! sockets) through six gates. Each gate is self-contained; `cargo test
-//! --test agent_workflow` green in CI verifies the surface.
+//! --test agent_workflow` verifies the surface.
 //!
 //! Gates:
 //! 1. Parallel search fan-out after write.
@@ -31,7 +31,7 @@
 //! JSON-RPC frames instead.
 //!
 //! Vocabulary note: the "`line_insert` blank-line-fix op" is the folded
-//! coordinate splice `{"kind": "insert", "range": [n, n]}` on today's
+//! coordinate splice `{"kind": "insert", "range": [n, n]}` on the
 //! wire; there is no `doc_line_insert` tool (the line trio folds into
 //! `edit`).
 #![expect(

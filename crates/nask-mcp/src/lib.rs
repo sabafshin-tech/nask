@@ -466,7 +466,7 @@ impl NaskServer {
         Ok(guard)
     }
 
-    /// Check whether a tool is currently enabled for a client.
+    /// Check whether a tool is enabled for a client.
     /// Always-enabled tools (`vault_info`, `validate`) bypass the
     /// filter.
     ///
