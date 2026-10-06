@@ -492,7 +492,7 @@ fn all_steps_run_the_documented_commands_in_order_and_exit_zero() {
 
 /// The sweep before the test step prunes aged entries of the containment
 /// root and aged bare `nask-*` leftovers beside it, and spares fresh entries,
-/// the root itself, and every non-nask resident.
+/// the root itself, and every non-nask resident — aged or fresh.
 #[test]
 fn the_test_step_sweeps_aged_scratch_and_spares_fresh_scratch() {
     let sandbox = Sandbox::new("sweep");
@@ -503,11 +503,18 @@ fn the_test_step_sweeps_aged_scratch_and_spares_fresh_scratch() {
     let fresh_child = root.join(format!("nask-fresh-child-{pid}"));
     let aged_bare = sandbox.root.join(format!("nask-aged-bare-{pid}"));
     let fresh_bare = sandbox.root.join(format!("nask-fresh-bare-{pid}"));
-    for path in [&aged_child, &fresh_child, &aged_bare, &fresh_bare] {
+    let aged_foreign = sandbox.root.join(format!("not-nask-aged-{pid}"));
+    for path in [
+        &aged_child,
+        &fresh_child,
+        &aged_bare,
+        &fresh_bare,
+        &aged_foreign,
+    ] {
         fs::write(path, "scratch").expect("write a scratch entry");
     }
     let three_hours_ago = SystemTime::now() - Duration::from_hours(3);
-    for path in [&aged_child, &aged_bare] {
+    for path in [&aged_child, &aged_bare, &aged_foreign] {
         fs::File::options()
             .write(true)
             .open(path)
@@ -522,6 +529,10 @@ fn the_test_step_sweeps_aged_scratch_and_spares_fresh_scratch() {
     assert!(!aged_bare.exists(), "an aged bare nask-* entry is pruned");
     assert!(fresh_child.exists(), "a fresh root child survives");
     assert!(fresh_bare.exists(), "a fresh bare nask-* entry survives");
+    assert!(
+        aged_foreign.exists(),
+        "an aged non-nask neighbour survives the sweep"
+    );
     assert!(root.exists(), "the containment root itself survives");
     assert!(sandbox.repo.exists(), "non-nask residents are untouched");
 }
