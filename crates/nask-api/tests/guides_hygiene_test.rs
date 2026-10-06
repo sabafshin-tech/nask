@@ -1,16 +1,16 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! Wiki editorial-hygiene gates: the whole wiki
-//! tree scans clean through the Rust scanner, the shell gate
-//! (`scripts/guides-hygiene.sh`) cannot drift from [`GUIDES_CLASSES`] /
-//! [`GUIDES_ALLOW`], and every class carries a positive control (a guard
-//! that cannot fail is not a guard) plus a negative control for the
-//! mandated vocabulary the scans must never flag.
+//! Wiki editorial-hygiene gates: the whole wiki tree scans clean through
+//! the Rust scanner ([`GUIDES_CLASSES`] over the masked text, with
+//! [`GUIDES_ALLOW`] as the path:token allow-list), and every class
+//! carries a positive control (a guard that cannot fail is not a guard)
+//! plus a negative control for the mandated vocabulary the scans must
+//! never flag.
 //!
-//! The shell gate runs on every wiki edit (prek); this test is the drift
-//! check. Both scan the same tree with the same classes over the same
-//! masked text.
+//! [`GUIDES_CLASSES`] is the single class list for the wiki tree: the
+//! scan below applies it to every page, so an edit that introduces
+//! editorial meta vocabulary fails here.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"
@@ -62,8 +62,7 @@ fn wiki_relative(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// The real gate: every wiki page scans clean through the same scanner the
-/// shell hook mirrors.
+/// The real gate: every wiki page scans clean through the wiki scanner.
 #[test]
 fn the_wiki_tree_scans_clean() {
     let root = repo_root();
@@ -166,36 +165,6 @@ fn the_allowlist_exempts_only_its_own_page() {
     );
 }
 
-/// Shared-list control: shell cannot import Rust, so the two class lists
-/// are separate sources and this probe fails when either drifts.
-#[test]
-fn the_shell_and_rust_lists_cannot_drift() {
-    let script = fs::read_to_string(repo_root().join("scripts/guides-hygiene.sh"))
-        .expect("the shell gate must exist");
-    let declared = shell_array(&script, "CLASSES");
-    assert_eq!(
-        declared.len(),
-        GUIDES_CLASSES.len(),
-        "the shell gate declares {} classes, the Rust list {}",
-        declared.len(),
-        GUIDES_CLASSES.len()
-    );
-    for (index, entry) in declared.iter().enumerate() {
-        let rust = &GUIDES_CLASSES[index];
-        let (label, pattern) = entry
-            .split_once('|')
-            .unwrap_or_else(|| panic!("the shell class {entry:?} must be `label|pattern`"));
-        assert_eq!(label, rust.label, "class {index} label drift");
-        assert_eq!(pattern, rust.pattern, "the {} pattern drift", rust.label);
-    }
-    let declared_allow = shell_array(&script, "ALLOW");
-    let rust_allow: Vec<String> = GUIDES_ALLOW
-        .iter()
-        .map(|(path, token)| format!("{path}:{token}"))
-        .collect();
-    assert_eq!(declared_allow, rust_allow, "the allow-lists drift");
-}
-
 /// The declared patterns are real regexes: a typo must fail here, not
 /// silently no-op the class.
 #[test]
@@ -204,26 +173,4 @@ fn every_declared_pattern_compiles() {
         regex::Regex::new(class.pattern)
             .unwrap_or_else(|error| panic!("the {} pattern must compile: {error}", class.label));
     }
-}
-
-/// The `LABEL=(` block of the shell gate, one raw element per line.
-fn shell_array(script: &str, name: &str) -> Vec<String> {
-    let header = format!("{name}=(");
-    let mut entries = Vec::new();
-    let mut inside = false;
-    for line in script.lines() {
-        let trimmed = line.trim();
-        if !inside {
-            if trimmed == header {
-                inside = true;
-            }
-            continue;
-        }
-        if trimmed == ")" {
-            break;
-        }
-        entries.push(trimmed.trim_matches('\'').to_string());
-    }
-    assert!(inside, "the shell gate must declare a {name} array");
-    entries
 }

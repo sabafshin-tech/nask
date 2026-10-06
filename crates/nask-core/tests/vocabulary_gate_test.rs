@@ -11,9 +11,9 @@
 //! `<ADR-0001>` placeholder is the user's own record vocabulary, not a
 //! nask reference.
 //!
-//! The shell gate (`scripts/help-text-hygiene.sh`) covers the same tree
-//! at pre-commit time; this test is the CI half, so a resource added
-//! outside the hook's path (or a class the shell list loses) still fails.
+//! This test is the resource half of the shared vocabulary gate: it
+//! walks the tree with the shared classes, so a resource added to the
+//! tree is covered without a separate registration step.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"

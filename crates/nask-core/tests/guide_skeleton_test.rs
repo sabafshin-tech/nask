@@ -9,8 +9,9 @@
 //! registry-declared data, see [`nask_core::guide`]'s module docs), the
 //! tail (rule 4: `## See also`, last, two to five cross-references on
 //! authored pages), and absence (no frontmatter, no footer). The lead
-//! and section-menu rows are checked editorially; the editorial bans are
-//! the hygiene gate's (`scripts/guides-hygiene.sh`).
+//! and section-menu rows are checked editorially; the editorial bans
+//! belong to the wiki hygiene scans
+//! (`crates/nask-api/tests/guides_hygiene_test.rs`).
 //!
 //! Rule 4's stated treatments: the index page (`wiki/guide/README.md`)
 //! is exempt from the 2–5 reference count at its 1:1 size but keeps the
