@@ -15463,10 +15463,7 @@ fn relationships_family_tools_removed_and_ops_reachable() {
         "issue_comment_list",
         "issue_subtask_list",
     ] {
-        assert!(
-            !names.contains(read),
-            "{read} folds into list_elements"
-        );
+        assert!(!names.contains(read), "{read} folds into list_elements");
     }
     assert!(
         names.contains("list_elements"),
