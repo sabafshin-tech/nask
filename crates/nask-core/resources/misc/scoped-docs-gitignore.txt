@@ -1,0 +1,2 @@
+# Nask soft-delete trash: ephemeral, never commit.
+.trash/

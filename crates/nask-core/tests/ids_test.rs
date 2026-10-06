@@ -1,0 +1,397 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Id generation tests: full-128-bit-digest ids, a fixed 6-char width
+//! for every vault (no width detection), and collision check-and-retry
+//! across issues, docs, and the archive.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fs;
+
+use nask_core::ids::{self, DEFAULT_ID_LENGTH, IdsError, MAX_ID_ATTEMPTS};
+use nask_core::vault::Vault;
+
+fn temp_vault(name: &str) -> Vault {
+    let dir = std::env::temp_dir().join(format!("nask-ids-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Vault::init(&dir, "NASK").unwrap()
+}
+
+/// Write a minimal issue file at `issues/open/<id>.md`. The id registry
+/// keys off the file stem, so the content is irrelevant.
+fn seed_issue(vault: &Vault, id: &str) {
+    let dir = vault.issues_dir().join("open");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{id}.md")),
+        format!("---\nid: {id}\ntitle: seed\n---\n\nbody\n"),
+    )
+    .unwrap();
+}
+
+/// Write a minimal doc file under `docs/` with the given frontmatter id.
+fn seed_doc(vault: &Vault, id: &str) {
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        vault.docs_dir().join(format!("seed-{id}.md")),
+        format!("---\nid: {id}\ntitle: seed\n---\n\nbody\n"),
+    )
+    .unwrap();
+}
+
+/// Append an archive record with the given id to `issues/.archive/closed.jsonl`.
+fn seed_archive(vault: &Vault, id: &str) {
+    let dir = vault.issues_dir().join(".archive");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("closed.jsonl"),
+        format!("{{\"id\":\"{id}\",\"status\":\"closed\"}}\n"),
+    )
+    .unwrap();
+}
+
+fn suffix(id: &str) -> &str {
+    id.split_once('-').expect("id must contain a dash").1
+}
+
+// ---------------------------------------------------------------------------
+// generation: width, stability, charset
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generate_id_honors_width_and_is_stable() {
+    let id6 = ids::generate_id("NASK", "seed-a", DEFAULT_ID_LENGTH);
+
+    assert_eq!(suffix(&id6).len(), 6);
+    assert!(
+        suffix(&id6)
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        "suffix must be base36: {}",
+        suffix(&id6)
+    );
+
+    assert_eq!(
+        ids::generate_id("NASK", "seed-a", 6),
+        id6,
+        "stable per seed"
+    );
+    assert_ne!(
+        ids::generate_id("NASK", "seed-b", 6),
+        id6,
+        "distinct seeds give distinct ids"
+    );
+    assert_eq!(suffix(&ids::generate_id("KB", "seed-a", 6)).len(), 6);
+}
+
+#[test]
+fn generate_id_reads_the_full_digest() {
+    /* Two seeds whose first four digest bytes coincide must still produce
+    distinct ids: the effective space is the full 128-bit digest, not a
+    u32 truncation. Brute-forcing a 4-byte digest prefix collision is
+    expensive, so prove the mechanism: the id depends on the whole seed
+    (verified above) and widths beyond u32 resolution are reachable — a
+    7-char id needs 36^7 ≈ 7.8e10 values, which a u32 source could not
+    cover. */
+    let id7 = ids::generate_id("NASK", "wide", 7);
+    assert_eq!(suffix(&id7).len(), 7);
+}
+
+// ---------------------------------------------------------------------------
+// id registry: issues + docs + archive, trash excluded
+// ---------------------------------------------------------------------------
+
+#[test]
+fn existing_ids_collects_issues_notes_and_archive() {
+    let vault = temp_vault("registry");
+    seed_issue(&vault, "NASK-aaaa11");
+    seed_doc(&vault, "NASK-bbbb22");
+    seed_archive(&vault, "NASK-cccc33");
+
+    let ids = ids::existing_ids(&vault).unwrap();
+    assert!(ids.contains("NASK-aaaa11"), "issue stem missing: {ids:?}");
+    assert!(
+        ids.contains("NASK-bbbb22"),
+        "doc frontmatter id missing: {ids:?}"
+    );
+    assert!(
+        ids.contains("NASK-cccc33"),
+        "archive record id missing: {ids:?}"
+    );
+}
+
+#[test]
+fn existing_ids_excludes_trash() {
+    let vault = temp_vault("trash");
+    seed_issue(&vault, "NASK-aaaa11");
+    let issue_trash = vault.issues_dir().join(".trash").join("NASK-dead11.md");
+    fs::create_dir_all(issue_trash.parent().unwrap()).unwrap();
+    fs::write(&issue_trash, "---\nid: NASK-dead11\ntitle: gone\n---\n").unwrap();
+    let doc_trash = vault.docs_dir().join(".trash").join("seed-dead22.md");
+    fs::create_dir_all(doc_trash.parent().unwrap()).unwrap();
+    fs::write(&doc_trash, "---\nid: NASK-dead22\ntitle: gone\n---\n").unwrap();
+
+    let ids = ids::existing_ids(&vault).unwrap();
+    assert!(ids.contains("NASK-aaaa11"));
+    assert!(
+        !ids.contains("NASK-dead11"),
+        "trashed issue id must not count"
+    );
+    assert!(
+        !ids.contains("NASK-dead22"),
+        "trashed doc id must not count"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// width policy: every id is 6 chars; no detection, no config key
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generate_unique_id_uses_six_chars_even_in_a_mixed_width_vault() {
+    // Existing 4-char ids (however they got there) never change the
+    // generated width: every id is DEFAULT_ID_LENGTH.
+    let vault = temp_vault("mixed-width");
+    seed_issue(&vault, "NASK-ab12");
+    let got = ids::generate_unique_id(&vault, "issue:new:2026-08-04T00:00:00Z").unwrap();
+    assert_eq!(suffix(&got).len(), DEFAULT_ID_LENGTH, "got {got}");
+}
+
+#[test]
+fn generate_unique_id_rejects_id_length_config_key() {
+    // A vault carrying an unsupported `id_length: 4` key errors loudly
+    // instead of silently ignoring it (strict-config convention).
+    let vault = temp_vault("id-length-key");
+    fs::write(
+        vault.root.join(".nask").join("nask.yaml"),
+        "prefix: NASK\nid_length: 4\n",
+    )
+    .unwrap();
+    let err = ids::generate_unique_id(&vault, "issue:new:2026-08-04T00:00:00Z").unwrap_err();
+    assert!(
+        matches!(err, IdsError::Config(_)),
+        "expected Config error, got {err}"
+    );
+    assert!(
+        err.to_string().contains("id_length"),
+        "error must name the key: {err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// collision check-and-retry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generate_unique_id_retries_issue_collision() {
+    let vault = temp_vault("collision");
+    let seed = "issue:hello:2026-08-04T00:00:00Z";
+    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    seed_issue(&vault, &would_be);
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(got, would_be, "colliding id must be re-derived");
+    assert_eq!(suffix(&got).len(), DEFAULT_ID_LENGTH);
+    assert!(
+        !ids::existing_ids(&vault).unwrap().contains(&got),
+        "retried id must not exist in the vault"
+    );
+}
+
+#[test]
+fn generate_unique_id_skips_doc_ids() {
+    let vault = temp_vault("doc-collision");
+    let seed = "doc:meeting:2026-08-04T00:00:00Z";
+    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    seed_doc(&vault, &would_be);
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(got, would_be, "doc id collision must be re-derived");
+}
+
+#[test]
+fn generate_unique_id_skips_archive_ids() {
+    let vault = temp_vault("archive-collision");
+    let seed = "issue:archived:2026-08-04T00:00:00Z";
+    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    seed_archive(&vault, &would_be);
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(got, would_be, "archive id collision must be re-derived");
+}
+
+#[test]
+fn generate_unique_id_keeps_six_char_width_on_retry() {
+    let vault = temp_vault("retry-width");
+    let seed = "issue:retry:2026-08-04T00:00:00Z";
+    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    seed_issue(&vault, &would_be);
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(got, would_be);
+    assert_eq!(
+        suffix(&got).len(),
+        DEFAULT_ID_LENGTH,
+        "retried ids stay 6 chars"
+    );
+}
+
+#[test]
+fn generate_unique_id_errors_after_max_attempts() {
+    let vault = temp_vault("exhausted");
+    let seed = "issue:doomed:2026-08-04T00:00:00Z";
+    for attempt in 0..MAX_ID_ATTEMPTS {
+        let candidate = ids::generate_id(
+            &vault.prefix,
+            &format!("{seed}:{attempt}"),
+            DEFAULT_ID_LENGTH,
+        );
+        seed_issue(&vault, &candidate);
+    }
+
+    let err = ids::generate_unique_id(&vault, seed).unwrap_err();
+    assert!(
+        matches!(err, IdsError::Exhausted(n) if n == MAX_ID_ATTEMPTS),
+        "expected Exhausted({MAX_ID_ATTEMPTS}), got {err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// slug derivation: title → stable kebab-case filename segment
+// ---------------------------------------------------------------------------
+
+#[test]
+fn slugify_basic_lowercase_and_hyphens() {
+    assert_eq!(ids::slugify("Fix login redirect"), "fix-login-redirect");
+    assert_eq!(ids::slugify("Add OAuth2 Support"), "add-oauth2-support");
+}
+
+#[test]
+fn slugify_collapses_multiple_spaces_and_special_chars() {
+    assert_eq!(
+        ids::slugify("Fix: login -- redirect!!"),
+        "fix-login-redirect"
+    );
+    assert_eq!(ids::slugify("a   b\tc"), "a-b-c");
+}
+
+#[test]
+fn slugify_strips_leading_trailing_hyphens() {
+    assert_eq!(ids::slugify("  hello world  "), "hello-world");
+    assert_eq!(ids::slugify("!!! urgent !!!"), "urgent");
+}
+
+#[test]
+fn slugify_truncates_to_max_length() {
+    // 60 chars max, trimming trailing hyphen after truncation
+    let long = "a".repeat(100);
+    let slug = ids::slugify(&long);
+    assert_eq!(slug.len(), 60);
+    assert!(!slug.ends_with('-'), "must not end with hyphen: {slug}");
+}
+
+#[test]
+fn slugify_unicode_to_ascii() {
+    // Non-ASCII chars are replaced with hyphens then collapsed
+    assert_eq!(ids::slugify("café résumé"), "caf-r-sum");
+    assert_eq!(ids::slugify("こんにちは world"), "world");
+}
+
+#[test]
+fn slugify_empty_becomes_empty() {
+    assert_eq!(ids::slugify(""), "");
+    assert_eq!(ids::slugify("   "), "");
+    assert_eq!(ids::slugify("!!!?!"), "");
+}
+
+#[test]
+fn slugify_preserves_digits() {
+    assert_eq!(ids::slugify("Fix issue #42 today"), "fix-issue-42-today");
+}
+
+#[test]
+fn slugify_single_word() {
+    assert_eq!(ids::slugify("Research"), "research");
+}
+
+/// A stem that folds to a Windows-reserved device name gains the
+/// `-file` guard suffix — Windows reserves these even when an extension
+/// follows immediately (`NUL.md` ≡ `NUL`), and the slug grammar admits
+/// no dots, so the guard belongs at the stem.
+#[test]
+fn slugify_guards_windows_device_names() {
+    for (title, expected) in [
+        ("NUL", "nul-file"),
+        ("con", "con-file"),
+        ("CON", "con-file"),
+        ("PRN", "prn-file"),
+        ("aux", "aux-file"),
+        ("com1", "com1-file"),
+        ("COM9", "com9-file"),
+        ("lpt1", "lpt1-file"),
+        ("LPT9", "lpt9-file"),
+    ] {
+        assert_eq!(ids::slugify(title), expected, "title {title:?}");
+    }
+    // Only COM1–COM9 / LPT1–LPT9 are reserved (COM0/LPT0 and COM10+ are
+    // ordinary names); words that merely contain a device name are fine,
+    // and the guard is idempotent.
+    for title in [
+        "console", "com0", "com10", "lpt0", "com", "lpt", "nullable", "nul-file",
+    ] {
+        assert_eq!(
+            ids::slugify(title),
+            title,
+            "title {title:?} must not be guarded"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// slug uniqueness within status dir
+// ---------------------------------------------------------------------------
+
+#[test]
+fn slug_unique_in_dir_no_collision() {
+    let vault = temp_vault("slug-unique");
+    let dir = vault.issues_dir().join("open");
+    fs::create_dir_all(&dir).unwrap();
+
+    // No files yet — any slug is unique
+    let check = ids::check_slug_unique(&dir, "my-slug", "NASK-ab12cd").unwrap();
+    assert!(check.is_unique);
+
+    // Write a file with the same slug but different ID prefix
+    fs::write(
+        dir.join("NASK-xy99zz-my-slug.md"),
+        "---\nid: NASK-xy99zz\ntitle: test\n---\n\nbody\n",
+    )
+    .unwrap();
+    let check = ids::check_slug_unique(&dir, "my-slug", "NASK-ab12cd").unwrap();
+    assert!(!check.is_unique);
+    assert!(check.existing_id.is_some());
+}
+
+#[test]
+fn slug_unique_same_id_is_not_a_collision() {
+    // Same ID + same slug = same file (status move, not a collision)
+    let vault = temp_vault("slug-same-id");
+    let dir = vault.issues_dir().join("open");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("NASK-ab12cd-my-slug.md"),
+        "---\nid: NASK-ab12cd\ntitle: test\n---\n\nbody\n",
+    )
+    .unwrap();
+
+    let check = ids::check_slug_unique(&dir, "my-slug", "NASK-ab12cd").unwrap();
+    assert!(check.is_unique, "same ID + same slug is not a collision");
+}

@@ -1,0 +1,1201 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Shared target resolution and managed-surface policy.
+//!
+//! A [`Target`] is the stable core-library representation used by later read
+//! and edit operations. Resolution is deliberately separate from the CLI and
+//! MCP layers: it searches live issues first, then archived issues, imported
+//! docs, and finally plain Markdown, while making same-rank collisions loud.
+//! The registry in this module is also the single policy surface for fields
+//! and body sections that generic editors must not mutate.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde_yaml::Value;
+use thiserror::Error;
+
+use crate::archive;
+use crate::doc;
+use crate::issue;
+use crate::parse::{self, Document};
+use crate::schema::{self, FieldKind};
+use crate::vault::Vault;
+
+struct ManagedSectionSpec {
+    name: &'static str,
+    section: ManagedSection,
+    docs: bool,
+    issues: bool,
+}
+
+const MANAGED_SECTION_SPECS: &[ManagedSectionSpec] = &[
+    ManagedSectionSpec {
+        name: "History",
+        section: ManagedSection::History,
+        docs: true,
+        issues: true,
+    },
+    ManagedSectionSpec {
+        name: "Comments",
+        section: ManagedSection::Comments,
+        docs: true,
+        issues: true,
+    },
+    ManagedSectionSpec {
+        name: "Related",
+        section: ManagedSection::Related,
+        docs: true,
+        issues: true,
+    },
+    ManagedSectionSpec {
+        name: "Subtasks",
+        section: ManagedSection::Subtasks,
+        docs: false,
+        issues: true,
+    },
+];
+
+const DOC_SCHEMA_FIELDS: &[&str] = &["type", "title"];
+const ISSUE_AUTO_FIELDS: &[&str] = &["created_at", "updated_at"];
+
+/// The kind of content addressed by a [`Target`].
+///
+/// The wire tokens are the agent-facing vocabulary:
+/// `doc | issue | archived | plain` — never the internal Rust variant
+/// names. [`Self::wire_name`] is the single source for prose surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, schemars::JsonSchema)]
+pub enum TargetKind {
+    /// A parsed and schema-conformant Markdown document under `docs/`.
+    #[serde(rename = "doc")]
+    ImportedDoc,
+    /// A parsed issue stored as Markdown under `issues/`.
+    #[serde(rename = "issue")]
+    LiveIssue,
+    /// An issue stored in an archive JSONL record.
+    #[serde(rename = "archived")]
+    ArchivedIssue,
+    /// Markdown that has not been imported as a Nask document or issue.
+    #[serde(rename = "plain")]
+    PlainMarkdown,
+}
+
+impl TargetKind {
+    /// The stable lowercase wire token (`doc | issue | archived | plain`)
+    /// shared by the JSON DTOs and the human-facing surfaces (one
+    /// vocabulary across transports).
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::ImportedDoc => "doc",
+            Self::LiveIssue => "issue",
+            Self::ArchivedIssue => "archived",
+            Self::PlainMarkdown => "plain",
+        }
+    }
+}
+
+/// A resolved content target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// An imported doc and its frontmatter id.
+    ImportedDoc {
+        /// The doc file's path under the vault.
+        path: PathBuf,
+        /// The frontmatter `id` of the doc.
+        id: String,
+    },
+    /// A live issue and its frontmatter id.
+    LiveIssue {
+        /// The issue file's path under the vault.
+        path: PathBuf,
+        /// The frontmatter `id` of the issue.
+        id: String,
+    },
+    /// An archived issue and the JSONL file containing its effective record.
+    ArchivedIssue {
+        /// The frontmatter `id` of the archived issue.
+        id: String,
+        /// The archive JSONL file holding the record.
+        archive_path: PathBuf,
+    },
+    /// An unimported or schema-free Markdown file.
+    PlainMarkdown {
+        /// The file's path.
+        path: PathBuf,
+    },
+}
+
+impl Target {
+    /// Return the target kind.
+    #[must_use]
+    pub const fn kind(&self) -> TargetKind {
+        match self {
+            Self::ImportedDoc { .. } => TargetKind::ImportedDoc,
+            Self::LiveIssue { .. } => TargetKind::LiveIssue,
+            Self::ArchivedIssue { .. } => TargetKind::ArchivedIssue,
+            Self::PlainMarkdown { .. } => TargetKind::PlainMarkdown,
+        }
+    }
+
+    /// Return the canonical path represented by this target.
+    ///
+    /// For an archived issue this is the archive JSONL path, not a
+    /// materialized Markdown path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::ImportedDoc { path, .. }
+            | Self::LiveIssue { path, .. }
+            | Self::PlainMarkdown { path } => path,
+            Self::ArchivedIssue { archive_path, .. } => archive_path,
+        }
+    }
+
+    /// Return the stable frontmatter or archive id when this target has one.
+    #[must_use]
+    pub fn identifier(&self) -> Option<&str> {
+        match self {
+            Self::ImportedDoc { id, .. }
+            | Self::LiveIssue { id, .. }
+            | Self::ArchivedIssue { id, .. } => Some(id),
+            Self::PlainMarkdown { .. } => None,
+        }
+    }
+}
+
+/// A candidate shown when resolution is ambiguous.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetCandidate {
+    /// The candidate's kind.
+    pub kind: TargetKind,
+    /// The canonical source path.
+    pub path: PathBuf,
+    /// The candidate id, when it has one.
+    pub identifier: Option<String>,
+}
+
+/// Errors from target resolution and protected-range calculation.
+#[derive(Debug, Error)]
+pub enum TargetError {
+    /// A filesystem operation failed.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// The input names a path outside the vault or a rejected storage area.
+    #[error("invalid target path: {0}")]
+    InvalidPath(String),
+    /// No target matched the input.
+    #[error("target not found: {0}")]
+    NotFound(String),
+    /// More than one same-rank target matched the input.
+    #[error("ambiguous target {input:?}: {candidates:?}")]
+    Ambiguous {
+        /// The original user input.
+        input: String,
+        /// Matching candidates in deterministic path order.
+        candidates: Vec<TargetCandidate>,
+    },
+    /// A source document could not be classified safely.
+    #[error("target source error: {0}")]
+    Source(String),
+}
+
+/// The class of a frontmatter field for generic read/edit operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldClass {
+    /// The field identifies the target and is never generic-editable.
+    Identity,
+    /// The field is maintained by Nask's canonical writers.
+    Auto,
+    /// The field belongs to issue lifecycle or graph/workflow state.
+    IssueWorkflow,
+    /// The field is declared by a doc schema or template contract.
+    DocSchemaTemplate,
+    /// The field is user-owned passthrough data.
+    Custom,
+}
+
+/// A body section owned by a dedicated Nask operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ManagedSection {
+    /// Append-only write history.
+    History,
+    /// Threaded YAML comments.
+    Comments,
+    /// Tool-managed related links.
+    Related,
+    /// Issue checklist state.
+    Subtasks,
+}
+
+/// The shared managed-field and managed-section registry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ManagedRegistry;
+
+/// The process-wide immutable registry used by the pure classification APIs.
+pub const MANAGED_REGISTRY: ManagedRegistry = ManagedRegistry;
+
+impl ManagedRegistry {
+    /// Classify a field for a target kind.
+    #[must_use]
+    pub fn classify_field(self, kind: TargetKind, name: &str) -> FieldClass {
+        classify_field_impl(kind, name)
+    }
+
+    /// Classify a body section for a target kind.
+    #[must_use]
+    pub fn classify_section(self, kind: TargetKind, title: &str) -> Option<ManagedSection> {
+        classify_section_impl(kind, title)
+    }
+}
+
+/// The protected range category returned by [`protected_ranges`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtectedRangeKind {
+    /// One opening or closing frontmatter fence line.
+    FrontmatterFence,
+    /// One managed top-level frontmatter field line.
+    FrontmatterField(String),
+    /// One managed body section, including its heading and descendants.
+    Section(ManagedSection),
+}
+
+/// One half-open byte range that generic edit operations must treat as
+/// read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedRange {
+    /// Inclusive byte offset in the complete Markdown text.
+    pub start: usize,
+    /// Exclusive byte offset in the complete Markdown text.
+    pub end: usize,
+    /// Why the range is protected.
+    pub kind: ProtectedRangeKind,
+}
+
+impl ProtectedRange {
+    /// Whether this range overlaps another half-open byte range.
+    #[must_use]
+    pub const fn overlaps(&self, start: usize, end: usize) -> bool {
+        if start == end {
+            self.start <= start && start < self.end
+        } else {
+            self.start < end && start < self.end
+        }
+    }
+}
+
+/// Resolve an input using the shared deterministic precedence rules.
+///
+/// Explicit paths are resolved first. For non-path inputs the issue registry
+/// wins (live Markdown before archive records), then imported docs by id or
+/// stem, then unimported Markdown by stem. Same-rank candidates are rejected
+/// instead of depending on filesystem iteration order.
+///
+/// # Errors
+///
+/// Returns [`TargetError::InvalidPath`] for unsafe paths,
+/// [`TargetError::Ambiguous`] for same-rank collisions, and
+/// [`TargetError::NotFound`] when no target exists.
+pub fn resolve(vault: &Vault, input: &str) -> Result<Target, TargetError> {
+    resolve_internal(vault, input, None)
+}
+
+/// Resolve an input while restricting the result to one explicit kind.
+///
+/// This is the escape hatch for a basename shared by an imported doc and a
+/// plain Markdown file, or for callers that already know they address an
+/// issue/archive target.
+///
+/// # Errors
+///
+/// Returns the same errors as [`resolve`], with candidates outside `kind`
+/// ignored.
+pub fn resolve_with_kind(
+    vault: &Vault,
+    input: &str,
+    kind: TargetKind,
+) -> Result<Target, TargetError> {
+    resolve_internal(vault, input, Some(kind))
+}
+
+/// Classify a field using the static shared registry.
+#[must_use]
+pub fn classify_field(kind: TargetKind, name: &str) -> FieldClass {
+    MANAGED_REGISTRY.classify_field(kind, name)
+}
+
+fn classify_field_impl(kind: TargetKind, name: &str) -> FieldClass {
+    if name == "id" && kind != TargetKind::PlainMarkdown {
+        return FieldClass::Identity;
+    }
+    match kind {
+        TargetKind::ImportedDoc => {
+            if schema::AUTO_FIELDS.contains(&name) {
+                FieldClass::Auto
+            } else if DOC_SCHEMA_FIELDS.contains(&name)
+                || schema::builtin_schema()
+                    .doc_types
+                    .values()
+                    .any(|doc_type| doc_type.fields.contains_key(name))
+            {
+                FieldClass::DocSchemaTemplate
+            } else {
+                FieldClass::Custom
+            }
+        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
+            if ISSUE_AUTO_FIELDS.contains(&name) {
+                FieldClass::Auto
+            } else if issue::RESERVED_ISSUE_KEYS.contains(&name) {
+                FieldClass::IssueWorkflow
+            } else {
+                FieldClass::Custom
+            }
+        }
+        TargetKind::PlainMarkdown => FieldClass::Custom,
+    }
+}
+
+/// Classify a field with the resolved doc's effective schema applied.
+///
+/// This supplements [`classify_field`] for per-vault `doc_types:` fields;
+/// nested `params.*` and `custom.*` names remain custom unless the literal
+/// top-level key is declared by the effective schema.
+///
+/// # Errors
+///
+/// Returns [`TargetError::Source`] when the target cannot be re-read or its
+/// effective schema cannot be loaded.
+pub fn classify_field_for(
+    vault: &Vault,
+    target: &Target,
+    name: &str,
+) -> Result<FieldClass, TargetError> {
+    let static_class = classify_field(target.kind(), name);
+    if target.kind() != TargetKind::ImportedDoc
+        || matches!(static_class, FieldClass::Identity | FieldClass::Auto)
+    {
+        return Ok(static_class);
+    }
+    let document = Document::parse_file(target.path())
+        .map_err(|error| TargetError::Source(error.to_string()))?;
+    let doc_type = document
+        .frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("type".to_string())))
+        .and_then(Value::as_str)
+        .unwrap_or("doc");
+    let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+    Ok(
+        match schema
+            .doc_types
+            .get(doc_type)
+            .and_then(|spec| spec.fields.get(name))
+            .map(|spec| spec.kind)
+        {
+            Some(FieldKind::Auto) => FieldClass::Auto,
+            Some(FieldKind::Mandatory | FieldKind::Optional) => FieldClass::DocSchemaTemplate,
+            None if name == "type" => FieldClass::DocSchemaTemplate,
+            None if name == "title" => static_class,
+            Some(FieldKind::Custom) | None => FieldClass::Custom,
+        },
+    )
+}
+
+/// Classify a body section for a target kind.
+#[must_use]
+pub fn classify_section(kind: TargetKind, title: &str) -> Option<ManagedSection> {
+    MANAGED_REGISTRY.classify_section(kind, title)
+}
+
+fn classify_section_impl(kind: TargetKind, title: &str) -> Option<ManagedSection> {
+    let normalized = title.trim();
+    MANAGED_SECTION_SPECS
+        .iter()
+        .find(|spec| {
+            spec.name.eq_ignore_ascii_case(normalized)
+                && match kind {
+                    TargetKind::ImportedDoc => spec.docs,
+                    TargetKind::LiveIssue | TargetKind::ArchivedIssue => spec.issues,
+                    TargetKind::PlainMarkdown => false,
+                }
+        })
+        .map(|spec| spec.section)
+}
+
+/// Compute protected ranges using the static registry.
+///
+/// Ranges are byte offsets into the complete input text. Plain Markdown has
+/// no Nask-managed frontmatter or body sections, so it returns an empty list.
+///
+/// # Errors
+///
+/// Returns [`TargetError::Source`] when frontmatter or Markdown structure is
+/// malformed.
+pub fn protected_ranges(text: &str, kind: TargetKind) -> Result<Vec<ProtectedRange>, TargetError> {
+    protected_ranges_with_classifier(text, kind, |field| Ok(classify_field(kind, field)))
+}
+
+/// Compute protected ranges with the effective per-vault field registry.
+///
+/// This is the later edit layer's preferred API for imported docs: declared
+/// mandatory/optional schema fields are protected even when they are custom
+/// to the current vault.
+///
+/// # Errors
+///
+/// Returns [`TargetError::Source`] when the target or Markdown cannot be
+/// read/parsed.
+pub fn protected_ranges_for(
+    vault: &Vault,
+    target: &Target,
+    text: &str,
+) -> Result<Vec<ProtectedRange>, TargetError> {
+    protected_ranges_with_classifier(text, target.kind(), |field| {
+        classify_field_for(vault, target, field)
+    })
+}
+
+fn protected_ranges_with_classifier(
+    text: &str,
+    kind: TargetKind,
+    classify: impl Fn(&str) -> Result<FieldClass, TargetError>,
+) -> Result<Vec<ProtectedRange>, TargetError> {
+    if kind == TargetKind::PlainMarkdown {
+        return Ok(Vec::new());
+    }
+    let (frontmatter, body) =
+        parse::parse_frontmatter(text).map_err(|error| TargetError::Source(error.to_string()))?;
+    let body_start = text.len() - body.len();
+    let mut ranges = Vec::new();
+    if frontmatter.is_some() {
+        ranges.extend(frontmatter_fence_ranges(text, body_start));
+        ranges.extend(frontmatter_field_ranges(text, body_start, &classify)?);
+    }
+    for heading in parse::flat_headings(body) {
+        if heading.level >= 2
+            && let Some(section) = classify_section(kind, &heading.title)
+        {
+            let (start, end) = crate::fold::widen_to_folded_block(body, heading.start, heading.end);
+            ranges.push(ProtectedRange {
+                start: body_start + start,
+                end: body_start + end,
+                kind: ProtectedRangeKind::Section(section),
+            });
+        }
+    }
+    // Summary-clause folded managed blocks (canonical marker in the
+    // `<summary>`, no inner managed heading) protect the whole block:
+    // the read surface recognizes them via
+    // [`crate::fold::folded_managed_sections`] and the edit surface
+    // must agree. Dedupe with the heading-derived ranges
+    // above — a block with an inner heading already widened to the
+    // whole block.
+    for folded in crate::fold::folded_managed_sections(body) {
+        let (start, end) = (body_start + folded.start, body_start + folded.end);
+        let covered = ranges.iter().any(|range| {
+            matches!(range.kind, ProtectedRangeKind::Section(_))
+                && range.start == start
+                && range.end == end
+        });
+        if !covered {
+            ranges.push(ProtectedRange {
+                start,
+                end,
+                kind: ProtectedRangeKind::Section(folded.section),
+            });
+        }
+    }
+    Ok(ranges)
+}
+
+fn frontmatter_fence_ranges(text: &str, body_start: usize) -> Vec<ProtectedRange> {
+    let mut lines = text[..body_start].split_inclusive('\n');
+    let Some(opening) = lines.next() else {
+        return Vec::new();
+    };
+    let mut ranges = vec![ProtectedRange {
+        start: 0,
+        end: opening.len(),
+        kind: ProtectedRangeKind::FrontmatterFence,
+    }];
+    let mut offset = opening.len();
+    let mut closing = None;
+    for line in lines {
+        closing = Some((offset, offset + line.len()));
+        offset += line.len();
+    }
+    if let Some((start, end)) = closing {
+        ranges.push(ProtectedRange {
+            start,
+            end,
+            kind: ProtectedRangeKind::FrontmatterFence,
+        });
+    }
+    ranges
+}
+
+fn frontmatter_field_ranges(
+    text: &str,
+    body_start: usize,
+    classify: &impl Fn(&str) -> Result<FieldClass, TargetError>,
+) -> Result<Vec<ProtectedRange>, TargetError> {
+    let frontmatter = &text[..body_start];
+    let mut fields = Vec::new();
+    let mut lines = frontmatter.split_inclusive('\n');
+    let Some(opening) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    let mut offset = opening.len();
+    for line in lines {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if !trimmed.starts_with(char::is_whitespace) {
+            if trimmed == "---" || trimmed == "..." {
+                break;
+            }
+            if let Some(colon) = trimmed.find(':') {
+                let raw_name = trimmed[..colon].trim();
+                if !raw_name.is_empty() {
+                    fields.push((normalize_frontmatter_key(raw_name), offset));
+                }
+            }
+        }
+        offset += line.len();
+    }
+    let closing_start = offset;
+    let mut ranges = Vec::new();
+    for (index, (name, start)) in fields.iter().enumerate() {
+        if classify(name)? == FieldClass::Custom {
+            continue;
+        }
+        let end = fields
+            .get(index + 1)
+            .map_or(closing_start, |(_, next_start)| *next_start);
+        ranges.push(ProtectedRange {
+            start: *start,
+            end,
+            kind: ProtectedRangeKind::FrontmatterField(name.clone()),
+        });
+    }
+    Ok(ranges)
+}
+
+fn normalize_frontmatter_key(raw_name: &str) -> String {
+    serde_yaml::from_str::<Value>(raw_name)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| raw_name.to_string())
+}
+
+fn resolve_internal(
+    vault: &Vault,
+    input: &str,
+    requested_kind: Option<TargetKind>,
+) -> Result<Target, TargetError> {
+    validate_input(input)?;
+    let imported = imported_docs(vault)?;
+
+    if let Some(target) = resolve_direct_path(vault, input, &imported, requested_kind)? {
+        return Ok(target);
+    }
+
+    let hard_path = is_hard_path_reference(input);
+    let needle = lookup_name(input);
+    if needle.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+
+    if requested_kind.is_none() || requested_kind == Some(TargetKind::LiveIssue) {
+        let candidates = live_issue_candidates(vault, &needle)?;
+        if !candidates.is_empty() {
+            return finish_candidates(input, candidates);
+        }
+    }
+    if requested_kind.is_none() || requested_kind == Some(TargetKind::ArchivedIssue) {
+        let archive_candidates = archived_issue_candidates(vault, &needle, None)?;
+        if !archive_candidates.is_empty() {
+            return finish_candidates(input, archive_candidates);
+        }
+    }
+    let mut candidates = Vec::new();
+    if requested_kind.is_none()
+        || matches!(
+            requested_kind,
+            Some(TargetKind::ImportedDoc | TargetKind::PlainMarkdown)
+        )
+    {
+        candidates.extend(doc_candidates(&imported, &needle, requested_kind));
+    }
+
+    if hard_path && candidates.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    finish_candidates(input, candidates)
+}
+
+fn resolve_direct_path(
+    vault: &Vault,
+    input: &str,
+    imported: &ImportedDocs,
+    requested_kind: Option<TargetKind>,
+) -> Result<Option<Target>, TargetError> {
+    if let Some((archive_input, id)) = input.split_once('#')
+        && std::path::Path::new(archive_input)
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+    {
+        let archive_path = path_from_reference(vault, archive_input)?;
+        validate_lexical_path(vault, &archive_path)?;
+        if !archive_path.exists() {
+            return Err(TargetError::NotFound(input.to_string()));
+        }
+        let archive_path = canonical_target_path(vault, &archive_path, true)?;
+        if !archive_path.is_file() {
+            return Err(TargetError::NotFound(input.to_string()));
+        }
+        let matches = archived_issue_candidates(vault, id, Some(&archive_path))?;
+        return finish_optional(input, matches, requested_kind);
+    }
+    let Some((candidate, hard_path)) = path_reference(vault, input) else {
+        return Ok(None);
+    };
+    validate_lexical_path(vault, &candidate)?;
+    if !candidate.exists() {
+        if hard_path {
+            return Err(TargetError::NotFound(input.to_string()));
+        }
+        return Ok(None);
+    }
+    let canonical = canonical_target_path(vault, &candidate, false)?;
+    if !canonical.is_file() {
+        if hard_path {
+            return Err(TargetError::NotFound(input.to_string()));
+        }
+        return Ok(None);
+    }
+    if canonical
+        .extension()
+        .is_none_or(|extension| extension != "md")
+    {
+        return Ok(None);
+    }
+    let target = target_from_markdown_path(vault, &canonical, imported);
+    if requested_kind.is_some_and(|kind| kind != target.kind()) {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    Ok(Some(target))
+}
+
+fn target_from_markdown_path(vault: &Vault, path: &Path, imported: &ImportedDocs) -> Target {
+    if let Some(id) = imported.ids.get(path) {
+        return Target::ImportedDoc {
+            path: path.to_path_buf(),
+            id: id.clone(),
+        };
+    }
+    if path.starts_with(vault.issues_dir())
+        && let Ok(text) = fs::read_to_string(path)
+        && let Ok(parsed) = issue::parse_issue(&path.display().to_string(), &text)
+    {
+        return Target::LiveIssue {
+            path: path.to_path_buf(),
+            id: parsed.id,
+        };
+    }
+    Target::PlainMarkdown {
+        path: path.to_path_buf(),
+    }
+}
+
+struct ImportedDocs {
+    ids: std::collections::BTreeMap<PathBuf, String>,
+    plain_paths: Vec<PathBuf>,
+}
+
+fn imported_docs(vault: &Vault) -> Result<ImportedDocs, TargetError> {
+    let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+    let paths = safe_markdown_paths(
+        vault,
+        &vault.docs_dir(),
+        &[".trash", ".archive", "templates"],
+    )?;
+    let mut ids = std::collections::BTreeMap::new();
+    for path in &paths {
+        let Ok(document) = Document::parse_file(path) else {
+            continue;
+        };
+        if doc::nask_doc_problem(&schema, path)
+            .map_err(|error| TargetError::Source(error.to_string()))?
+            .is_some()
+        {
+            continue;
+        }
+        let Some(id) = document
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| frontmatter.get(Value::String("id".to_string())))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        ids.insert(path.clone(), id.to_string());
+    }
+    let imported_paths: HashSet<PathBuf> = ids.keys().cloned().collect();
+    let plain_paths = paths
+        .into_iter()
+        .filter(|path| !imported_paths.contains(path))
+        .collect();
+    Ok(ImportedDocs { ids, plain_paths })
+}
+
+fn live_issue_candidates(vault: &Vault, needle: &str) -> Result<Vec<TargetCandidate>, TargetError> {
+    let files = safe_markdown_paths(
+        vault,
+        &vault.issues_dir(),
+        &[".trash", ".archive", "templates"],
+    )?;
+    let exact = issue_file_candidates(vault, &files, needle, true)?;
+    if !exact.is_empty() {
+        return Ok(exact);
+    }
+    issue_file_candidates(vault, &files, needle, false)
+}
+
+fn issue_file_candidates(
+    vault: &Vault,
+    files: &[PathBuf],
+    needle: &str,
+    exact: bool,
+) -> Result<Vec<TargetCandidate>, TargetError> {
+    let mut candidates = Vec::new();
+    for path in files {
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let matches = if exact {
+            stem == needle
+        } else {
+            stem.starts_with(&format!("{needle}-"))
+        };
+        if !matches {
+            continue;
+        }
+        let canonical = canonical_target_path(vault, path, false)?;
+        let text = fs::read_to_string(&canonical)?;
+        let parsed = issue::parse_issue(&canonical.display().to_string(), &text)
+            .map_err(|error| TargetError::Source(error.to_string()))?;
+        // The frontmatter-id guard applies to PREFIX matches only,
+        // where the needle is a bare id and a mismatched frontmatter id would
+        // be a stale-copy false positive. An EXACT stem match (`stem ==
+        // needle`) is the full slug addressing form `<ID>-<slug>` that
+        // `issue show` (via `issue::find_issue_path`) already accepts — here
+        // the stem, not the frontmatter id, is the authoritative address, so
+        // dropping candidates on `parsed.id != needle` made `issue read` /
+        // `nask read` diverge from `show` on the same slug-stem input.
+        if !exact && parsed.id != needle {
+            continue;
+        }
+        candidates.push(TargetCandidate {
+            kind: TargetKind::LiveIssue,
+            path: canonical,
+            identifier: Some(parsed.id),
+        });
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(candidates)
+}
+
+fn archived_issue_candidates(
+    vault: &Vault,
+    needle: &str,
+    only_path: Option<&Path>,
+) -> Result<Vec<TargetCandidate>, TargetError> {
+    let mut paths = archive::all_archive_paths(vault);
+    paths = safe_canonical_paths(vault, paths, true)?;
+    paths.sort();
+    paths.dedup();
+    if let Some(only_path) = only_path {
+        paths.retain(|path| path == only_path);
+        return archive_candidates_from_paths(needle, &paths);
+    }
+    let trash: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "trash.jsonl"))
+        .cloned()
+        .collect();
+    let trash_candidates = archive_candidates_from_paths(needle, &trash)?;
+    if !trash_candidates.is_empty() {
+        return Ok(trash_candidates);
+    }
+    let closed: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "closed.jsonl"))
+        .cloned()
+        .collect();
+    archive_candidates_from_paths(needle, &closed)
+}
+
+fn archive_candidates_from_paths(
+    needle: &str,
+    paths: &[PathBuf],
+) -> Result<Vec<TargetCandidate>, TargetError> {
+    let mut candidates = Vec::new();
+    for path in paths {
+        if last_archive_record(path, needle)?.is_some() {
+            candidates.push(TargetCandidate {
+                kind: TargetKind::ArchivedIssue,
+                path: path.clone(),
+                identifier: Some(needle.to_string()),
+            });
+        }
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(candidates)
+}
+
+fn last_archive_record(path: &Path, id: &str) -> Result<Option<issue::Issue>, TargetError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    // Fold-aware: a delta-heavy log still resolves the id (the last
+    // archived line for it may be a delta, which a snapshot-only parse
+    // would silently skip and make the archived target unrecognizable).
+    archive::effective_record_in(path, id)
+        .map_err(|error| TargetError::Io(std::io::Error::other(error.to_string())))
+}
+
+fn doc_candidates(
+    imported: &ImportedDocs,
+    needle: &str,
+    requested_kind: Option<TargetKind>,
+) -> Vec<TargetCandidate> {
+    let mut candidates = Vec::new();
+    if requested_kind.is_none() || requested_kind == Some(TargetKind::ImportedDoc) {
+        for (path, id) in &imported.ids {
+            if id == needle {
+                candidates.push(TargetCandidate {
+                    kind: TargetKind::ImportedDoc,
+                    path: path.clone(),
+                    identifier: Some(id.clone()),
+                });
+            }
+        }
+    }
+    if candidates.is_empty()
+        && (requested_kind.is_none() || requested_kind == Some(TargetKind::ImportedDoc))
+    {
+        for (path, id) in &imported.ids {
+            if path.file_stem().and_then(|stem| stem.to_str()) == Some(needle) {
+                candidates.push(TargetCandidate {
+                    kind: TargetKind::ImportedDoc,
+                    path: path.clone(),
+                    identifier: Some(id.clone()),
+                });
+            }
+        }
+    }
+    if (requested_kind.is_none() || requested_kind == Some(TargetKind::PlainMarkdown))
+        && !candidates.iter().any(|candidate| {
+            candidate.kind == TargetKind::ImportedDoc
+                && candidate.identifier.as_deref() == Some(needle)
+        })
+    {
+        let plain_candidates: Vec<TargetCandidate> = imported
+            .plain_paths
+            .iter()
+            .filter(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
+            .map(|path| TargetCandidate {
+                kind: TargetKind::PlainMarkdown,
+                path: path.clone(),
+                identifier: None,
+            })
+            .collect();
+        candidates.extend(plain_candidates);
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    candidates
+}
+
+fn finish_candidates(input: &str, candidates: Vec<TargetCandidate>) -> Result<Target, TargetError> {
+    if candidates.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    if candidates.len() > 1 {
+        return Err(TargetError::Ambiguous {
+            input: input.to_string(),
+            candidates,
+        });
+    }
+    let Some(candidate) = candidates.into_iter().next() else {
+        return Err(TargetError::NotFound(input.to_string()));
+    };
+    candidate_to_target(candidate)
+}
+
+fn finish_optional(
+    input: &str,
+    candidates: Vec<TargetCandidate>,
+    requested_kind: Option<TargetKind>,
+) -> Result<Option<Target>, TargetError> {
+    if candidates.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    if candidates.len() > 1 {
+        return Err(TargetError::Ambiguous {
+            input: input.to_string(),
+            candidates,
+        });
+    }
+    let candidate = candidates.into_iter().next();
+    match candidate {
+        Some(candidate) if requested_kind.is_none_or(|kind| kind == candidate.kind) => {
+            candidate_to_target(candidate).map(Some)
+        }
+        _ => Err(TargetError::NotFound(input.to_string())),
+    }
+}
+
+fn candidate_to_target(candidate: TargetCandidate) -> Result<Target, TargetError> {
+    match (candidate.kind, candidate.identifier) {
+        (TargetKind::ImportedDoc, Some(id)) => Ok(Target::ImportedDoc {
+            path: candidate.path,
+            id,
+        }),
+        (TargetKind::LiveIssue, Some(id)) => Ok(Target::LiveIssue {
+            path: candidate.path,
+            id,
+        }),
+        (TargetKind::ArchivedIssue, Some(id)) => Ok(Target::ArchivedIssue {
+            id,
+            archive_path: candidate.path,
+        }),
+        (TargetKind::PlainMarkdown, None) => Ok(Target::PlainMarkdown {
+            path: candidate.path,
+        }),
+        _ => Err(TargetError::Source(
+            "resolver produced a target candidate without a valid identity".to_string(),
+        )),
+    }
+}
+
+fn validate_input(input: &str) -> Result<(), TargetError> {
+    if input.trim().is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    let path = Path::new(input.split_once('#').map_or(input, |(path, _)| path));
+    if input.contains('\\')
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(TargetError::InvalidPath(input.to_string()));
+    }
+    Ok(())
+}
+
+/// Windows verbatim-path normalization: `fs::canonicalize`
+/// returns `\\?\C:\…` (disk) or `\\?\UNC\server\share\…` (UNC) verbatim
+/// prefixes on Windows, and mixing a verbatim path with a plain
+/// `PathBuf` makes [`Path::starts_with`] silently false — a containment
+/// check that rejects every path. [`normalize_verbatim`] strips the
+/// verbatim prefix so both comparison sides share one form. Plain paths
+/// (and every real unix path) pass through unchanged, so the helper is
+/// safe to apply unconditionally and unit-testable on unix with
+/// synthetic verbatim input. Non-UTF-8 paths pass through unchanged
+/// (no lossy corruption).
+#[must_use]
+pub fn normalize_verbatim(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn canonical_target_path(
+    vault: &Vault,
+    path: &Path,
+    archive_path: bool,
+) -> Result<PathBuf, TargetError> {
+    let root = fs::canonicalize(&vault.root)?;
+    if !path.is_absolute()
+        && path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(TargetError::InvalidPath(path.display().to_string()));
+    }
+    let canonical = fs::canonicalize(path)?;
+    if !canonical.starts_with(&root) {
+        return Err(TargetError::InvalidPath(path.display().to_string()));
+    }
+    if rejected_storage_path(&root, &canonical, archive_path) {
+        return Err(TargetError::InvalidPath(path.display().to_string()));
+    }
+    Ok(canonical)
+}
+
+fn safe_canonical_paths(
+    vault: &Vault,
+    paths: impl IntoIterator<Item = PathBuf>,
+    archive_path: bool,
+) -> Result<Vec<PathBuf>, TargetError> {
+    paths
+        .into_iter()
+        .filter_map(
+            |path| match canonical_target_path(vault, &path, archive_path) {
+                Ok(canonical) => Some(Ok(canonical)),
+                Err(TargetError::InvalidPath(_)) => None,
+                Err(TargetError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => Some(Err(error)),
+            },
+        )
+        .collect()
+}
+
+fn safe_markdown_paths(
+    vault: &Vault,
+    root: &Path,
+    skipped_directories: &[&str],
+) -> Result<Vec<PathBuf>, TargetError> {
+    match fs::symlink_metadata(root) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(TargetError::Io(error)),
+    }
+    let Some(root) = safe_canonical_path(vault, root, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut paths = Vec::new();
+    let mut visited = HashSet::new();
+    collect_safe_markdown_paths(vault, &root, skipped_directories, &mut visited, &mut paths)?;
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn collect_safe_markdown_paths(
+    vault: &Vault,
+    directory: &Path,
+    skipped_directories: &[&str],
+    visited: &mut HashSet<PathBuf>,
+    paths: &mut Vec<PathBuf>,
+) -> Result<(), TargetError> {
+    if !visited.insert(directory.to_path_buf()) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let Some(path) = safe_canonical_path(vault, &entry.path(), false)? else {
+            continue;
+        };
+        if path.is_dir() {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| skipped_directories.contains(&name))
+            {
+                continue;
+            }
+            collect_safe_markdown_paths(vault, &path, skipped_directories, visited, paths)?;
+        } else if path.is_file() && path.extension().is_some_and(|extension| extension == "md") {
+            paths.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn safe_canonical_path(
+    vault: &Vault,
+    path: &Path,
+    archive_path: bool,
+) -> Result<Option<PathBuf>, TargetError> {
+    match canonical_target_path(vault, path, archive_path) {
+        Ok(canonical) => Ok(Some(canonical)),
+        Err(TargetError::InvalidPath(_)) => Ok(None),
+        Err(TargetError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn validate_lexical_path(vault: &Vault, path: &Path) -> Result<(), TargetError> {
+    let root = fs::canonicalize(&vault.root)?;
+    if path.is_absolute() && !path.starts_with(&root) {
+        return Err(TargetError::InvalidPath(path.display().to_string()));
+    }
+    Ok(())
+}
+
+fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return true;
+    };
+    relative.components().any(|component| {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        if archive_path {
+            name == ".nask" || name == ".trash"
+        } else {
+            name == ".nask" || name == ".trash" || name == ".archive" || name == "templates"
+        }
+    })
+}
+
+fn path_reference(vault: &Vault, input: &str) -> Option<(PathBuf, bool)> {
+    let input_path = Path::new(input);
+    if input_path.is_absolute() {
+        return Some((input_path.to_path_buf(), true));
+    }
+    let explicit_relative = input.starts_with("./");
+    let normalized = input.strip_prefix("./").unwrap_or(input);
+    if let Some(relative) = normalized.strip_prefix("docs/") {
+        return Some((vault.docs_dir().join(relative), true));
+    }
+    if let Some(relative) = normalized.strip_prefix("issues/") {
+        return Some((vault.issues_dir().join(relative), true));
+    }
+    if explicit_relative || normalized.contains('/') {
+        return Some((vault.root.join(normalized), true));
+    }
+    if std::path::Path::new(normalized)
+        .extension()
+        .is_some_and(|extension| extension == "md")
+    {
+        return Some((vault.docs_dir().join(normalized), false));
+    }
+    None
+}
+
+fn path_from_reference(vault: &Vault, input: &str) -> Result<PathBuf, TargetError> {
+    let path = Path::new(input);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let normalized = input.strip_prefix("./").unwrap_or(input);
+    if let Some(relative) = normalized.strip_prefix("docs/") {
+        return Ok(vault.docs_dir().join(relative));
+    }
+    if let Some(relative) = normalized.strip_prefix("issues/") {
+        return Ok(vault.issues_dir().join(relative));
+    }
+    Err(TargetError::InvalidPath(input.to_string()))
+}
+
+fn is_hard_path_reference(input: &str) -> bool {
+    let path = Path::new(input);
+    path.is_absolute() || input.starts_with("./") || input.contains('/')
+}
+
+fn lookup_name(input: &str) -> String {
+    let normalized = input.strip_prefix("./").unwrap_or(input);
+    let basename = normalized.rsplit('/').next().unwrap_or(normalized);
+    basename.trim_end_matches(".md").to_string()
+}

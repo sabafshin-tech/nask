@@ -1,0 +1,19 @@
+---
+source: crates/nask-core/tests/insta_serialize_goldens.rs
+expression: out
+---
+---
+type: doc
+title: Maintenance Log
+---
+
+# Maintenance Log
+
+<details><summary>2026-08 lift inspection</summary>
+
+- Hydraulics checked and topped up.
+- Safety latch replaced.
+
+</details>
+
+Follow-up due 2026-10-01.

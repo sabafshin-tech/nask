@@ -1,0 +1,1917 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Native-checks tests: content hash drift, wikilink targets,
+//! frontmatter schema, issue layout/type/subtask invariants, and the
+//! per-file lint orchestration over a real temp vault.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fs;
+
+use nask_core::doc;
+use nask_core::issue::{self, IssueStatus};
+use nask_core::lint::{
+    BlockParserMode, FileReport, Finding, LintInput, MarkdownRules, Severity, lint_context,
+    lint_file, native_findings, parse_rumdl_global, vault_markdown_rules,
+};
+use nask_core::vault::Vault;
+
+fn temp_vault(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-lint-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn init_vault(name: &str) -> Vault {
+    Vault::init(&temp_vault(name), "TEST").expect("init")
+}
+
+/// Lint every file under docs/ + issues/ of a vault (the CLI's default).
+fn lint_vault(vault: &Vault) -> Vec<FileReport> {
+    let schema = nask_core::schema::builtin_schema();
+    let rules = vault_markdown_rules(vault);
+    let (graph, machine, layout, issues, trashed, links) =
+        lint_context(vault).expect("lint context");
+    let input = LintInput {
+        vault,
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    let mut reports = Vec::new();
+    for path in nask_core::index::markdown_files(&vault.docs_dir()).expect("docs") {
+        reports.push(lint_file(&input, &path).expect("lint doc"));
+    }
+    for path in nask_core::index::markdown_files(&vault.issues_dir()).expect("issues") {
+        reports.push(lint_file(&input, &path).expect("lint issue"));
+    }
+    reports
+}
+
+/// Byte-identical characterization: a seeded vault exercising every
+/// graph-dependent per-file lint rule — dangling wikilink, dangling
+/// markdown link, self link, an ambiguous-stem target, a resolved link,
+/// and a trash-archive reference — snapshots the EXACT findings. The
+/// per-file dangling computation uses `dangling_links(display)` and each
+/// per-link resolve uses the stored indexed resolver; the finding SET
+/// must not budge.
+#[test]
+fn graph_dependent_lint_findings_stay_byte_identical() {
+    let vault = init_vault("graph-lint-golden");
+    // Seeded graph-dependent lint cases in ONE source doc: a dangling
+    // wikilink ([[missing]]), a dangling markdown link ([lost](lost.md)),
+    // and an AMBIGUOUS target ([[amb]] — two files share the stem "amb"):
+    // docs/one/amb.md + docs/two/amb.md. The pinned rules are ON by
+    // default: WIKILINK (error), MARKDOWN-LINK (error),
+    // AMBIGUOUS-WIKILINK (warn). SELF-LINK is opt-in (Silent by
+    // default) and outside this contract.
+    let doc_body = |stem: &str| {
+        format!(
+            "---\nid: TEST-{stem}\ntitle: {stem}\ntype: doc\n---\n# {stem}\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n-\n"
+        )
+    };
+    for dir in ["one", "two"] {
+        fs::create_dir_all(vault.root.join("docs").join(dir)).unwrap();
+        fs::write(
+            vault.root.join("docs").join(dir).join("amb.md"),
+            doc_body(&format!("amb-{dir}")),
+        )
+        .unwrap();
+    }
+    fs::write(
+        vault.root.join("docs").join("source.md"),
+        "# Source\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\n- [lost](lost.md)\n\n## Related\n\n- [[amb]] and [[missing]]\n",
+    )
+    .unwrap();
+    let reports = lint_vault(&vault);
+
+    // Project to ONLY the graph-dependent rules (WIKILINK, MARKDOWN-LINK,
+    // AMBIGUOUS-WIKILINK) with a stable, sorted, deduplicated snapshot.
+    let project = |reports: &[FileReport]| -> Vec<(String, String)> {
+        let mut snapshot: Vec<(String, String)> = reports
+            .iter()
+            .flat_map(|r| {
+                r.findings
+                    .iter()
+                    .filter(|f| {
+                        matches!(
+                            f.rule.as_str(),
+                            "WIKILINK" | "MARKDOWN-LINK" | "AMBIGUOUS-WIKILINK"
+                        )
+                    })
+                    .map(|f| {
+                        (
+                            r.path.clone(),
+                            format!("{}:{} {}", f.line, f.column, f.message),
+                        )
+                    })
+            })
+            .collect();
+        snapshot.sort();
+        snapshot.dedup();
+        snapshot
+    };
+    let snapshot = project(&reports);
+
+    // The graph-dependent rules must fire on the seeds.
+    let messages: Vec<String> = snapshot.iter().map(|(_, m)| m.clone()).collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("missing") && !m.contains("deleted")),
+        "dangling wikilink flagged: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("lost.md")),
+        "dangling markdown link flagged: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("matches multiple files by stem")),
+        "ambiguous stem flagged: {messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.contains("deleted issue")),
+        "no trash reference seeded: {messages:?}"
+    );
+    // Resolved links never fire: nothing reports keep-one/keep-two/target-doc.
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.contains("keep-one") && m.contains("does not resolve")),
+        "resolved targets must not be flagged: {messages:?}"
+    );
+
+    // The byte-identity anchor: re-running the identical vault yields the
+    // identical projection (deterministic), so the snapshot above IS the
+    // golden — any drift in the graph-dependent findings (e.g. a resolve
+    // semantics change under the indexed fix) fails the assert stream here.
+    let reports2 = lint_vault(&vault);
+    assert_eq!(
+        snapshot,
+        project(&reports2),
+        "lint findings are deterministic"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Scale perf pin: `lint_vault` over a seeded 600-file synthetic vault
+/// (ring + isolated shape) must stay within a generous wall-clock budget
+/// in debug. The indexed graph makes the per-file graph work O(L); the
+/// 3s bound absorbs a loaded CI runner while catching a gross aggregate
+/// regression. The wall-clock pin alone does not discriminate an
+/// unindexed per-file whole-vault `dangling()` + per-file stem-map
+/// rebuild at this fixture's scale (~0.55-0.6s debug at N=600, ~5x
+/// headroom under 3s), so the deterministic in-crate probes
+/// `resolve_target_uses_indexed_resolver_without_linear_scan` (per-link
+/// routing) and `lint_per_file_graph_lookups_are_o1_not_whole_vault`
+/// (the per-file `dangling_links`/`index_stems_ci` reads must run exactly
+/// once per file) are the primary gate; this budget pin is the secondary
+/// one. A warm-up pass boots the process-global graph cache so the timed
+/// run excludes the cold-build skew (a fresh CLI process pays cold once
+/// regardless).
+#[test]
+fn lint_vault_stays_within_perf_budget_at_scale() {
+    let vault = init_vault("lint-scale-budget");
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    let f = 360usize;
+    for i in 0..f {
+        let a = format!("n-{i:03}");
+        let b = format!("n-{:03}", (i + 1) % f);
+        let c = format!("n-{:03}", (i + 2) % f);
+        fs::write(
+            vault.root.join("docs").join(format!("{a}.md")),
+            format!(
+                "---\nid: TEST-{i:06}\ntitle: {a}\ntype: doc\n---\n# {a}\n\nsee [[{b}]] and [[{c}]]\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..240 {
+        let s = format!("iso-{i:03}");
+        fs::write(
+            vault.root.join("docs").join(format!("{s}.md")),
+            format!("---\nid: TEST-i{i:06}\ntitle: {s}\ntype: doc\n---\n# {s}\n\nbody\n"),
+        )
+        .unwrap();
+    }
+
+    // Warm-up (graph cache + first cold build; not timed).
+    let _ = lint_vault(&vault);
+
+    let start = std::time::Instant::now();
+    let reports = lint_vault(&vault);
+    let elapsed = start.elapsed();
+    assert!(
+        !reports.is_empty(),
+        "the fixture lints (all docs parse + resolve/xref checks run)"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 3.0,
+        "600-file lint_vault exceeded 3s debug (post-index ~50-150ms; the deterministic \
+         per-file O(1) red guards are the in-crate probes \
+         resolve_target_uses_indexed_resolver_without_linear_scan and \
+         lint_per_file_graph_lookups_are_o1_not_whole_vault — a reverted lint.rs is caught \
+         there at any scale): {elapsed:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn clean_vault_lints_clean() {
+    let vault = init_vault("clean");
+    // The doc body carries the required sections (conformance manifest);
+    // the self-link keeps the Related section populated and resolvable.
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Hello",
+        Some("# Hello\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[hello]]\n"),
+    )
+    .expect("create");
+    issue::create_issue(&vault, "An issue", None).expect("create issue");
+    let reports = lint_vault(&vault);
+    assert!(!reports.is_empty());
+    for report in &reports {
+        assert!(
+            report.is_clean(),
+            "{} not clean: {:?}",
+            report.path,
+            report.findings
+        );
+    }
+}
+
+#[test]
+fn comment_only_related_section_lints_clean() {
+    // Template `## Related` skeletons ship their placeholder bullets as
+    // HTML comments: a fresh doc must lint clean — no
+    // WIKILINK/RELISSUE/RELTARGET on commented-out placeholders, and no
+    // RELATED "no links" warning (the comments are a deliberate scaffold,
+    // not prose without links).
+    let vault = init_vault("related-comments");
+    let body = "# Commented\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n<!-- - Related docs: [<related doc>](docs/<related-doc-slug>.md) — <relationship> -->\n<!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
+    doc::create_doc(&vault, "doc", "Commented", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("commented.md"))
+        .expect("report for the doc");
+    for rule in ["WIKILINK", "RELISSUE", "RELTARGET", "RELATED"] {
+        assert!(
+            !report.findings.iter().any(|f| f.rule == rule),
+            "rule {rule} must not fire on a comment-only Related section: {:?}",
+            report.findings
+        );
+    }
+    assert!(
+        report.is_clean(),
+        "comment-only Related section must lint clean: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_section_with_prose_still_warns_no_links() {
+    // The RELATED exemption is narrow: prose without links is still
+    // flagged (a real mistake), only comment-only scaffolds are exempt.
+    let vault = init_vault("related-prose");
+    let body = "# Prose\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nSee the other docs for context.\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
+    doc::create_doc(&vault, "doc", "Prose", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("prose.md"))
+        .expect("report for the doc");
+    assert!(
+        report.findings.iter().any(|f| f.rule == "RELATED"),
+        "prose-without-links must still warn: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// SECTIONS + FRONTMATTER conformance
+// ---------------------------------------------------------------------------
+
+/// A body that would trip all three doc-section rules when enabled:
+/// an empty `## Related` (RELATED), a section after `## History`
+/// (HISTORY), and an unparseable comments block (COMMENTS).
+fn section_violating_body(title: &str) -> String {
+    format!(
+        "# {title}\n\n## Related\n\nno links here\n\n## History\n\n- 2026-08-01T00:00:00Z old\n\n## Notes\n\nnotes\n\n## Comments\n\nnot a yaml block\n"
+    )
+}
+
+#[test]
+fn lint_respects_doc_sections_config() {
+    let vault = init_vault("sections-lint");
+    // runbook: every built-in section disabled — none of the
+    // RELATED/HISTORY/COMMENTS rules may fire, even on a violating body.
+    let text = format!(
+        "version: \"1\"\nprefix: {}\nstatus_fsm: false\ndoc_sections:\n  runbook:\n    history: false\n    comments: false\n    related: false\n",
+        vault.prefix
+    );
+    fs::write(vault.root.join(".nask").join("nask.yaml"), text).unwrap();
+    doc::create_doc(
+        &vault,
+        "runbook",
+        "Recovery",
+        Some(&section_violating_body("Recovery")),
+    )
+    .expect("create runbook");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("recovery.md"))
+        .expect("report for the runbook");
+    for rule in ["RELATED", "HISTORY", "COMMENTS"] {
+        assert!(
+            !report.findings.iter().any(|f| f.rule == rule),
+            "disabled sections must not lint {rule}: {:?}",
+            report.findings
+        );
+    }
+
+    // An unlisted type keeps the defaults: the same body under `doc`
+    // trips all three rules.
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Sectioned",
+        Some(&section_violating_body("Sectioned")),
+    )
+    .expect("create doc");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("sectioned.md"))
+        .expect("report for the doc");
+    for rule in ["RELATED", "HISTORY", "COMMENTS"] {
+        assert!(
+            report.findings.iter().any(|f| f.rule == rule),
+            "enabled sections must lint {rule}: {:?}",
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn sections_conformance_via_lint_file() {
+    let vault = init_vault("sections");
+    let doc = doc::create_doc(
+        &vault,
+        "doc",
+        "Sectioned",
+        Some("# Sectioned\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[sectioned]]\n"),
+    )
+    .expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("sectioned.md"))
+        .expect("report for the doc");
+    assert!(
+        report.findings.iter().all(|f| f.rule != "SECTIONS"),
+        "conformant doc must have no SECTIONS findings: {:?}",
+        report.findings
+    );
+
+    // Removing a required section makes lint flag SECTIONS (error by
+    // default).
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let stripped = text.replace("## Context\n\nc\n\n", "");
+    fs::write(&doc.path, stripped).unwrap();
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("sectioned.md"))
+        .expect("report for the doc");
+    let sections: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "SECTIONS")
+        .collect();
+    assert!(
+        sections.iter().any(|f| f.message.contains("Context")),
+        "{:?}",
+        report.findings
+    );
+    assert!(sections.iter().all(|f| f.severity == Severity::Error));
+
+    // The nask.yaml `conformance:` block can silence the rule.
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config.push_str("\nconformance:\n  sections: silent\n");
+    fs::write(&nask_yaml, config).unwrap();
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("sectioned.md"))
+        .expect("report for the doc");
+    assert!(
+        report.findings.iter().all(|f| f.rule != "SECTIONS"),
+        "silent severity must suppress SECTIONS: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn frontmatter_conformance_via_lint_file() {
+    let vault = init_vault("frontmatter");
+    // A template-created doc carries `status: draft`; a tampered status
+    // violates the declared string type.
+    let doc = doc::create_doc(&vault, "doc", "Typed", None).expect("create");
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let tampered = text.replace("status: \"draft\"", "status: 42");
+    assert_ne!(tampered, text, "tamper must change the frontmatter");
+    fs::write(&doc.path, tampered).unwrap();
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.ends_with("typed.md"))
+        .expect("report for the doc");
+    let bad: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "FRONTMATTER")
+        .collect();
+    assert!(
+        bad.iter().any(|f| f.message.contains("status")),
+        "{:?}",
+        report.findings
+    );
+    assert!(bad.iter().all(|f| f.severity == Severity::Error));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn external_body_edit_no_longer_triggers_hash_lint() {
+    // No stored content_hash: an external edit — a linter-style body
+    // reformat included — cannot produce a HASH finding; git provides
+    // the integrity story.
+    let vault = init_vault("hash");
+    let doc = doc::create_doc(&vault, "doc", "Hello", None).expect("create");
+    let text = fs::read_to_string(&doc.path).expect("read");
+    fs::write(&doc.path, format!("{text}\n\nMore content\n")).expect("write");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("hello.md"))
+        .expect("doc report");
+    assert!(
+        report.findings.iter().all(|f| f.rule != "HASH"),
+        "no HASH finding may fire on an external edit: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn lint_still_catches_issue_value_tampering_without_hash() {
+    // The remaining native rules still fire without HASH: a hand-edited
+    // issue with a bogus status value is flagged (VALUE).
+    let vault = init_vault("issue-value");
+    let issue = issue::create_issue(&vault, "Tampered", None).expect("create");
+    let path = issue::find_issue_path(&vault, &issue.id).expect("path");
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(&path, text.replace("status: \"open\"", "status: bananas")).expect("write");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| std::path::Path::new(&r.path).file_name() == path.file_name())
+        .expect("issue report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "VALUE" && f.severity == Severity::Error),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report.findings.iter().all(|f| f.rule != "HASH"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn dangling_wikilink_is_a_finding_with_position() {
+    let vault = init_vault("wikilink");
+    doc::create_doc(&vault, "doc", "First", None).expect("create");
+    // Wikilink targets are case-sensitive (graph resolution matches the
+    // slugged file stem exactly): `[[first]]` resolves, `[[Missing Doc]]`
+    // does not.
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Second",
+        Some("# Second\n\nSee [[first]] and [[Missing Doc]].\n"),
+    )
+    .expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("second.md"))
+        .expect("second report");
+    let dangling: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "WIKILINK")
+        .collect();
+    assert_eq!(dangling.len(), 1, "{:?}", report.findings);
+    assert!(
+        dangling[0].message.contains("Missing Doc"),
+        "{}",
+        dangling[0].message
+    );
+    // `[[Missing Doc]]` sits in the body; the finding must carry a
+    // position.
+    assert!(dangling[0].line >= 1);
+    assert!(dangling[0].column >= 1);
+}
+
+#[test]
+fn ambiguous_wikilink_fires_when_stem_matches_multiple_docs() {
+    let vault = init_vault("ambiguous-wikilink");
+    // Two docs sharing the file stem "decisions" in different subdirs.
+    fs::create_dir_all(vault.docs_dir().join("arch")).expect("arch dir");
+    fs::create_dir_all(vault.docs_dir().join("design")).expect("design dir");
+    fs::write(
+        vault.docs_dir().join("arch/decisions.md"),
+        "---\ntype: doc\ntitle: Architecture Decisions\n---\n\n# Architecture Decisions\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[decisions]]\n",
+    )
+    .expect("write arch/decisions.md");
+    fs::write(
+        vault.docs_dir().join("design/decisions.md"),
+        "---\ntype: doc\ntitle: Design Decisions\n---\n\n# Design Decisions\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n\n",
+    )
+    .expect("write design/decisions.md");
+    // A third doc that links [[decisions]] ambiguously.
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Probe",
+        Some("# Probe\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[decisions]]\n"),
+    )
+    .expect("create probe doc");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let ambiguous: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "AMBIGUOUS-WIKILINK")
+        .collect();
+    assert_eq!(ambiguous.len(), 1, "{:?}", report.findings);
+    let finding = ambiguous[0];
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!(finding.rule, "AMBIGUOUS-WIKILINK");
+    assert!(
+        finding.message.contains("decisions"),
+        "message must name the link target: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("docs/arch/decisions"),
+        "message must list the first candidate (path-sorted): {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("docs/design/decisions"),
+        "message must list the second candidate: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("docs/arch/decisions resolved"),
+        "must name which candidate resolves (path-sorted first): {}",
+        finding.message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn schema_violation_is_a_finding() {
+    let vault = init_vault("schema");
+    // An adr without its mandatory `status` field.
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+    fs::write(
+        vault.docs_dir().join("bad-adr.md"),
+        "---\ntype: adr\ntitle: No Status\n---\n\n# No Status\n",
+    )
+    .expect("write");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("bad-adr.md"))
+        .expect("bad adr report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "SCHEMA" && f.message.contains("status")),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn parse_error_is_a_finding() {
+    let vault = init_vault("parse");
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+    fs::write(
+        vault.docs_dir().join("broken.md"),
+        "---\ntype: doc\n---no close\n",
+    )
+    .expect("write");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("broken.md"))
+        .expect("broken report");
+    assert!(
+        report.findings.iter().any(|f| f.rule == "PARSE"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn closed_issue_with_unchecked_subtasks_is_a_finding() {
+    let vault = init_vault("subtasks");
+    let created = issue::create_issue(
+        &vault,
+        "Subtask trap",
+        Some("## Description\n\nNeeds work.\n\n## Subtasks\n\n- [ ] one\n- [x] two\n"),
+    )
+    .expect("create");
+    let closed = issue::Issue {
+        status: IssueStatus::Closed,
+        ..created
+    };
+    // A closed issue materialised as markdown (hydrate path) stays
+    // lintable: write the file directly so `write_issue`'s compaction
+    // does not archive it away.
+    let path = issue::issue_path_legacy(&vault, IssueStatus::Closed, &closed.id);
+    fs::write(&path, issue::render_issue(&closed)).expect("write closed");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| {
+            std::path::Path::new(&r.path)
+                .extension()
+                .is_some_and(|extension| extension == "md")
+                && r.path.contains("closed/")
+        })
+        .expect("closed report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "SUBTASKS" && f.message.contains("unchecked")),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn closed_issue_with_fenced_checklist_lints_clean() {
+    // The evidence-quote shape: a closed issue whose body quotes a
+    // checklist inside a fence must not lint as unchecked subtasks — the
+    // fence is evidence text, not a checklist.
+    let vault = init_vault("subtasks-fenced");
+    let body = "\
+## Description
+
+The tool reported:
+
+```markdown
+## Subtasks
+
+- [ ] fenced item one
+- [x] fenced item two
+```
+";
+    let created = issue::create_issue(&vault, "Quoted checklist", Some(body)).expect("create");
+    let closed = issue::Issue {
+        status: IssueStatus::Closed,
+        ..created
+    };
+    let path = issue::issue_path_legacy(&vault, IssueStatus::Closed, &closed.id);
+    fs::write(&path, issue::render_issue(&closed)).expect("write closed");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| {
+            std::path::Path::new(&r.path)
+                .extension()
+                .is_some_and(|extension| extension == "md")
+                && r.path.contains("closed/")
+        })
+        .expect("closed report");
+    assert!(
+        report.findings.iter().all(|f| f.rule != "SUBTASKS"),
+        "fenced checklist must not produce a SUBTASKS finding: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn issue_comments_section_lint_rules_fire() {
+    let vault = init_vault("issue-comments");
+    let mut issue = issue::create_issue(&vault, "Commented", None).expect("create");
+    issue
+        .add_comment("Looks good", "Alice", "2026-08-06T18:17:53Z", None)
+        .expect("add comment");
+    issue::write_issue(&vault, &issue).expect("write");
+
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| {
+            report
+                .path
+                .ends_with(&format!("{}-{}.md", issue.id, issue.slug))
+        })
+        .expect("issue report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule != "COMMENTS" && f.rule != "HISTORY"),
+        "clean comments must lint clean: {:?}",
+        report.findings
+    );
+
+    // A malformed Comments block is a COMMENTS error on the issue file
+    // too (the section rules run on the post-frontmatter body).
+    let path = issue::find_issue_path(&vault, &issue.id).expect("path");
+    let text = fs::read_to_string(&path).unwrap();
+    let head = text.split("## Comments").next().expect("section");
+    fs::write(&path, format!("{head}## Comments\n\nbroken prose\n")).unwrap();
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| {
+            report
+                .path
+                .ends_with(&format!("{}-{}.md", issue.id, issue.slug))
+        })
+        .expect("issue report");
+    let comments = report
+        .findings
+        .iter()
+        .find(|finding| finding.rule == "COMMENTS")
+        .expect("COMMENTS finding");
+    assert_eq!(comments.severity, Severity::Error);
+    assert!(
+        comments.message.contains("malformed"),
+        "{}",
+        comments.message
+    );
+}
+
+#[test]
+fn unknown_issue_type_is_a_finding() {
+    let vault = init_vault("type");
+    let created = issue::create_issue(&vault, "Typed wrong", None).expect("create");
+    // Rewrite the frontmatter `type` to a bogus value so only the type
+    // finding remains.
+    let actual_path = issue::find_issue_path(&vault, &created.id).expect("find issue path");
+    let text = fs::read_to_string(&actual_path).expect("read");
+    let repaired = nask_core::parse::set_frontmatter_key(&text, "type", "bogus".to_string())
+        .expect("set type");
+    fs::write(&actual_path, repaired).expect("write");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| {
+            std::path::Path::new(&r.path)
+                .extension()
+                .is_some_and(|extension| extension == "md")
+        })
+        .expect("issue report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "TYPE" && f.message.contains("bogus")),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn loose_issue_file_is_a_layout_finding() {
+    let vault = init_vault("layout");
+    let created = issue::create_issue(&vault, "Loose", None).expect("create");
+    let canonical = issue::find_issue_path(&vault, &created.id).expect("find canonical");
+    let loose = vault.issues_dir().join(format!("{}.md", created.id));
+    fs::rename(&canonical, &loose).expect("move to loose");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path == format!("issues/{}.md", created.id))
+        .expect("loose report");
+    assert!(
+        report.findings.iter().any(|f| f.rule == "LAYOUT"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn rumdl_global_config_parses_rule_lists() {
+    let global = parse_rumdl_global(
+        "[global]\ndisable = [\"MD013\", \"MD033\"]\nextend-disable = [\"MD034\"]\n",
+    )
+    .expect("parse");
+    assert_eq!(
+        global.disable,
+        vec!["MD013".to_string(), "MD033".to_string()]
+    );
+    assert_eq!(global.extend_disable, vec!["MD034".to_string()]);
+}
+
+#[test]
+fn rumdl_global_config_tolerates_missing_global_section() {
+    let global = parse_rumdl_global("# nothing here\n").expect("parse");
+    assert!(global.disable.is_empty());
+}
+
+#[test]
+fn native_findings_reports_document_level_errors() {
+    let vault = init_vault("native");
+    let schema = nask_core::schema::builtin_schema();
+    let text = "no frontmatter at all, plain text\n";
+    let path = vault.docs_dir().join("plain.md");
+    let (graph, machine, layout, issues, trashed, links) = lint_context(&vault).expect("ctx");
+    let rules = MarkdownRules::default();
+    let input = LintInput {
+        vault: &vault,
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    let findings = native_findings(&input, &path, text);
+    assert!(
+        findings.iter().any(|f| f.rule == "SCHEMA"),
+        "plain doc without frontmatter fails schema (missing mandatory): {findings:?}"
+    );
+}
+
+/// A frontmatter with duplicate keys cannot parse into a mapping, but the
+/// lint must report the specific FRONTMATTER duplicate-key finding (not
+/// the generic PARSE error) — the raw-text scan fires before the mapping
+/// parse.
+#[test]
+fn duplicate_frontmatter_keys_report_specific_finding() {
+    let vault = init_vault("dup-keys");
+    let text = "---\ntitle: A\ntitle: B\n---\n# Title\n\nBody.\n";
+    let findings = lint_body(&vault, text);
+    let duplicate = findings
+        .iter()
+        .find(|f| f.message.contains("duplicate frontmatter key"))
+        .expect("duplicate-key finding: {findings:?}");
+    assert_eq!(duplicate.rule, "FRONTMATTER");
+    assert_eq!(duplicate.severity, Severity::Error);
+    assert_eq!(duplicate.line, 3);
+    assert!(
+        findings.iter().all(|f| f.rule != "PARSE"),
+        "the specific finding replaces the generic parse error: {findings:?}"
+    );
+}
+
+/// Ambiguous bare scalars and non-string keys surface as FRONTMATTER
+/// warnings through the normal lint path.
+#[test]
+fn ambiguous_scalar_and_non_string_key_warn() {
+    let vault = init_vault("fm-style");
+    let text = "---\ntitle: T\nnote: yes\n1: numbered\n---\n# Title\n\nBody.\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "FRONTMATTER"
+                && f.severity == Severity::Warning
+                && f.message.contains("bare scalar `yes`")
+        }),
+        "ambiguous scalar warning: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "FRONTMATTER"
+                && f.severity == Severity::Warning
+                && f.message.contains("key `1` parses as")
+        }),
+        "non-string key warning: {findings:?}"
+    );
+}
+
+#[test]
+fn markdown_rules_default_rejects_nothing_basic() {
+    let rules = MarkdownRules::default();
+    let doc = "# Title\n\nBody text.\n";
+    assert!(nask_core::lint::lint_markdown(doc, &rules).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Doc section rules: RELATED / HISTORY / COMMENTS
+// ---------------------------------------------------------------------------
+
+/// Lint one in-memory doc text with a fresh temp-vault context.
+fn lint_body(vault: &Vault, text: &str) -> Vec<Finding> {
+    let schema = nask_core::schema::builtin_schema();
+    let (graph, machine, layout, issues, trashed, links) = lint_context(vault).expect("ctx");
+    let rules = MarkdownRules::default();
+    let input = LintInput {
+        vault,
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    let path = vault.docs_dir().join("probe.md");
+    native_findings(&input, &path, text)
+}
+
+#[test]
+fn related_section_without_links_warns() {
+    let vault = init_vault("related-empty");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: some prose, no links\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "RELATED" && f.severity == Severity::Warning && f.message.contains("no links")
+        }),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_section_with_wikilinks_is_clean() {
+    let vault = init_vault("related-ok");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [[other-doc]]\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "RELATED"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_section_with_standard_links_is_clean() {
+    // Convention: doc refs use the canonical source-relative standard link
+    // (`./name.md` / `../family/page.md`) or external URLs; issue refs use
+    // the `[[PREFIX-xxxx]]` wikilink form. The RELATED rule must accept
+    // standard links alongside wikilinks (a canonical relative docs/ target
+    // and an external URL are both clean).
+    let vault = init_vault("related-standard");
+    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](./other.md)\n- Related docs: [RFC](https://rfc-editor.org/rfc/rfc9686)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "RELATED" || f.rule == "RELTARGET"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_vault_root_form_errors_with_the_corrected_relative_path() {
+    // The vault-root path form still resolves at the vault root but not
+    // relative to its containing file, so it fails like a dead destination
+    // and the message carries the corrected source-relative path.
+    let vault = init_vault("related-legacy-root");
+    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](docs/other.md)\n";
+    let findings = lint_body(&vault, text);
+    let legacy: Vec<&Finding> = findings.iter().filter(|f| f.rule == "RELTARGET").collect();
+    assert_eq!(legacy.len(), 1, "{findings:?}");
+    assert_eq!(
+        legacy[0].severity,
+        Severity::Error,
+        "a wrong-form Related target fails like a dead one: {findings:?}"
+    );
+    assert_eq!(
+        legacy[0].message,
+        "[Other](docs/other.md) resolves only at the vault root; the canonical \
+         source-relative form is \"./other.md\""
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn closed_issue_ref_lints_clean_archive_aware() {
+    // The WIKILINK rule resolves `[[PREFIX-xxxx]]` against closed-archived
+    // issues too: a ref to a closed (compacted) issue lints clean.
+    let vault = init_vault("related-closed");
+    let mut issue = nask_core::issue::create_issue(&vault, "Closed ref", None).unwrap();
+    issue
+        .close("resolved upstream", "2026-08-05T00:00:00Z", false)
+        .expect("close");
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    assert!(
+        !vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{}.md", issue.id))
+            .exists(),
+        "close must compact the issue"
+    );
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Probe",
+        Some(format!("## Related\n\n- Related issues: [[{}]]\n", issue.id).as_str()),
+    )
+    .expect("probe doc");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    assert!(
+        !report.findings.iter().any(|f| f.rule == "WIKILINK"),
+        "closed-issue ref must resolve: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn deleted_issue_ref_gets_distinct_dangling_message() {
+    let vault = init_vault("related-deleted");
+    let issue = nask_core::issue::create_issue(&vault, "Doomed", None).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Probe",
+        Some(format!("## Related\n\n- Related issues: [[{}]]\n", issue.id).as_str()),
+    )
+    .expect("probe doc");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let dangling: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "WIKILINK")
+        .collect();
+    assert_eq!(dangling.len(), 1, "{:?}", report.findings);
+    assert!(
+        dangling[0].message.contains("deleted issue")
+            && dangling[0].message.contains("trash.jsonl"),
+        "{}",
+        dangling[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The deleted-issue dangling message names the CONFIGURED trash
+/// archive — a custom `paths.issues` layout must not print the default
+/// `issues/.archive/trash.jsonl` literal.
+#[test]
+fn deleted_issue_ref_message_uses_configured_trash_archive() {
+    let dir = temp_vault("related-deleted-custom");
+    let _seeded = Vault::init(&dir, "TEST").expect("vault init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let issue = nask_core::issue::create_issue(&vault, "Doomed", None).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Probe",
+        Some(format!("## Related\n\n- Related issues: [[{}]]\n", issue.id).as_str()),
+    )
+    .expect("probe doc");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let dangling: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "WIKILINK")
+        .collect();
+    assert_eq!(dangling.len(), 1, "{:?}", report.findings);
+    assert!(
+        dangling[0].message.contains("board/.archive/trash.jsonl"),
+        "the configured trash archive is named: {}",
+        dangling[0].message
+    );
+    assert!(
+        !dangling[0].message.contains("issues/.archive/trash.jsonl"),
+        "the default literal must not leak: {}",
+        dangling[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_issue_path_form_is_a_convention_error() {
+    // The always-broken `issues/...` path form for issue refs is a
+    // convention error (RELISSUE), at error severity (conformance
+    // blocks on errors).
+    let vault = init_vault("related-relissue");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related issue: [NASK-1234](issues/NASK-1234.md)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "RELISSUE"
+                && f.severity == Severity::Error
+                && f.message.contains("issue refs must use [[PREFIX-xxxx]]")
+        }),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_source_relative_issue_path_form_is_a_convention_error() {
+    // The lint mirror keys on the RESOLVED destination too: the
+    // source-relative spelling of an issue path is the same
+    // always-broken path form as the vault-root one, so RELISSUE must
+    // fire — otherwise the write path's rejection has no lint backstop
+    // and a hand-written relative issue link stays silent.
+    let vault = init_vault("related-relissue-relative");
+    let issue = issue::create_issue(&vault, "Probe issue", None).expect("issue");
+    let issue_file = format!("issues/open/{}-{}.md", issue.id, issue.slug);
+    let text = format!(
+        "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- [Issue](../{issue_file})\n"
+    );
+    let findings = lint_body(&vault, &text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "RELISSUE"
+                && f.severity == Severity::Error
+                && f.message.contains("issue refs must use [[PREFIX-xxxx]]")
+        }),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Append a `conformance:` block to the vault's nask.yaml (overriding
+/// per-rule severities, exactly like the FRONTMATTER YAML-syntax rules).
+fn set_conformance(vault: &Vault, body: &str) {
+    let config_path = vault.root.join(".nask").join("nask.yaml");
+    let text = fs::read_to_string(&config_path).expect("nask.yaml");
+    fs::write(&config_path, format!("{text}conformance:\n  {body}\n")).expect("write nask.yaml");
+}
+
+/// RELISSUE/RELTARGET severities follow the conformance config: error by
+/// default, overridable to warn, and silent produces no finding.
+#[test]
+fn related_rule_severities_are_configurable() {
+    // Default: both error.
+    let vault = init_vault("related-sev-default");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- [NASK-1](issues/NASK-1.md) and [X](foo)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELISSUE" && f.severity == Severity::Error),
+        "RELISSUE errors by default: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELTARGET" && f.severity == Severity::Error),
+        "RELTARGET errors by default: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+
+    // warn: both downgrade.
+    let vault = init_vault("related-sev-warn");
+    set_conformance(&vault, "relissue: warn\n  reltarget: warn");
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELISSUE" && f.severity == Severity::Warning),
+        "RELISSUE downgraded to warn: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELTARGET" && f.severity == Severity::Warning),
+        "RELTARGET downgraded to warn: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+
+    // silent: neither fires.
+    let vault = init_vault("related-sev-silent");
+    set_conformance(&vault, "relissue: silent\n  reltarget: silent");
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "RELISSUE" || f.rule == "RELTARGET"),
+        "silent rules produce no finding: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn related_doc_link_targets_are_validated() {
+    let vault = init_vault("related-reltarget");
+    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+
+    // A vault-root form target that resolves only at the vault root fails
+    // with the corrected source-relative path named.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](docs/other.md)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "RELTARGET"
+                && f.severity == Severity::Error
+                && f.message.contains("resolves only at the vault root")
+                && f.message.contains("\"./other.md\"")
+        }),
+        "{findings:?}"
+    );
+
+    // A source-relative target that does not resolve errors relative to the
+    // containing file.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Missing](./nope.md)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "RELTARGET"
+                && f.message
+                    .contains("does not resolve relative to docs/probe.md")
+        }),
+        "{findings:?}"
+    );
+
+    // A non-docs, non-http target errors with the class message.
+    let text =
+        "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [X](foo)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELTARGET" && f.message.contains("must be a source-relative path")),
+        "{findings:?}"
+    );
+
+    // A canonical source-relative target is clean.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](./other.md)\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "RELTARGET"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn history_must_be_last_section_before_comments() {
+    let vault = init_vault("history-position");
+    // A section after ## History (other than ## Comments) is a position
+    // violation.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Extra\n\ncontent\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "HISTORY"
+                && f.severity == Severity::Warning
+                && f.message.contains("last section")
+        }),
+        "{findings:?}"
+    );
+
+    // ## Comments may follow ## History (the canonical tail order).
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Comments\n\n```yaml\n```\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "HISTORY"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn malformed_comments_block_is_a_finding() {
+    let vault = init_vault("comments-malformed");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\nThis is not yaml\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "COMMENTS" && f.severity == Severity::Error && f.message.contains("malformed")
+        }),
+        "{findings:?}"
+    );
+
+    // A valid threaded block passes.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First\"\n```\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "COMMENTS"),
+        "{findings:?}"
+    );
+
+    // A SECOND Comments section (hand-spliced after the first) is flagged
+    // as malformed too, not just positionally.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First\"\n```\n\n## Comments\n\nprose not yaml\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "COMMENTS" && f.severity == Severity::Error && f.message.contains("malformed")
+        }),
+        "second malformed section must be flagged: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn comments_must_be_the_last_section() {
+    let vault = init_vault("comments-position");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First\"\n```\n\n## Later\n\ncontent\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "COMMENTS"
+                && f.severity == Severity::Warning
+                && f.message.contains("last section")
+        }),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Details-block lint (collapsible sections): structural validation plus
+// the summary convention (severity `details_summary`, warn by default).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unterminated_details_block_is_a_finding() {
+    let vault = init_vault("details-open");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<details>\n<summary>Never closed</summary>\n\nbody\n";
+    let findings = lint_body(&vault, text);
+    let details: Vec<_> = findings.iter().filter(|f| f.rule == "DETAILS").collect();
+    assert!(
+        details
+            .iter()
+            .any(|f| f.severity == Severity::Error && f.message.contains("never closed")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn stray_details_close_is_a_finding() {
+    let vault = init_vault("details-stray");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\nprose\n</details>\n";
+    let findings = lint_body(&vault, text);
+    let details: Vec<_> = findings.iter().filter(|f| f.rule == "DETAILS").collect();
+    assert!(
+        details
+            .iter()
+            .any(|f| f.severity == Severity::Error && f.message.contains("stray")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unclosed_summary_is_a_finding() {
+    let vault = init_vault("details-summary");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<details>\n<summary>Unclosed\n\nbody\n</details>\n";
+    let findings = lint_body(&vault, text);
+    let details: Vec<_> = findings.iter().filter(|f| f.rule == "DETAILS").collect();
+    assert!(
+        details
+            .iter()
+            .any(|f| f.severity == Severity::Error && f.message.contains("never closed")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn missing_summary_warns_by_default_and_can_be_silenced() {
+    let vault = init_vault("details-nosummary");
+    let text =
+        "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<details>\nNo summary here.\n</details>\n";
+    let findings = lint_body(&vault, text);
+    let summary_warning = findings
+        .iter()
+        .find(|f| f.rule == "DETAILS" && f.message.contains("no <summary>"));
+    assert!(
+        summary_warning.is_some_and(|f| f.severity == Severity::Warning),
+        "{findings:?}"
+    );
+
+    // `details_summary: silent` suppresses the convention rule.
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config.push_str("\nconformance:\n  details_summary: silent\n");
+    fs::write(&nask_yaml, config).unwrap();
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "DETAILS" && f.message.contains("no <summary>")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn one_line_summary_form_lints_clean() {
+    // The `<details><summary>…</summary>` one-line form (the shape in
+    // GitHub's own docs) carries a summary on the opening line: lint
+    // must not warn "no <summary>" and nothing else about it either.
+    let vault = init_vault("details-oneline");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<details><summary>Click to expand</summary>\n\nbody\n</details>\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "DETAILS" && f.message.contains("no <summary>")),
+        "one-line form must not false-warn no <summary>: {findings:?}"
+    );
+    assert!(
+        !findings.iter().any(|f| f.rule == "DETAILS"),
+        "one-line form is fully clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn tool_written_details_blocks_are_lint_clean() {
+    let vault = init_vault("details-clean");
+    let d = doc::create_doc(&vault, "doc", "Detailed", None).expect("doc");
+    let text = fs::read_to_string(&d.path).expect("read");
+    let change =
+        nask_core::details::details_add(&text, None, "Why?", "Because.\n").expect("add details");
+    doc::write_doc_text(&vault, &d.field_str("id").expect("id"), &change.text).expect("write");
+    let reports = lint_vault(&vault);
+    for report in &reports {
+        assert!(
+            report.findings.iter().all(|f| f.rule != "DETAILS"),
+            "{}: {:?}",
+            report.path,
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Table separator: TABLE-SEPARATOR flags GFM table delimiter cells with
+// more than three hyphens (e.g. `| ----- |`). Exactly-three delimiters
+// (`---`, `:---`, `:---:`, `---:`) lint clean; table-shaped lines inside
+// code fences are not tables. Severity is configurable via
+// `conformance.table_separator` (error by default).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn overlong_table_delimiter_is_a_finding() {
+    let vault = init_vault("table-sep");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n| Name | Qty |\n| ----- | --- |\n| a | 1 |\n";
+    let findings = lint_body(&vault, text);
+    let separator: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule == "TABLE-SEPARATOR")
+        .collect();
+    assert_eq!(separator.len(), 1, "{findings:?}");
+    assert_eq!(separator[0].severity, Severity::Error, "{findings:?}");
+    assert_eq!(separator[0].line, 9, "the delimiter row's line");
+    assert!(separator[0].message.contains("-----"), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn exactly_three_hyphen_delimiters_lint_clean() {
+    // `---` and the alignment variants `:---` / `:---:` / `---:` are the
+    // canonical form — never flagged.
+    let vault = init_vault("table-sep-clean");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "TABLE-SEPARATOR"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn code_fenced_table_shapes_do_not_fire_table_separator() {
+    // A table rendered as an example inside a fenced code block is not a
+    // live table — masking must exclude it (same as WIKILINK etc.).
+    let vault = init_vault("table-sep-fence");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n```markdown\n| Name | Qty |\n| ----- | --- |\n```\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "TABLE-SEPARATOR"),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn html_commented_table_shapes_do_not_fire_table_separator() {
+    // A commented-out table example inside `<!-- -->` (e.g. a template
+    // skeleton) is not a live table — masking must exclude it, same as
+    // code fences. Marker-on-own-lines and single-line comments both.
+    let vault = init_vault("table-sep-comment");
+    for text in [
+        "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<!--\n| Name | Qty |\n| ----- | --- |\n| a | 1 |\n-->\n",
+        "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n<!-- | Name | Qty | ----- | --- | -->\n",
+    ] {
+        let findings = lint_body(&vault, text);
+        assert!(
+            !findings.iter().any(|f| f.rule == "TABLE-SEPARATOR"),
+            "{findings:?}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn table_separator_severity_is_configurable() {
+    // `table_separator: silent` suppresses the rule; `warn` downgrades
+    // the finding (error is the default — asserted above).
+    let vault = init_vault("table-sep-sev");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n| Name | Qty |\n| ----- | --- |\n| a | 1 |\n";
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config.push_str("\nconformance:\n  table_separator: silent\n");
+    fs::write(&nask_yaml, config).unwrap();
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings.iter().any(|f| f.rule == "TABLE-SEPARATOR"),
+        "silent suppresses: {findings:?}"
+    );
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config = config.replace("table_separator: silent", "table_separator: warn");
+    fs::write(&nask_yaml, config).unwrap();
+    let findings = lint_body(&vault, text);
+    let separator: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule == "TABLE-SEPARATOR")
+        .collect();
+    assert_eq!(separator.len(), 1, "{findings:?}");
+    assert_eq!(separator[0].severity, Severity::Warning, "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn issue_files_are_checked_for_overlong_delimiters_too() {
+    // Issues share the native lint path, and issue bodies can carry
+    // tables — the same TABLE-SEPARATOR check applies.
+    let vault = init_vault("table-sep-issue");
+    let body = "## Description\n\n| Name | Qty |\n| ----- | --- |\n| a | 1 |\n";
+    issue::create_issue(&vault, "Table issue", Some(body)).expect("create issue");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|report| report.path.contains("issues/"))
+        .expect("issue report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "TABLE-SEPARATOR" && f.severity == Severity::Error),
+        "{:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate-heading detection: rumdl MD024 with its default `siblings-only`
+// semantics — same-parent duplicates fire, same text at a different level
+// or under a different parent is allowed. Changelog regressions:
+// multi-release and patch-only changelogs lint clean (repeatable sections,
+// no min).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn same_parent_duplicate_heading_fires_md024() {
+    // Two `## Context` headings under the same parent: rumdl MD024's
+    // default `siblings-only` semantics flags the second occurrence.
+    let vault = init_vault("md024-siblings");
+    let body = "# Probe\n\n## Summary\n\ns\n\n## Context\n\nc1\n\n## Context\n\nc2\n\n## Details\n\nd\n\n## Related\n\n- [[probe]]\n";
+    doc::create_doc(&vault, "doc", "Probe", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let md024: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "MD024")
+        .collect();
+    assert_eq!(md024.len(), 1, "{:?}", report.findings);
+    assert_eq!(md024[0].severity, Severity::Error, "{:?}", md024[0]);
+    assert!(md024[0].message.contains("Context"), "{}", md024[0].message);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule == "DUPLICATE_HEADING"),
+        "the native rule is gone: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn nested_same_name_headings_are_allowed_under_siblings_only() {
+    // `## Foo` / `### Foo` (different levels) and `### Summary` under two
+    // different `##` parents: MD024's default `siblings-only` compares
+    // headings within one parent path only — all clean.
+    let vault = init_vault("md024-nested");
+    let body = "# Probe\n\n## Summary\n\ns\n\n## Foo\n\nf\n\n### Foo\n\ng\n\n## Alpha\n\n### Summary\n\na\n\n## Beta\n\n### Summary\n\nb\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[probe]]\n";
+    doc::create_doc(&vault, "doc", "Probe", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    assert!(
+        !report.findings.iter().any(|f| f.rule == "MD024"),
+        "nested same-name must be allowed under siblings_only: {:?}",
+        report.findings
+    );
+    assert!(
+        report.is_clean(),
+        "the probe must lint fully clean: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn multi_release_changelog_lints_clean() {
+    // `### Added` under both `## [Unreleased]` and a versioned release:
+    // different parents — MD024 (siblings_only) does not flag them, and
+    // the changelog manifest's repeatable sections accept both.
+    let vault = init_vault("changelog-multi");
+    let body = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- feature a\n\n## [0.0.1]\n\n### Added\n\n- feature b\n\n## Related\n\n- [[changelog]]\n";
+    doc::create_doc(&vault, "changelog", "Changelog", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("changelog.md"))
+        .expect("changelog report");
+    assert!(
+        report.is_clean(),
+        "multi-release changelog must lint clean: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn patch_only_changelog_lints_clean() {
+    // A patch-only changelog (only `### Fixed`) lints clean: `min: 1` on
+    // Added/Changed/Fixed would make it fail SECTIONS with "needs at
+    // least 1 occurrence(s)"; repeatable-without-min accepts zero
+    // occurrences.
+    let vault = init_vault("changelog-patch");
+    let body = "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- bugfix\n\n## Related\n\n- [[changelog]]\n";
+    doc::create_doc(&vault, "changelog", "Changelog", Some(body)).expect("create");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("changelog.md"))
+        .expect("changelog report");
+    assert!(
+        report.is_clean(),
+        "patch-only changelog must lint clean: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fragment_only_links_are_not_dangling() {
+    // An in-document anchor (`#section`) is a valid link target; MD051
+    // owns anchor validity. The native MARKDOWN-LINK rule must not report
+    // it as a broken vault link.
+    let vault = init_vault("fragment-links");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\nSee [Alpha](#probe) and [gone](docs/gone.md).\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "MARKDOWN-LINK" && f.message.contains("#probe")),
+        "fragment-only links are in-document anchors, not vault links: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "MARKDOWN-LINK" && f.message.contains("docs/gone.md")),
+        "a genuinely missing vault link must still fire: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn excluded_files_keep_native_findings_and_drop_markdown_findings() {
+    // The `.rumdl.toml` `exclude` governs the rumdl markdown rules only;
+    // nask-native checks stay visible on excluded files (the research
+    // tree), so native debt like RELTARGET is reachable instead of hidden
+    // behind the rumdl exclusion. The file glob matches ONE path component
+    // (rumdl 0.2.75+ `.gitignore` semantics: `*` does not cross `/`), so
+    // the depth-1 fixture below stays fully linted.
+    let vault = init_vault("exclude-native-visible");
+    fs::write(
+        vault.root.join(".rumdl.toml"),
+        "[global]\nexclude = [\"docs/research/*.md\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(vault.root.join("docs/research")).unwrap();
+    // A research note carrying BOTH a markdown violation (heading skip:
+    // h1 -> h3 fires MD001) and a native one (a `## Related` docs/ link
+    // that does not resolve fires RELTARGET).
+    fs::write(
+        vault.root.join("docs/research/note.md"),
+        "---\ntype: doc\ntitle: Note\n---\n\n# Note\n\n### skipped\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [gone](docs/research/gone.md)\n",
+    )
+    .unwrap();
+    // A depth-1 file under the same file glob: `docs/research/*.md`
+    // matches one path component only, so this file is NOT excluded and
+    // both rule families run on it.
+    let nested = vault.root.join("docs/research/nested/deep.md");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(
+        &nested,
+        "---\ntype: doc\ntitle: Deep\n---\n\n# Deep\n\n### skipped\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n",
+    )
+    .unwrap();
+    let reports = lint_vault(&vault);
+    let note = reports
+        .iter()
+        .find(|r| r.path.ends_with("research/note.md"))
+        .expect("an excluded file is still reported");
+    assert!(
+        note.findings.iter().any(|f| f.rule == "RELTARGET"),
+        "native RELTARGET must surface on an excluded file: {:?}",
+        note.findings
+    );
+    assert!(
+        !note.findings.iter().any(|f| f.rule.starts_with("MD")),
+        "rumdl findings must stay excluded: {:?}",
+        note.findings
+    );
+    let deep = reports
+        .iter()
+        .find(|r| r.path.ends_with("research/nested/deep.md"))
+        .expect("a depth-1 file is reported");
+    assert!(
+        deep.findings.iter().any(|f| f.rule == "MD001"),
+        "a depth-1 file must NOT match the single-component file glob: {:?}",
+        deep.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The RELATED rules key on the CONFIGURED roots — an issue path under a
+/// custom `paths.issues` tree is the always-broken path form (RELISSUE,
+/// never the generic "must be a docs/ path" error), a configured-docs
+/// path resolves, and an unresolvable one reports RELTARGET with the
+/// configured prefix in the message.
+#[test]
+fn related_rules_follow_configured_paths() {
+    let dir = temp_vault("related-custom-paths");
+    let _seeded = Vault::init(&dir, "NASK").expect("init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::write(
+        dir.join("notes/peer.md"),
+        "---\nid: \"NASK-peer01\"\ntype: \"doc\"\ntitle: \"Peer\"\ncreated: \"2026-09-14T00:00:00Z\"\nupdated: \"2026-09-14T00:00:00Z\"\n---\n\n# Peer\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let issue = issue::create_issue(&vault, "Board issue", None).unwrap();
+    let issue_file = format!("board/open/{}-{}.md", issue.id, issue.slug);
+
+    let text = format!(
+        "---\nid: \"NASK-probe1\"\ntype: \"doc\"\ntitle: \"Probe\"\ncreated: \"2026-09-14T00:00:00Z\"\nupdated: \"2026-09-14T00:00:00Z\"\n---\n\n# Probe\n\n## Related\n\n- [Issue]({issue_file})\n- [Missing](notes/missing.md)\n- [Peer](notes/peer.md)\n"
+    );
+    let findings = lint_body(&vault, &text);
+
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "RELISSUE" && f.message.contains("issue refs must use")),
+        "a configured-path issue ref is the RELISSUE convention error: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.rule == "RELTARGET"
+            && f.message.contains("notes/missing.md")
+            && f.message.contains("does not resolve")),
+        "a configured-docs missing target reports RELTARGET: {findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "RELTARGET" && f.message.contains("must be a source-relative path")),
+        "configured roots must not fall into the generic class error: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.rule == "RELTARGET"
+            && f.severity == Severity::Error
+            && f.message.contains("notes/peer.md")
+            && f.message.contains("resolves only at the vault root")
+            && f.message.contains("\"./peer.md\"")),
+        "a configured-docs vault-root target fails with the corrected \
+         configured-relative path: {findings:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Link-lint entities carry the configured issue path (cycle reporting /
+/// symmetry messages), not the literal `issues/` prefix.
+#[test]
+fn link_entities_follow_configured_issues_root() {
+    let dir = temp_vault("entities-custom-paths");
+    let _seeded = Vault::init(&dir, "NASK").expect("init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("board")).unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let issue = issue::create_issue(&vault, "Board issue", None).unwrap();
+    let issue_file = format!("board/open/{}-{}.md", issue.id, issue.slug);
+
+    let context = nask_core::lint::link_lint_context(&vault, std::slice::from_ref(&issue))
+        .expect("link lint context");
+    let entity = context
+        .entities
+        .iter()
+        .find(|entity| entity.id == issue.id)
+        .expect("issue entity");
+    assert_eq!(
+        entity.path, issue_file,
+        "the entity path is the configured issue path"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

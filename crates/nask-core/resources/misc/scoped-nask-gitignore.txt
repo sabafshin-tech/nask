@@ -1,0 +1,5 @@
+# Nask derived state: index cache, operation locks and stale schema copies
+# stay local. Tracked alongside this file: nask.yaml (config) + templates/**.
+/index/
+/locks/
+/schema.yaml

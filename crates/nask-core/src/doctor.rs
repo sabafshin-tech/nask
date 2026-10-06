@@ -1,0 +1,2315 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Doctor: the vault health-check and repair catalogue.
+//!
+//! ONE shared run for both frontends:
+//! the CLI renders [`DoctorRun::events`] as human lines (`vault doctor`,
+//! `vault doctor fix`) and the MCP `doctor_fix` tool returns the same
+//! report as structured content, so the check/repair catalogue cannot
+//! drift between transports.
+//!
+//! Repair areas are `workflow`, `gating`, `layout`, `slugs`,
+//! `sections`, `templates`, `archive`, `index`. A run either covers every
+//! area (the default) or exactly the selected ones (`--only`), and paths
+//! scope the run to the document-level `sections` area (combining
+//! paths with a vault-level area is a loud error).
+//!
+//! Exit contract (R5): a fix run is healthy again only when no findings
+//! remain; a dry run reports the projection (findings that would
+//! remain).
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_yaml::{Mapping, Value};
+
+use crate::conformance::{self, RuleSeverity};
+use crate::doc;
+use crate::hierarchy;
+use crate::index;
+use crate::issue::{self, IssueStatus};
+use crate::lint;
+use crate::parse::{self, Document};
+use crate::reindex;
+use crate::schema::{self, DocSchema};
+use crate::subtask;
+use crate::template;
+use crate::tool_filter::ToolAnnotation;
+use crate::vault::Vault;
+
+/// One repairable area of the doctor catalogue: the `--only`
+/// enum, 1:1 with the repair catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DoctorArea {
+    /// Pin the effective workflow config explicitly.
+    Workflow,
+    /// Normalize retired `tools:` names and rewrite `nask.yaml`.
+    Gating,
+    /// Move loose/mismatched issues into their status directory and
+    /// scaffold the machine's missing status directories.
+    Layout,
+    /// Migrate legacy `<ID>.md` stems to `<ID>-<slug>.md`.
+    Slugs,
+    /// Backfill missing required sections and (`--skeleton-only`) strip
+    /// template-verbatim prose.
+    Sections,
+    /// Move legacy flat templates into the split layout.
+    Templates,
+    /// Compact dirty or structurally broken closed archives.
+    Archive,
+    /// Rebuild the derived full-text index.
+    Index,
+}
+
+impl DoctorArea {
+    /// Every area, in catalogue order.
+    pub const ALL: [Self; 8] = [
+        Self::Workflow,
+        Self::Gating,
+        Self::Layout,
+        Self::Slugs,
+        Self::Sections,
+        Self::Templates,
+        Self::Archive,
+        Self::Index,
+    ];
+
+    /// The wire/`--only` name of the area.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Workflow => "workflow",
+            Self::Gating => "gating",
+            Self::Layout => "layout",
+            Self::Slugs => "slugs",
+            Self::Sections => "sections",
+            Self::Templates => "templates",
+            Self::Archive => "archive",
+            Self::Index => "index",
+        }
+    }
+
+    /// Parse a `--only` value; `None` when the name is unknown.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|area| area.wire_name() == name)
+    }
+
+    /// Whether the area is vault-level — every area except the
+    /// document-scoped `sections` (paths select document scope).
+    #[must_use]
+    pub const fn is_vault_level(self) -> bool {
+        !matches!(self, Self::Sections)
+    }
+}
+
+/// Options of a doctor run.
+pub struct DoctorOptions<'a> {
+    /// Document-scope targets (vault-relative or absolute paths under the
+    /// vault; directories recurse). Non-empty selects the document scope:
+    /// only the `sections` area runs, and combining paths with a
+    /// vault-level `--only` area is a loud error.
+    pub paths: &'a [PathBuf],
+    /// Restrict the run to these areas; empty selects every area. A
+    /// non-empty selection (or paths) focuses the run: cross-cutting
+    /// checks that belong to no area are skipped (an area scopes checks
+    /// and repairs together).
+    pub only: &'a [DoctorArea],
+    /// Apply the repairs (`vault doctor fix`); `false` diagnoses only.
+    pub fix: bool,
+    /// Plan the repairs without writing (`doctor fix --dry-run`); the
+    /// report's `healthy` is the projection after the planned repairs.
+    pub dry_run: bool,
+    /// `doctor fix --skeleton-only`: strip template-verbatim prose from
+    /// existing sections in addition to the backfill (destructive,
+    /// explicit consent).
+    pub skeleton_only: bool,
+    /// The gating surface table the `tools:` check reasons about — the
+    /// frontends supply their own registry table (core never depends on
+    /// the DTO layer).
+    pub annotations: &'a [ToolAnnotation],
+}
+
+/// The kind of one report event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoctorEventKind {
+    /// A check outcome: `healthy` says whether it found nothing;
+    /// `fixable` says whether every finding it reported is repairable by
+    /// a fix run over the selected areas.
+    Check {
+        /// Whether the check found nothing.
+        healthy: bool,
+        /// Whether every finding is repairable.
+        fixable: bool,
+    },
+    /// A repair that ran (or, under `--dry-run`, would run).
+    Repair,
+}
+
+/// One line-group of the doctor report, in execution order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorEvent {
+    /// Stable check/repair identifier for the structured face.
+    pub id: String,
+    /// The area the event belongs to (`None` for cross-cutting checks and
+    /// hygiene repairs).
+    pub area: Option<DoctorArea>,
+    /// The event kind.
+    pub kind: DoctorEventKind,
+    /// The human rows: the ok line for a healthy check, every finding row
+    /// for an unhealthy check, the action lines for a repair.
+    pub lines: Vec<String>,
+}
+
+/// One doctor run's report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorRun {
+    /// The events, in execution order.
+    pub events: Vec<DoctorEvent>,
+    /// Whether no findings remain: the residual state after a fix run, the
+    /// current state for a diagnose run, or the projected state for a dry
+    /// run (findings that the planned repairs would remove do not count).
+    pub healthy: bool,
+}
+
+/// Doctor failures.
+#[derive(Debug, thiserror::Error)]
+pub enum DoctorError {
+    /// Paths were combined with a vault-level `--only` area.
+    #[error(
+        "cannot combine paths with the vault-level `--only` area `{area}`: paths select the \
+         document scope (`--only sections`)"
+    )]
+    PathsWithVaultArea {
+        /// The offending area's wire name.
+        area: &'static str,
+    },
+    /// A document operation failed.
+    #[error(transparent)]
+    Doc(#[from] doc::DocError),
+    /// An I/O error occurred.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// The document text failed to parse.
+    #[error(transparent)]
+    Parse(#[from] parse::ParseError),
+    /// An issue-tree operation failed.
+    #[error(transparent)]
+    Issue(#[from] issue::IssueError),
+    /// A vault/config operation failed.
+    #[error(transparent)]
+    Vault(#[from] crate::vault::VaultError),
+    /// A template operation failed.
+    #[error(transparent)]
+    Template(#[from] template::TemplateError),
+    /// The derived index failed to build or open.
+    #[error(transparent)]
+    Index(#[from] index::IndexError),
+    /// The archive could not be read or compacted.
+    #[error(transparent)]
+    Archive(#[from] crate::archive::ArchiveError),
+    /// The lint context could not be collected.
+    #[error(transparent)]
+    Lint(#[from] lint::LintError),
+    /// A document carries no frontmatter `type` to resolve its manifest.
+    #[error("missing `type` in the document frontmatter")]
+    MissingType,
+    /// The YAML config is not a mapping.
+    #[error("nask.yaml must be a YAML mapping")]
+    NaskYamlNotMapping,
+    /// A serialization step failed.
+    #[error("{0}")]
+    Message(String),
+}
+
+/// Run the doctor catalogue over `vault`.
+///
+/// # Errors
+///
+/// [`DoctorError::PathsWithVaultArea`] for a forbidden `paths` + `--only`
+/// combination, and the underlying core errors of the checks/repairs.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the doctor check catalogue is one flat sequence of independent checks"
+)]
+pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRun, DoctorError> {
+    let document_scope = !options.paths.is_empty();
+    if document_scope && let Some(area) = options.only.iter().find(|area| area.is_vault_level()) {
+        return Err(DoctorError::PathsWithVaultArea {
+            area: area.wire_name(),
+        });
+    }
+    // No `--only` and no paths = the full catalogue; `--only`
+    // = exactly those areas (checks and repairs scoped together); paths =
+    // the document-scoped `sections` area.
+    let areas: Vec<DoctorArea> = if document_scope {
+        vec![DoctorArea::Sections]
+    } else if options.only.is_empty() {
+        DoctorArea::ALL.to_vec()
+    } else {
+        options.only.to_vec()
+    };
+    let full = options.only.is_empty() && !document_scope;
+    let selected = |area: DoctorArea| areas.contains(&area);
+
+    let mut b = ReportBuilder::new(options, full);
+    b.push_info("vault", format!("vault: ok ({})", vault.root.display()));
+
+    // ── Cross-cutting config checks (the full catalogue only) ──────────
+    if full {
+        match vault.lint_blocks_mode() {
+            Ok(mode) => b.push_check(
+                "lint-blocks",
+                None,
+                true,
+                format!(
+                    "lint blocks: {}",
+                    match mode {
+                        crate::lint_block::BlockParserMode::Strict => "strict",
+                        crate::lint_block::BlockParserMode::Heuristic => "heuristic",
+                    }
+                ),
+                Vec::new(),
+                false,
+            ),
+            Err(error) => b.push_check(
+                "lint-blocks",
+                None,
+                false,
+                String::new(),
+                vec![format!("lint blocks: broken ({error})")],
+                false,
+            ),
+        }
+        match vault.index_auto() {
+            Ok(auto) => b.push_check(
+                "index-config",
+                None,
+                true,
+                if auto {
+                    "index config: auto (auto-indexing on)".to_string()
+                } else {
+                    "index config: manual (auto-indexing off — queries use the last built index; \
+                     `nask vault index rebuild` rebuilds, or `nask vault doctor fix`)"
+                        .to_string()
+                },
+                Vec::new(),
+                false,
+            ),
+            Err(error) => b.push_check(
+                "index-config",
+                None,
+                false,
+                String::new(),
+                vec![format!("index config: broken ({error})")],
+                false,
+            ),
+        }
+    }
+
+    if selected(DoctorArea::Workflow) {
+        workflow_check(vault, &mut b);
+    }
+    if selected(DoctorArea::Gating) {
+        gating_check(vault, &mut b);
+    }
+    if full {
+        paths_checks(vault, &mut b);
+    }
+
+    // ── Schema + document walk ─────────────────────────────────────────
+    let schema = match doc::load_schema(vault) {
+        Ok(schema) => {
+            if full {
+                b.push_info(
+                    "schema",
+                    format!("schema: ok ({} doc types)", schema.doc_types.len()),
+                );
+            }
+            Some(schema)
+        }
+        Err(error) => {
+            b.push_check(
+                "schema",
+                None,
+                false,
+                String::new(),
+                vec![format!("schema: broken ({error})")],
+                false,
+            );
+            None
+        }
+    };
+
+    let mut all_docs = doctor_doc_paths(vault)?;
+    let issue_paths = index::markdown_files(&vault.issues_dir())?;
+    if full {
+        b.push_info(
+            "documents",
+            format!(
+                "documents: {} ({} issues)",
+                all_docs.len() + issue_paths.len(),
+                issue_paths.len()
+            ),
+        );
+    }
+
+    let mut parse_errors: Vec<String> = Vec::new();
+    let mut value_errors: Vec<String> = Vec::new();
+    for path in all_docs.iter().chain(issue_paths.iter()) {
+        if let Err(report) = check_parse(path) {
+            parse_errors.push(report);
+        }
+    }
+    for path in &issue_paths {
+        if let Err(report) = check_issue_values(path) {
+            value_errors.push(report);
+        }
+    }
+    // Issue files must also parse as *issues*: `type` is mandatory and
+    // the issue parse contract is strict, so an issue that fails
+    // issue-parse is a loud parse finding naming the file — never a
+    // silent skip. The parsed issues feed the subtask and type/hierarchy
+    // sections below; archived closed records join them too (they have no
+    // markdown file to repair, so the synthetic path carries the id and
+    // the fix passes skip them).
+    let mut parsed_issues = Vec::new();
+    for path in &issue_paths {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        match issue::parse_issue(&path.display().to_string(), &text) {
+            Ok(parsed) => parsed_issues.push((path.clone(), parsed)),
+            Err(error) => parse_errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    let archive_records = if full {
+        let archive_path = crate::archive::closed_archive_path(vault);
+        crate::archive::closed_effective_records(vault)?
+            .into_iter()
+            .map(|archived| {
+                (
+                    PathBuf::from(format!("{}#{}", archive_path.display(), archived.id)),
+                    archived,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    parsed_issues.extend(archive_records);
+    if !parse_errors.is_empty() || full {
+        let healthy = parse_errors.is_empty();
+        b.push_check(
+            "parse",
+            None,
+            healthy,
+            "parse errors: none".to_string(),
+            parse_errors,
+            false,
+        );
+    }
+    if !value_errors.is_empty() || full {
+        let healthy = value_errors.is_empty();
+        b.push_check(
+            "values",
+            None,
+            healthy,
+            "value errors: none".to_string(),
+            value_errors,
+            false,
+        );
+    }
+
+    // ── Schema docs (cross-cutting) ─────────────────────────────────────
+    let mut foreign_doc_paths = HashSet::new();
+    if let Some(schema) = &schema {
+        let mut schema_errors: Vec<String> = Vec::new();
+        for path in &all_docs {
+            if !path.starts_with(vault.docs_dir()) {
+                continue;
+            }
+            if let Ok(Some(reason)) = doc::nask_doc_problem(schema, path) {
+                foreign_doc_paths.insert(path.clone());
+                // The hint must match what `nask doc import` can do: a
+                // nask-shaped doc that only fails schema validation
+                // (schema drift) no-ops on import forever — only a
+                // frontmatter repair fixes it; genuinely foreign docs
+                // keep the conversion hint.
+                let hint = if doc::import_can_convert(&reason) {
+                    "run `nask doc import` to convert"
+                } else {
+                    "repair the frontmatter to satisfy the schema"
+                };
+                schema_errors.push(format!(
+                    "[SCHEMA] {}: not-a-nask-doc ({reason}; {hint})",
+                    path.display()
+                ));
+            }
+        }
+        if !schema_errors.is_empty() || full {
+            let healthy = schema_errors.is_empty();
+            b.push_check(
+                "schema-docs",
+                None,
+                healthy,
+                "schema docs: ok".to_string(),
+                schema_errors,
+                false,
+            );
+        }
+    }
+
+    // ── Layout + slugs ──────────────────────────────────────────────────
+    if selected(DoctorArea::Layout) {
+        layout_check(vault, &mut b, &mut all_docs)?;
+    }
+    if selected(DoctorArea::Slugs) {
+        slugs_check(vault, &mut b)?;
+    }
+
+    // ── Portability (cross-cutting) ─────────────────────────────────────
+    if full {
+        let portability = crate::vault::portability_findings(vault)?;
+        let rows: Vec<String> = portability
+            .iter()
+            .map(|finding| {
+                format!(
+                    "[{}] {}: {}",
+                    finding.tag,
+                    finding.path.display(),
+                    finding.detail
+                )
+            })
+            .collect();
+        let healthy = rows.is_empty();
+        b.push_check(
+            "portability",
+            None,
+            healthy,
+            "portability: ok".to_string(),
+            rows,
+            false,
+        );
+    }
+
+    // ── Sections (conformance) ──────────────────────────────────────────
+    if selected(DoctorArea::Sections) {
+        sections_check(
+            vault,
+            &mut b,
+            schema.as_ref(),
+            &all_docs,
+            &foreign_doc_paths,
+        )?;
+    }
+
+    // ── Templates ───────────────────────────────────────────────────────
+    if selected(DoctorArea::Templates) {
+        templates_check(vault, &mut b, schema.as_ref());
+    }
+
+    // ── Supersedes (cross-cutting) ──────────────────────────────────────
+    if full {
+        supersede_check(vault, &mut b, &all_docs)?;
+    }
+
+    // ── Archive ─────────────────────────────────────────────────────────
+    if selected(DoctorArea::Archive) {
+        archive_check(vault, &mut b)?;
+    }
+
+    // ── Cross-cutting consistency checks ────────────────────────────────
+    if full {
+        subtask_check(&mut b, &parsed_issues);
+        type_hierarchy_check(vault, &mut b, &parsed_issues);
+        updated_history_check(vault, &mut b, &all_docs)?;
+        hygiene_check(vault, &mut b)?;
+    }
+
+    // ── Index ───────────────────────────────────────────────────────────
+    if selected(DoctorArea::Index) {
+        index_check(vault, &mut b)?;
+    }
+
+    Ok(b.finish())
+}
+
+/// The accumulator that turns check/repair outcomes into ordered events.
+struct ReportBuilder<'a> {
+    options: &'a DoctorOptions<'a>,
+    full: bool,
+    events: Vec<DoctorEvent>,
+    healthy: bool,
+}
+
+impl<'a> ReportBuilder<'a> {
+    const fn new(options: &'a DoctorOptions<'a>, full: bool) -> Self {
+        Self {
+            options,
+            full,
+            events: Vec::new(),
+            healthy: true,
+        }
+    }
+
+    const fn dry_run(&self) -> bool {
+        self.options.dry_run
+    }
+
+    const fn skeleton_only(&self) -> bool {
+        self.options.skeleton_only
+    }
+
+    const fn fix(&self) -> bool {
+        self.options.fix
+    }
+
+    const fn annotations(&self) -> &[ToolAnnotation] {
+        self.options.annotations
+    }
+
+    /// Record one check.
+    fn push_check(
+        &mut self,
+        id: &str,
+        area: Option<DoctorArea>,
+        healthy: bool,
+        ok_line: String,
+        finding_lines: Vec<String>,
+        fixable: bool,
+    ) {
+        if !healthy {
+            self.healthy = false;
+        }
+        let lines = if healthy {
+            vec![ok_line]
+        } else {
+            finding_lines
+        };
+        self.events.push(DoctorEvent {
+            id: id.to_string(),
+            area,
+            kind: DoctorEventKind::Check { healthy, fixable },
+            lines,
+        });
+    }
+
+    /// Record an informational line that is always healthy.
+    fn push_info(&mut self, id: &str, line: String) {
+        self.push_check(id, None, true, line, Vec::new(), false);
+    }
+
+    /// Record a repair action (or its dry-run plan).
+    fn push_repair(&mut self, area: Option<DoctorArea>, line: String) {
+        self.events.push(DoctorEvent {
+            id: area.map_or_else(
+                || "hygiene".to_string(),
+                |area| area.wire_name().to_string(),
+            ),
+            area,
+            kind: DoctorEventKind::Repair,
+            lines: vec![line],
+        });
+    }
+
+    /// The report's final health. A dry run projects: findings that the
+    /// planned repairs would remove do not count.
+    fn finish(mut self) -> DoctorRun {
+        if self.options.dry_run {
+            self.healthy = self.events.iter().all(|event| match event.kind {
+                DoctorEventKind::Check { healthy, fixable } => healthy || fixable,
+                DoctorEventKind::Repair => true,
+            });
+        }
+        DoctorRun {
+            events: self.events,
+            healthy: self.healthy,
+        }
+    }
+}
+
+/// The workflow check + pin repair (area `workflow`).
+fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
+    let nask_yaml = vault.root.join(".nask").join("nask.yaml");
+    let yaml_text = fs::read_to_string(&nask_yaml).unwrap_or_default();
+    if crate::workflow::has_explicit_status_config(&yaml_text) {
+        match vault.status_machine() {
+            Ok(machine) => b.push_check(
+                "workflow",
+                Some(DoctorArea::Workflow),
+                true,
+                format!(
+                    "workflow: configured ({})",
+                    if machine.fsm {
+                        "status_fsm: true"
+                    } else {
+                        "status_fsm: false (free-form)"
+                    }
+                ),
+                Vec::new(),
+                false,
+            ),
+            Err(error) => b.push_check(
+                "workflow",
+                Some(DoctorArea::Workflow),
+                false,
+                String::new(),
+                vec![format!("workflow: broken ({error})")],
+                false,
+            ),
+        }
+        return;
+    }
+    if !b.fix() {
+        // The unpinned default is informational (not a finding): the
+        // vault behaves deterministically on the compiled-in simple
+        // machine, and a fix run pins it explicitly.
+        b.push_check(
+            "workflow",
+            Some(DoctorArea::Workflow),
+            true,
+            "workflow: default (simple — no status config; `nask vault doctor fix` pins it \
+             explicitly)"
+                .to_string(),
+            Vec::new(),
+            true,
+        );
+        return;
+    }
+    if b.dry_run() {
+        b.push_repair(
+            Some(DoctorArea::Workflow),
+            "workflow: would pin explicit status config (status_fsm: true + the simple \
+             sequence/exit rules)"
+                .to_string(),
+        );
+        b.push_check(
+            "workflow",
+            Some(DoctorArea::Workflow),
+            false,
+            String::new(),
+            vec!["workflow: default (simple — no status config; would be pinned)".to_string()],
+            true,
+        );
+        return;
+    }
+    match vault.pin_workflow_config() {
+        Ok(true) => {
+            b.push_repair(
+                Some(DoctorArea::Workflow),
+                "workflow: pinned explicit status config (status_fsm: true + the simple \
+                 sequence/exit rules)"
+                    .to_string(),
+            );
+            b.push_check(
+                "workflow",
+                Some(DoctorArea::Workflow),
+                true,
+                "workflow: configured (already pinned)".to_string(),
+                Vec::new(),
+                false,
+            );
+        }
+        Ok(false) => b.push_check(
+            "workflow",
+            Some(DoctorArea::Workflow),
+            true,
+            "workflow: configured (already pinned)".to_string(),
+            Vec::new(),
+            false,
+        ),
+        Err(error) => b.push_check(
+            "workflow",
+            Some(DoctorArea::Workflow),
+            false,
+            String::new(),
+            vec![format!("workflow: pin failed ({error})")],
+            false,
+        ),
+    }
+}
+
+/// The tools-gating check + retired-name rewrite repair (area `gating`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gating check + retired-name rewrite is one flat sequence"
+)]
+fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
+    let config = match vault.tool_gating_config() {
+        Err(error) => {
+            b.push_check(
+                "gating",
+                Some(DoctorArea::Gating),
+                false,
+                String::new(),
+                vec![format!("tools gating: broken ({error})")],
+                false,
+            );
+            return;
+        }
+        Ok(config) => config,
+    };
+    match crate::tool_filter::ToolFilter::new(config.clone(), b.annotations()) {
+        Ok(filter) => b.push_check(
+            "gating",
+            Some(DoctorArea::Gating),
+            true,
+            format!("tools gating: ok ({} known names)", filter.tool_count()),
+            Vec::new(),
+            false,
+        ),
+        Err(crate::tool_filter::ToolFilterError::UnknownTool(name)) => {
+            let retired = crate::tool_filter::retired_tool_route(&name).is_some();
+            let mut lines = vec![format!(
+                "tools gating: stale name {name:?}{}",
+                if retired {
+                    " (retired by the element-op fold)"
+                } else {
+                    " (unknown)"
+                }
+            )];
+            let mut repaired = false;
+            if retired && b.fix() {
+                if b.dry_run() {
+                    let (_, notes) = crate::tool_filter::normalize_gating_config(config);
+                    for note in &notes {
+                        b.push_repair(
+                            Some(DoctorArea::Gating),
+                            format!("tools gating: would normalize {note}"),
+                        );
+                    }
+                    b.push_repair(
+                        Some(DoctorArea::Gating),
+                        "tools gating: would rewrite nask.yaml (the rewrite does not preserve \
+                         comments; unknown keys inside `tools:` are dropped)"
+                            .to_string(),
+                    );
+                } else {
+                    let (normalized, notes) = crate::tool_filter::normalize_gating_config(config);
+                    for note in &notes {
+                        b.push_repair(
+                            Some(DoctorArea::Gating),
+                            format!("tools gating: normalized {note}"),
+                        );
+                    }
+                    match rewrite_nask_yaml_tools(vault, &normalized) {
+                        Ok(()) => {
+                            b.push_repair(
+                                Some(DoctorArea::Gating),
+                                "tools gating: nask.yaml rewritten (rewrite does not preserve \
+                                 comments; unknown keys inside `tools:` are dropped)"
+                                    .to_string(),
+                            );
+                            // R5: a successful rewrite leaves no findings.
+                            b.push_check(
+                                "gating",
+                                Some(DoctorArea::Gating),
+                                true,
+                                "tools gating: ok (rewritten)".to_string(),
+                                Vec::new(),
+                                false,
+                            );
+                            return;
+                        }
+                        Err(error) => {
+                            lines.push(format!("tools gating: config rewrite failed ({error})"));
+                        }
+                    }
+                }
+            }
+            if retired && !repaired {
+                lines.push(
+                    "tools gating: run `nask vault doctor fix` to substitute the retired names \
+                     with their successors"
+                        .to_string(),
+                );
+            }
+            repaired = false;
+            let _ = repaired;
+            b.push_check(
+                "gating",
+                Some(DoctorArea::Gating),
+                false,
+                String::new(),
+                lines,
+                retired,
+            );
+        }
+        Err(error) => b.push_check(
+            "gating",
+            Some(DoctorArea::Gating),
+            false,
+            String::new(),
+            vec![format!("tools gating: broken ({error})")],
+            false,
+        ),
+    }
+}
+
+/// Rewrite the `tools:` block of `.nask/nask.yaml` with a normalized
+/// gating config (doctor fix). Everything else in the file
+/// re-serializes through `serde_yaml` — comments are NOT preserved (the
+/// rewrite announces itself in doctor's output).
+fn rewrite_nask_yaml_tools(
+    vault: &Vault,
+    normalized: &crate::tool_filter::ToolGatingConfig,
+) -> Result<(), DoctorError> {
+    let yaml_path = vault.root.join(".nask").join("nask.yaml");
+    let text = fs::read_to_string(&yaml_path).map_err(crate::vault::VaultError::from)?;
+    let mut root: serde_yaml::Value =
+        serde_yaml::from_str(&text).map_err(|error| DoctorError::Message(error.to_string()))?;
+    let tools_value = serde_yaml::to_value(normalized)
+        .map_err(|error| DoctorError::Message(error.to_string()))?;
+    match root.as_mapping_mut() {
+        Some(mapping) => {
+            mapping.insert(serde_yaml::Value::String("tools".to_string()), tools_value);
+        }
+        None => return Err(DoctorError::NaskYamlNotMapping),
+    }
+    let out_text =
+        serde_yaml::to_string(&root).map_err(|error| DoctorError::Message(error.to_string()))?;
+    // The canonical atomic writer (same-dir temp → sync_all → rename).
+    crate::edit_batch::write_atomic(&yaml_path, &out_text)
+        .map_err(|error| DoctorError::Message(error.to_string()))
+}
+
+/// The paths checks (configured docs/issues trees).
+fn paths_checks(vault: &Vault, b: &mut ReportBuilder<'_>) {
+    let docs_dir = vault.docs_dir();
+    let issues_dir = vault.issues_dir();
+    let docs_configured = vault.paths.docs.is_some()
+        || std::env::var_os("NASK_DOCS_DIR")
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    let issues_configured = vault.paths.issues.is_some()
+        || std::env::var_os("NASK_ISSUES_DIR")
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+
+    if docs_configured {
+        let source = if std::env::var_os("NASK_DOCS_DIR")
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+        {
+            "NASK_DOCS_DIR"
+        } else {
+            "nask.yaml paths.docs"
+        };
+        let healthy = docs_dir.exists();
+        let line = if healthy {
+            format!("paths: docs ok ({}) [{}]", docs_dir.display(), source)
+        } else {
+            format!(
+                "paths: docs MISSING ({}) [{}] — directory does not exist; create it or fix the \
+                 config",
+                docs_dir.display(),
+                source
+            )
+        };
+        b.push_check("paths-docs", None, healthy, line.clone(), vec![line], false);
+    } else {
+        b.push_info(
+            "paths-docs",
+            format!("paths: docs default ({})", docs_dir.display()),
+        );
+    }
+
+    if issues_configured {
+        let source = if std::env::var_os("NASK_ISSUES_DIR")
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+        {
+            "NASK_ISSUES_DIR"
+        } else {
+            "nask.yaml paths.issues"
+        };
+        let healthy = issues_dir.exists();
+        let line = if healthy {
+            format!("paths: issues ok ({}) [{}]", issues_dir.display(), source)
+        } else {
+            format!(
+                "paths: issues MISSING ({}) [{}] — directory does not exist; create it or fix \
+                 the config",
+                issues_dir.display(),
+                source
+            )
+        };
+        b.push_check(
+            "paths-issues",
+            None,
+            healthy,
+            line.clone(),
+            vec![line],
+            false,
+        );
+    } else {
+        b.push_info(
+            "paths-issues",
+            format!("paths: issues default ({})", issues_dir.display()),
+        );
+    }
+}
+
+/// The layout check + moves/scaffold repairs (area `layout`).
+fn layout_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    all_docs: &mut Vec<PathBuf>,
+) -> Result<(), DoctorError> {
+    let layout_findings = issue::layout_findings(vault)?;
+    let layout_errors: Vec<String> = layout_findings
+        .iter()
+        .map(|finding| {
+            let detail = match finding.kind {
+                issue::LayoutFindingKind::FlatLayout => {
+                    format!("expected issues/{}/", finding.status)
+                }
+                issue::LayoutFindingKind::DirStatusMismatch => format!(
+                    "in issues/{}/ but status is {}",
+                    finding
+                        .path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    finding.status
+                ),
+            };
+            format!("[LAYOUT] {}: {detail}", finding.path.display())
+        })
+        .collect();
+
+    if b.fix() && !layout_errors.is_empty() {
+        if b.dry_run() {
+            for finding in &layout_findings {
+                b.push_repair(
+                    Some(DoctorArea::Layout),
+                    format!(
+                        "layout: would move {} into issues/{}/",
+                        finding.path.display(),
+                        finding.status
+                    ),
+                );
+            }
+        } else {
+            for (from, to) in issue::fix_layout(vault, &layout_findings)? {
+                b.push_repair(
+                    Some(DoctorArea::Layout),
+                    format!("layout: moved {} to {}", from.display(), to.display()),
+                );
+            }
+            // The migration moved files; re-walk the tree so later passes
+            // see live paths.
+            all_docs.clear();
+            all_docs.extend(doctor_doc_paths(vault)?);
+            all_docs.extend(index::markdown_files(&vault.issues_dir())?);
+        }
+    }
+    let repaired = b.fix() && !b.dry_run();
+    b.push_check(
+        "layout",
+        Some(DoctorArea::Layout),
+        layout_errors.is_empty() || repaired,
+        "layout: ok".to_string(),
+        layout_errors,
+        true,
+    );
+
+    // Per-machine status-dir scaffolding: `fix`
+    // materialises ONLY the vault machine's reachable status dirs that are
+    // missing (plus their `.gitkeep` markers), listing each creation
+    // loudly. Existing directories are never pruned. A dry run PLANS the
+    // same list through the read-only planner and writes nothing.
+    if b.fix() && b.dry_run() {
+        for path in issue::missing_issue_layout_entries(vault, None)? {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: would create {}", path.display()),
+            );
+        }
+    } else if b.fix() {
+        match issue::ensure_issue_layout_reporting(vault, None) {
+            Ok(created) => {
+                for path in created {
+                    b.push_repair(
+                        Some(DoctorArea::Layout),
+                        format!("layout: created {}", path.display()),
+                    );
+                }
+            }
+            Err(error) => {
+                b.push_check(
+                    "layout-scaffold",
+                    Some(DoctorArea::Layout),
+                    false,
+                    String::new(),
+                    vec![format!("layout scaffold: failed ({error})")],
+                    false,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The slug migration check + repair (area `slugs`).
+fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+    let candidates = issue::slug_migration_candidates(vault)?;
+    let rows: Vec<String> = candidates
+        .iter()
+        .map(|(from, to)| {
+            format!(
+                "[SLUG] {}: legacy id-only stem; target {}",
+                from.display(),
+                to.display()
+            )
+        })
+        .collect();
+    if !b.fix() {
+        let healthy = rows.is_empty();
+        b.push_check(
+            "slugs",
+            Some(DoctorArea::Slugs),
+            healthy,
+            "slugs: ok".to_string(),
+            rows,
+            true,
+        );
+        return Ok(());
+    }
+    if b.dry_run() {
+        for (from, to) in &candidates {
+            b.push_repair(
+                Some(DoctorArea::Slugs),
+                format!(
+                    "slug-migration: would rename {} to {}",
+                    from.display(),
+                    to.display()
+                ),
+            );
+        }
+        let healthy = rows.is_empty();
+        b.push_check(
+            "slugs",
+            Some(DoctorArea::Slugs),
+            healthy,
+            "slugs: ok".to_string(),
+            rows,
+            true,
+        );
+        return Ok(());
+    }
+    for (from, to) in issue::fix_slug_migration(vault)? {
+        b.push_repair(
+            Some(DoctorArea::Slugs),
+            format!("slug-migration: {} -> {}", from.display(), to.display()),
+        );
+    }
+    let remaining = issue::slug_migration_candidates(vault)?;
+    let healthy = remaining.is_empty();
+    let rows: Vec<String> = remaining
+        .iter()
+        .map(|(from, _)| {
+            format!(
+                "[SLUG] {}: legacy id-only stem (unmigrated)",
+                from.display()
+            )
+        })
+        .collect();
+    b.push_check(
+        "slugs",
+        Some(DoctorArea::Slugs),
+        healthy,
+        "slugs: ok".to_string(),
+        rows,
+        false,
+    );
+    Ok(())
+}
+
+/// The sections/conformance check + skeleton/backfill repairs (area
+/// `sections`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the conformance pass keeps the original flat check + repair + re-check sequence"
+)]
+fn sections_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    schema: Option<&DocSchema>,
+    all_docs: &[PathBuf],
+    foreign_doc_paths: &HashSet<PathBuf>,
+) -> Result<(), DoctorError> {
+    let conformance = vault.conformance_config();
+    // (path, rule, message) — structured so the dry-run projection can
+    // tell repairable missing-section findings from residual ones.
+    let mut findings: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut backfill_candidates: Vec<PathBuf> = Vec::new();
+    let mut normalized: Vec<PathBuf> = Vec::new();
+
+    let targets: Vec<PathBuf> = if b.options.paths.is_empty() {
+        all_docs.to_vec()
+    } else {
+        lint::resolve_targets(vault, b.options.paths)?
+            .into_iter()
+            .filter(|path| path.starts_with(vault.docs_dir()))
+            .collect()
+    };
+
+    if let Some(schema) = schema
+        && (conformance.sections != RuleSeverity::Silent
+            || conformance.frontmatter != RuleSeverity::Silent
+            || conformance.frontmatter_duplicate != RuleSeverity::Silent
+            || conformance.frontmatter_style != RuleSeverity::Silent)
+    {
+        for path in &targets {
+            if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
+                continue;
+            }
+            let Ok(original) = fs::read_to_string(path) else {
+                continue;
+            };
+            let mut text = original;
+            if b.fix() && b.skeleton_only() {
+                if b.dry_run() {
+                    if let Some(report) = skeleton_preview(vault, path)? {
+                        b.push_repair(
+                            Some(DoctorArea::Sections),
+                            format!(
+                                "conformance: would normalize {} (skeleton-only: {})",
+                                path.display(),
+                                skeleton_detail(&report)
+                            ),
+                        );
+                        normalized.push(path.clone());
+                    }
+                } else if let Some(report) = normalize_doc_skeleton(vault, path)? {
+                    b.push_repair(
+                        Some(DoctorArea::Sections),
+                        format!(
+                            "conformance: skeleton-only: {} ({})",
+                            path.display(),
+                            skeleton_detail(&report)
+                        ),
+                    );
+                    normalized.push(path.clone());
+                    match fs::read_to_string(path) {
+                        Ok(fresh) => text = fresh,
+                        Err(error) => {
+                            findings.push((
+                                path.clone(),
+                                "SECTIONS".to_string(),
+                                format!("could not re-read after skeleton-only ({error})"),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            }
+            // FRONTMATTER YAML-syntax findings run on the raw block, so
+            // duplicate keys are reported even though they make the
+            // mapping unparseable — record them before the parse gate.
+            for finding in conformance::frontmatter_yaml_findings(&conformance, &text) {
+                findings.push((path.clone(), finding.rule.to_string(), finding.message));
+            }
+            let Ok(parsed) = Document::parse(&text) else {
+                continue;
+            };
+            let empty = Mapping::new();
+            let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+            let doc_type = frontmatter
+                .get(Value::String("type".to_string()))
+                .and_then(Value::as_str)
+                .unwrap_or("doc");
+            let Some(spec) = schema.doc_types.get(doc_type) else {
+                continue;
+            };
+            if spec.sections.is_empty()
+                && spec
+                    .fields
+                    .values()
+                    .all(|field| field.field_type.is_none() && field.enum_values.is_none())
+            {
+                continue;
+            }
+            for finding in conformance::check(
+                schema,
+                &conformance,
+                &vault.doc_sections_config()?,
+                doc_type,
+                frontmatter,
+                &text,
+            ) {
+                findings.push((path.clone(), finding.rule.to_string(), finding.message));
+            }
+            // The candidate set is computed in EVERY mode: it is both the
+            // fix run's worklist and the `fixable` predicate's input, so
+            // diagnose and dry-run must agree on what a fix would repair.
+            if !normalized.contains(path)
+                && conformance.sections != RuleSeverity::Silent
+                && conformance::backfill_candidate(schema, doc_type, &text)
+            {
+                backfill_candidates.push(path.clone());
+            }
+        }
+    }
+
+    if b.fix() && !backfill_candidates.is_empty() {
+        let mut backfilled = 0usize;
+        let mut backfill_failures: Vec<PathBuf> = Vec::new();
+        for path in &backfill_candidates {
+            if b.dry_run() {
+                b.push_repair(
+                    Some(DoctorArea::Sections),
+                    format!(
+                        "conformance: would backfill missing sections in {}",
+                        path.display()
+                    ),
+                );
+                continue;
+            }
+            match backfill_doc_sections(vault, path) {
+                Ok(true) => backfilled += 1,
+                Ok(false) => {
+                    // The missing section exists in the manifest but not
+                    // in the template skeleton (or the backfill produced
+                    // no change): there is nothing to insert. Report it
+                    // instead of silently dropping the finding — the doc
+                    // is still non-conformant.
+                    findings.push((
+                        path.clone(),
+                        "SECTIONS".to_string(),
+                        "could not backfill missing sections (template skeleton lacks them)"
+                            .to_string(),
+                    ));
+                    backfill_failures.push(path.clone());
+                }
+                Err(error) => {
+                    findings.push((
+                        path.clone(),
+                        "SECTIONS".to_string(),
+                        format!("backfill failed ({error})"),
+                    ));
+                    backfill_failures.push(path.clone());
+                }
+            }
+        }
+        if backfilled > 0 {
+            b.push_repair(
+                Some(DoctorArea::Sections),
+                format!("conformance: backfilled sections in {backfilled} doc(s)"),
+            );
+        }
+        // Re-run the conformance checks on the rewritten docs: the
+        // backfill only inserts missing required sections, so findings
+        // it did not repair (empty-section warnings, FRONTMATTER type
+        // errors) must survive.
+        if let Some(schema) = schema {
+            for path in &backfill_candidates {
+                if backfill_failures.contains(path) {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(path) else {
+                    continue;
+                };
+                let Ok(parsed) = Document::parse(&text) else {
+                    continue;
+                };
+                let empty = Mapping::new();
+                let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+                let doc_type = frontmatter
+                    .get(Value::String("type".to_string()))
+                    .and_then(Value::as_str)
+                    .unwrap_or("doc");
+                let fresh = conformance::check(
+                    schema,
+                    &conformance,
+                    &vault.doc_sections_config()?,
+                    doc_type,
+                    frontmatter,
+                    &text,
+                );
+                findings.retain(|(stale, _, _)| stale != path);
+                for finding in fresh {
+                    findings.push((path.clone(), finding.rule.to_string(), finding.message));
+                }
+            }
+        }
+    }
+
+    // Repairable = every finding is a missing-required-section finding
+    // whose doc is a backfill candidate (a fix run would repair them).
+    let fixable = !findings.is_empty()
+        && findings.iter().all(|(path, rule, message)| {
+            rule == "SECTIONS"
+                && message.starts_with("missing required section")
+                && backfill_candidates.contains(path)
+        });
+    let healthy = findings.is_empty();
+    let rows: Vec<String> = findings
+        .iter()
+        .map(|(path, rule, message)| format!("[{rule}] {}: {message}", path.display()))
+        .collect();
+    b.push_check(
+        "conformance",
+        Some(DoctorArea::Sections),
+        healthy,
+        "conformance: ok".to_string(),
+        rows,
+        fixable,
+    );
+    Ok(())
+}
+
+/// The per-file report of a `doctor fix --skeleton-only` write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonNormalization {
+    /// Section titles whose template-verbatim content was stripped.
+    pub stripped: Vec<String>,
+    /// Lines removed across the stripped sections (evidence counter).
+    pub lines_removed: usize,
+    /// Required section headings inserted by the skeleton backfill.
+    pub backfilled: Vec<String>,
+}
+
+/// The human detail of a skeleton normalization report.
+fn skeleton_detail(report: &SkeletonNormalization) -> String {
+    let stripped = if report.stripped.is_empty() {
+        "none".to_string()
+    } else {
+        report.stripped.join(", ")
+    };
+    if report.backfilled.is_empty() {
+        format!(
+            "stripped {} line(s) from {} section(s): {stripped}",
+            report.lines_removed,
+            report.stripped.len(),
+        )
+    } else {
+        format!(
+            "stripped {} line(s) from {} section(s): {stripped}; backfilled {} heading(s): {}",
+            report.lines_removed,
+            report.stripped.len(),
+            report.backfilled.len(),
+            report.backfilled.join(", ")
+        )
+    }
+}
+
+/// Compute the skeleton-only normalization of a doc WITHOUT writing it —
+/// the dry-run preview. `Ok(None)` when there is nothing to change.
+fn skeleton_preview(
+    vault: &Vault,
+    path: &Path,
+) -> Result<Option<SkeletonNormalization>, DoctorError> {
+    let text = fs::read_to_string(path)?;
+    let parsed = Document::parse(&text)?;
+    let empty = Mapping::new();
+    let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+    let doc_type = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .ok_or(DoctorError::MissingType)?;
+    let schema = doc::load_schema(vault)?;
+    let Ok(source) = template::resolve_template(vault, doc_type) else {
+        return Ok(None);
+    };
+    let mut current = text.clone();
+    let mut stripped = Vec::new();
+    let mut lines_removed = 0usize;
+    if let Some(strip) = conformance::strip_template_prose(&schema, doc_type, &current, &source) {
+        stripped = strip.sections;
+        lines_removed = strip.lines_removed;
+        current = strip.text;
+    }
+    let old_headings: Vec<String> = parse::flat_headings(&Document::parse(&current)?.body)
+        .iter()
+        .map(|heading| heading.title.clone())
+        .collect();
+    let mut backfilled = Vec::new();
+    if let Some(rewritten) =
+        conformance::backfill_missing_sections(&schema, doc_type, &current, &source)
+    {
+        backfilled = parse::flat_headings(&Document::parse(&rewritten)?.body)
+            .iter()
+            .map(|heading| heading.title.clone())
+            .filter(|title| {
+                !old_headings
+                    .iter()
+                    .any(|old| old.eq_ignore_ascii_case(title))
+            })
+            .collect();
+        current = rewritten;
+    }
+    if current == text {
+        return Ok(None);
+    }
+    Ok(Some(SkeletonNormalization {
+        stripped,
+        lines_removed,
+        backfilled,
+    }))
+}
+
+/// Normalize the doc at `path` to skeleton-only in one managed write:
+/// strip template-verbatim placeholder content from its declared
+/// sections ([`conformance::strip_template_prose`]) and backfill the
+/// missing required sections as bare headings
+/// ([`conformance::backfill_missing_sections`]). User content and the
+/// managed sections (`## Related`/`## History`/`## Comments`) are never
+/// touched. Returns `Ok(None)` when there is nothing to change.
+///
+/// # Errors
+///
+/// The doc read/parse/write errors.
+pub fn normalize_doc_skeleton(
+    vault: &Vault,
+    path: &Path,
+) -> Result<Option<SkeletonNormalization>, DoctorError> {
+    let text = fs::read_to_string(path)?;
+    let parsed = Document::parse(&text)?;
+    let empty = Mapping::new();
+    let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+    let doc_type = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .ok_or(DoctorError::MissingType)?;
+    let schema = doc::load_schema(vault)?;
+    let Ok(source) = template::resolve_template(vault, doc_type) else {
+        return Ok(None);
+    };
+    let mut current = text.clone();
+    let mut stripped = Vec::new();
+    let mut lines_removed = 0usize;
+    if let Some(strip) = conformance::strip_template_prose(&schema, doc_type, &current, &source) {
+        stripped = strip.sections;
+        lines_removed = strip.lines_removed;
+        current = strip.text;
+    }
+    let old_headings: Vec<String> = parse::flat_headings(&Document::parse(&current)?.body)
+        .iter()
+        .map(|heading| heading.title.clone())
+        .collect();
+    let mut backfilled = Vec::new();
+    if let Some(rewritten) =
+        conformance::backfill_missing_sections(&schema, doc_type, &current, &source)
+    {
+        backfilled = parse::flat_headings(&Document::parse(&rewritten)?.body)
+            .iter()
+            .map(|heading| heading.title.clone())
+            .filter(|title| {
+                !old_headings
+                    .iter()
+                    .any(|old| old.eq_ignore_ascii_case(title))
+            })
+            .collect();
+        current = rewritten;
+    }
+    if current == text {
+        return Ok(None);
+    }
+    // Write through the exact path (resolution step 1 is deterministic);
+    // the canonical write refreshes the auto fields + History.
+    doc::write_doc_text(vault, &path.display().to_string(), &current)?;
+    Ok(Some(SkeletonNormalization {
+        stripped,
+        lines_removed,
+        backfilled,
+    }))
+}
+
+/// Backfill the missing required sections of the doc at `path` from its
+/// type's template skeleton, written through the canonical write path
+/// (auto fields + auto History entry recomputed). Returns `Ok(true)`
+/// when sections were inserted, `Ok(false)` when there was nothing to
+/// backfill.
+///
+/// # Errors
+///
+/// The doc read/parse/write errors.
+pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorError> {
+    let text = fs::read_to_string(path)?;
+    let parsed = Document::parse(&text)?;
+    let empty = Mapping::new();
+    let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+    let doc_type = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .ok_or(DoctorError::MissingType)?;
+    let schema = doc::load_schema(vault)?;
+    let source = template::resolve_template(vault, doc_type)?;
+    let Some(backfilled) =
+        conformance::backfill_missing_sections(&schema, doc_type, &text, &source)
+    else {
+        return Ok(false);
+    };
+    if backfilled == text {
+        return Ok(false);
+    }
+    // Write through the exact path (resolution step 1 is deterministic);
+    // re-resolving by stem could write a same-filename doc elsewhere in
+    // docs/ (stem re-resolution hazard).
+    doc::write_doc_text(vault, &path.display().to_string(), &backfilled)?;
+    Ok(true)
+}
+
+/// The templates check + legacy-flat move repair (area `templates`).
+fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&DocSchema>) {
+    let mut template_findings: Vec<String> = Vec::new();
+    let findings = match template::legacy_flat_template_findings(vault) {
+        Ok(findings) => findings,
+        Err(error) => {
+            template_findings.push(format!("templates: legacy check failed ({error:?})"));
+            Vec::new()
+        }
+    };
+    template_findings.extend(findings.iter().map(legacy_template_report));
+    // Repairable legacy findings are the classifiable DocShadow /
+    // IssueTemplate ones; Ambiguous/Unknown stay manual.
+    let mut legacy_fixable = findings.iter().all(|finding| {
+        matches!(
+            finding.kind,
+            template::LegacyFlatTemplateKind::DocShadow
+                | template::LegacyFlatTemplateKind::IssueTemplate
+        )
+    }) && !findings.is_empty();
+    if b.fix() && !findings.is_empty() {
+        if b.dry_run() {
+            for finding in &findings {
+                b.push_repair(
+                    Some(DoctorArea::Templates),
+                    format!(
+                        "templates: would move {} (legacy flat)",
+                        finding.path.display()
+                    ),
+                );
+            }
+            let healthy = template_findings.is_empty();
+            b.push_check(
+                "templates",
+                Some(DoctorArea::Templates),
+                healthy,
+                "templates: ok".to_string(),
+                std::mem::take(&mut template_findings),
+                legacy_fixable,
+            );
+            return;
+        }
+        match template::fix_legacy_flat_templates(vault) {
+            Ok(moves) => {
+                for (from, to) in moves {
+                    b.push_repair(
+                        Some(DoctorArea::Templates),
+                        format!("templates: moved {} to {}", from.display(), to.display()),
+                    );
+                }
+                // Re-report: only the unclassifiable (Unknown) files
+                // remain — the moved ones are normalized.
+                template_findings.clear();
+                if let Ok(remaining) = template::legacy_flat_template_findings(vault) {
+                    template_findings.extend(remaining.iter().map(legacy_template_report));
+                    legacy_fixable = remaining.iter().all(|finding| {
+                        matches!(
+                            finding.kind,
+                            template::LegacyFlatTemplateKind::DocShadow
+                                | template::LegacyFlatTemplateKind::IssueTemplate
+                        )
+                    }) && !remaining.is_empty();
+                }
+            }
+            Err(error) => {
+                template_findings.push(format!("templates: fix failed ({error})"));
+            }
+        }
+    }
+    // Pairing checks run on the post-fix state.
+    if let Some(schema) = schema {
+        match template::template_pairing_findings(vault, schema) {
+            Ok(pairing) => {
+                for finding in &pairing {
+                    template_findings.push(format!("[TEMPLATE] {finding}"));
+                }
+            }
+            Err(error) => {
+                template_findings.push(format!("templates: pairing check failed ({error:?})"));
+            }
+        }
+    }
+    let healthy = template_findings.is_empty();
+    b.push_check(
+        "templates",
+        Some(DoctorArea::Templates),
+        healthy,
+        "templates: ok".to_string(),
+        template_findings,
+        legacy_fixable,
+    );
+}
+
+/// Render one legacy flat template finding as a `[TEMPLATE]` report line.
+fn legacy_template_report(finding: &template::LegacyFlatTemplateFinding) -> String {
+    let detail = match finding.kind {
+        template::LegacyFlatTemplateKind::DocShadow => format!(
+            "legacy flat template — move to .nask/templates/docs/{}/{}.md (doctor fix does this)",
+            finding.stem, finding.stem
+        ),
+        template::LegacyFlatTemplateKind::IssueTemplate => format!(
+            "legacy flat template — move to .nask/templates/issues/{}.md (doctor fix does this)",
+            finding.stem
+        ),
+        template::LegacyFlatTemplateKind::Ambiguous => {
+            "legacy flat template — name matches both the doc and issue registries; move it \
+             manually (doctor fix refuses to guess)"
+                .to_string()
+        }
+        template::LegacyFlatTemplateKind::Unknown => format!(
+            "legacy flat template — name matches no built-in template; move it to \
+             .nask/templates/docs/{}/{}.md (doc template) or .nask/templates/issues/{}.md \
+             (issue template) manually",
+            finding.stem, finding.stem, finding.stem
+        ),
+    };
+    format!("[TEMPLATE] {}: {detail}", finding.path.display())
+}
+
+/// The supersedes/related-issues consistency check (cross-cutting,
+/// report-only).
+fn supersede_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    all_docs: &[PathBuf],
+) -> Result<(), DoctorError> {
+    let (_, _, _, _, trashed, links) = lint::lint_context(vault)?;
+    let conformance = vault.conformance_config();
+    let mut findings: Vec<String> = Vec::new();
+    for path in all_docs {
+        let display = lint::display_path(vault, path);
+        let Some(entity) = links.entities.iter().find(|entity| entity.path == display) else {
+            continue;
+        };
+        for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
+            findings.push(format!(
+                "[{}] {}: {}",
+                finding.rule,
+                path.display(),
+                finding.message
+            ));
+        }
+    }
+    let healthy = findings.is_empty();
+    b.push_check(
+        "supersedes",
+        None,
+        healthy,
+        "supersedes: ok".to_string(),
+        findings,
+        false,
+    );
+    Ok(())
+}
+
+/// The archive config + compaction check/repair (area `archive`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the archive check, compaction, and ratio scan form one pass"
+)]
+fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+    let archive_config = match vault.archive_config() {
+        Ok(config) => {
+            if b.full {
+                b.push_info(
+                    "archive-config",
+                    format!(
+                        "archive config: ok (format: {}, archive_statuses: [{}], \
+                         protected_statuses: [{}], hard_limit: {})",
+                        config.format,
+                        config
+                            .archive_statuses
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        config
+                            .protected_statuses
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        config.hard_limit
+                    ),
+                );
+            }
+            Some(config)
+        }
+        Err(error) => {
+            b.push_check(
+                "archive-config",
+                Some(DoctorArea::Archive),
+                false,
+                String::new(),
+                vec![format!("archive config: broken ({error})")],
+                false,
+            );
+            None
+        }
+    };
+
+    // Archive-compaction hygiene — the manual trigger: compact through
+    // `archive::compact_log`, the SAME validated rewrite path.
+    if b.fix()
+        && let Some(config) = &archive_config
+    {
+        let findings_before = crate::archive::archive_findings(vault)?;
+        let threshold = crate::archive::doctor_compact_threshold(config);
+        let now = crate::issue::now_rfc3339();
+        for path in crate::archive::all_closed_archive_paths(vault) {
+            let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
+            let has_findings = findings_before.iter().any(|finding| finding.path == path);
+            if !has_findings && ratio <= threshold {
+                continue;
+            }
+            if b.dry_run() {
+                b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!("archive compact: would compact {}", path.display()),
+                );
+                continue;
+            }
+            match crate::archive::compact_log(vault, &path, &config.retention, &now) {
+                Ok(report) => b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!(
+                        "archive compact: {} ({} -> {} lines)",
+                        report.path.display(),
+                        report.before_lines,
+                        report.after_lines
+                    ),
+                ),
+                Err(error) => b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!("archive compact: {} failed ({error})", path.display()),
+                ),
+            }
+        }
+    }
+    let archive_findings = crate::archive::archive_findings(vault)?;
+    let mut rows: Vec<String> = archive_findings
+        .iter()
+        .map(|finding| {
+            format!(
+                "[ARCHIVE] {}:{}: {}",
+                finding.path.display(),
+                finding.line,
+                finding.detail
+            )
+        })
+        .collect();
+    let structural_rows = rows.len();
+    // The dirty-ratio compaction finding for the plain (non-fix) visitor.
+    if !b.fix()
+        && let Some(config) = &archive_config
+    {
+        let threshold = crate::archive::doctor_compact_threshold(config);
+        for path in crate::archive::all_closed_archive_paths(vault) {
+            let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
+            let has_findings = archive_findings.iter().any(|finding| finding.path == path);
+            if !has_findings && ratio > threshold {
+                rows.push(format!(
+                    "[ARCHIVE] {}: dirty ratio {ratio:.3} exceeds the compaction threshold \
+                     ({threshold:.3}); run `nask vault doctor fix` to compact",
+                    path.display()
+                ));
+            }
+        }
+    }
+    let healthy = rows.is_empty();
+    // Structural findings survive compaction (corrupt logs are never
+    // rewritten); ratio-only candidates are repairable.
+    let fixable = healthy || (structural_rows == 0);
+    b.push_check(
+        "archive",
+        Some(DoctorArea::Archive),
+        healthy,
+        "archive: ok".to_string(),
+        rows,
+        fixable,
+    );
+    Ok(())
+}
+
+/// The subtask consistency check (cross-cutting, report-only).
+fn subtask_check(b: &mut ReportBuilder<'_>, parsed_issues: &[(PathBuf, issue::Issue)]) {
+    let rows: Vec<String> = parsed_issues
+        .iter()
+        .filter(|(_, parsed)| parsed.status == IssueStatus::Closed)
+        .filter_map(|(path, parsed)| {
+            let items = subtask::subtasks(&parsed.body)?;
+            let unchecked = subtask::unchecked_count(&items);
+            (unchecked > 0).then(|| {
+                format!(
+                    "[SUBTASKS] {}: closed with {unchecked} unchecked subtask(s)",
+                    path.display()
+                )
+            })
+        })
+        .collect();
+    let healthy = rows.is_empty();
+    b.push_check(
+        "subtasks",
+        None,
+        healthy,
+        "subtask consistency: ok".to_string(),
+        rows,
+        false,
+    );
+}
+
+/// The issue type/hierarchy consistency check (cross-cutting,
+/// report-only).
+fn type_hierarchy_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    parsed_issues: &[(PathBuf, issue::Issue)],
+) {
+    let mut rows: Vec<String> = Vec::new();
+    let type_machine = match vault.type_machine() {
+        Ok(machine) => Some(machine),
+        Err(error) => {
+            b.push_check(
+                "type-machine",
+                None,
+                false,
+                String::new(),
+                vec![format!("type machine: broken ({error})")],
+                false,
+            );
+            None
+        }
+    };
+    if let Some(machine) = &type_machine {
+        let owned: Vec<issue::Issue> = parsed_issues
+            .iter()
+            .map(|(_, parsed)| parsed.clone())
+            .collect();
+        let hierarchy = hierarchy::build(&owned);
+        for (path, parsed) in parsed_issues {
+            if machine.machine_for(&parsed.r#type).is_err() {
+                rows.push(format!(
+                    "[TYPE] {}: unknown type '{}' (valid: {})",
+                    path.display(),
+                    parsed.r#type,
+                    machine.valid_types().join(", ")
+                ));
+            }
+            let children = hierarchy.children_of(&parsed.id);
+            if let Ok(config) = machine.machine_for(&parsed.r#type) {
+                if config.leaf && parsed.parent.is_none() {
+                    rows.push(format!(
+                        "[HIERARCHY] {}: leaf type '{}' has no parent",
+                        path.display(),
+                        parsed.r#type
+                    ));
+                }
+                if config.leaf && !children.is_empty() {
+                    rows.push(format!(
+                        "[HIERARCHY] {}: leaf type '{}' has {} child(ren)",
+                        path.display(),
+                        parsed.r#type,
+                        children.len()
+                    ));
+                }
+                if config.done_when_children_done
+                    && !children.is_empty()
+                    && children
+                        .iter()
+                        .all(|child| child.status == IssueStatus::Closed)
+                    && parsed.status != IssueStatus::Closed
+                {
+                    rows.push(format!(
+                        "[HIERARCHY] {}: all {} child(ren) closed but status is {} (consider \
+                         closing)",
+                        path.display(),
+                        children.len(),
+                        parsed.status
+                    ));
+                }
+            }
+            let open_children = children
+                .iter()
+                .filter(|child| child.status != IssueStatus::Closed)
+                .count();
+            if parsed.status == IssueStatus::Closed && open_children > 0 {
+                rows.push(format!(
+                    "[HIERARCHY] {}: closed with {open_children} open child(ren)",
+                    path.display()
+                ));
+            }
+        }
+    }
+    let healthy = rows.is_empty();
+    b.push_check(
+        "type-hierarchy",
+        None,
+        healthy,
+        "type and hierarchy: ok".to_string(),
+        rows,
+        false,
+    );
+}
+
+/// One live file's pairing drift row: `Some(row)` when the file carries
+/// both a parseable `stamp_field` frontmatter value and a parseable last
+/// `## History` entry and the two disagree. `None` is the skip guard: a
+/// file that cannot be judged from its bytes (an unparseable stamp, or
+/// no History entry — a fresh create) is never a finding.
+fn pairing_drift_row(path: &Path, document: &Document, stamp_field: &str) -> Option<String> {
+    let empty = Mapping::new();
+    let frontmatter = document.frontmatter.as_ref().unwrap_or(&empty);
+    let raw = frontmatter
+        .get(Value::String(stamp_field.to_string()))
+        .and_then(Value::as_str)?;
+    let at = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    let stamp = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let logical_body = crate::fold::unfold_managed_tail(&document.body);
+    let last_entry = doc::last_history_timestamp(&logical_body)?;
+    if stamp == last_entry {
+        return None;
+    }
+    let direction = if stamp > last_entry {
+        "postdates"
+    } else {
+        "predates"
+    };
+    Some(format!(
+        "[PAIRING] {}: {stamp_field} {stamp} {direction} the last History entry {last_entry} \
+         (report-only warning; history-enabled doc types and live issues)",
+        path.display()
+    ))
+}
+
+/// The `updated`/History pairing check (cross-cutting, report-only).
+///
+/// The write path pairs the auto `## History` entry and the frontmatter
+/// stamp from one shared value — `updated` on docs, `updated_at` on
+/// issues — so on a history-enabled doc or any live issue the last
+/// History entry and the stamp must be equal; a mismatch is the
+/// managed-pair drift signature (a re-stamp with no entry, or an entry
+/// with no re-stamp).
+///
+/// Scope: docs whose type enables the auto History (the `doc_sections`
+/// toggle) and live issue markdown, and only when a parseable last
+/// History entry exists — a doc or issue with no entry (a fresh create)
+/// cannot be judged from its bytes. Archived records (the compacted
+/// JSONL snapshots) are deliberately out of scope: the check is a
+/// live-markdown invariant, and the snapshot logs' historical drift is
+/// not a live-file pairing problem. The finding is report-only (a
+/// warning class): the pair heals on the next write through the
+/// canonical path, not by a repair.
+fn updated_history_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    all_docs: &[PathBuf],
+) -> Result<(), DoctorError> {
+    let doc_sections = vault.doc_sections_config()?;
+    let mut rows: Vec<String> = Vec::new();
+    for path in all_docs {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(document) = Document::parse(&text) else {
+            continue;
+        };
+        let empty = Mapping::new();
+        let frontmatter = document.frontmatter.as_ref().unwrap_or(&empty);
+        let doc_type = frontmatter
+            .get(Value::String("type".to_string()))
+            .and_then(Value::as_str)
+            .unwrap_or("doc");
+        if !doc_sections.enabled(doc_type, crate::doc_sections::Section::History) {
+            continue;
+        }
+        if let Some(row) = pairing_drift_row(path, &document, "updated") {
+            rows.push(row);
+        }
+    }
+    // Live issue markdown pairs through the same anchor and the same
+    // skip guard. The issue tree is walked directly — never through
+    // `all_docs`, which in a `--fix` run also carries issue files after
+    // a layout migration. Archived records are JSONL, not markdown: the
+    // walk never reaches them.
+    let issue_paths = index::markdown_files(&vault.issues_dir())?;
+    for path in &issue_paths {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(document) = Document::parse(&text) else {
+            continue;
+        };
+        if let Some(row) = pairing_drift_row(path, &document, "updated_at") {
+            rows.push(row);
+        }
+    }
+    let healthy = rows.is_empty();
+    b.push_check(
+        "updated-history",
+        None,
+        healthy,
+        "updated/History pairing: ok (history-enabled doc types and live issues; \
+         archived records are out of scope; report-only warning)"
+            .to_string(),
+        rows,
+        false,
+    );
+    Ok(())
+}
+
+/// The scoped ignore-file hygiene check + reconcile/migrate repairs
+/// (cross-cutting). Repairs carry no area: hygiene is not
+/// one of the eight `--only` areas.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the scoped-ignore reconcile, migration, and findings pass form one block"
+)]
+fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+    if b.fix() && !b.dry_run() {
+        match crate::hygiene::write_scoped_ignores(vault) {
+            Ok(notes) => {
+                for note in &notes {
+                    match &note.outcome {
+                        crate::hygiene::ScopedWrite::Created => {
+                            b.push_repair(
+                                None,
+                                format!("gitignore: wrote {}", note.path.display()),
+                            );
+                        }
+                        crate::hygiene::ScopedWrite::Appended => b.push_repair(
+                            None,
+                            format!(
+                                "gitignore: appended the nask section to {}",
+                                note.path.display()
+                            ),
+                        ),
+                        crate::hygiene::ScopedWrite::Unchanged => b.push_info(
+                            "gitignore",
+                            format!("gitignore: ok ({})", note.path.display()),
+                        ),
+                        crate::hygiene::ScopedWrite::TreeMissing => b.push_info(
+                            "gitignore",
+                            format!(
+                                "gitignore: skipped {} (tree missing — create it and rerun \
+                                 `nask vault doctor fix`)",
+                                note.path.display()
+                            ),
+                        ),
+                        crate::hygiene::ScopedWrite::Unreadable(error) => b.push_check(
+                            "gitignore",
+                            None,
+                            false,
+                            String::new(),
+                            vec![format!(
+                                "gitignore: skipped {} (cannot read: {error}) — no bytes were \
+                                 written; fix the file and rerun `nask vault doctor fix`",
+                                note.path.display()
+                            )],
+                            false,
+                        ),
+                    }
+                }
+            }
+            Err(error) => {
+                b.push_check(
+                    "gitignore",
+                    None,
+                    false,
+                    String::new(),
+                    vec![format!("gitignore: write failed ({error})")],
+                    false,
+                );
+            }
+        }
+        match crate::hygiene::migrate_legacy_root_sections(vault) {
+            Ok(notes) => {
+                for note in &notes {
+                    if note.outcome == crate::hygiene::MigrationOutcome::Removed {
+                        b.push_repair(
+                            None,
+                            format!("gitignore: removed legacy root section ({})", note.label),
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                b.push_check(
+                    "gitignore",
+                    None,
+                    false,
+                    String::new(),
+                    vec![format!("gitignore: migration failed ({error})")],
+                    false,
+                );
+            }
+        }
+    }
+    if b.fix() && b.dry_run() {
+        let findings = crate::hygiene::findings(vault)?;
+        for finding in findings.iter().filter(|finding| finding.fixable) {
+            b.push_repair(
+                None,
+                format!("gitignore: would reconcile {}", finding.path.display()),
+            );
+        }
+    }
+    let findings = crate::hygiene::findings(vault)?;
+    let rows: Vec<String> = findings
+        .iter()
+        .map(|finding| format!("[GITIGNORE] {}: {}", finding.path.display(), finding.detail))
+        .collect();
+    let healthy = rows.is_empty();
+    let fixable = findings.iter().all(|finding| finding.fixable);
+    // A clean post-fix reconciliation is already stated by the per-file
+    // lines above; the original catalogue only prints the summary line
+    // on the diagnose path or when findings remain.
+    if !healthy || !b.fix() {
+        b.push_check(
+            "gitignore",
+            None,
+            healthy,
+            "gitignore: ok".to_string(),
+            rows,
+            fixable,
+        );
+    }
+    Ok(())
+}
+
+/// The derived-index check + rebuild repair (area `index`).
+fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+    if !b.fix() {
+        if let Some(hint) = reindex::reindex_hint(reindex::freshness(vault)) {
+            b.push_check(
+                "index",
+                Some(DoctorArea::Index),
+                false,
+                String::new(),
+                vec![hint.to_string()],
+                true,
+            );
+        } else {
+            let documents = index::Index::open(vault)?.map_or(0, |index| index.doc_count());
+            b.push_check(
+                "index",
+                Some(DoctorArea::Index),
+                true,
+                format!("index: built ({documents} docs)"),
+                Vec::new(),
+                false,
+            );
+        }
+        return Ok(());
+    }
+    if b.dry_run() {
+        let fresh = reindex::freshness(vault) == reindex::IndexFreshness::Fresh;
+        b.push_check(
+            "index",
+            Some(DoctorArea::Index),
+            fresh,
+            "index: built".to_string(),
+            vec!["index: would rebuild".to_string()],
+            true,
+        );
+        return Ok(());
+    }
+    // Freshness gate: a repair run ensures the index
+    // is BUILT, not endlessly rebuilt — a fresh index (nothing since the
+    // last build changed the sources) is left untouched and the run
+    // reports the no-op. Missing/stale/unreadable state still rebuilds
+    // (the pre-repair content may have moved the fingerprints).
+    if reindex::freshness(vault) == reindex::IndexFreshness::Fresh {
+        b.push_check(
+            "index",
+            Some(DoctorArea::Index),
+            true,
+            "index: ok (fresh)".to_string(),
+            Vec::new(),
+            false,
+        );
+        return Ok(());
+    }
+    match index::build(vault) {
+        Ok(report) => {
+            if report.skipped.is_empty() {
+                b.push_repair(Some(DoctorArea::Index), "index: built".to_string());
+            } else {
+                b.push_repair(
+                    Some(DoctorArea::Index),
+                    format!("index: built ({} file(s) skipped)", report.skipped.len()),
+                );
+                let rows: Vec<String> = report
+                    .skipped
+                    .iter()
+                    .map(|(path, reason)| format!("index: skipped {} ({reason})", path.display()))
+                    .collect();
+                b.push_check(
+                    "index-skipped",
+                    Some(DoctorArea::Index),
+                    false,
+                    String::new(),
+                    rows,
+                    false,
+                );
+            }
+        }
+        Err(error) => {
+            b.push_check(
+                "index",
+                Some(DoctorArea::Index),
+                false,
+                String::new(),
+                vec![format!("index: build failed ({error})")],
+                true,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Check that a file parses as markdown + frontmatter.
+fn check_parse(path: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("{}: io error: {error}", path.display()))?;
+    Document::parse(&text)
+        .map(|_| ())
+        .map_err(|error| format!("{}: parse error: {error}", path.display()))
+}
+
+/// Check an issue file's `status`/`priority` field values.
+fn check_issue_values(path: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("{}: io error: {error}", path.display()))?;
+    let document = Document::parse(&text)
+        .map_err(|error| format!("{}: parse error: {error}", path.display()))?;
+    let empty = Mapping::new();
+    let frontmatter = document.frontmatter.as_ref().unwrap_or(&empty);
+    schema::validate_issue_values(frontmatter)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Markdown files under the configured docs tree that doctor treats as
+/// user docs — the canonical content walk (`index::markdown_files`) with
+/// `templates/` entries excluded from doctor's own docs scan / fix scope.
+fn doctor_doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DoctorError> {
+    let docs_dir = vault.docs_dir();
+    Ok(index::markdown_files(&docs_dir)?
+        .into_iter()
+        .filter(|path| {
+            let Ok(relative) = path.strip_prefix(&docs_dir) else {
+                return false;
+            };
+            !relative.components().any(|component| {
+                component
+                    .as_os_str()
+                    .to_str()
+                    .is_some_and(|name| name == "templates")
+            })
+        })
+        .collect())
+}

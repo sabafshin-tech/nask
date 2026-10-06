@@ -1,0 +1,4329 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Wikilink graph tests: extraction, resolution, backlinks, orphans, dangling.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use nask_core::doc;
+use nask_core::graph::{
+    ArchivedNode, Graph, GraphNode, Wikilink, build_graph, build_vault_graph,
+    build_vault_graph_cached, extract_markdown_links, extract_wikilinks, is_external_url,
+    scan_vault, target_resolves, vault_link_targets,
+};
+use nask_core::issue;
+use nask_core::issue::IssueStatus;
+use nask_core::vault::{PathsConfig, Vault};
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-graph-test-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A vault rooted at `dir` with default `docs/` + `issues/` paths (no
+/// `.nask/` needed) — the plain-layout fixture for scan tests.
+fn plain_vault(dir: &Path) -> Vault {
+    Vault {
+        root: dir.to_path_buf(),
+        prefix: "NASK".to_string(),
+        paths: PathsConfig::default(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// extraction
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extracts_plain_wikilinks() {
+    assert_eq!(
+        extract_wikilinks("see [[foo]] here"),
+        vec![Wikilink {
+            target: "foo".to_string(),
+            alias: None,
+            start: 4,
+            end: 11,
+        }]
+    );
+}
+
+#[test]
+fn extracts_wikilink_with_alias() {
+    assert_eq!(
+        extract_wikilinks("[[foo|Foo Bar]]"),
+        vec![Wikilink {
+            target: "foo".to_string(),
+            alias: Some("Foo Bar".to_string()),
+            start: 0,
+            end: 15,
+        }]
+    );
+}
+
+#[test]
+fn extracts_multiple_wikilinks() {
+    assert_eq!(
+        extract_wikilinks("[[a]] and [[b|c]] and [[d]]"),
+        vec![
+            Wikilink {
+                target: "a".to_string(),
+                alias: None,
+                start: 0,
+                end: 5,
+            },
+            Wikilink {
+                target: "b".to_string(),
+                alias: Some("c".to_string()),
+                start: 10,
+                end: 17,
+            },
+            Wikilink {
+                target: "d".to_string(),
+                alias: None,
+                start: 22,
+                end: 27,
+            },
+        ]
+    );
+}
+
+#[test]
+fn skips_escaped_wikilinks() {
+    assert!(extract_wikilinks(r"Escaped \[[not a link]] here").is_empty());
+}
+
+#[test]
+fn odd_backslash_runs_escape_even_runs_do_not() {
+    assert_eq!(
+        extract_wikilinks(r"[[real]] and \[[escaped]] and \\[[still]]"),
+        vec![
+            Wikilink {
+                target: "real".to_string(),
+                alias: None,
+                start: 0,
+                end: 8,
+            },
+            Wikilink {
+                target: "still".to_string(),
+                alias: None,
+                start: 32,
+                end: 41,
+            },
+        ]
+    );
+}
+
+#[test]
+fn skips_empty_targets() {
+    assert!(extract_wikilinks("[[]] and [[|alias]] and [[ ]]").is_empty());
+}
+
+#[test]
+fn trims_target_and_alias_whitespace() {
+    assert_eq!(
+        extract_wikilinks("[[ foo  |  Bar Baz ]]"),
+        vec![Wikilink {
+            target: "foo".to_string(),
+            alias: Some("Bar Baz".to_string()),
+            start: 0,
+            end: 21,
+        }]
+    );
+}
+
+#[test]
+fn empty_alias_is_none() {
+    assert_eq!(
+        extract_wikilinks("[[a|]]"),
+        vec![Wikilink {
+            target: "a".to_string(),
+            alias: None,
+            start: 0,
+            end: 6,
+        }]
+    );
+}
+
+#[test]
+fn unterminated_link_is_ignored() {
+    assert_eq!(
+        extract_wikilinks("text [[a]] and [[b"),
+        vec![Wikilink {
+            target: "a".to_string(),
+            alias: None,
+            start: 5,
+            end: 10,
+        }]
+    );
+}
+
+#[test]
+fn no_links_in_plain_text() {
+    assert!(extract_wikilinks("no links here: [x] and {y}").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// build_graph + resolution
+// ---------------------------------------------------------------------------
+
+fn sample_files() -> Vec<(String, String)> {
+    vec![
+        (
+            "docs/a.md".to_string(),
+            "Link to [[b]] and [[c#section]].".to_string(),
+        ),
+        (
+            "docs/b.md".to_string(),
+            "Links [[docs/a]] and [[a.md]] and [[missing]].".to_string(),
+        ),
+        ("docs/sub/c.md".to_string(), "No links out.".to_string()),
+        ("docs/iso.md".to_string(), "Totally isolated.".to_string()),
+    ]
+}
+
+fn sample_graph() -> Graph {
+    build_graph(&sample_files())
+}
+
+#[test]
+fn build_graph_sorts_nodes_by_path() {
+    let graph = sample_graph();
+    let paths: Vec<&str> = graph.nodes().iter().map(|n| n.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec!["docs/a.md", "docs/b.md", "docs/iso.md", "docs/sub/c.md"]
+    );
+}
+
+/// `nodes()` / `archived()` expose exactly the state built by the single
+/// construction point (`assemble`, funnelled by `build_graph` and
+/// `with_archived`); the private fields + `&[..]` (never `&mut [..]`)
+/// return types type-enforce read-only, so the "single derivation point,
+/// never desyncs" invariant for the derived `backlinks`/`index` mirrors
+/// holds by construction — no in-place mutation path is reachable outside
+/// `graph.rs`.
+#[test]
+fn nodes_and_archived_accessors_reflect_assemble_state() {
+    let graph = build_graph(&sample_files()).with_archived(vec![ArchivedNode {
+        id: "NASK-ab12cd".to_string(),
+        path: "issues/.archive/closed.jsonl#NASK-ab12cd".to_string(),
+        title: "Archived (archived)".to_string(),
+        links: vec![],
+        markdown_links: vec![],
+        related_issues: vec![],
+        supersedes: vec![],
+    }]);
+    // nodes() returns the path-sorted node set assembled from the input.
+    let node_paths: Vec<&str> = graph
+        .nodes()
+        .iter()
+        .map(|node| node.path.as_str())
+        .collect();
+    assert_eq!(
+        node_paths,
+        vec!["docs/a.md", "docs/b.md", "docs/iso.md", "docs/sub/c.md"],
+        "the live-node accessor reflects the assemble-built, path-sorted set"
+    );
+    assert_eq!(
+        graph.nodes().len(),
+        4,
+        "with_archived must not disturb the live-node set"
+    );
+    // archived() returns the attached archived node set, in attach order.
+    assert_eq!(graph.archived().len(), 1);
+    assert_eq!(
+        graph.archived()[0].path,
+        "issues/.archive/closed.jsonl#NASK-ab12cd"
+    );
+}
+
+#[test]
+fn build_graph_extracts_links_per_node() {
+    let graph = sample_graph();
+    let a = &graph.nodes()[0];
+    assert_eq!(a.path, "docs/a.md");
+    assert_eq!(
+        a.links,
+        vec![
+            Wikilink {
+                target: "b".to_string(),
+                alias: None,
+                start: 8,
+                end: 13,
+            },
+            Wikilink {
+                target: "c#section".to_string(),
+                alias: None,
+                start: 18,
+                end: 31,
+            },
+        ]
+    );
+}
+
+#[test]
+fn resolves_stem_and_relative_path_targets() {
+    // All of these resolve: stem match, relative-path match (with and without
+    // .md), and #section / ^anchor suffix trimming.
+    let targets = ["b", "docs/a", "a.md", "c#section", "c^anchor"];
+    for target in targets {
+        let files = vec![
+            ("docs/a.md".to_string(), String::new()),
+            ("docs/b.md".to_string(), String::new()),
+            ("docs/sub/c.md".to_string(), format!("[[{target}]]")),
+        ];
+        let graph = build_graph(&files);
+        assert!(
+            graph.dangling().is_empty(),
+            "target {target:?} should resolve, got dangling: {:?}",
+            graph.dangling()
+        );
+    }
+}
+
+#[test]
+fn reports_dangling_links_with_target_as_written() {
+    let files = vec![(
+        "docs/a.md".to_string(),
+        "[[missing]] and [[nope#anchor]]".to_string(),
+    )];
+    let graph = build_graph(&files);
+    assert_eq!(
+        graph.dangling(),
+        vec![
+            ("docs/a.md".to_string(), "missing".to_string()),
+            ("docs/a.md".to_string(), "nope#anchor".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn dedups_and_sorts_dangling_links() {
+    let files = vec![
+        ("docs/z.md".to_string(), "[[x]] twice [[x]]".to_string()),
+        ("docs/a.md".to_string(), "[[x]]".to_string()),
+    ];
+    let graph = build_graph(&files);
+    assert_eq!(
+        graph.dangling(),
+        vec![
+            ("docs/a.md".to_string(), "x".to_string()),
+            ("docs/z.md".to_string(), "x".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn dangling_relation_ignores_fragment_only_markdown_links() {
+    // The overview's dangling relation agrees with the link-integrity
+    // report: in-document anchors (`#section`) are not vault refs.
+    let files = vec![(
+        "docs/a.md".to_string(),
+        "[here](#alpha) and [gone](docs/missing.md)\n".to_string(),
+    )];
+    let graph = build_graph(&files);
+    assert_eq!(
+        graph.dangling(),
+        vec![("docs/a.md".to_string(), "docs/missing.md".to_string())],
+        "fragment-only links are in-document anchors, not dangling vault refs"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// backlinks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn computes_backlinks_sorted() {
+    let graph = sample_graph();
+    assert_eq!(graph.backlinks("docs/a.md"), vec!["docs/b.md"]);
+    assert_eq!(graph.backlinks("docs/b.md"), vec!["docs/a.md"]);
+    assert_eq!(graph.backlinks("docs/sub/c.md"), vec!["docs/a.md"]);
+    assert_eq!(graph.backlinks("docs/iso.md"), Vec::<String>::new());
+}
+
+#[test]
+fn backlinks_of_unknown_path_are_empty() {
+    let graph = sample_graph();
+    assert_eq!(graph.backlinks("docs/nowhere.md"), Vec::<String>::new());
+}
+
+#[test]
+fn self_links_are_not_backlinks() {
+    let files = vec![("docs/a.md".to_string(), "[[a]]".to_string())];
+    let graph = build_graph(&files);
+    assert_eq!(graph.backlinks("docs/a.md"), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------------------
+// orphans
+// ---------------------------------------------------------------------------
+
+#[test]
+fn detects_orphans() {
+    let graph = sample_graph();
+    assert_eq!(graph.orphans(), vec!["docs/iso.md"]);
+}
+
+#[test]
+fn linked_nodes_are_not_orphans() {
+    let files = vec![
+        ("docs/a.md".to_string(), String::new()),
+        ("docs/b.md".to_string(), "[[a]]".to_string()),
+    ];
+    let graph = build_graph(&files);
+    // a.md has an inbound link, b.md has an outbound link — no orphans.
+    assert_eq!(graph.orphans(), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------------------
+// Orphan/backlink characterization. These seeded-graph snapshots pin the
+// EXACT result set of orphans()/backlinks() across the edge cases —
+// dangling edges, self-links, empty graphs, chains, markdown links, slug
+// resolution — and stay byte-identical as the resolution strategy changes
+// from the O(N²·L) scan to the O(N+E) backlink index.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn orphans_index_characterization_isolated_dangling_self_and_markdown() {
+    // Fixtures asserting the exact orphan set and the exact backlink set
+    // for the interesting nodes. Every case is chosen to break a naive
+    // orphan heuristic (a node is an orphan only when it has NO outbound
+    // link AND NO inbound link — dangling links, self-links, and
+    // markdown links all count as "having a link").
+    struct Case {
+        name: &'static str,
+        files: Vec<(String, String)>,
+        orphans: Vec<String>,
+    }
+    let cases: Vec<Case> = vec![
+        // Isolated nodes only: every one is an orphan, path-sorted.
+        Case {
+            name: "isolated",
+            files: vec![
+                ("docs/b.md".to_string(), String::new()),
+                ("docs/a.md".to_string(), String::new()),
+            ],
+            orphans: vec!["docs/a.md".to_string(), "docs/b.md".to_string()],
+        },
+        // Dangling outbound links still count as "having a link" — not
+        // orphans; only the truly isolated node is.
+        Case {
+            name: "dangling",
+            files: vec![
+                ("docs/a.md".to_string(), "[[missing]]".to_string()),
+                ("docs/b.md".to_string(), "[label](nope.md)".to_string()),
+                ("docs/c.md".to_string(), String::new()),
+            ],
+            orphans: vec!["docs/c.md".to_string()],
+        },
+        // Self-links only: a node that links only to itself is not an
+        // orphan, and is never its own backlink.
+        Case {
+            name: "self",
+            files: vec![("docs/a.md".to_string(), "[[a]]".to_string())],
+            orphans: vec![],
+        },
+        // Mixed wikilink + markdown inbound/outbound: a.md is md-linked by
+        // nothing and md-links b (the canonical same-directory form); b
+        // receives an md inbound; c wikilinks a.
+        Case {
+            name: "md-mixed",
+            files: vec![
+                ("docs/a.md".to_string(), "[z](./b.md)".to_string()),
+                ("docs/b.md".to_string(), String::new()),
+                ("docs/c.md".to_string(), "[[docs/a.md]]".to_string()),
+                ("docs/d.md".to_string(), String::new()),
+            ],
+            orphans: vec!["docs/d.md".to_string()],
+        },
+        // Self-link plus a real inbound: backlinks exclude the self-edge,
+        // keep the other source; both nodes have a link so no orphans.
+        Case {
+            name: "self-plus-inbound",
+            files: vec![
+                ("docs/a.md".to_string(), "[[docs/a.md]] [[b]]".to_string()),
+                ("docs/b.md".to_string(), String::new()),
+            ],
+            orphans: vec![],
+        },
+        // Deep chain a→b→c→d: every node has an outbound or inbound link
+        // (never an orphan), until an isolated node joins.
+        Case {
+            name: "deep-chain",
+            files: vec![
+                ("docs/a.md".to_string(), "[[b]]".to_string()),
+                ("docs/b.md".to_string(), "[[c]]".to_string()),
+                ("docs/c.md".to_string(), "[[d]]".to_string()),
+                ("docs/d.md".to_string(), String::new()),
+                ("docs/x.md".to_string(), String::new()),
+            ],
+            orphans: vec!["docs/x.md".to_string()],
+        },
+    ];
+    for case in cases {
+        let graph = build_graph(&case.files);
+        assert_eq!(
+            graph.orphans(),
+            case.orphans,
+            "orphan set must be byte-identical after the index fix ({})",
+            case.name
+        );
+    }
+
+    // Backlink exactness on the mixed fixture (both link forms).
+    let graph = build_graph(&[
+        ("docs/a.md".to_string(), "[z](./b.md)".to_string()),
+        ("docs/b.md".to_string(), String::new()),
+        ("docs/c.md".to_string(), "[[docs/a.md]]".to_string()),
+    ]);
+    assert_eq!(graph.backlinks("docs/b.md"), vec!["docs/a.md".to_string()]);
+    assert_eq!(graph.backlinks("docs/a.md"), vec!["docs/c.md".to_string()]);
+    // Self-edge exclusion on the self-plus-inbound fixture.
+    let graph = build_graph(&[
+        ("docs/a.md".to_string(), "[[docs/a.md]] [[b]]".to_string()),
+        ("docs/b.md".to_string(), String::new()),
+    ]);
+    assert_eq!(graph.backlinks("docs/a.md"), Vec::<String>::new());
+    assert_eq!(graph.backlinks("docs/b.md"), vec!["docs/a.md".to_string()]);
+}
+
+#[test]
+fn orphans_index_characterization_empty_is_no_orphans() {
+    assert_eq!(build_graph(&[]).orphans(), Vec::<String>::new());
+    let graph = build_graph(&[("docs/a.md".to_string(), "[[b]] and [[missing]]".to_string())]);
+    // a.md has outbound links (one dangling) — not an orphan.
+    assert_eq!(graph.orphans(), Vec::<String>::new());
+}
+
+#[test]
+fn orphans_index_characterization_slug_resolution_counts_as_inbound() {
+    // Slug resolution: `[[NASK-ab12cd]]` resolves to the slug
+    // filename `NASK-ab12cd-fix-bug.md` via ID-prefix. The slug node has an
+    // inbound link, so it is never an orphan; only the isolated node is.
+    let graph = build_graph(&[
+        (
+            "issues/NASK-ab12cd-fix-bug.md".to_string(),
+            "# Fix bug\n\nbody\n".to_string(),
+        ),
+        ("docs/a.md".to_string(), "[[NASK-ab12cd]]".to_string()),
+        ("docs/iso.md".to_string(), String::new()),
+    ]);
+    assert_eq!(graph.orphans(), vec!["docs/iso.md".to_string()]);
+    assert_eq!(
+        graph.backlinks("issues/NASK-ab12cd-fix-bug.md"),
+        vec!["docs/a.md".to_string()]
+    );
+}
+
+#[test]
+fn orphans_index_characterization_archived_backlink_rescues_orphan() {
+    // A linkless live doc that a CLOSED-ARCHIVED issue links is not an
+    // orphan (archived nodes' links count as backlinks — the "trash/closed
+    // exclusions as currently defined"). Deleted (trash) records are never
+    // nodes and produce no rescue.
+    let dir = temp_dir("orphan-char-archived");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let target = doc::create_doc(&vault, "doc", "Target Doc", Some("body")).unwrap();
+    let target_rel = doc_relative(&vault, &target);
+    let issue = create_and_close(
+        &vault,
+        "Links from archive",
+        "See [[target-doc]] for details.",
+    );
+    let _ = issue;
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        !graph.orphans().iter().any(|p| p == &target_rel),
+        "a doc the closed archive links to is not an orphan: {:?}",
+        graph.orphans()
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// dangling()/dangling_links() characterization. The seeded snapshots pin
+// the EXACT dangling set across wikilink + markdown + archived +
+// external-URL edge cases and stay byte-identical as the resolver moves
+// from the O(E·N) scan to the O(N+E) index.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dangling_index_characterization_seeded_sets_unchanged() {
+    // Every dangling edge from the src: unresolved wikilink targets reported
+    // as written, unresolved internal markdown URIs reported as written,
+    // external URLs never dangling, resolved targets never dangling, and
+    // archived-source dangling preserved. Sorted + deduplicated per source.
+    let graph = build_graph(&[
+        (
+            "docs/a.md".to_string(),
+            "[[missing]] and [[nope#anchor]]".to_string(),
+        ),
+        (
+            "docs/b.md".to_string(),
+            "[label](lost.md) and [web](https://example.com/x)".to_string(),
+        ),
+        ("docs/c.md".to_string(), "[[a]] and [[missing]]".to_string()),
+        ("docs/d.md".to_string(), "# D\n\nbody\n".to_string()),
+    ]);
+    assert_eq!(
+        graph.dangling(),
+        vec![
+            ("docs/a.md".to_string(), "missing".to_string()),
+            ("docs/a.md".to_string(), "nope#anchor".to_string()),
+            ("docs/b.md".to_string(), "lost.md".to_string()),
+            ("docs/c.md".to_string(), "missing".to_string()),
+        ],
+        "dangling set must be byte-identical after the index fix"
+    );
+    // Per-path view: dangling_links for one node reports only its own
+    // unresolved targets (md external excluded).
+    assert_eq!(
+        graph.dangling_links("docs/a.md"),
+        vec!["missing".to_string(), "nope#anchor".to_string()]
+    );
+    assert_eq!(
+        graph.dangling_links("docs/b.md"),
+        vec!["lost.md".to_string()]
+    );
+    assert_eq!(graph.dangling_links("docs/d.md"), Vec::<String>::new());
+    assert_eq!(
+        graph.dangling_links("docs/nowhere.md"),
+        Vec::<String>::new(),
+        "unknown path has no links"
+    );
+}
+
+#[test]
+fn dangling_index_characterization_archived_sources_count() {
+    // An archived issue whose body links an unknown target reports its own
+    // dangling entry (source path is the archived pseudo-path).
+    let graph = build_graph(&[]).with_archived(vec![ArchivedNode {
+        id: "NASK-ab12cd".to_string(),
+        path: "issues/.archive/closed.jsonl#NASK-ab12cd".to_string(),
+        title: "Archived (archived)".to_string(),
+        links: vec![Wikilink {
+            target: "gone".to_string(),
+            alias: None,
+            start: 0,
+            end: 6,
+        }],
+        markdown_links: vec![],
+        related_issues: vec![],
+        supersedes: vec![],
+    }]);
+    assert_eq!(
+        graph.dangling(),
+        vec![(
+            "issues/.archive/closed.jsonl#NASK-ab12cd".to_string(),
+            "gone".to_string()
+        )]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// titles + scan_vault
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extracts_title_from_frontmatter() {
+    let files = vec![
+        (
+            "docs/with-title.md".to_string(),
+            "---\ntitle: My Doc\n---\n\nBody.".to_string(),
+        ),
+        (
+            "docs/without-title.md".to_string(),
+            "---\nstatus: open\n---\n\n# Heading title\n\nBody.".to_string(),
+        ),
+        (
+            "docs/no-frontmatter.md".to_string(),
+            "Just a body.".to_string(),
+        ),
+    ];
+    let graph = build_graph(&files);
+    let by_path: Vec<&GraphNode> = graph.nodes().iter().collect();
+    assert_eq!(by_path[0].path, "docs/no-frontmatter.md");
+    // No frontmatter title → first H1, then the file stem — a graph label
+    // is never empty (no spurious orphan).
+    assert_eq!(by_path[0].title, Some("no-frontmatter".to_string()));
+    assert_eq!(by_path[1].path, "docs/with-title.md");
+    assert_eq!(by_path[1].title, Some("My Doc".to_string()));
+    assert_eq!(by_path[2].path, "docs/without-title.md");
+    assert_eq!(
+        by_path[2].title,
+        Some("Heading title".to_string()),
+        "title-less frontmatter falls back to the first H1"
+    );
+}
+
+/// Graph scan-time id/label extraction rides the canonical BOM/CRLF-aware
+/// frontmatter splitter — a CRLF, BOM-prefixed, or `...`-closed file must
+/// yield the same id/title as its LF twin.
+#[test]
+fn graph_labels_and_ids_survive_crlf_bom_and_dot_closed_frontmatter() {
+    let files = vec![
+        (
+            "docs/crlf.md".to_string(),
+            "---\r\nid: NASK-crlf01\r\ntitle: CRLF title\r\n---\r\n\r\nBody.\r\n".to_string(),
+        ),
+        (
+            "docs/bom.md".to_string(),
+            "\u{feff}---\nid: NASK-bom001\ntitle: BOM title\n---\n\nBody.\n".to_string(),
+        ),
+        (
+            "docs/dots.md".to_string(),
+            "---\nid: NASK-dots01\ntitle: Dots title\n...\n\nBody.\n".to_string(),
+        ),
+        (
+            "docs/live.md".to_string(),
+            "---\nid: NASK-live01\ntitle: Live title\n---\n\nBody.\n".to_string(),
+        ),
+    ];
+    let graph = build_graph(&files);
+    let by_path: std::collections::BTreeMap<&str, &GraphNode> = graph
+        .nodes()
+        .iter()
+        .map(|node| (node.path.as_str(), node))
+        .collect();
+    for (path, id, title) in [
+        ("docs/crlf.md", "NASK-crlf01", "CRLF title"),
+        ("docs/bom.md", "NASK-bom001", "BOM title"),
+        ("docs/dots.md", "NASK-dots01", "Dots title"),
+        ("docs/live.md", "NASK-live01", "Live title"),
+    ] {
+        let node = by_path.get(path).expect("node present");
+        assert_eq!(node.id.as_deref(), Some(id), "{path}: frontmatter id");
+        assert_eq!(node.title.as_deref(), Some(title), "{path}: title");
+    }
+}
+
+#[test]
+fn scan_vault_walks_docs_and_issues() {
+    let dir = temp_dir("scan");
+    fs::create_dir_all(dir.join("docs/sub")).unwrap();
+    fs::create_dir_all(dir.join("issues")).unwrap();
+    fs::write(dir.join("docs/doc.md"), "# Doc").unwrap();
+    fs::write(dir.join("docs/sub/deep.md"), "# Deep").unwrap();
+    fs::write(dir.join("docs/skip.txt"), "not markdown").unwrap();
+    fs::write(dir.join("docs/.hidden.md"), "hidden").unwrap();
+    fs::write(dir.join("issues/NASK-ab12.md"), "# Issue").unwrap();
+
+    let vault = plain_vault(&dir);
+    let files = scan_vault(&vault).expect("scan should succeed");
+    assert_eq!(
+        files,
+        vec![
+            ("docs/doc.md".to_string(), "# Doc".to_string()),
+            ("docs/sub/deep.md".to_string(), "# Deep".to_string()),
+            ("issues/NASK-ab12.md".to_string(), "# Issue".to_string()),
+        ]
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The scan follows the vault's `paths:` config. A custom layout's
+/// configured trees are scanned (under their configured relative keys)
+/// while decoy default `docs/` + `issues/` entries are never picked up —
+/// the walk resolves through `Vault::docs_dir()` / `Vault::issues_dir()`,
+/// one seam for both the content walk and the fingerprint.
+#[test]
+fn scan_vault_follows_configured_paths() {
+    let dir = temp_dir("scan-paths");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::create_dir_all(dir.join("board/open")).unwrap();
+    fs::write(dir.join("notes/a.md"), "# A").unwrap();
+    fs::write(dir.join("board/open/T-1.md"), "# T").unwrap();
+    // Decoys: a hardcoded `docs/`+`issues/` walk would return these and
+    // silently miss the configured trees.
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::create_dir_all(dir.join("issues")).unwrap();
+    fs::write(dir.join("docs/decoy.md"), "# Decoy").unwrap();
+    fs::write(dir.join("issues/decoy.md"), "# Decoy").unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let files = scan_vault(&vault).expect("scan should succeed");
+    assert_eq!(
+        files,
+        vec![
+            ("board/open/T-1.md".to_string(), "# T".to_string()),
+            ("notes/a.md".to_string(), "# A".to_string()),
+        ]
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The stat fingerprint resolves the same configured roots as the content
+/// walk — the cached build on a custom layout sees the configured nodes
+/// and resolves links between them, and the edit-ops link-target list
+/// carries the configured keys.
+#[test]
+fn cached_graph_and_link_targets_follow_configured_paths() {
+    let dir = temp_dir("scan-paths-cached");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::create_dir_all(dir.join("board/open")).unwrap();
+    fs::write(dir.join("notes/a.md"), "# A\n\nsee [[NASK-ab12cd]]\n").unwrap();
+    fs::write(
+        dir.join("board/open/NASK-ab12cd-t.md"),
+        "---\nid: NASK-ab12cd\nstatus: open\n---\n\n# T\n",
+    )
+    .unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let cached = build_vault_graph_cached(&vault).unwrap();
+    let paths: Vec<&str> = cached
+        .nodes()
+        .iter()
+        .map(|node| node.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["board/open/NASK-ab12cd-t.md", "notes/a.md"],
+        "the cached graph scans the configured trees"
+    );
+    assert_eq!(
+        cached.forward_links("notes/a.md"),
+        vec!["board/open/NASK-ab12cd-t.md".to_string()],
+        "links between configured trees resolve"
+    );
+    let targets = vault_link_targets(&vault).unwrap();
+    assert_eq!(
+        targets.paths,
+        vec![
+            "board/open/NASK-ab12cd-t.md".to_string(),
+            "notes/a.md".to_string(),
+        ]
+    );
+    assert!(
+        targets
+            .doc_ids
+            .iter()
+            .any(|(id, path)| id == "NASK-ab12cd" && path == "board/open/NASK-ab12cd-t.md"),
+        "the doc id of a configured-tree node resolves: {:?}",
+        targets.doc_ids
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Graph kind and overview counts are config-derived — a custom
+/// `paths.issues` layout's nodes classify as issues (never docs) and count
+/// as issues in the overview.
+#[test]
+fn custom_paths_kind_and_counts_are_config_derived() {
+    let dir = temp_dir("scan-paths-kind");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::create_dir_all(dir.join("board/open")).unwrap();
+    fs::write(
+        dir.join("notes/a.md"),
+        "---\nid: \"NASK-note01\"\ntype: \"doc\"\ntitle: \"A\"\ncreated: \"2026-09-14T00:00:00Z\"\nupdated: \"2026-09-14T00:00:00Z\"\n---\n\n# A\n\nsee [[NASK-ab12cd]]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("board/open/NASK-ab12cd-t.md"),
+        "---\nid: NASK-ab12cd\ntitle: T\ntype: task\nstatus: open\npriority: PriorityUnassigned\ncreated_at: \"2026-09-14T00:00:00Z\"\nupdated_at: \"2026-09-14T00:00:00Z\"\n---\n\n# T\n",
+    )
+    .unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let cached = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        cached.node_kind_of("board/open/NASK-ab12cd-t.md"),
+        "issue",
+        "an issue node under the configured issues root classifies as issue"
+    );
+    assert_eq!(cached.node_kind_of("notes/a.md"), "doc");
+    let result = cached
+        .neighbors(
+            "board/open/NASK-ab12cd-t.md",
+            &TraversalOptions {
+                depth: 1,
+                edge: TraversalEdge::All,
+                direction: TraversalDirection::Both,
+            },
+        )
+        .expect("traversal resolves the configured issues root");
+    assert_eq!(
+        result.node.kind, "issue",
+        "the traversal root kind is config-derived"
+    );
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert_eq!(overview.issues.total, 1, "configured-tree issues count");
+    assert_eq!(
+        overview.issues.by_status,
+        vec![("open".to_string(), 1)],
+        "configured-tree issue statuses count"
+    );
+    assert_eq!(overview.docs.total, 1, "configured-tree docs still count");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The scan seam re-validates the content roots, so a vault constructed
+/// without discovery (or one whose env changed after discovery) can never
+/// scan an unsound root configuration — root-as-docs rejects loudly
+/// instead of producing leading-slash keys.
+#[test]
+fn scan_vault_rejects_a_root_resolving_docs_path() {
+    let dir = temp_dir("scan-root-docs");
+    fs::create_dir_all(&dir).unwrap();
+    let vault = Vault {
+        root: dir.clone(),
+        prefix: "NASK".to_string(),
+        paths: PathsConfig {
+            docs: Some(dir.clone()),
+            issues: Some(dir.join("issues")),
+        },
+    };
+    let error = scan_vault(&vault).expect_err("root-as-docs must reject at the scan seam");
+    assert!(
+        matches!(error, nask_core::graph::GraphError::Config(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("paths.docs"), "{error}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Edge: a configured path that exists but is a FILE (not a directory) is
+/// skipped like an absent tree — never an error, never a panic, in both
+/// the walk and the fingerprint.
+#[test]
+fn scan_vault_configured_file_path_yields_empty() {
+    let dir = temp_dir("scan-paths-file");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::write(dir.join("not-a-dir"), "# just a file\n").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: not-a-dir\n  issues: missing-dir\n",
+    )
+    .unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let files = scan_vault(&vault).expect("a file-shaped configured dir is not an error");
+    assert!(files.is_empty(), "{files:?}");
+    let cached = build_vault_graph_cached(&vault).expect("the fingerprint handles the edge layout");
+    assert!(cached.nodes().is_empty(), "{:?}", cached.nodes());
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A `paths:` dir outside the vault root (the shared issue-store pattern)
+/// scans under its absolute-path key, and the cached build round-trips —
+/// the alignment pass re-reads the external file through that key, so a
+/// content change re-versions the vault.
+#[test]
+fn scan_and_cached_graph_support_external_absolute_paths() {
+    let dir = temp_dir("scan-paths-abs");
+    let ext_docs = temp_dir("scan-paths-abs-docs");
+    let ext_issues = temp_dir("scan-paths-abs-issues");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        format!(
+            "version: \"1\"\npaths:\n  docs: {}\n  issues: {}\n",
+            ext_docs.display(),
+            ext_issues.display()
+        ),
+    )
+    .unwrap();
+    fs::write(ext_docs.join("a.md"), "# A\n").unwrap();
+    fs::create_dir_all(ext_issues.join("open")).unwrap();
+    fs::write(ext_issues.join("open/T-1.md"), "# T\n").unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let files = scan_vault(&vault).expect("external trees are scanned");
+    let keys: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert!(keys.iter().any(|key| key.ends_with("/a.md")), "{keys:?}");
+    assert!(
+        keys.iter().any(|key| key.ends_with("/open/T-1.md")),
+        "{keys:?}"
+    );
+
+    let first = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(first.nodes().len(), 2);
+    fs::write(ext_docs.join("a.md"), "# A\n\nbody changed\n").unwrap();
+    let second = build_vault_graph_cached(&vault).unwrap();
+    assert_ne!(
+        first.staleness.version, second.staleness.version,
+        "an external-tree change re-versions the vault"
+    );
+    assert_eq!(second.nodes().len(), 2);
+
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&ext_docs).ok();
+    fs::remove_dir_all(&ext_issues).ok();
+}
+
+#[test]
+fn scan_vault_missing_dirs_yield_empty() {
+    let dir = temp_dir("empty");
+    let files = scan_vault(&plain_vault(&dir)).expect("no dirs is not an error");
+    assert!(files.is_empty());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn scan_vault_names_the_file_on_non_utf8_content_loudly() {
+    // Undecodable content (binary or foreign-encoding imports) errors
+    // loudly naming the file — the same loud contract the read surface's
+    // SnapshotError::NotUtf8 gives the read view. A bare `io error: stream
+    // did not contain valid UTF-8` shape leaves every graph consumer (doc
+    // links, validate, lint, MCP links/toc) blind to WHICH file broke the
+    // vault.
+    let dir = temp_dir("scan-non-utf8");
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("docs/good.md"), "# Good").unwrap();
+    let mut binary = Vec::new();
+    binary.extend_from_slice(b"\x00\x01\x02\xff\xfe");
+    fs::write(dir.join("docs/binary.md"), &binary).unwrap();
+
+    let error = scan_vault(&plain_vault(&dir)).expect_err("non-UTF-8 content must error");
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("docs/binary.md"),
+        "the error must name the offending file: {rendered}"
+    );
+    assert!(
+        rendered.contains("not valid UTF-8"),
+        "the error must say why: {rendered}"
+    );
+    assert!(
+        !rendered.contains('\u{0}') && !rendered.contains("stream did not contain"),
+        "the raw bytes and the bare io shape stay out of the surface: {rendered}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// single-node views: forward links, dangling links, orphan-ness
+// ---------------------------------------------------------------------------
+
+#[test]
+fn forward_links_resolve_dedupe_and_sort() {
+    let graph = build_graph(&[
+        (
+            "docs/a.md".to_string(),
+            "links [[b]] and [[b|alias]] and [[a]]\n".to_string(),
+        ),
+        ("docs/b.md".to_string(), "no links\n".to_string()),
+        ("docs/c.md".to_string(), "also none\n".to_string()),
+    ]);
+    assert_eq!(
+        graph.forward_links("docs/a.md"),
+        vec!["docs/a.md".to_string(), "docs/b.md".to_string()],
+        "resolved node paths, deduplicated and sorted"
+    );
+}
+
+#[test]
+fn forward_links_skip_unresolved_targets() {
+    let graph = build_graph(&[
+        (
+            "docs/a.md".to_string(),
+            "links [[ghost]] and [[b]]\n".to_string(),
+        ),
+        ("docs/b.md".to_string(), "plain\n".to_string()),
+    ]);
+    // Only the resolved link appears; the ghost is reported separately.
+    assert_eq!(graph.forward_links("docs/a.md"), vec!["docs/b.md"]);
+}
+
+#[test]
+fn dangling_links_reported_as_written_deduped_sorted() {
+    let graph = build_graph(&[
+        (
+            "docs/a.md".to_string(),
+            "links [[ghost]] and [[ghost#sec]] and [[real]]\n".to_string(),
+        ),
+        ("docs/real.md".to_string(), "plain\n".to_string()),
+    ]);
+    assert_eq!(
+        graph.dangling_links("docs/a.md"),
+        vec!["ghost".to_string(), "ghost#sec".to_string()],
+        "targets as written, deduplicated and sorted"
+    );
+}
+
+#[test]
+fn is_orphan_true_only_when_no_links_either_direction() {
+    // a: no links at all -> orphan. b: outbound -> not. c: inbound only
+    // (from b) -> not. d: only dangling outbound -> not (it has links).
+    let graph = build_graph(&[
+        ("docs/a.md".to_string(), "plain\n".to_string()),
+        ("docs/b.md".to_string(), "links [[c]]\n".to_string()),
+        ("docs/c.md".to_string(), "plain\n".to_string()),
+        ("docs/d.md".to_string(), "links [[ghost]]\n".to_string()),
+    ]);
+    assert!(graph.is_orphan("docs/a.md"));
+    assert!(!graph.is_orphan("docs/b.md"));
+    assert!(!graph.is_orphan("docs/c.md"));
+    assert!(!graph.is_orphan("docs/d.md"));
+}
+
+// ---------------------------------------------------------------------------
+// ADR policy: decisions live only as docs at
+// `docs/adr/ADR-NNNN-<slug>.md`; issues link to the ADR with the full
+// path form and the ADR links back with the issue id. Both directions
+// must resolve — no dangling links.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue_adr_bidirectional_wikilinks_resolve() {
+    let dir = temp_dir("issue-adr-links");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+
+    // The issue links the decision with the full docs path form.
+    let issue = issue::create_issue(
+        &vault,
+        "Track the decision",
+        Some("Related decision: [[docs/adr/ADR-0001-my-decision]]"),
+    )
+    .unwrap();
+    let issue_id = issue.id.clone();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    // The ADR lands at docs/adr/ADR-0001-my-decision.md and links back
+    // with the issue id as a wikilink — the `## Related` convention for
+    // issue refs (compaction-stable: [[PREFIX-xxxx]] resolves live and
+    // closed-archived issues).
+    let adr = doc::create_doc(
+        &vault,
+        "adr",
+        "My Decision",
+        Some(format!("## Related\n\n- Related issues: [[{issue_id}]]\n").as_str()),
+    )
+    .unwrap();
+    assert_eq!(
+        adr.path,
+        vault.docs_dir().join("adr").join("ADR-0001-my-decision.md")
+    );
+
+    let graph = build_graph(&scan_vault(&vault).unwrap());
+    let adr_path = "docs/adr/ADR-0001-my-decision.md";
+    // The issue filename is <ID>-<slug>.md
+    let issue_stem = format!("{issue_id}-track-the-decision");
+    let issue_path = format!("issues/open/{issue_stem}.md");
+
+    // Issue -> ADR resolves (path form); ADR -> issue resolves (stem).
+    assert_eq!(
+        graph.forward_links(adr_path),
+        vec![issue_path.clone()],
+        "ADR must link to the issue"
+    );
+    assert_eq!(
+        graph.forward_links(&issue_path),
+        vec![adr_path.to_string()],
+        "issue must link to the ADR"
+    );
+    assert_eq!(
+        graph.backlinks(adr_path),
+        vec![issue_path.clone()],
+        "issue backlinks the ADR"
+    );
+    assert_eq!(
+        graph.backlinks(&issue_path),
+        vec![adr_path.to_string()],
+        "ADR backlinks the issue"
+    );
+    assert!(
+        graph.dangling_links(adr_path).is_empty(),
+        "ADR links must resolve: {:?}",
+        graph.dangling_links(adr_path)
+    );
+    assert!(
+        graph.dangling_links(&issue_path).is_empty(),
+        "issue links must resolve: {:?}",
+        graph.dangling_links(&issue_path)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// target_resolves / Graph::resolves (shared by the link edit ops)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn target_resolves_exact_then_stem_with_fragments() {
+    let nodes = ["docs/a/foo.md", "docs/b/foo.md", "issues/TASK-1.md"];
+    // Exact vault-relative match (with or without the .md extension).
+    assert!(target_resolves(nodes, "docs/a/foo"));
+    assert!(target_resolves(nodes, "docs/a/foo.md"));
+    // Fragments and anchors are stripped before matching.
+    assert!(target_resolves(nodes, "docs/a/foo.md#section"));
+    assert!(target_resolves(nodes, "docs/a/foo^anchor"));
+    assert!(target_resolves(nodes, "issues/TASK-1"));
+    // Stem fallback (a path-bearing target still falls back to its stem,
+    // matching `Graph::resolve`).
+    assert!(target_resolves(nodes, "foo"));
+    assert!(target_resolves(nodes, "TASK-1"));
+    // Misses: no exact path and no matching stem anywhere.
+    assert!(!target_resolves(nodes, "docs/c/nope"));
+    assert!(!target_resolves(nodes, "TASK-2"));
+    assert!(!target_resolves(nodes, ""));
+}
+
+#[test]
+fn graph_resolves_matches_resolution_semantics() {
+    let graph = build_graph(&[
+        ("docs/a/foo.md".to_string(), "plain\n".to_string()),
+        ("docs/b/bar.md".to_string(), "plain\n".to_string()),
+    ]);
+    assert!(graph.resolves("docs/a/foo"));
+    assert!(graph.resolves("foo"));
+    assert!(!graph.resolves("nope"));
+}
+
+// ---------------------------------------------------------------------------
+// Archive-aware resolution: closed-archived issues are graph nodes
+// resolved by `[[PREFIX-xxxx]]`; deleted (trash) records are not nodes.
+// Live nodes win over archived ids.
+// ---------------------------------------------------------------------------
+
+/// The vault-relative path of a doc created by `doc::create_doc`.
+fn doc_relative(vault: &Vault, doc: &doc::Doc) -> String {
+    doc.path
+        .strip_prefix(&vault.root)
+        .unwrap_or(&doc.path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Create an issue, close it through the canonical `read → close →
+/// write_issue` flow (compaction moves the record to `closed.jsonl` and
+/// removes the markdown file).
+fn create_and_close(vault: &Vault, title: &str, body: &str) -> nask_core::issue::Issue {
+    let mut issue = nask_core::issue::create_issue(vault, title, Some(body)).unwrap();
+    nask_core::issue::write_issue(vault, &issue).unwrap();
+    issue
+        .close("resolved upstream", "2026-08-05T00:00:00Z", false)
+        .expect("close should succeed");
+    nask_core::issue::write_issue(vault, &issue).unwrap();
+    issue
+}
+
+#[test]
+fn archived_issue_resolves_by_id_after_close() {
+    let dir = temp_dir("archived-resolve");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let issue = create_and_close(&vault, "Tracked thing", "body text");
+    let id = issue.id;
+
+    // A doc links the (now closed) issue with the wikilink form.
+    let doc = doc::create_doc(
+        &vault,
+        "doc",
+        "Linking Doc",
+        Some(format!("## Related\n\n- Related issues: [[{id}]]\n").as_str()),
+    )
+    .unwrap();
+    let doc_rel = doc_relative(&vault, &doc);
+    assert!(
+        !vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{id}.md"))
+            .exists(),
+        "close must compact the issue file away"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let archived_path = format!("issues/.archive/closed.jsonl#{id}");
+
+    // The wikilink resolves to the archived node; the node carries the
+    // (archived) marker and its title from the record.
+    assert_eq!(
+        graph.forward_links(&doc_rel),
+        vec![archived_path.clone()],
+        "doc must resolve the closed issue via the archive"
+    );
+    assert!(graph.resolves(&id), "archived id must resolve");
+    assert_eq!(
+        graph.backlinks(&archived_path),
+        vec![doc_rel],
+        "the archived node must appear in backlinks"
+    );
+    let node = graph
+        .archived()
+        .iter()
+        .find(|node| node.id == id)
+        .expect("archived node");
+    assert_eq!(node.title, "Tracked thing (archived)");
+    assert!(node.path.starts_with("issues/.archive/closed.jsonl#"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn archived_issue_body_links_surface_as_backlinks() {
+    let dir = temp_dir("archived-backlink");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    // A live doc the archived issue will link to.
+    let target = doc::create_doc(&vault, "doc", "Target Doc", Some("body")).unwrap();
+    let target_rel = doc_relative(&vault, &target);
+
+    // The issue body links the doc; after close, the archived record's
+    // wikilinks must still resolve (extracted from the archived body).
+    let issue = create_and_close(
+        &vault,
+        "Links from archive",
+        "See [[target-doc]] for details.",
+    );
+    let graph = build_vault_graph(&vault).unwrap();
+    let archived_path = format!("issues/.archive/closed.jsonl#{}", issue.id);
+
+    assert_eq!(
+        graph.backlinks(&target_rel),
+        vec![archived_path.clone()],
+        "the archived issue's wikilink must backlink the live doc"
+    );
+    assert!(
+        graph.dangling_links(&archived_path).is_empty(),
+        "the archived body link resolves: {:?}",
+        graph.dangling_links(&archived_path)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn deleted_issue_is_not_a_graph_node() {
+    let dir = temp_dir("deleted-no-node");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let issue = nask_core::issue::create_issue(&vault, "Doomed", Some("body")).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
+
+    let doc = doc::create_doc(
+        &vault,
+        "doc",
+        "Linking Doc",
+        Some(format!("## Related\n\n- Related issues: [[{}]]\n", issue.id).as_str()),
+    )
+    .unwrap();
+    let doc_rel = doc_relative(&vault, &doc);
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.archived().is_empty(),
+        "deleted records are not graph nodes"
+    );
+    assert!(!graph.resolves(&issue.id));
+    assert_eq!(
+        graph.dangling_links(&doc_rel),
+        vec![issue.id],
+        "refs to deleted issues dangle"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn live_node_wins_over_archived_id() {
+    let dir = temp_dir("live-wins");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+
+    // Handcraft the ambiguity: a live doc whose stem equals an archived
+    // issue id. Resolution must prefer the live node (exact path, then
+    // stem) before the archived-by-id fallback.
+    fs::create_dir_all(vault.issues_dir().join(".archive")).expect("archive dir");
+    fs::write(
+        vault.issues_dir().join(".archive").join("closed.jsonl"),
+        r#"{"id":"NASK-zzzz","title":"Archived Twin","type":"task","status":"closed","priority":"PriorityUnassigned","labels":[],"parent":null,"created_at":"2026-08-01T00:00:00Z","updated_at":"2026-08-01T00:00:00Z","content_hash":"","body":"","history":[]}"#,
+    )
+    .expect("archive record");
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+    fs::write(
+        vault.docs_dir().join("NASK-zzzz.md"),
+        "---\ntype: doc\ntitle: Live Twin\n---\n\n# Live Twin\n",
+    )
+    .expect("live doc");
+
+    let linker = doc::create_doc(
+        &vault,
+        "doc",
+        "Linker",
+        Some("## Related\n\n- Related issues: [[NASK-zzzz]]\n"),
+    )
+    .unwrap();
+    let linker_rel = doc_relative(&vault, &linker);
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.forward_links(&linker_rel),
+        vec!["docs/NASK-zzzz.md".to_string()],
+        "live nodes resolve before archived ids"
+    );
+    assert_eq!(graph.archived().len(), 1, "the archived record is a node");
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Standard markdown links in the graph (P1a)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn markdown_link_backlinks_are_resolved() {
+    let dir = temp_dir("mdlinks");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Target", Some("# Target\n")).unwrap();
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Source",
+        Some("# Source\n\nSee [the target](./target.md) for details.\n"),
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("source"))
+        .unwrap();
+    // Source should have a markdown link extracted.
+    assert!(
+        !source.markdown_links.is_empty(),
+        "expected markdown links in source node"
+    );
+    assert_eq!(source.markdown_links[0].uri, "./target.md");
+
+    let target = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("target"))
+        .unwrap();
+    let backlinks = graph.backlinks(&target.path);
+    assert!(
+        backlinks.contains(&source.path),
+        "target.md should be backlinked from source.md via markdown link, got: {backlinks:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn markdown_root_form_no_longer_resolves() {
+    // The vault-root form (`docs/target.md`) written from a file under
+    // `docs/` names `docs/docs/target.md` relative to its containing file.
+    // Strict source-relative resolution must not resolve it: no forward
+    // link, no backlink (a fallback would mask the miss).
+    let dir = temp_dir("mdroot");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Target", Some("# Target\n")).unwrap();
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Source",
+        Some("# Source\n\nSee [the target](docs/target.md) for details.\n"),
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("source"))
+        .unwrap();
+    let target = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("target"))
+        .unwrap();
+    assert!(
+        !graph.backlinks(&target.path).contains(&source.path),
+        "the vault-root form must not backlink its target: {:?}",
+        graph.backlinks(&target.path)
+    );
+    // The dangling surface is authoritative: the destination did NOT
+    // resolve (reported as written; the written form coincides with the
+    // target path string here, so this is the discriminating assertion).
+    assert_eq!(
+        graph.dangling_links(&source.path),
+        vec!["docs/target.md"],
+        "the vault-root form does not resolve relative to the source"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn markdown_sibling_dot_and_fragment_forms_resolve_source_relative() {
+    // A three-level fixture (the root form and the same-directory form are
+    // indistinguishable at the vault root): a sibling, a bare same-directory
+    // name, an ascending sibling with a fragment, and a deep `..` target all
+    // resolve exactly relative to the containing file.
+    let dir = temp_dir("mdrelative");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs/research/tooling")).unwrap();
+    fs::create_dir_all(dir.join("docs/adr")).unwrap();
+    for (index, (path, body)) in [
+        ("docs/research/tooling/sibling.md", "# Sibling\n"),
+        ("docs/research/parent.md", "# Parent\n"),
+        ("docs/adr/Target.md", "# Target\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(
+            dir.join(path),
+            format!("---\nid: TEST-fixture{index}\ntitle: Fixture\n---\n\n{body}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.join("docs/research/tooling/source.md"),
+        "---\nid: TEST-source\ntitle: Source\n---\n\n# Source\n\n\
+         [a](./sibling.md) [b](sibling.md) [c](../parent.md#frag) [d](../../adr/Target.md)\n",
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("tooling/source.md"))
+        .unwrap();
+    let forward = graph.forward_links(&source.path);
+    for expected in [
+        "docs/research/tooling/sibling.md",
+        "docs/research/parent.md",
+        "docs/adr/Target.md",
+    ] {
+        assert!(
+            forward.contains(&expected.to_string()),
+            "{expected} must resolve source-relative: {forward:?}"
+        );
+    }
+    for written in [
+        "./sibling.md",
+        "sibling.md",
+        "../parent.md#frag",
+        "../../adr/Target.md",
+    ] {
+        assert!(
+            !forward.contains(&written.to_string()),
+            "a resolved destination never appears in its written form: {forward:?}"
+        );
+    }
+    // Backlinks land on the resolved targets, not on the written form.
+    assert!(
+        graph
+            .backlinks("docs/adr/Target.md")
+            .contains(&source.path.clone())
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn markdown_escaping_destination_is_not_a_vault_link() {
+    // `../../../crates/x.md` from a three-level-deep doc normalises to
+    // `crates/x.md` — outside the content roots, so it is not a vault link:
+    // it resolves to nothing, backlinks nothing, and stays reportable by the
+    // dangling surface as written.
+    let dir = temp_dir("mdescape");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs/research/projects")).unwrap();
+    fs::write(
+        dir.join("docs/research/projects/source.md"),
+        "---\nid: TEST-escape\ntitle: Source\n---\n\n# Source\n\n[esc](../../../crates/x.md)\n",
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("projects/source.md"))
+        .unwrap();
+    // The escaping destination never resolves: it is reported by the
+    // dangling surface as written (no node path is produced from it).
+    assert_eq!(
+        graph.dangling_links(&source.path),
+        vec!["../../../crates/x.md"],
+        "the escaping destination is reported as written"
+    );
+    assert!(
+        !graph.dangling_links(&source.path).is_empty()
+            && !graph
+                .forward_links(&source.path)
+                .iter()
+                .any(|p| p.starts_with("docs/") || p.starts_with("issues/")),
+        "no vault node path is produced from an escaping destination: {:?}",
+        graph.forward_links(&source.path)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn markdown_stem_fallback_is_gone() {
+    // A markdown destination that resolves only by file stem (an `.md` path
+    // from another directory) does not resolve: strict resolution is
+    // path-relative. Wikilink stem resolution stays unchanged (below).
+    let dir = temp_dir("mdstem");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Target", Some("# Target\n")).unwrap();
+    fs::create_dir_all(dir.join("docs/research")).unwrap();
+    fs::write(
+        dir.join("docs/research/source.md"),
+        "---\nid: TEST-stem\ntitle: Source\n---\n\n# Source\n\n[the target](target.md)\n",
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("research/source.md"))
+        .unwrap();
+    let target = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("target.md"))
+        .unwrap();
+    assert!(
+        !graph.forward_links(&source.path).contains(&target.path),
+        "the bare-stem markdown form must not resolve: {:?}",
+        graph.forward_links(&source.path)
+    );
+    assert!(
+        !graph.backlinks(&target.path).contains(&source.path),
+        "the bare-stem markdown form must not backlink: {:?}",
+        graph.backlinks(&target.path)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn wikilink_stem_resolution_is_unchanged() {
+    // `[[...]]` keeps id, stem, prefix, and suffix semantics.
+    let dir = temp_dir("wikistem");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Target", Some("# Target\n")).unwrap();
+    fs::create_dir_all(dir.join("docs/research")).unwrap();
+    fs::write(
+        dir.join("docs/research/source.md"),
+        "---\nid: TEST-wiki\ntitle: Source\n---\n\n# Source\n\n[[target]]\n",
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("research/source.md"))
+        .unwrap();
+    let target = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.ends_with("target.md"))
+        .unwrap();
+    assert!(
+        graph.forward_links(&source.path).contains(&target.path),
+        "wikilink stem resolution must stay: {:?}",
+        graph.forward_links(&source.path)
+    );
+    assert!(
+        graph.backlinks(&target.path).contains(&source.path),
+        "wikilink backlinks must stay: {:?}",
+        graph.backlinks(&target.path)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn external_url_not_dangling() {
+    let body = "see [example](https://example.com) here";
+    let links = extract_markdown_links(body);
+    assert_eq!(links.len(), 1);
+    assert!(is_external_url(&links[0].uri));
+}
+
+#[test]
+fn markdown_links_appear_in_orphan_detection() {
+    let dir = temp_dir("mdorphan");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Linked",
+        Some("# Linked\n\nSee [ref](docs/other.md).\n"),
+    )
+    .unwrap();
+    // other.md doesn't exist, so "linked" has a markdown link but no
+    // backlinks — it is NOT an orphan (it has outbound links).
+    let graph = build_vault_graph(&vault).unwrap();
+    let linked = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("linked"))
+        .unwrap();
+    assert!(!graph.is_orphan(&linked.path));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn archived_node_markdown_links_are_extracted() {
+    let dir = temp_dir("mdarchived");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Target", Some("# Target\n")).unwrap();
+    let mut issue = issue::create_issue(&vault, "Ref issue", None).unwrap();
+    // Write a closed issue with a markdown link and a wikilink in its body.
+    // The markdown link is strict source-relative: the archived record's
+    // display source (`<issues-root>/.archive/closed.jsonl#<id>`) makes the
+    // vault-root form non-resolving, so only the wikilink backlinks.
+    issue.body = "See [the target](docs/target.md) and [[target]].".to_string();
+    issue::write_issue(&vault, &issue).unwrap();
+    issue.close("done", "2026-08-05T00:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+    let archived = graph
+        .archived()
+        .iter()
+        .find(|node| node.id == issue.id)
+        .expect("hydrated archived node");
+    assert!(
+        !archived.markdown_links.is_empty(),
+        "archived markdown links are still extracted"
+    );
+    let target = graph
+        .nodes()
+        .iter()
+        .find(|n| n.path.contains("target"))
+        .unwrap();
+    let backlinks = graph.backlinks(&target.path);
+    assert!(
+        backlinks.iter().any(|b| b.contains("closed.jsonl")),
+        "archived node with a wikilink should backlink target, got: {backlinks:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Doc-ID resolution: a doc's frontmatter `id` resolves to its node for
+// both link forms, mirroring issue-ID resolution.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doc_frontmatter_id_resolves_to_its_node() {
+    let files = vec![
+        (
+            "docs/my-note.md".to_string(),
+            "---\nid: NASK-x1y2z3\ntitle: My note\n---\n\nBody.".to_string(),
+        ),
+        (
+            "docs/other.md".to_string(),
+            "Ref [[NASK-x1y2z3]].".to_string(),
+        ),
+    ];
+    let graph = build_graph(&files);
+    assert_eq!(
+        graph.forward_links("docs/other.md"),
+        vec!["docs/my-note.md".to_string()],
+        "a wikilink targeting the doc's frontmatter id must resolve to the doc"
+    );
+    assert!(
+        graph.resolves("NASK-x1y2z3"),
+        "the resolves() predicate must be id-aware too"
+    );
+}
+
+#[test]
+fn doc_frontmatter_id_resolves_for_wikilinks_and_never_for_markdown_links() {
+    // A doc's frontmatter `id` is a wikilink target; a markdown
+    // destination is a source-relative PATH, so the bare-id form is not a
+    // vault link and never resolves.
+    let files = vec![
+        (
+            "docs/my-note.md".to_string(),
+            "---\nid: NASK-x1y2z3\ntitle: My note\n---\n\nBody.".to_string(),
+        ),
+        (
+            "docs/other.md".to_string(),
+            "Wiki [[NASK-x1y2z3]] and md [note](NASK-x1y2z3).".to_string(),
+        ),
+    ];
+    let graph = build_graph(&files);
+    assert!(
+        graph
+            .forward_links("docs/other.md")
+            .contains(&"docs/my-note.md".to_string()),
+        "the wikilink by doc id resolves: {:?}",
+        graph.forward_links("docs/other.md")
+    );
+    assert_eq!(
+        graph.dangling_links("docs/other.md"),
+        vec!["NASK-x1y2z3".to_string()],
+        "the markdown destination does not resolve by doc id (path-only)"
+    );
+}
+
+#[test]
+fn vault_link_targets_collects_frontmatter_ids() {
+    let dir = std::env::temp_dir().join(format!("nask-graph-docids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    std::fs::write(
+        vault.docs_dir().join("my-note.md"),
+        "---\nid: NASK-x1y2z3\ntitle: My note\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let lists = vault_link_targets(&vault).unwrap();
+    assert!(
+        lists
+            .doc_ids
+            .iter()
+            .any(|(id, path)| id == "NASK-x1y2z3" && path == "docs/my-note.md"),
+        "expected the (id, path) pair for the doc, got {:?}",
+        lists.doc_ids
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn wikilink_add_tool_resolves_a_doc_id_end_to_end() {
+    // The full tool path: element_ops::link_targets must feed the
+    // frontmatter ids into the edit-op validation.
+    let dir = std::env::temp_dir().join(format!("nask-graph-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let note = doc::create_doc(&vault, "doc", "My note", None).unwrap();
+    let editor = doc::create_doc(&vault, "doc", "Editor", None).unwrap();
+    let note_id = note
+        .doc
+        .frontmatter
+        .as_ref()
+        .and_then(|fm| fm.get(serde_yaml::Value::String("id".to_string())))
+        .and_then(serde_yaml::Value::as_str)
+        .expect("doc id")
+        .to_string();
+
+    let op =
+        nask_core::element_ops::ElementOp::WikilinkAdd(nask_core::element_ops::WikilinkAddOp {
+            target: note_id.clone(),
+            alias: None,
+            path: vec!["Editor".to_string(), "Related".to_string()],
+        });
+    let outcome = nask_core::unified::edit_elements(
+        &vault,
+        &editor.path.display().to_string(),
+        &editor.version(),
+        &[op],
+        false,
+        false,
+    )
+    .unwrap_or_else(|error| panic!("doc id wikilink must resolve end to end: {error}"));
+    assert!(outcome.result.changed, "the link must be written");
+    let text = std::fs::read_to_string(&editor.path).unwrap();
+    assert!(
+        text.contains(&format!("[[{note_id}]]")),
+        "the doc-id wikilink must be written: {text}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Versioned + incrementally cacheable build_vault_graph
+// ---------------------------------------------------------------------------
+
+use nask_core::graph::{
+    GRAPH_BUILD_COUNTS, StalePolicy, graph_cache_builds, graph_read_probe, refresh_vault_graph,
+};
+use nask_core::vault::VaultError;
+
+fn graph_builds(root: &Path) -> u64 {
+    graph_cache_builds(root)
+}
+
+fn scratch_vault(name: &str) -> nask_core::vault::Vault {
+    let dir = temp_dir(name);
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    vault
+}
+
+fn policy_vault(name: &str, policy: &str) -> nask_core::vault::Vault {
+    let dir = temp_dir(name);
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        format!("version: 1\nprefix: TEST\ngraph:\n  stale_policy: {policy}\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    vault
+}
+
+#[test]
+fn cached_graph_hits_cache_when_vault_unchanged() {
+    let vault = scratch_vault("cache-hit");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\nlinks [[b]]\n").unwrap();
+    fs::write(vault.root.join("docs").join("b.md"), "# B\n").unwrap();
+
+    let first = build_vault_graph_cached(&vault).unwrap();
+    let builds_after_first = graph_builds(&vault.root);
+    assert_eq!(builds_after_first, 1, "the first call builds exactly once");
+
+    let second = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        graph_builds(&vault.root),
+        1,
+        "an unchanged vault must not rebuild"
+    );
+    assert_eq!(*second, *first, "cached and rebuilt graphs are identical");
+    assert!(
+        !second.staleness.stale,
+        "a fingerprint-verified hit is fresh"
+    );
+    assert_eq!(second.staleness.built_at, first.staleness.built_at);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_invalidates_on_add_modify_delete_rename() {
+    let vault = scratch_vault("cache-invalidate");
+    let docs = vault.root.join("docs");
+
+    fs::write(docs.join("a.md"), "# A\n").unwrap();
+    let initial = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(initial.nodes().len(), 1);
+
+    // ADD: a new file appears on the next call without a manual reset.
+    fs::write(docs.join("b.md"), "# B\n[[a]]\n").unwrap();
+    let after_add = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        after_add.nodes().len(),
+        2,
+        "a file add must invalidate the cache"
+    );
+    assert!(!after_add.staleness.stale);
+
+    // MODIFY: content (and the links it carries) updates.
+    fs::write(docs.join("a.md"), "# A-renamed-title\n[[b]] [[ghost]]\n").unwrap();
+    let after_modify = build_vault_graph_cached(&vault).unwrap();
+    let node_a = after_modify
+        .nodes()
+        .iter()
+        .find(|node| node.path == "docs/a.md")
+        .unwrap();
+    assert_eq!(node_a.title.as_deref(), Some("A-renamed-title"));
+    assert_eq!(
+        after_modify.dangling_links("docs/a.md"),
+        vec!["ghost".to_string()],
+        "a content edit must be reflected (dangling [[ghost]] appears)"
+    );
+
+    // RENAME: the node moves (dir mtime + path set change).
+    fs::rename(docs.join("b.md"), docs.join("c.md")).unwrap();
+    let after_rename = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        after_rename
+            .nodes()
+            .iter()
+            .any(|node| node.path == "docs/c.md"),
+        "the renamed node must appear: {:?}",
+        after_rename
+            .nodes()
+            .iter()
+            .map(|n| &n.path)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !after_rename
+            .nodes()
+            .iter()
+            .any(|node| node.path == "docs/b.md")
+    );
+
+    // DELETE: the node leaves.
+    fs::remove_file(docs.join("c.md")).unwrap();
+    let after_delete = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        after_delete.nodes().len(),
+        1,
+        "a file delete must invalidate the cache"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_rebuilds_when_archive_grows() {
+    let vault = scratch_vault("cache-archive");
+    fs::write(
+        vault.root.join("docs").join("a.md"),
+        "# A\n[[TEST-ab12cd]]\n",
+    )
+    .unwrap();
+    let before = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        !before
+            .archived()
+            .iter()
+            .any(|node| node.id == "TEST-ab12cd"),
+        "no archived node before the close"
+    );
+
+    // Close an issue: the record lands in issues/.archive/closed.jsonl
+    // (the canonical read → close → write_issue flow).
+    let mut closed = nask_core::issue::create_issue(&vault, "Closed bug", Some("body")).unwrap();
+    nask_core::issue::write_issue(&vault, &closed).unwrap();
+    closed
+        .close("done", "2026-08-05T00:00:00Z", false)
+        .expect("close should succeed");
+    nask_core::issue::write_issue(&vault, &closed).unwrap();
+
+    let after = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        after.archived().iter().any(|node| node.id == closed.id),
+        "an archive append must invalidate the cache and hydrate the node"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Alignment economy: after a full build, a mutation re-reads exactly
+/// the changed file (the LARGER `T_align = O(|Δ|)` promise: "only the
+/// changed files are re-parsed and re-linked", arXiv:2605.16352
+/// §4.4/Eq.15) — never the whole vault. The thread-local read probe
+/// counts per-file content reads on the graph path; a rebuild-on-change
+/// path would re-read every file on any mutation.
+#[test]
+fn cached_graph_realign_reparses_only_the_changed_file() {
+    let vault = scratch_vault("align-reparse-one");
+    let docs = vault.root.join("docs");
+    for index in 0..6 {
+        fs::write(
+            docs.join(format!("n{index}.md")),
+            format!("# N{index}\n[[n{}]]\n", (index + 1) % 6),
+        )
+        .unwrap();
+    }
+    let before_build = graph_read_probe::count();
+    let first = build_vault_graph_cached(&vault).unwrap();
+    let first_reads = graph_read_probe::count() - before_build;
+    assert_eq!(first_reads, 6, "the full build reads all six files");
+    assert_eq!(first.nodes().len(), 6);
+
+    // Mutate ONE file: the alignment re-reads exactly that file.
+    fs::write(docs.join("n3.md"), "# N3 edited\n[[n0]]\n").unwrap();
+    let before_align = graph_read_probe::count();
+    let after = build_vault_graph_cached(&vault).unwrap();
+    let align_reads = graph_read_probe::count() - before_align;
+    assert_eq!(
+        align_reads, 1,
+        "the alignment re-reads only the changed file, not all six"
+    );
+    let node = after
+        .nodes()
+        .iter()
+        .find(|n| n.path == "docs/n3.md")
+        .expect("n3 node present");
+    assert_eq!(node.title.as_deref(), Some("N3 edited"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Output identity: after a run of add/modify/rename/delete mutations,
+/// the aligned cache's graph is structurally identical to a fresh full
+/// rebuild (nodes + archived), so the incremental recovery can never
+/// diverge from the full build contract.
+#[test]
+fn cached_graph_incremental_matches_full_rebuild() {
+    let vault = scratch_vault("align-identity");
+    let docs = vault.root.join("docs");
+    fs::write(docs.join("a.md"), "# A\n[[b]]\n").unwrap();
+    fs::write(docs.join("b.md"), "# B\n[[c]]\n").unwrap();
+    fs::write(docs.join("c.md"), "# C\n[[a]]\n").unwrap();
+    build_vault_graph_cached(&vault).unwrap();
+
+    // ADD, MODIFY, RENAME, DELETE across several alignments.
+    fs::write(docs.join("d.md"), "# D\n[[a]]\n").unwrap();
+    build_vault_graph_cached(&vault).unwrap();
+    fs::write(docs.join("b.md"), "# B edited\n[[d]]\n").unwrap();
+    build_vault_graph_cached(&vault).unwrap();
+    fs::rename(docs.join("c.md"), docs.join("c2.md")).unwrap();
+    build_vault_graph_cached(&vault).unwrap();
+    fs::remove_file(docs.join("d.md")).unwrap();
+    let incremental = build_vault_graph_cached(&vault).unwrap();
+
+    let fresh = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        incremental.nodes(),
+        fresh.nodes(),
+        "incremental and full node sets are identical"
+    );
+    assert_eq!(
+        incremental.archived(),
+        fresh.archived(),
+        "incremental and full archived sets are identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Per-file resumability: a changed file that turns non-UTF-8 errors
+/// loudly naming it while the cached cells for every other file survive,
+/// so recovery re-reads only the still-changed set — never a whole-vault
+/// redo. After the corrupt file is removed, the next alignment heals to
+/// the full-build contract.
+#[test]
+fn cached_graph_non_utf8_changed_file_errors_loudly_and_recovers_per_file() {
+    let vault = scratch_vault("align-non-utf8");
+    let docs = vault.root.join("docs");
+    fs::write(docs.join("a.md"), "# A\n").unwrap();
+    fs::write(docs.join("b.md"), "# B\n").unwrap();
+    build_vault_graph_cached(&vault).unwrap();
+
+    fs::write(docs.join("b.md"), b"\x00\x01\x02\xff").unwrap();
+    let error = build_vault_graph_cached(&vault).expect_err("non-UTF-8 must error");
+    assert!(
+        error.to_string().contains("docs/b.md"),
+        "the error names the offending file: {error}"
+    );
+
+    // Removing the corrupt file heals on the next alignment (the old
+    // cell is dropped, a.md is carried forward, nothing else re-read).
+    fs::remove_file(docs.join("b.md")).unwrap();
+    let healed = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(healed.nodes().len(), 1, "the corrupt node leaves the graph");
+    let fresh = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        healed.nodes(),
+        fresh.nodes(),
+        "the healed graph matches a full rebuild"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Rewound-mtime closure: a content change that keeps the SAME size +
+/// mtime (a `git checkout`/`tar -x` restore rewinds file mtimes) is
+/// invisible to a per-file (size,mtime) diff, so the alignment falls
+/// back to the directory-mtime signal (the `SourceSnapshot` discipline)
+/// and re-verifies the affected subtree.
+#[test]
+fn cached_graph_aligns_rewound_subtree_on_dir_mtime_bump() {
+    let vault = scratch_vault("align-rewind");
+    let docs = vault.root.join("docs");
+    let path = docs.join("a.md");
+    fs::write(&path, "# Filler\n\nsee [[b]]\n").unwrap();
+    let first = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        first
+            .nodes()
+            .iter()
+            .find(|n| n.path == "docs/a.md")
+            .is_some_and(|n| n.links.iter().any(|l| l.target == "b")),
+        "a.md links [[b]] in the first build"
+    );
+    let original_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+
+    // Rewrite with an equal byte count, restoring the original mtime so
+    // the per-file diff sees NO change...
+    fs::write(&path, "# Filler\n\nsee [[c]]\n").unwrap();
+    fs::File::open(&path)
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(original_mtime)))
+        .expect("restore a.md mtime");
+    // ...and bump the parent directory mtime (the rewind signal a
+    // `git checkout` restore would also produce).
+    fs::File::open(&docs)
+        .and_then(|dir| {
+            dir.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(original_mtime + std::time::Duration::from_secs(5)),
+            )
+        })
+        .expect("bump docs/ dir mtime");
+
+    let after = build_vault_graph_cached(&vault).unwrap();
+    let node = after
+        .nodes()
+        .iter()
+        .find(|n| n.path == "docs/a.md")
+        .expect("a.md node present");
+    assert!(
+        node.links.iter().any(|l| l.target == "c"),
+        "the rewound edit is visible: a.md now links [[c]]"
+    );
+    assert!(
+        !node.links.iter().any(|l| l.target == "b"),
+        "the stale [[b]] link is gone"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_carries_built_at_and_fresh_staleness() {
+    let vault = scratch_vault("cache-meta");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n").unwrap();
+    let cached = build_vault_graph_cached(&vault).unwrap();
+    let info = &cached.staleness;
+
+    // built_at: RFC3339 UTC with the Z suffix (the issue.rs convention).
+    chrono::DateTime::parse_from_rfc3339(&info.built_at)
+        .unwrap_or_else(|error| panic!("built_at must be RFC3339: {error}"));
+    assert!(
+        info.built_at.ends_with('Z'),
+        "UTC Z suffix: {}",
+        info.built_at
+    );
+
+    // source_modified_at: RFC3339 derived from the freshest source mtime.
+    chrono::DateTime::parse_from_rfc3339(&info.source_modified_at)
+        .unwrap_or_else(|error| panic!("source_modified_at must be RFC3339: {error}"));
+    assert!(!info.stale);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_off_policy_never_caches() {
+    let vault = policy_vault("cache-off", "off");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n").unwrap();
+
+    let first = build_vault_graph_cached(&vault).unwrap();
+    let second = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        graph_builds(&vault.root),
+        2,
+        "off policy rebuilds every call"
+    );
+    assert_eq!(*second, *first);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_notify_policy_serves_stale_then_refreshes() {
+    let vault = policy_vault("cache-notify", "notify");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n").unwrap();
+
+    let fresh = build_vault_graph_cached(&vault).unwrap();
+    assert!(!fresh.staleness.stale);
+
+    // Mutate: notify serves the CACHED graph and reports staleness.
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n[[b]]\n").unwrap();
+    fs::write(vault.root.join("docs").join("b.md"), "# B\n").unwrap();
+    let stale = build_vault_graph_cached(&vault).unwrap();
+    assert!(stale.staleness.stale, "notify must report the staleness");
+    assert_eq!(
+        stale.staleness.built_at, fresh.staleness.built_at,
+        "the served graph is the cached one (built_at unchanged)"
+    );
+    assert!(
+        stale
+            .graph
+            .nodes()
+            .iter()
+            .all(|node| node.path != "docs/b.md"),
+        "the stale graph must not contain the new node"
+    );
+
+    // Explicit refresh (the doctor --fix analog) rebuilds + re-caches.
+    let refreshed = refresh_vault_graph(&vault).unwrap();
+    assert!(!refreshed.staleness.stale);
+    assert!(
+        refreshed
+            .graph
+            .nodes()
+            .iter()
+            .any(|node| node.path == "docs/b.md")
+    );
+
+    // A follow-up cached call serves the refreshed graph.
+    let again = build_vault_graph_cached(&vault).unwrap();
+    assert!(!again.staleness.stale);
+    assert!(
+        again
+            .graph
+            .nodes()
+            .iter()
+            .any(|node| node.path == "docs/b.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_notify_version_identifies_served_artifact() {
+    // StalenessInfo.version contracts to 'the fingerprint THIS ARTIFACT
+    // WAS BUILT FROM'. Under stale_policy:notify, a mutated
+    // vault serves the CACHED (V1) graph with stale=true — version must
+    // identify that served V1 artifact, NOT the current V2 state. Stamping
+    // state.version here would break the served-artifact coherence (the
+    // overview would then report V2 while every derived number is V1).
+    let vault = policy_vault("cache-notify-version", "notify");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n").unwrap();
+    let fresh = build_vault_graph_cached(&vault).unwrap();
+    assert!(!fresh.staleness.stale);
+    let v1 = fresh.staleness.version;
+
+    // Mutate: notify serves the cached graph and reports staleness.
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n[[b]]\n").unwrap();
+    fs::write(vault.root.join("docs").join("b.md"), "# B\n").unwrap();
+    let stale = build_vault_graph_cached(&vault).unwrap();
+    assert!(stale.staleness.stale, "notify must report the drift");
+    assert_eq!(
+        stale.staleness.version, v1,
+        "version must identify the SERVED artifact (V1), not the current state (V2)"
+    );
+    assert!(
+        stale
+            .graph
+            .nodes()
+            .iter()
+            .all(|node| node.path != "docs/b.md"),
+        "the stale graph is the V1 artifact (no b.md)"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn cached_graph_concurrent_readers_and_writers_stay_consistent() {
+    let vault = scratch_vault("cache-concurrent");
+    let docs = vault.root.join("docs");
+    fs::write(docs.join("a.md"), "# A\n").unwrap();
+    let _ = build_vault_graph_cached(&vault).unwrap();
+
+    let root = vault.root.clone();
+    let writers: Vec<_> = (0..2)
+        .map(|w| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for round in 0..40 {
+                    let path = root.join("docs").join(format!("w{w}.md"));
+                    match round % 4 {
+                        0 => fs::write(&path, format!("# W{w} r{round}\n[[a]]\n")).unwrap(),
+                        1 => fs::write(&path, format!("# W{w} r{round} edited\n")).unwrap(),
+                        2 => {
+                            let renamed = root.join("docs").join(format!("w{w}-moved.md"));
+                            if path.exists() {
+                                fs::rename(&path, renamed).unwrap();
+                            }
+                        }
+                        _ => {
+                            let _ = fs::remove_file(root.join("docs").join(format!("w{w}.md")));
+                            let _ =
+                                fs::remove_file(root.join("docs").join(format!("w{w}-moved.md")));
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for _ in 0..60 {
+                    let vault = nask_core::vault::Vault {
+                        root: root.clone(),
+                        prefix: "TEST".to_string(),
+                        paths: nask_core::vault::PathsConfig::default(),
+                    };
+                    let cached = build_vault_graph_cached(&vault)
+                        .unwrap_or_else(|error| panic!("concurrent read must not fail: {error}"));
+                    // Every observed graph is self-consistent: it always
+                    // contains the stable node a.md.
+                    assert!(
+                        cached.nodes().iter().any(|node| node.path == "docs/a.md"),
+                        "the stable node must exist in every snapshot"
+                    );
+                }
+            })
+        })
+        .collect();
+    for handle in writers {
+        handle.join().unwrap();
+    }
+    for handle in readers {
+        handle.join().unwrap();
+    }
+
+    // After the writers settle, the final read reflects the final state
+    // (w0/w1 files are deleted on round 3 mod 4 — only a.md remains).
+    let final_graph = build_vault_graph_cached(&vault).unwrap();
+    let names: Vec<_> = final_graph.nodes().iter().map(|n| n.path.clone()).collect();
+    assert_eq!(
+        names,
+        vec!["docs/a.md".to_string()],
+        "final state: {names:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn graph_stale_policy_parses_from_config() {
+    let dir = temp_dir("policy-parse");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    assert_eq!(
+        vault.graph_stale_policy().unwrap(),
+        StalePolicy::Rebuild,
+        "default"
+    );
+
+    for (text, expected) in [
+        ("graph:\n  stale_policy: rebuild\n", StalePolicy::Rebuild),
+        ("graph:\n  stale_policy: notify\n", StalePolicy::Notify),
+        ("graph:\n  stale_policy: off\n", StalePolicy::Off),
+    ] {
+        fs::write(
+            dir.join(".nask").join("nask.yaml"),
+            format!("version: 1\nprefix: TEST\n{text}"),
+        )
+        .unwrap();
+        assert_eq!(vault.graph_stale_policy().unwrap(), expected);
+    }
+
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: 1\nprefix: TEST\ngraph:\n  stale_policy: sometimes\n",
+    )
+    .unwrap();
+    let error = vault.graph_stale_policy().unwrap_err();
+    assert!(error.to_string().contains("stale_policy"), "{error}");
+    assert!(matches!(error, VaultError::Config(_)));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn graph_build_counts_observability_tracks_per_vault() {
+    let vault = scratch_vault("build-counts");
+    fs::write(vault.root.join("docs").join("a.md"), "# A\n").unwrap();
+    let before = graph_builds(&vault.root);
+    let _ = build_vault_graph_cached(&vault).unwrap();
+    let _ = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(graph_builds(&vault.root) - before, 1);
+    assert!(GRAPH_BUILD_COUNTS.lock().unwrap().contains_key(&vault.root));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Vault-wide link integrity
+// ---------------------------------------------------------------------------
+
+use nask_core::graph::link_integrity;
+
+/// Per-call unique directory numbering: the three integrity tests run in
+/// ONE process — libtest runs them on parallel threads, so a shared
+/// `temp_dir("integrity")` root would let one test's fixture files leak
+/// into another's vault.
+static INTEGRITY_RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Fixture vault exercising every link class: resolved wikilinks (plain +
+/// aliased), an internal markdown link, an external markdown url (never
+/// classified), a self-link per form, an unresolved target per form, a
+/// trash-id ref, and a closed-archived-id ref. Issues are created first so
+/// the docs can reference the discovered ids. Returns the vault plus the
+/// trash and archived issue ids the fixture doc references.
+fn integrity_vault() -> (Vault, String, String) {
+    let run = INTEGRITY_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let vault = Vault::init(&temp_dir(&format!("integrity-{run}")), "TEST").expect("init");
+    // Trash fixture: create the issue, then delete it (file removed, record
+    // lands in trash.jsonl — refs to its id stay dangling).
+    let deleted = issue::create_issue(&vault, "Trash victim", None).expect("issue");
+    issue::delete_issue(&vault, &deleted.id).expect("delete issue");
+    // Closed-archived fixture: closed the canonical way (the read → close
+    // → write_issue flow compacts the record into closed.jsonl and removes
+    // the markdown file — the hydrated archived node). Its body carries a
+    // broken link that must NOT surface in any report (append-only history).
+    let archived = create_and_close(&vault, "Archived ref", "[[gone-archive]] and [[b]]\n");
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+
+    fs::write(
+        vault.root.join("docs").join("b.md"),
+        "---\nid: TEST-doc0002\ntitle: Beta\n---\n\n# Beta\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("a.md"),
+        format!(
+            "---\nid: TEST-doc0001\ntitle: Alpha\n---\n\n# Alpha\n\n\
+[beta](./b.md) and [root](docs/b.md) and [gone](docs/missing.md) and [ext](https://example.io)\n\
+to [[b]] and [[b|Beta]] here.\n\
+self [[a]] and id-self [[TEST-doc0001]].\n\
+dangling [[no-such-doc]] trash [[{}]] archived [[{}]].\n",
+            deleted.id, archived.id,
+        ),
+    )
+    .unwrap();
+    (vault, deleted.id, archived.id)
+}
+
+fn entry_for<'a>(
+    report: &'a nask_core::graph::LinkIntegrityReport,
+    target: &str,
+    kind: &str,
+) -> &'a nask_core::graph::LinkIntegrityEntry {
+    report
+        .entries
+        .iter()
+        .find(|entry| entry.target == target && entry.kind == kind)
+        .unwrap_or_else(|| panic!("no {kind} entry for target {target}: {report:?}"))
+}
+
+#[test]
+fn link_integrity_classifies_every_link_form_deterministically() {
+    let (vault, trash_id, archived_id) = integrity_vault();
+    let report = link_integrity(&vault, None).expect("integrity report");
+
+    // Every link class: wikilinks resolve with the exact-then-stem
+    // semantics; markdown links resolve strictly source-relative.
+    let beta_md = entry_for(&report, "./b.md", "markdown_link");
+    assert_eq!(
+        beta_md.status,
+        nask_core::graph::LinkIntegrityStatus::Resolved
+    );
+    assert_eq!(beta_md.resolved_to.as_deref(), Some("docs/b.md"));
+    // The vault-root form does not resolve relative to its source file.
+    let root_md = entry_for(&report, "docs/b.md", "markdown_link");
+    assert_eq!(
+        root_md.status,
+        nask_core::graph::LinkIntegrityStatus::Unresolved,
+        "the vault-root form is not a source-relative resolution: {root_md:?}"
+    );
+    let beta_wiki = entry_for(&report, "b", "wikilink");
+    assert_eq!(
+        beta_wiki.status,
+        nask_core::graph::LinkIntegrityStatus::Resolved
+    );
+    assert_eq!(beta_wiki.resolved_to.as_deref(), Some("docs/b.md"));
+
+    // The unresolved markdown link and the dangling wikilink.
+    let gone = entry_for(&report, "docs/missing.md", "markdown_link");
+    assert_eq!(
+        gone.status,
+        nask_core::graph::LinkIntegrityStatus::Unresolved
+    );
+    assert!(gone.resolved_to.is_none());
+    let dangling = entry_for(&report, "no-such-doc", "wikilink");
+    assert_eq!(
+        dangling.status,
+        nask_core::graph::LinkIntegrityStatus::Unresolved
+    );
+
+    // Self-links: by stem and by frontmatter id.
+    for self_target in ["a", "TEST-doc0001"] {
+        let entry = entry_for(&report, self_target, "wikilink");
+        assert_eq!(entry.source, "docs/a.md");
+        assert_eq!(
+            entry.status,
+            nask_core::graph::LinkIntegrityStatus::SelfLink
+        );
+        assert_eq!(entry.resolved_to.as_deref(), Some("docs/a.md"));
+    }
+
+    // The trash ref stays dangling but classifies as its own status.
+    let trash = entry_for(&report, &trash_id, "wikilink");
+    assert_eq!(trash.status, nask_core::graph::LinkIntegrityStatus::Trash);
+    assert!(trash.resolved_to.is_none());
+
+    // Archived ids resolve through the hydrated closed.jsonl record.
+    let archived_entry = entry_for(&report, &archived_id, "wikilink");
+    assert_eq!(
+        archived_entry.status,
+        nask_core::graph::LinkIntegrityStatus::Archived
+    );
+    assert!(
+        archived_entry
+            .resolved_to
+            .as_deref()
+            .is_some_and(|path| path.starts_with("issues/.archive/closed.jsonl#"))
+    );
+
+    // External URLs are never classified.
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| entry.target != "https://example.io")
+    );
+
+    // Deterministic summary counts (3 resolved, 2 self, 3 unresolved, 1
+    // trash, 1 archived) and stable (source, line, column) order — the
+    // vault-root markdown form counts as unresolved.
+    let summary = report.summary;
+    assert_eq!(summary.total, 10);
+    assert_eq!(summary.resolved, 3);
+    assert_eq!(summary.self_links, 2);
+    assert_eq!(summary.unresolved, 3);
+    assert_eq!(summary.trash, 1);
+    assert_eq!(summary.archived, 1);
+    let lines: Vec<(String, usize, usize)> = report
+        .entries
+        .iter()
+        .map(|entry| (entry.source.clone(), entry.line, entry.column))
+        .collect();
+    let mut sorted_lines = lines.clone();
+    sorted_lines.sort();
+    assert_eq!(
+        lines, sorted_lines,
+        "entries must be line-ordered per source"
+    );
+
+    // Archived-body links never appear: no entry cites the closed.jsonl
+    // pseudo-path as its source, and the archived body's broken target
+    // (`gone-archive`) is absent entirely.
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| !entry.source.starts_with("issues/.archive/"))
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| entry.target != "gone-archive")
+    );
+
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn link_integrity_ignores_fragment_only_links() {
+    // In-document anchors (`#section`) are not vault references: they are
+    // filtered from the integrity report like external URLs, so the
+    // unresolved count reflects genuinely dangling vault links only
+    // (anchor validity is MD051's job).
+    let vault = Vault::init(&temp_dir("integrity-fragments"), "TEST").expect("init");
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+    fs::write(
+        vault.docs_dir().join("a.md"),
+        "---\nid: TEST-doc0001\ntitle: Alpha\n---\n\n# Alpha\n\n[here](#alpha) and [gone](docs/missing.md)\n",
+    )
+    .unwrap();
+    let report = link_integrity(&vault, None).expect("integrity report");
+    assert!(
+        report.entries.iter().all(|entry| entry.target != "#alpha"),
+        "fragment-only links must not be classified: {report:?}"
+    );
+    assert_eq!(report.summary.total, 1);
+    assert_eq!(report.summary.unresolved, 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn link_integrity_report_truncates_and_keeps_true_counts() {
+    let (vault, _trash_id, _archived_id) = integrity_vault();
+    let mut text = String::from("---\nid: TEST-doc0001\ntitle: Bulk\n---\n\n# Bulk\n\n");
+    for index in 0..(nask_core::graph::LINK_REPORT_MAX_ENTRIES + 50) {
+        let _ = writeln!(text, "miss-[[missing-{index:04}]]");
+    }
+    let _ = text.pop();
+    fs::write(vault.root.join("docs").join("a.md"), text).unwrap();
+    let report = link_integrity(&vault, None).expect("integrity report");
+    assert_eq!(
+        report.summary.total,
+        nask_core::graph::LINK_REPORT_MAX_ENTRIES + 50
+    );
+    assert_eq!(report.summary.unresolved, report.summary.total);
+    assert_eq!(report.summary.resolved, 0);
+    assert!(report.truncated);
+    assert_eq!(
+        report.entries.len(),
+        nask_core::graph::LINK_REPORT_MAX_ENTRIES
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn link_integrity_scope_filters_to_one_source() {
+    let (vault, _trash_id, _archived_id) = integrity_vault();
+    let report = link_integrity(&vault, Some("docs/a.md")).expect("scoped");
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| entry.source == "docs/a.md")
+    );
+    assert_eq!(report.summary.total, 10);
+    // An unknown scope yields an empty, untruncated report.
+    let empty = link_integrity(&vault, Some("docs/nope.md")).expect("empty scope");
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.summary.total, 0);
+    assert!(!empty.truncated);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Typed N-hop traversal: graph neighbors + graph path
+// ---------------------------------------------------------------------------
+
+use nask_core::graph::{TraversalDirection, TraversalEdge, TraversalOptions};
+
+/// Fixture: a doc chain a → b → c (body-links), a cycle pair + self-link
+/// (cycle.md links itself, iso, and back.md; back.md links cycle.md), an
+/// isolated doc, and an issue supersedes edge (s1 supersedes s2 via
+/// frontmatter).
+static TRAVERSAL_RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn traversal_vault() -> (nask_core::vault::Vault, String, String) {
+    let run = TRAVERSAL_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let vault = Vault::init(&temp_dir(&format!("traversal-{run}")), "TEST").expect("init");
+    fs::create_dir_all(vault.docs_dir()).expect("docs dir");
+    fs::write(
+        vault.root.join("docs").join("a.md"),
+        "---\ntitle: A\n---\n\n# A\n\n[[b]]\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("b.md"),
+        "---\ntitle: B\n---\n\n# B\n\n[c](docs/c.md)\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("c.md"),
+        "---\ntitle: C\n---\n\n# C\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("cycle.md"),
+        "---\ntitle: Cycle\n---\n\n# Cycle\n\n[[cycle]] and [[iso]] and [[back]]\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("back.md"),
+        "---\ntitle: Back\n---\n\n# Back\n\n[[cycle]]\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("docs").join("iso.md"),
+        "---\ntitle: Iso\n---\n\n# Iso\n\nnothing.\n",
+    )
+    .unwrap();
+    let s1 = issue::create_issue(&vault, "Supersede one", None).expect("s1");
+    let s2 = issue::create_issue(&vault, "Supersede two", None).expect("s2");
+    let mut two = s2.clone();
+    two.supersedes = vec![s1.id.clone()];
+    // write s2's frontmatter edge under the per-issue lock discipline the
+    // vault already enforces via write_issue
+    issue::write_issue(&vault, &two).expect("s2 supersede edge");
+    (vault, s1.id, s2.id)
+}
+
+const fn both() -> TraversalOptions {
+    TraversalOptions {
+        depth: 3,
+        edge: TraversalEdge::All,
+        direction: TraversalDirection::Both,
+    }
+}
+
+#[test]
+fn neighbors_enumerates_typed_multihop_results() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let options = TraversalOptions { depth: 2, ..both() };
+    let result = graph.neighbors("docs/a.md", &options).expect("neighbors");
+    assert!(result.node.id.is_none());
+    assert_eq!(result.node.title.as_deref(), Some("A"));
+    assert_eq!(result.node.kind, "doc");
+    let b = result
+        .neighbors
+        .iter()
+        .find(|hit| hit.node.path == "docs/b.md")
+        .expect("b at depth 1");
+    assert_eq!(b.depth, 1);
+    assert_eq!(b.edge, "wikilink");
+    let c = result
+        .neighbors
+        .iter()
+        .find(|hit| hit.node.path == "docs/c.md")
+        .expect("c at depth 2");
+    assert_eq!(c.depth, 2);
+    assert_eq!(c.edge, "wikilink");
+    assert!(!result.truncated);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_self_links_never_hit_and_cycles_terminate() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let result = graph
+        .neighbors("docs/cycle.md", &both())
+        .expect("neighbors");
+    assert!(
+        !result
+            .neighbors
+            .iter()
+            .any(|hit| hit.node.path == "docs/cycle.md"),
+        "a self-link never produces a neighbor hit: {:?}",
+        result.neighbors
+    );
+    // Cycle a<-b<-a edges terminate: back.md is found once.
+    assert_eq!(
+        result
+            .neighbors
+            .iter()
+            .filter(|hit| hit.node.path == "docs/back.md")
+            .count(),
+        1
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_edges_and_direction_filter() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+
+    // Out only from a: b (c is outside depth 1).
+    let out = TraversalOptions {
+        direction: TraversalDirection::Out,
+        depth: 1,
+        ..both()
+    };
+    let result = graph.neighbors("docs/a.md", &out).expect("out neighbors");
+    let out_paths: Vec<&str> = result
+        .neighbors
+        .iter()
+        .map(|hit| hit.node.path.as_str())
+        .collect();
+    assert_eq!(out_paths, vec!["docs/b.md"]);
+
+    // In only from b: a.
+    let in_ = TraversalOptions {
+        direction: TraversalDirection::In,
+        depth: 1,
+        ..both()
+    };
+    let result = graph.neighbors("docs/b.md", &in_).expect("in neighbors");
+    let in_paths: Vec<&str> = result
+        .neighbors
+        .iter()
+        .map(|hit| hit.node.path.as_str())
+        .collect();
+    assert_eq!(in_paths, vec!["docs/a.md"]);
+
+    // From cycle.md with direction out: iso + back only (never itself).
+    let result = graph.neighbors("docs/cycle.md", &out).expect("out cycle");
+    assert!(
+        result
+            .neighbors
+            .iter()
+            .all(|hit| hit.node.path != "docs/cycle.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_errors_are_loud_for_bounds_and_unknown_roots() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let error = graph
+        .neighbors("docs/a.md", &TraversalOptions { depth: 0, ..both() })
+        .expect_err("depth 0 is invalid");
+    assert!(error.to_string().contains("depth"), "{error}");
+    let error = graph
+        .neighbors(
+            "docs/a.md",
+            &TraversalOptions {
+                depth: nask_core::graph::TRAVERSAL_MAX_DEPTH + 1,
+                ..both()
+            },
+        )
+        .expect_err("depth beyond the cap is invalid");
+    assert!(error.to_string().contains("depth"), "{error}");
+    let error = graph
+        .neighbors("docs/ghost.md", &both())
+        .expect_err("an unknown root is invalid");
+    assert!(error.to_string().contains("docs/ghost.md"), "{error}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_bounded_and_deterministic() {
+    let (vault, _, _) = traversal_vault();
+    let mut text = String::from("# Hub\n\n");
+    for index in 0..(nask_core::graph::TRAVERSAL_MAX_NEIGHBORS + 10) {
+        let _ = writeln!(text, "hub-[[hub-{index:03}]]");
+        fs::write(
+            vault.root.join("docs").join(format!("hub-{index:03}.md")),
+            "# leaf\n",
+        )
+        .unwrap();
+    }
+    text.pop();
+    fs::write(vault.root.join("docs").join("hub.md"), text).unwrap();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let one = TraversalOptions { depth: 1, ..both() };
+    let result = graph.neighbors("docs/hub.md", &one).expect("hub neighbors");
+    assert!(result.truncated);
+    assert_eq!(
+        result.neighbors.len(),
+        nask_core::graph::TRAVERSAL_MAX_NEIGHBORS
+    );
+    // Deterministic order: (depth, path).
+    let paths: Vec<(usize, String)> = result
+        .neighbors
+        .iter()
+        .map(|hit| (hit.depth, hit.node.path.clone()))
+        .collect();
+    let mut sorted = paths.clone();
+    sorted.sort();
+    assert_eq!(paths, sorted, "neighbors are (depth, path)-ordered");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_flags_truncation_at_exact_cap_with_deeper_reachable_nodes() {
+    // A completed layer landing EXACTLY at the hit cap (128) while the
+    // pending frontier still holds unvisited reachable nodes at a deeper hop
+    // must report `truncated: true`: a loop-top `>=` break against a
+    // post-layer `>` flag check would silently drop the 129th+ reachable
+    // hits while reporting an apparently complete neighborhood.
+    let (vault, _, _) = traversal_vault();
+    let mut text = String::from("# Hub\n\n");
+    for index in 0..nask_core::graph::TRAVERSAL_MAX_NEIGHBORS {
+        let _ = writeln!(text, "hub-[[hub-{index:03}]]");
+        fs::write(
+            vault.root.join("docs").join(format!("hub-{index:03}.md")),
+            "# leaf\n",
+        )
+        .unwrap();
+    }
+    // The first leaf reaches a deeper, still-unvisited node (`deeper.md`) at
+    // the next hop: exactly 128 direct hits are served in depth-1, and the
+    // 129th reachable hit exists behind the pending frontier.
+    fs::write(
+        vault.root.join("docs").join("hub-000.md"),
+        "# leaf\n\n[[deeper]]\n",
+    )
+    .unwrap();
+    fs::write(vault.root.join("docs").join("deeper.md"), "# deeper\n").unwrap();
+    text.pop();
+    fs::write(vault.root.join("docs").join("hub.md"), text).unwrap();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let two = TraversalOptions { depth: 2, ..both() };
+    let result = graph.neighbors("docs/hub.md", &two).expect("hub neighbors");
+    assert!(
+        result.truncated,
+        "exact-cap layer with a pending deeper reachable hit must flag truncation"
+    );
+    assert_eq!(
+        result.neighbors.len(),
+        nask_core::graph::TRAVERSAL_MAX_NEIGHBORS
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn neighbors_serves_supersedes_edges_and_issue_targets() {
+    let (vault, s1, s2) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    // An issue id resolves to its node path (the read surface resolves
+    // references before the walk; ids resolve through the graph too).
+    let s1_path = graph.resolve_target(&s1).expect("s1 node").to_string();
+    let s2_path = graph.resolve_target(&s2).expect("s2 node").to_string();
+
+    // From s2 --supersedes--> s1: s1 found at depth 1 with the supersedes edge.
+    let result = graph.neighbors(&s2_path, &both()).expect("s2 neighbors");
+    let s1_hit = result
+        .neighbors
+        .iter()
+        .find(|hit| hit.node.id.as_deref() == Some(s1.as_str()))
+        .expect("s1 via the supersedes edge");
+    assert_eq!(s1_hit.edge, "supersedes");
+    assert_eq!(s1_hit.depth, 1);
+    assert_eq!(s1_hit.node.kind, "issue");
+
+    // From s1 outward-only there is NO supersedes edge (asymmetry is the
+    // data's shape); both directions reveal it through the reverse edge.
+    let out_only = TraversalOptions {
+        direction: TraversalDirection::Out,
+        ..both()
+    };
+    let result = graph
+        .neighbors(&s1_path, &out_only)
+        .expect("s1 out neighbors");
+    assert!(result.neighbors.is_empty(), "{result:?}");
+    let result = graph
+        .neighbors(&s1_path, &both())
+        .expect("s1 both neighbors");
+    assert!(
+        result.neighbors.iter().any(|hit| hit.edge == "supersedes"),
+        "{result:?}"
+    );
+
+    // The supersedes filter excludes body-link edges.
+    let only_supersedes = TraversalOptions {
+        edge: TraversalEdge::Supersedes,
+        ..both()
+    };
+    let result = graph
+        .neighbors("docs/cycle.md", &only_supersedes)
+        .expect("cycle supersedes-only");
+    assert!(result.neighbors.is_empty(), "{result:?}");
+
+    // The wikilink filter excludes supersedes edges.
+    let only_wikilink = TraversalOptions {
+        edge: TraversalEdge::Wikilink,
+        ..both()
+    };
+    let result = graph
+        .neighbors(&s2_path, &only_wikilink)
+        .expect("s2 wikilink-only");
+    assert!(result.neighbors.is_empty(), "{result:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn path_returns_the_deterministic_shortest_chain() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let found = graph
+        .path("docs/a.md", "docs/c.md", TraversalEdge::All)
+        .expect("path exists");
+    assert!(found.found);
+    assert_eq!(found.length, 2, "{found:?}");
+    let node_paths: Vec<&str> = found.nodes.iter().map(|node| node.path.as_str()).collect();
+    assert_eq!(node_paths, vec!["docs/a.md", "docs/b.md", "docs/c.md"]);
+    assert_eq!(found.edges, vec!["wikilink", "wikilink"]);
+
+    // A self-link never joins the chain: cycle -> iso is the direct edge.
+    let found = graph
+        .path("docs/cycle.md", "docs/iso.md", TraversalEdge::All)
+        .expect("path via the cycle");
+    assert!(found.found);
+    assert_eq!(found.length, 1, "{found:?}");
+    let chain: Vec<&str> = found.nodes.iter().map(|node| node.path.as_str()).collect();
+    assert_eq!(chain, vec!["docs/cycle.md", "docs/iso.md"]);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn path_no_path_is_a_loud_typed_result() {
+    let (vault, _, _) = traversal_vault();
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let missing = graph
+        .path("docs/iso.md", "docs/a.md", TraversalEdge::All)
+        .expect("no-path is a result, not an error");
+    assert!(!missing.found);
+    assert!(missing.nodes.is_empty());
+    assert!(missing.edges.is_empty());
+    assert!(missing.note.is_some());
+    assert!(
+        missing
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("docs/a.md")),
+        "the note names the unreachable endpoint: {missing:?}"
+    );
+    // Unknown endpoints error loudly.
+    let error = graph
+        .path("docs/ghost.md", "docs/a.md", TraversalEdge::All)
+        .expect_err("unknown from-node errors");
+    assert!(error.to_string().contains("docs/ghost.md"), "{error}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn traversal_reuses_the_versioned_graph_cache() {
+    let (vault, _, _) = traversal_vault();
+    let vault_probe_root = vault.root.clone();
+    let _ = build_vault_graph_cached(&vault).expect("warm the cache");
+    let builds_before = graph_cache_builds(&vault_probe_root);
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let _ = graph.neighbors("docs/a.md", &both()).expect("neighbors");
+    let _ = graph
+        .path("docs/a.md", "docs/c.md", TraversalEdge::All)
+        .expect("path");
+    // Traversal derives from the ALREADY-BUILT graph: no rebuild on reuse.
+    assert_eq!(
+        graph_cache_builds(&vault_probe_root) - builds_before,
+        0,
+        "neighbors/path must not trigger graph rebuilds"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Graph freshness across issue status moves (deferred -> open)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doc_links_report_fresh_paths_after_issue_status_moves() {
+    // Given an issue that moved deferred -> open, when the graph is
+    // queried, the target path is the LIVE one — the fingerprint's
+    // per-file path set changes with the move, so the next read
+    // rebuilds (no stale issue paths).
+    let run = TRAVERSAL_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let vault = Vault::init(&temp_dir(&format!("move-{run}")), "TEST").expect("init");
+    let issue = issue::create_issue(&vault, "Deferred probe", None).expect("issue");
+    issue::write_issue(&vault, &issue).expect("write issue");
+
+    let doc = doc::create_doc(
+        &vault,
+        "doc",
+        "Move Linker",
+        Some(
+            "## Related\n\n- Related issues: [[%ID%]]\n"
+                .replace("%ID%", &issue.id)
+                .as_str(),
+        ),
+    )
+    .expect("doc");
+    let _ = &doc;
+
+    let before = build_vault_graph_cached(&vault).expect("graph before the move");
+    let linker_path = "docs/move-linker.md";
+    assert_eq!(
+        before.forward_links(linker_path),
+        vec![format!("issues/open/{}-deferred-probe.md", issue.id)],
+        "the issue lives at issues/open before the move"
+    );
+
+    // MOVE: open -> deferred (a file move between status directories).
+    let mut moved = issue::read_issue(&vault, &issue.id).expect("read issue");
+    moved.status = nask_core::issue::IssueStatus::Deferred;
+    issue::write_issue(&vault, &moved).expect("status move");
+    assert!(
+        !vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{}-deferred-probe.md", issue.id))
+            .exists(),
+        "the open copy is removed by the status move"
+    );
+
+    // The next graph read sees the NEW path — no stale entry survives.
+    let after = build_vault_graph_cached(&vault).expect("graph after the move");
+    assert_eq!(
+        after.forward_links(linker_path),
+        vec![format!("issues/deferred/{}-deferred-probe.md", issue.id)],
+        "doc_links matches the live path after a status move"
+    );
+    assert!(
+        after
+            .nodes()
+            .iter()
+            .all(|node| node.path != format!("issues/open/{}.md", issue.id)),
+        "the stale open path is not a node"
+    );
+
+    // Non-move metadata churn does not strand the graph: a label change
+    // (content edit in place) keeps the path fresh with no false loss.
+    let mut relabeled = issue::read_issue(&vault, &issue.id).expect("read issue");
+    assert_no_staleness(&relabeled);
+    relabeled.labels = vec!["relabeled".to_string()];
+    issue::write_issue(&vault, &relabeled).expect("relabel in place");
+    let still = build_vault_graph_cached(&vault).expect("graph after the label change");
+    assert_eq!(
+        still.forward_links(linker_path),
+        vec![format!("issues/deferred/{}-deferred-probe.md", issue.id)],
+        "the path survives in-place content changes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The doc-comment assertion seam (kept local so the fixture reads top
+/// to bottom).
+fn assert_no_staleness(issue: &nask_core::issue::Issue) {
+    assert_eq!(issue.status, nask_core::issue::IssueStatus::Deferred);
+}
+
+// ---------------------------------------------------------------------------
+// Post-rename verification report
+// ---------------------------------------------------------------------------
+
+/// The SHA-256 version token of a file's current bytes.
+fn file_version(path: &std::path::Path) -> String {
+    let text = fs::read_to_string(path).unwrap();
+    nask_core::edit_batch::version_for(&text)
+}
+
+#[test]
+fn rename_report_identifies_every_touched_file_and_verifies() {
+    // The report lists the renamed doc AND every inbound file whose links
+    // were rewritten, and reports post-rename parse/lint/link verification
+    // with zero broken links on a clean rename.
+    let dir = temp_dir("rename-report");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path;
+
+    let pre_version = file_version(&old_path);
+
+    // One live doc inbound file linking `[[anchor]]` (the seam's current
+    // supported inbound kind — issue/plain-markdown backlinkers are a
+    // separate covered gap, see `rename_with_issue_backlinker_aborts_*`).
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Other",
+        Some("# Other\n\nSee [[anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+
+    // Pre-rename inbound set (the files the rename will rewrite).
+    let pre_graph = build_vault_graph(&vault).unwrap();
+    let old_rel = "docs/anchor.md";
+    let inbound = pre_graph.backlinks(old_rel);
+    assert!(
+        !inbound.is_empty(),
+        "fixture must have inbound links: {inbound:?}"
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &pre_version,
+    )
+    .expect("rename must succeed");
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &inbound,
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert!(report.changed, "the rename moved the file");
+    assert!(report.reparse_ok, "re-parse of the renamed doc must pass");
+    assert_eq!(
+        report.new_lint_findings, 0,
+        "a clean doc renames with no new lint findings"
+    );
+    assert_eq!(report.links_broken, 0, "no broken links after rename");
+    assert!(report.links_ok, "all inbound links resolve post-rename");
+    assert!(
+        report.touched.contains(&"docs/anchor-new.md".to_string()),
+        "report must name the renamed doc: {:?}",
+        report.touched
+    );
+    for path in &inbound {
+        assert!(
+            report.touched.contains(path),
+            "report must name every rewritten inbound file {path}: {:?}",
+            report.touched
+        );
+    }
+    assert!(!report.protected_touched, "rename touches no managed range");
+    assert!(!report.history_appended, "rename appends no history entry");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The multiset delta the lint gate uses: findings present in `post` more
+/// times than in `pre` (keyed by rule+message), proving
+/// `report.new_lint_findings == delta(post, pre)` without reaching into
+/// `nask_core::edit_batch` (its helper is `pub(crate)`).
+fn delta_lint_findings(
+    pre: &[nask_core::lint::Finding],
+    post: &[nask_core::lint::Finding],
+) -> usize {
+    use std::collections::BTreeMap;
+    let mut pre_counts = BTreeMap::new();
+    for finding in pre {
+        *pre_counts
+            .entry((finding.rule.clone(), finding.message.clone()))
+            .or_insert(0usize) += 1;
+    }
+    let mut post_counts = BTreeMap::new();
+    let mut delta = 0usize;
+    for finding in post {
+        let key = (finding.rule.clone(), finding.message.clone());
+        let count = post_counts.entry(key.clone()).or_insert(0usize);
+        *count += 1;
+        if *count > pre_counts.get(&key).copied().unwrap_or(0) {
+            delta += 1;
+        }
+    }
+    delta
+}
+
+#[test]
+fn rename_report_reports_zero_new_lint_findings_on_a_predirty_doc() {
+    // The rename lint figure is the TRUE delta the rename introduced
+    // (post - pre, mirroring the unified seam), not the absolute count of
+    // the resulting text. A pre-dirty doc (space-missing heading
+    // `#No-space`, flagged by the markdownlint rules) renames to 0 NEW
+    // findings: the rename moves the file and rewrites inbound links but
+    // NEVER edits the body, so the pre-rename lint state equals the
+    // post-rename state and the delta is zero. An absolute count would
+    // count the doc's PRE-EXISTING finding as "new".
+    let dir = temp_dir("rename-report-lint");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Dirty Anchor",
+        Some("# Dirty Anchor\n\n#No-space heading\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path;
+    let pre_version = file_version(&old_path);
+    let pre_text = anchor.doc.to_markdown();
+    let rules = nask_core::lint::MarkdownRules::default();
+    let pre_lint = nask_core::lint::lint_markdown(&pre_text, &rules);
+    assert!(
+        !pre_lint.is_empty(),
+        "the pre-rename doc must actually lint dirty: {} findings",
+        pre_lint.len()
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "dirty-anchor-v2",
+        &pre_version,
+    )
+    .expect("rename must succeed");
+
+    let post_text = fs::read_to_string(&new_path).unwrap();
+    let post_lint = nask_core::lint::lint_markdown(&post_text, &rules);
+    let expected_delta = delta_lint_findings(&pre_lint, &post_lint);
+
+    // delta == [post] - [pre]: the report's count is the diff, not the
+    // absolute post-rename lint count.
+    let report = nask_core::graph::rename_report(&vault, &old_path, &new_path, &[], &pre_text)
+        .expect("report must build");
+    assert!(report.changed);
+    assert!(report.reparse_ok, "the body still parses");
+    assert_eq!(
+        report.new_lint_findings,
+        expected_delta,
+        "the report must be the introduced delta (post - pre): report={}, pre={}, post={}",
+        report.new_lint_findings,
+        pre_lint.len(),
+        post_lint.len()
+    );
+    assert_eq!(
+        report.new_lint_findings,
+        0,
+        "the body is untouched by a rename, so a pre-dirty doc reports 0 NEW findings (delta), not its absolute count {}",
+        post_lint.len()
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_noop_when_path_unchanged() {
+    // A same-stem rename is a no-op; the report reports changed: false and
+    // names only the target doc.
+    let dir = temp_dir("rename-report-noop");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Same",
+        Some("# Same\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_version = file_version(&anchor.path);
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "same",
+        &pre_version,
+    )
+    .expect("no-op rename must succeed");
+    assert_eq!(new_path, anchor.path);
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &new_path,
+        &[],
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert!(!report.changed, "same-path rename is a no-op");
+    assert!(!report.touched.is_empty(), "report names the target doc");
+    assert!(report.links_ok);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_counts_broken_inbound_links() {
+    // An inbound file that no longer resolves to the renamed doc is counted
+    // broken and fails the report's `links_ok`. The setup forces the miss:
+    // a touched file that references a target the rename machinery did not
+    // rebind points nowhere.
+    let dir = temp_dir("rename-report-broken");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path;
+    let pre_version = file_version(&old_path);
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &pre_version,
+    )
+    .expect("rename must succeed");
+
+    // A "touched" file whose reference to the renamed doc does NOT
+    // resolve (it names a target that no longer exists).
+    let phantom = vault.docs_dir().join("phantom.md");
+    fs::write(&phantom, "# Phantom\n\nSee [[anchor-old-name]]\n").unwrap();
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &["docs/phantom.md".to_string()],
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert_eq!(
+        report.links_broken, 1,
+        "the phantom inbound file must count as a broken link"
+    );
+    assert!(!report.links_ok, "a broken inbound link fails the report");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_with_issue_backlinker_is_rewritten_and_reported() {
+    // The rename seam's inbound rewrite is KIND-AWARE — a LIVE ISSUE
+    // backlinker is resolved through the unified resolver and rewritten
+    // through the issue writer (canonical render), instead of aborting the
+    // rename loudly because `doc::read_doc` is docs-only. The renamed doc's
+    // links and the issue's rewritten link both resolve; nothing partial is
+    // lost.
+    let dir = temp_dir("rename-issue-inbound");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path;
+    let pre_version = file_version(&old_path);
+    // The issue backlinker is a LIVE graph backlink.
+    let issue = issue::create_issue(&vault, "Tracker", Some("See [[anchor]]")).unwrap();
+    let pre_graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        pre_graph
+            .backlinks("docs/anchor.md")
+            .iter()
+            .any(|p| p.starts_with("issues/")),
+        "the issue must be a graph backlink of the anchor"
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-v2",
+        &pre_version,
+    )
+    .expect("a live issue backlinker must not abort the rename");
+    assert!(new_path.is_file());
+    assert!(
+        !old_path.is_file(),
+        "the doc must have MOVED to the new path"
+    );
+
+    // The issue's inbound wikilink was rewritten to the new stem.
+    let issue_path =
+        nask_core::issue::issue_path_for(&vault, None, issue.status, &issue.id, "tracker");
+    let rewritten_issue = fs::read_to_string(&issue_path).expect("rewritten issue file");
+    assert!(
+        rewritten_issue.contains("[[anchor-v2]]"),
+        "the issue inbound link must be rewritten: {rewritten_issue}"
+    );
+    assert!(
+        !rewritten_issue.contains("[[anchor]]\n"),
+        "no stale old-stem wikilink may remain: {rewritten_issue}"
+    );
+    // The rewritten issue re-parses as a valid live issue.
+    let reparsed = issue::read_issue(&vault, &issue.id).expect("rewritten issue re-parses");
+    assert_eq!(reparsed.id, issue.id);
+    assert!(
+        reparsed.body.contains("[[anchor-v2]]"),
+        "the issue body carries the rewritten link"
+    );
+
+    // The report names the issue inbound file; its link resolves.
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &[format!("issues/{}/{}", issue.status, issue.id)],
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert_eq!(report.links_broken, 0, "rewritten issue link resolves");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_with_plain_markdown_backlinker_is_rewritten_and_reported() {
+    // A PLAIN Markdown backlinker under docs/ (a file that is not a nask
+    // doc) is rewritten by the seam and appears in the report's touched set
+    // with links resolving — the unauthored-file kind the graph already
+    // treats as a node is renamed cleanly.
+    let dir = temp_dir("rename-plain-inbound");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path;
+    let pre_version = file_version(&old_path);
+    // A plain markdown file under docs/ that is NOT a nask doc.
+    let plain = vault.docs_dir().join("plain-note.md");
+    fs::write(&plain, "# Plain\n\nSee [[anchor]]\n").unwrap();
+    let pre_graph = build_vault_graph(&vault).unwrap();
+    let plain_rel = "docs/plain-note.md";
+    assert!(
+        pre_graph
+            .backlinks("docs/anchor.md")
+            .contains(&plain_rel.to_string()),
+        "the plain file must be a graph backlink"
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-v3",
+        &pre_version,
+    )
+    .expect("a plain backlinker must rename cleanly");
+    assert!(new_path.is_file());
+
+    // The plain file's link was rewritten to the new stem and resolves.
+    let rewritten = fs::read_to_string(&plain).unwrap();
+    assert!(
+        rewritten.contains("[[anchor-v3]]"),
+        "plain inbound link must be rewritten: {rewritten}"
+    );
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &[plain_rel.to_string()],
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert!(
+        report.touched.contains(&plain_rel.to_string()),
+        "report must name the plain inbound file"
+    );
+    assert_eq!(report.links_broken, 0, "rewritten plain link resolves");
+    assert!(report.links_ok);
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic vault overview
+// ---------------------------------------------------------------------------
+
+#[test]
+fn vault_overview_counts_types_statuses_and_archives() {
+    // The overview aggregates doc-type counts, issue-status distribution,
+    // and the archived-issue count from the vault's live state.
+    let dir = temp_dir("overview-counts");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Alpha",
+        Some("# Alpha\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Beta",
+        Some("# Beta\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    doc::create_doc_with(
+        &vault,
+        "adr",
+        "Gamma",
+        Some("# Gamma\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+
+    // One plain (unimported) file under docs/.
+    fs::write(vault.docs_dir().join("plain.md"), "# Plain\n\nnote\n").unwrap();
+
+    // Two live issues: one open, one in_progress (moved by status write).
+    issue::create_issue(&vault, "Open task", None).unwrap();
+    let mut in_progress = issue::create_issue(&vault, "Doing task", None).unwrap();
+    in_progress.status = issue::IssueStatus::InProgress;
+    issue::write_issue(&vault, &in_progress).unwrap();
+
+    // One closed-archived issue (hydrated into the graph via the
+    // canonical close → write_issue compaction flow).
+    let mut done = issue::create_issue(&vault, "Done task", None).unwrap();
+    done.close("done", "2026-08-04T10:00:00Z", false)
+        .expect("close");
+    issue::write_issue(&vault, &done).unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert_eq!(overview.docs.total, 3, "three nask docs: {overview:?}");
+    assert_eq!(overview.docs.unimported, 1, "the plain file is unimported");
+    let type_counts: std::collections::HashMap<&str, usize> = overview
+        .docs
+        .by_type
+        .iter()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect();
+    assert_eq!(type_counts.get("doc"), Some(&2), "two docs: {overview:?}");
+    assert_eq!(type_counts.get("adr"), Some(&1), "one adr: {overview:?}");
+
+    assert_eq!(overview.issues.total, 2, "two live issues");
+    let status_counts: std::collections::HashMap<&str, usize> = overview
+        .issues
+        .by_status
+        .iter()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect();
+    assert_eq!(status_counts.get("open"), Some(&1), "{overview:?}");
+    assert_eq!(status_counts.get("in_progress"), Some(&1), "{overview:?}");
+    assert_eq!(overview.archived, 1, "one archived issue");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_issue_counts_match_list_issues() {
+    // The overview derives issue totals + by_status from the cached graph's
+    // node paths (status == directory) instead of re-scanning + re-parsing
+    // every issue via `list_issues`. This pins the derived counts
+    // byte-identical to `list_issues` across MANY statuses (open,
+    // in_progress, closed->archived, deferred, plus a custom FSM status) so
+    // the co-location can never drift from the canonical listing.
+    let dir = temp_dir("overview-issue-parity");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let create =
+        |vault: &Vault, title: &str| nask_core::issue::create_issue(vault, title, None).unwrap();
+    let open = create(&vault, "Open");
+    issue::write_issue(&vault, &open).unwrap();
+    let mut doing = create(&vault, "Doing");
+    doing.status = IssueStatus::InProgress;
+    issue::write_issue(&vault, &doing).unwrap();
+    let mut deferred = create(&vault, "Later");
+    deferred.status = IssueStatus::Deferred;
+    issue::write_issue(&vault, &deferred).unwrap();
+    let mut reviewing = create(&vault, "In Review");
+    reviewing.status = IssueStatus::Review;
+    issue::write_issue(&vault, &reviewing).unwrap();
+    // Closed -> compacts to the archive (never a live issue, always
+    // counted in `archived`, never in by_status).
+    let mut done = create(&vault, "Done");
+    done.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &done).unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview");
+    let listed = issue::list_issues(&vault).expect("list_issues");
+    let mut listed_status: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for issue in &listed {
+        *listed_status.entry(issue.status.to_string()).or_default() += 1;
+    }
+    let listed_by_status: Vec<(String, usize)> = listed_status.into_iter().collect();
+    assert_eq!(
+        overview.issues.total,
+        listed.len(),
+        "derived total must equal list_issues total"
+    );
+    assert_eq!(
+        overview.issues.by_status, listed_by_status,
+        "derived by_status must equal list_issues by_status byte-identically"
+    );
+    assert_eq!(overview.archived, 1, "the closed issue is archived only");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_issue_counts_match_list_issues_projects() {
+    // With `projects:` configured, live issues sit at
+    // `issues/<project>/<status>/<id>.md`. The overview must group by the
+    // issue's STATUS (frontmatter truth, what `list_issues` reports) —
+    // NOT the project token / directory shape. A path-derived status
+    // groups this fixture as [("alpha", 2)]; list_issues says
+    // [("in_progress",1),("open",1)].
+    let dir = temp_dir("overview-parity-projects");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: 1\nprefix: TEST\nprojects:\n  - alpha\n",
+    )
+    .unwrap();
+    let open = issue::create_issue_full(
+        &vault,
+        "Open in proj",
+        None,
+        "task",
+        None,
+        None,
+        Some("alpha"),
+    )
+    .unwrap();
+    issue::write_issue(&vault, &open).unwrap();
+    let mut doing = issue::create_issue_full(
+        &vault,
+        "Doing in proj",
+        None,
+        "task",
+        None,
+        None,
+        Some("alpha"),
+    )
+    .unwrap();
+    doing.status = IssueStatus::InProgress;
+    issue::write_issue(&vault, &doing).unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview");
+    let listed = issue::list_issues(&vault).expect("list_issues");
+    let mut listed_status: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for issue in &listed {
+        *listed_status.entry(issue.status.to_string()).or_default() += 1;
+    }
+    let listed_by_status: Vec<(String, usize)> = listed_status.into_iter().collect();
+    assert_eq!(
+        overview.issues.total,
+        listed.len(),
+        "project-layout derived total must equal list_issues"
+    );
+    assert_eq!(
+        overview.issues.by_status, listed_by_status,
+        "project-layout by_status must equal list_issues by_status byte-identically \
+         (statuses, not project tokens): got {:?}",
+        overview.issues.by_status
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_matches_list_issues_on_dir_status_mismatch() {
+    // A doctor-repairable drift — frontmatter `status` disagrees with the
+    // containing status dir. list_issues and the overview report the
+    // FRONTMATTER token; a dir-derived count reports the dir token. Seeded:
+    // file sits in issues/open/ but its frontmatter says in_progress.
+    let dir = temp_dir("overview-parity-drift");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let issue = issue::create_issue(&vault, "Drift me", None).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+    let open_dir = vault.issues_dir().join("open");
+    let path = std::fs::read_dir(&open_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .expect("the open issue file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let drifted = text.replacen("status: \"open\"", "status: \"in_progress\"", 1);
+    assert!(drifted != text, "the fixture must actually drift");
+    std::fs::write(&path, drifted).unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview");
+    let mut want: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for issue in issue::list_issues(&vault).expect("list_issues") {
+        *want.entry(issue.status.to_string()).or_default() += 1;
+    }
+    let want: Vec<(String, usize)> = want.into_iter().collect();
+    assert_eq!(
+        overview.issues.by_status, want,
+        "overview must report the FRONTMATTER status (== list_issues), not the dir token"
+    );
+    assert_eq!(
+        want,
+        vec![("in_progress".to_string(), 1)],
+        "sanity: the seeded drift is frontmatter=in_progress"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_empty_and_archived_only_counts() {
+    // Degenerate characterization: the empty vault yields zero issue counts,
+    // and an archived-only vault (everything closed -> compacted) yields
+    // zero LIVE issues with archived counted separately — never bogus
+    // tokens.
+    let dir = temp_dir("overview-empty-counts");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview");
+    assert_eq!(overview.issues.total, 0, "empty vault: no live issues");
+    assert_eq!(overview.issues.by_status, Vec::<(String, usize)>::new());
+    assert_eq!(overview.archived, 0, "empty vault: no archived issues");
+    fs::remove_dir_all(&dir).ok();
+
+    let dir = temp_dir("overview-archived-only");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let mut done = issue::create_issue(&vault, "Done", None).unwrap();
+    done.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &done).unwrap();
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview");
+    assert_eq!(overview.issues.total, 0, "all closed -> archived only");
+    assert_eq!(overview.issues.by_status, Vec::<(String, usize)>::new());
+    assert_eq!(overview.archived, 1, "the closed issue is archived");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A degenerate stem-less node path (unreachable from real `scan_vault`
+/// files, reachable through the public `build_graph` with a raw "") must
+/// not abort the indexed dangling pass — other nodes' links still resolve,
+/// so nothing is (incorrectly) reported dangling. A linear `resolve` would
+/// abort the whole pass mid-scan on a stem-less node and report dangling;
+/// the indexed resolver is sound and does not reproduce that.
+#[test]
+fn dangling_index_degenerate_stemless_paths_take_the_sound_resolution() {
+    let graph = build_graph(&[
+        (String::new(), String::new()),
+        ("docs/keep.md".to_string(), "body\n".to_string()),
+        (
+            "docs/lnk.md".to_string(),
+            "[[keep]] and [m](keep.md)\n".to_string(),
+        ),
+    ]);
+    assert_eq!(
+        graph.dangling(),
+        Vec::<(String, String)>::new(),
+        "the stem-less node must not poison resolution of other nodes' links"
+    );
+    assert_eq!(graph.dangling_links("docs/lnk.md"), Vec::<String>::new());
+}
+
+#[test]
+fn vault_overview_identifies_orphans_and_dangling() {
+    // Orphan and dangling totals plus bounded previews.
+    let dir = temp_dir("overview-orphans");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+
+    // A fully isolated node (no links in, no links out).
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Loner",
+        Some("# Loner\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    // A node with a dangling wikilink (outbound-only — NOT an orphan).
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Dangler",
+        Some("# Dangler\n\nsee [[no-such-target]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert!(
+        overview.orphans >= 1,
+        "the loner is an orphan: {overview:?}"
+    );
+    assert!(
+        overview
+            .orphan_preview
+            .iter()
+            .any(|p| p.ends_with("loner.md")),
+        "orphan preview names the loner: {:?}",
+        overview.orphan_preview
+    );
+    assert!(
+        overview.dangling >= 1,
+        "the dangling target is counted: {overview:?}"
+    );
+    assert!(
+        overview
+            .dangling_preview
+            .iter()
+            .any(|(_, target)| target == "no-such-target"),
+        "dangling preview names the broken target: {:?}",
+        overview.dangling_preview
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_reports_link_integrity_summary() {
+    // The link-integrity summary rides the overview.
+    let dir = temp_dir("overview-integrity");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Resolving",
+        Some("# Resolving\n\nsee [[target]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Target",
+        Some("# Target\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert!(
+        overview.link_integrity.total >= 1,
+        "the resolved link is classified: {:?}",
+        overview.link_integrity
+    );
+    assert!(
+        overview.link_integrity.resolved >= 1,
+        "the wikilink resolves: {:?}",
+        overview.link_integrity
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_clusters_connected_components() {
+    // Top clusters by member count, deterministic.
+    let dir = temp_dir("overview-clusters");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    // A 3-node connected component.
+    doc::create_doc_with(&vault, "doc", "A", Some("# A\n\nsee [[b]]\n"), None::<&str>).unwrap();
+    doc::create_doc_with(&vault, "doc", "B", Some("# B\n\nsee [[c]]\n"), None::<&str>).unwrap();
+    doc::create_doc_with(&vault, "doc", "C", Some("# C\n\nsee [[a]]\n"), None::<&str>).unwrap();
+    // A 2-node component.
+    doc::create_doc_with(&vault, "doc", "X", Some("# X\n\nsee [[y]]\n"), None::<&str>).unwrap();
+    doc::create_doc_with(&vault, "doc", "Y", Some("# Y\n\nsee [[x]]\n"), None::<&str>).unwrap();
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert!(
+        !overview.clusters.is_empty(),
+        "at least one cluster: {overview:?}"
+    );
+    let sizes: Vec<usize> = overview.clusters.iter().map(|c| c.size).collect();
+    assert!(
+        sizes.windows(2).all(|w| w[0] >= w[1]),
+        "clusters sorted by size desc: {sizes:?}"
+    );
+    assert_eq!(sizes[0], 3, "the three-node component leads: {sizes:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vault_overview_clusters_stay_exact_and_deterministic_at_scale() {
+    // Perf-shape guard. Cluster OUTPUT is observably correct either way
+    // (deterministic union of the same components), so the timing invariant
+    // cannot fail on wrong output alone; the test pins the algorithm
+    // invariants at a scale where the O(n^2) self-scan shape is exercised
+    // on every build and guards the index binding: the outer
+    // `position(|c| c.path == node.path)` self-probe is dropped and every
+    // forward-link target resolves by binary search over the sorted-by-path
+    // Vec; a wrong index binding would MERGE components whose members
+    // interleave in path-sort order.
+    let dir = temp_dir("overview-clusters-scale");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+
+    // Two 3-node rings whose members interleave in path-sort order
+    // (sorted stems: alp-01(A) alp-02(B) bra-01(B) bra-02(A) cha-01(A)
+    // cha-02(B)) — an index-mapping regression merges them into one
+    // 6-node cluster.
+    for (stem, next) in [
+        ("alp-01", "bra-02"),
+        ("bra-02", "cha-01"),
+        ("cha-01", "alp-01"),
+        ("alp-02", "bra-01"),
+        ("bra-01", "cha-02"),
+        ("cha-02", "alp-02"),
+    ] {
+        doc::create_doc_with(
+            &vault,
+            "doc",
+            stem,
+            Some(&format!("# {stem}\n\nsee [[{next}]]\n")),
+            None::<&str>,
+        )
+        .unwrap();
+    }
+    // Scale fixtures: a 30-node ring, a 20-node chain, and 20 isolated
+    // nodes push the union-find scan cost so the O(n^2) shape is what
+    // gets exercised on every build.
+    for index in 0..30 {
+        let next = format!("ring-{:02}", (index + 1) % 30);
+        let stem = format!("ring-{index:02}");
+        doc::create_doc_with(
+            &vault,
+            "doc",
+            &stem,
+            Some(&format!("# Ring\n\nsee [[{next}]]\n")),
+            None::<&str>,
+        )
+        .unwrap();
+    }
+    for index in 0..20 {
+        let next = if index + 1 < 20 {
+            format!("chain-{:02}", index + 1)
+        } else {
+            "chain-00".to_string()
+        };
+        let stem = format!("chain-{index:02}");
+        doc::create_doc_with(
+            &vault,
+            "doc",
+            &stem,
+            Some(&format!("# Chain\n\nsee [[{next}]]\n")),
+            None::<&str>,
+        )
+        .unwrap();
+    }
+    for index in 0..20 {
+        let stem = format!("solo-{index:02}");
+        doc::create_doc_with(&vault, "doc", &stem, Some("# Solo\n\nbody\n"), None::<&str>).unwrap();
+    }
+
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    let sizes: Vec<usize> = overview.clusters.iter().map(|c| c.size).collect();
+    assert_eq!(
+        sizes[0], 30,
+        "the 30-node ring leads the ranking: {sizes:?}"
+    );
+    assert_eq!(sizes[1], 20, "the 20-node chain is second: {sizes:?}");
+    assert_eq!(sizes[2], 3, "first interleaved component: {sizes:?}");
+    assert_eq!(sizes[3], 3, "second interleaved component: {sizes:?}");
+
+    // The two interleaved components are DISTINCT clusters with exact
+    // membership — the index binding is correct.
+    let interleaved: Vec<Vec<String>> = overview
+        .clusters
+        .iter()
+        .filter(|c| c.size == 3)
+        .map(|c| {
+            let mut members = c.members.clone();
+            members.sort();
+            members
+        })
+        .collect();
+    assert_eq!(interleaved.len(), 2, "the interleaved rings stay separate");
+    let expected_a = ["docs/alp-01.md", "docs/bra-02.md", "docs/cha-01.md"];
+    let expected_b = ["docs/alp-02.md", "docs/bra-01.md", "docs/cha-02.md"];
+    let strings = |members: &[&str]| members.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert!(
+        interleaved.contains(&strings(&expected_a)),
+        "ring A must be its own cluster: {interleaved:?}"
+    );
+    assert!(
+        interleaved.contains(&strings(&expected_b)),
+        "ring B must be its own cluster: {interleaved:?}"
+    );
+
+    // Determinism: a second build (fresh graph over the same vault state)
+    // yields byte-identical clusters.
+    let second = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert_eq!(
+        overview.clusters, second.clusters,
+        "cluster output is deterministic across builds"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The `graph_clusters` union loop must stay sub-quadratic. A microbench
+/// of the naive shape (Σ `forward_links` over all nodes, chain of N docs,
+/// release) measures ~4× per doubling — Θ(n²) — while the claimed
+/// O(n + E·log n) contract predicts ~2.0–2.3×; the union loop resolves
+/// exact stem targets through one [`NodeIndex`] built in O(n), so a chain
+/// (exact-stem links, the common case) grows ~2× per doubling.
+///
+/// Timing is inherently machine-dependent, so the assertion is a
+/// per-doubling RATIO bound: 3.5 sits between quadratic (~4) and linear
+/// (~2) with margin on both sides. Load is equalised across the two phases
+/// by measuring them as an INTERLEAVED pair per repetition (a load burst
+/// hits both sizes alike) after an untimed warm-up, and the statistic is
+/// the MEDIAN of the per-repetition ratios. The cluster
+/// OUTPUT invariant (a chain is exactly one component of size n, for both
+/// sizes) is asserted alongside, so the timing gate can never pass on a
+/// wrong index binding.
+#[test]
+fn graph_clusters_scale_growth_is_subquadratic() {
+    /// Interleaved small/large pairs; the median needs an odd count.
+    const REPETITIONS: usize = 7;
+    /// Quadratic growth measures ~4x per doubling; anything at or above
+    /// this bound is the regression signature.
+    const RATIO_BOUND: f64 = 3.5;
+
+    let chains = |n: usize| -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| {
+                let stem = format!("chain-{i:05}");
+                let next = if i + 1 < n {
+                    format!("chain-{:05}", i + 1)
+                } else {
+                    stem.clone()
+                };
+                (
+                    format!("docs/{stem}.md"),
+                    format!("# {stem}\n\nsee [[{next}]]\n"),
+                )
+            })
+            .collect()
+    };
+    let timed = |graph: &nask_core::graph::Graph| {
+        let start = std::time::Instant::now();
+        let sizes: Vec<usize> = nask_core::graph::graph_clusters(graph)
+            .iter()
+            .map(|cluster| cluster.size)
+            .collect();
+        (start.elapsed(), sizes)
+    };
+
+    let small_graph = nask_core::graph::build_graph(&chains(1000));
+    let large_graph = nask_core::graph::build_graph(&chains(2000));
+    // Warm-up: pay the first-call costs (allocator growth, page faults)
+    // on both sizes outside the measured pairs, so neither phase carries
+    // them and both start from the same warm state.
+    let (_, small_sizes) = timed(&small_graph);
+    let (_, large_sizes) = timed(&large_graph);
+
+    // Deterministic invariant: a chain is one connected component.
+    assert_eq!(small_sizes, vec![1000], "chain of 1000 is one cluster");
+    assert_eq!(large_sizes, vec![2000], "chain of 2000 is one cluster");
+
+    let mut ratios = Vec::with_capacity(REPETITIONS);
+    for _ in 0..REPETITIONS {
+        let (small_time, _) = timed(&small_graph);
+        let (large_time, _) = timed(&large_graph);
+        ratios.push(large_time.as_secs_f64() / small_time.as_secs_f64());
+    }
+    ratios.sort_by(f64::total_cmp);
+    let ratio = ratios[REPETITIONS / 2];
+
+    assert!(
+        ratio < RATIO_BOUND,
+        "graph_clusters grew {ratio:.2}x per doubling (n=1000 -> 2000, median \
+         of {REPETITIONS} interleaved pairs {ratios:.2?}); sub-quadratic \
+         expected (< {RATIO_BOUND}), quadratic measures ~4x"
+    );
+}
+
+/// Perf pin, SCALE test: `Graph::orphans()` over a seeded 10k-node
+/// synthetic graph (the O(N²·L) hot path) must stay bounded in debug. The
+/// fixture is synthesized IN the test; the timer starts after the graph is
+/// built (only the orphan pass is timed). The index makes the orphan pass
+/// ~pure index lookups, so the generous absolute bound absorbs a loaded
+/// CI runner while a real regression to re-resolution trips it. The
+/// in-crate deterministic discriminator
+/// (`orphans_use_precomputed_index_without_re_resolving_links`) is the
+/// fast-failing regression guard; this test is the wall-clock budget pin
+/// (calibrated with a bound ≥5x the measured value).
+#[test]
+fn orphans_index_scale_stays_within_perf_budget() {
+    // 6000-node ring (each node links the next two — never orphan
+    // candidates) + 4000 isolated nodes (the orphan set).
+    let mut files: Vec<(String, String)> = Vec::with_capacity(10_000);
+    for i in 0..6000 {
+        let a = format!("ring-{i:05}");
+        let b = format!("ring-{:05}", (i + 1) % 6000);
+        let c = format!("ring-{:05}", (i + 2) % 6000);
+        files.push((
+            format!("docs/{a}.md"),
+            format!("# {a}\n\nsee [[{b}]] and [[{c}]]\n"),
+        ));
+    }
+    for i in 0..4000 {
+        let stem = format!("iso-{i:05}");
+        files.push((format!("docs/{stem}.md"), format!("# {stem}\n\nbody\n")));
+    }
+    let graph = nask_core::graph::build_graph(&files);
+
+    let start = std::time::Instant::now();
+    let orphans = graph.orphans();
+    let elapsed = start.elapsed();
+    assert_eq!(
+        orphans.len(),
+        4000,
+        "exactly the isolated nodes are orphans (deterministic)"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 0.5,
+        "10k-node orphans() exceeded 500ms debug (post-index ~1-3ms; a reverted \
+         O(N^2*L) re-resolution pass is minutes at this scale): {elapsed:?}"
+    );
+}
+
+/// Perf pin, SCALE test: `dangling()` over the same seeded 10k-node graph
+/// must stay bounded in debug. The indexed resolver makes the pass O(N+E);
+/// the per-link linear `resolve()` (the O(E·N) class) would trip the
+/// generous bound. The in-crate deterministic discriminator
+/// (`dangling_uses_index_without_re_resolving_links`) is the fast-failing
+/// guard; this is the wall-clock budget pin.
+#[test]
+fn dangling_index_scale_stays_within_perf_budget() {
+    let mut files: Vec<(String, String)> = Vec::with_capacity(10_000);
+    for i in 0..6000 {
+        let a = format!("ring-{i:05}");
+        let b = format!("ring-{:05}", (i + 1) % 6000);
+        let c = format!("ring-{:05}", (i + 2) % 6000);
+        files.push((
+            format!("docs/{a}.md"),
+            format!("# {a}\n\nsee [[{b}]] and [[{c}]]\n"),
+        ));
+    }
+    for i in 0..4000 {
+        let stem = format!("iso-{i:05}");
+        files.push((format!("docs/{stem}.md"), format!("# {stem}\n\nbody\n")));
+    }
+    let graph = nask_core::graph::build_graph(&files);
+
+    let start = std::time::Instant::now();
+    let dangling = graph.dangling();
+    let elapsed = start.elapsed();
+    assert_eq!(
+        dangling.len(),
+        0,
+        "the ring + isolated fixture has no dangling links"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 0.5,
+        "10k-node dangling() exceeded 500ms debug (post-index ~1-3ms; a reverted \
+         O(E*N) linear-resolve pass is seconds at this scale): {elapsed:?}"
+    );
+}
+
+#[test]
+fn vault_overview_version_is_stable_per_vault_state() {
+    // The same vault state yields the same overview version; a mutation
+    // invalidates it.
+    let dir = temp_dir("overview-version");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc_with(&vault, "doc", "One", Some("# One\n\nbody\n"), None::<&str>).unwrap();
+
+    let first = nask_core::graph::vault_overview(&vault).expect("overview");
+    let second = nask_core::graph::vault_overview(&vault).expect("overview");
+    assert_eq!(first.version, second.version, "stable per vault state");
+
+    // A mutation changes the graph fingerprint -> the overview version.
+    doc::create_doc_with(&vault, "doc", "Two", Some("# Two\n\nbody\n"), None::<&str>).unwrap();
+    let third = nask_core::graph::vault_overview(&vault).expect("overview");
+    assert_ne!(
+        first.version, third.version,
+        "a mutation invalidates the overview version"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The archived pseudo-path is config-derived — a custom `paths.issues`
+/// layout displays archived records under the configured tree, matching
+/// the index's construction.
+#[test]
+fn archived_node_path_follows_configured_issues_root() {
+    let dir = temp_dir("scan-paths-archive");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::create_dir_all(dir.join("board")).unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let mut issue = issue::create_issue(&vault, "Archived", None).unwrap();
+    issue.close("done", "2026-09-14T00:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    let expected = format!("board/.archive/closed.jsonl#{}", issue.id);
+    let graph = build_vault_graph(&vault).unwrap();
+    let archived = graph
+        .archived()
+        .iter()
+        .find(|node| node.id == issue.id)
+        .expect("archived node");
+    assert_eq!(
+        archived.path, expected,
+        "the archived display path follows the configured issues root"
+    );
+    assert!(
+        dir.join("board/.archive/closed.jsonl").is_file(),
+        "the archive lives under the configured tree"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The unified `neighbors` view resolves an archived id through the same
+/// config-derived key, so traversal on the archived node works under a
+/// custom `paths.issues` layout.
+#[test]
+fn neighbors_on_an_archived_id_follows_configured_issues_root() {
+    let dir = temp_dir("scan-paths-archive-neighbors");
+    fs::create_dir_all(dir.join(".nask")).unwrap();
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::create_dir_all(dir.join("board")).unwrap();
+
+    let vault = Vault::discover(&dir).unwrap();
+    let mut issue = issue::create_issue(&vault, "Archived", None).unwrap();
+    issue.close("done", "2026-09-14T00:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+
+    let result = nask_core::unified::read_view(
+        &vault,
+        &issue.id,
+        nask_core::unified::ReadView::Neighbors,
+        &nask_core::unified::ReadViewOptions::default(),
+    )
+    .expect("neighbors view resolves an archived id under a custom layout");
+    match result {
+        nask_core::unified::ReadViewResult::Neighbors(neighbors) => {
+            assert_eq!(
+                neighbors.node.path,
+                format!("board/.archive/closed.jsonl#{}", issue.id)
+            );
+            assert_eq!(neighbors.node.kind, "archived");
+        }
+        other => panic!("expected the neighbors view, got {other:?}"),
+    }
+    fs::remove_dir_all(&dir).ok();
+}

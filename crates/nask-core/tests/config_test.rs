@@ -1,0 +1,441 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Config registry + read surface: the
+//! single-source registry, `list`/`get`, the loader-resolved `effective`
+//! view, discovery (`where`), and candidate `check` findings.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use nask_core::config::{self, ConfigError, ConfigValueSource};
+use nask_core::tool_filter::ToolAnnotation;
+use nask_core::vault::Vault;
+
+/// The known-tool table the frontends pass to the gating checks.
+fn annotations() -> Vec<ToolAnnotation> {
+    [
+        ("read", false),
+        ("edit", true),
+        ("validate", false),
+        ("vault_info", false),
+        ("doc_create", true),
+        ("doc_delete", true),
+    ]
+    .into_iter()
+    .map(|(name, destructive)| ToolAnnotation {
+        name: name.to_string(),
+        destructive,
+    })
+    .collect()
+}
+
+/// A fresh temp vault with the minimal init config.
+fn temp_vault(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-config-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Vault::init(&dir, "TEST").unwrap();
+    dir
+}
+
+/// Append text to the vault config.
+fn append_config(root: &std::path::Path, text: &str) {
+    let path = root.join(".nask/nask.yaml");
+    let mut current = fs::read_to_string(&path).unwrap();
+    if !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(text);
+    fs::write(&path, current).unwrap();
+}
+
+#[test]
+fn registry_rows_are_unique_wellformed_and_host_the_c8_seam() {
+    let mut seen = BTreeSet::new();
+    for entry in config::REGISTRY {
+        assert!(
+            seen.insert(entry.key),
+            "duplicate registry key: {}",
+            entry.key
+        );
+        assert!(!entry.key.is_empty());
+        assert!(
+            entry.key.split('.').all(|segment| !segment.is_empty()),
+            "empty dotted segment in {}",
+            entry.key
+        );
+        assert!(!entry.effect.is_empty(), "missing effect on {}", entry.key);
+        assert!(!entry.domain.label().is_empty());
+    }
+    // Dynamic rows carry `<...>` placeholders, so the statuses/fields
+    // registry folds into this table (not a second one).
+    let dynamic: Vec<&str> = config::REGISTRY
+        .iter()
+        .filter(|entry| entry.dynamic)
+        .map(|entry| entry.key)
+        .collect();
+    assert!(
+        dynamic.iter().any(|key| key.contains("<type>")),
+        "dynamic doc/type rows present: {dynamic:?}"
+    );
+    assert!(
+        dynamic.iter().any(|key| key.contains("<name>")),
+        "dynamic field rows present: {dynamic:?}"
+    );
+    // Every top-level block nask reads has at least one row.
+    for block in [
+        "version",
+        "prefix",
+        "author",
+        "projects",
+        "paths",
+        "status_fsm",
+        "status_custom",
+        "status_sequence",
+        "status_exit_rules",
+        "status_oslc_state",
+        "types",
+        "doc_types",
+        "issue_fields",
+        "disabled_templates",
+        "doc_sections",
+        "conformance",
+        "lint",
+        "archive",
+        "index",
+        "graph",
+        "tools",
+        "git_links",
+    ] {
+        assert!(
+            config::REGISTRY
+                .iter()
+                .any(|entry| entry.key == block || entry.key.starts_with(&format!("{block}."))),
+            "no registry row for block {block:?}"
+        );
+    }
+}
+
+#[test]
+fn list_reports_file_default_and_unrecognized_keys() {
+    let root = temp_vault("list");
+    append_config(&root, "index:\n  auto: false\nbogus_top_key: 1\n");
+    let vault = Vault::discover(&root).unwrap();
+
+    let list = config::list(&vault).unwrap();
+    assert_eq!(list.root, vault.root);
+    assert!(list.file.ends_with(".nask/nask.yaml"));
+    assert!(list.version.starts_with("sha256:"), "token minted");
+
+    let by_key = |key: &str| {
+        list.entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .unwrap_or_else(|| panic!("missing registry row {key}: run list"))
+    };
+    // A file-set value reads back with file source.
+    let auto = by_key("index.auto");
+    assert!(auto.present);
+    assert_eq!(auto.value.as_deref(), Some("false"));
+    assert_eq!(auto.source, ConfigValueSource::File);
+    assert_eq!(auto.set_ability, "set");
+    // A defaulted value reports its default and source.
+    let hard_limit = by_key("archive.hard_limit");
+    assert!(!hard_limit.present);
+    assert_eq!(hard_limit.value.as_deref(), None);
+    assert_eq!(hard_limit.default.as_deref(), Some("1000"));
+    assert_eq!(hard_limit.source, ConfigValueSource::Default);
+    // Read-only and file-only verdicts are carried.
+    assert_eq!(by_key("version").set_ability, "read-only");
+    assert_eq!(by_key("paths.docs").set_ability, "file");
+    assert_eq!(by_key("tools.preset").set_ability, "file");
+    // Unknown top-level keys surface as unrecognized.
+    assert_eq!(list.unrecognized, vec!["bogus_top_key".to_string()]);
+}
+
+#[test]
+fn get_returns_one_row_and_suggests_close_matches() {
+    let root = temp_vault("get");
+    let vault = Vault::discover(&root).unwrap();
+
+    let entry = config::get(&vault, "archive.hard_limit").unwrap();
+    assert_eq!(entry.entry.key, "archive.hard_limit");
+    assert_eq!(entry.entry.default.as_deref(), Some("1000"));
+    // The view carries the file's current version token.
+    assert_eq!(
+        entry.version,
+        config::version_token(&config::read_text(&vault).unwrap()),
+        "get serves the token of the bytes it read"
+    );
+
+    // Concrete instances of a dynamic row resolve and report presence.
+    append_config(&root, "issue_fields:\n  sprint:\n    kind: mandatory\n");
+    let dynamic = config::get(&vault, "issue_fields.sprint.kind").unwrap();
+    assert_eq!(dynamic.entry.key, "issue_fields.sprint.kind");
+    assert!(dynamic.entry.dynamic);
+    assert_eq!(dynamic.entry.value.as_deref(), Some("mandatory"));
+
+    let unknown = config::get(&vault, "archive.hard_limt").unwrap_err();
+    let ConfigError::UnknownKey { key, suggestions } = unknown else {
+        panic!("unknown keys must carry suggestions");
+    };
+    assert_eq!(key, "archive.hard_limt");
+    assert!(
+        suggestions.iter().any(|s| s == "archive.hard_limit"),
+        "close match named: {suggestions:?}"
+    );
+}
+
+#[test]
+fn get_surfaces_env_shadowing_for_paths_and_author() {
+    let root = temp_vault("env");
+    let vault = Vault::discover(&root).unwrap();
+    temp_env::with_var("NASK_DOCS_DIR", Some("elsewhere/docs"), || {
+        let entry = config::get(&vault, "paths.docs").unwrap();
+        assert_eq!(entry.entry.source, ConfigValueSource::Env);
+        assert_eq!(entry.entry.value.as_deref(), Some("elsewhere/docs"));
+        assert_eq!(entry.entry.env, Some("NASK_DOCS_DIR"));
+    });
+}
+
+#[test]
+fn effective_resolves_the_runtime_view() {
+    let root = temp_vault("effective");
+    append_config(
+        &root,
+        "status_fsm: true\n\
+         status_custom: review,needs_changes,fix,re_review,integrate\n\
+         status_sequence: open,in_progress,review,fix,re_review,integrate,closed\n\
+         status_exit_rules: review:fix,needs_changes,integrate,blocked,deferred\n\
+         tools:\n  deny: [edit]\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+
+    let effective = config::effective(&vault, &annotations(), &["validate", "vault_info"]).unwrap();
+    assert_eq!(effective.workflow.mode, "fsm");
+    assert!(effective.workflow.fsm);
+    assert_eq!(
+        effective.workflow.sequence,
+        vec![
+            "open",
+            "in_progress",
+            "review",
+            "fix",
+            "re_review",
+            "integrate",
+            "closed"
+        ]
+    );
+    assert_eq!(effective.archive.hard_limit, 1000);
+    assert!(effective.index_auto);
+    assert_eq!(effective.graph_stale_policy, "rebuild");
+    assert!(effective.tools.disabled.contains(&"edit".to_string()));
+    assert!(effective.tools.enabled.contains(&"read".to_string()));
+    assert!(
+        effective.doc_types.contains(&"adr".to_string()),
+        "schema type list: {:?}",
+        effective.doc_types
+    );
+}
+
+#[test]
+fn where_reports_discovery_and_env_overrides() {
+    let root = temp_vault("where");
+    let vault = Vault::discover(&root).unwrap();
+    let where_is = config::where_is(&vault).unwrap();
+    assert_eq!(where_is.root, vault.root);
+    assert!(where_is.file.ends_with(".nask/nask.yaml"));
+    assert!(where_is.exists);
+    assert_eq!(
+        where_is.version,
+        config::version_token(&config::read_text(&vault).unwrap()),
+        "where serves the token of the bytes it read"
+    );
+    temp_env::with_var("NASK_ISSUES_DIR", Some("alt/issues"), || {
+        let shadowed = config::where_is(&vault).unwrap();
+        assert!(
+            shadowed
+                .env
+                .iter()
+                .any(|(name, value)| name == "NASK_ISSUES_DIR" && value == "alt/issues")
+        );
+    });
+}
+
+#[test]
+fn check_reports_candidate_loader_findings() {
+    let root = temp_vault("check");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The current file is clean.
+    let clean = config::check(&vault, &annotations()).unwrap();
+    assert!(clean.findings.is_empty(), "{:?}", clean.findings);
+
+    // A candidate that would not load is rejected with findings (never
+    // silently accepted): an unknown tool name is fatal at startup.
+    let findings = config::validate_text(&vault, "tools:\n  deny: [doc_delte]\n", &annotations());
+    assert!(
+        findings.iter().any(|f| f.contains("doc_delte")),
+        "unknown tool name must be a finding: {findings:?}"
+    );
+
+    // An invalid status machine (fsm without sequence) is a finding too.
+    let findings = config::validate_text(&vault, "status_fsm: true\n", &annotations());
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.to_lowercase().contains("sequence")),
+        "missing sequence must be a finding: {findings:?}"
+    );
+
+    // A candidate that only adds an unknown top-level key stays accepted
+    // (loaders ignore unknown keys; they surface as unrecognized).
+    let findings = config::validate_text(&vault, "some_future_key: 1\n", &annotations());
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+// ─────────────────────────────────────────────────────────────────────
+
+/// `config check` must flag an `id_length` key (the
+/// `ids.rs` loud rejection) and a `git_links` value its loader
+/// hard-fails on; missing either would report `config ok`.
+#[test]
+fn check_flags_id_length_and_broken_git_links() {
+    for (name, bad) in [
+        ("id-length", "id_length: 8\n"),
+        ("git-links", "git_links:\n  max_commits: notanumber\n"),
+    ] {
+        let root = temp_vault(&format!("check-f1-{name}"));
+        append_config(&root, bad);
+        let vault = Vault::discover(&root).unwrap();
+        let check = config::check(&vault, &annotations()).unwrap();
+        assert!(
+            !check.findings.is_empty(),
+            "{name}: a broken config must not report ok"
+        );
+        let rendered = check.findings.join("\n");
+        assert!(
+            rendered.contains("id_length")
+                || rendered.contains("max_commits")
+                || rendered.contains("invalid"),
+            "{name}: finding names the loader: {rendered}"
+        );
+    }
+}
+
+/// The structural gate: every loader the candidate validator runs has
+/// a bad-candidate row here, and every row is exercised. A loader added
+/// to `validate_text` without a row fails the inventory comparison —
+/// the "candidate validation misses a loader" risk made mechanical.
+#[test]
+fn candidate_validation_covers_every_loader() {
+    let root = temp_vault("loader-coverage");
+    let vault = Vault::discover(&root).unwrap();
+
+    // (loader name, candidate that must fail it, a needle in its finding)
+    let cases: &[(&str, &str, &str)] = &[
+        ("workflow", "status_fsm: true\n", "sequence"),
+        (
+            "status_oslc_state",
+            "status_oslc_state:\n  fix: Reviewed\n",
+            "fix",
+        ),
+        ("types", "types:\n  task:\n    leaf: notabool\n", "types"),
+        ("archive", "archive:\n  format: bogus\n", "archive"),
+        (
+            "doc_sections",
+            "doc_sections:\n  default:\n    bogus: true\n",
+            "doc_sections",
+        ),
+        (
+            "schema",
+            "issue_fields:\n  id:\n    kind: mandatory\n",
+            "issue_fields",
+        ),
+        (
+            "disabled_templates",
+            "disabled_templates: [no-such-template]\n",
+            "no-such-template",
+        ),
+        ("lint.blocks", "lint:\n  blocks: bogus\n", "lint.blocks"),
+        ("index.auto", "index:\n  auto: notabool\n", "index.auto"),
+        (
+            "graph.stale_policy",
+            "graph:\n  stale_policy: sometimes\n",
+            "graph.stale_policy",
+        ),
+        ("projects", "projects: nope\n", "projects"),
+        ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
+        ("paths", "paths:\n  docs: .\n", "paths.docs"),
+        (
+            "git_links",
+            "git_links:\n  max_commits: notanumber\n",
+            "git_links",
+        ),
+        ("id_length", "id_length: 8\n", "id_length"),
+    ];
+    for (name, candidate, needle) in cases {
+        let findings = config::validate_text(&vault, candidate, &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.starts_with(&format!("{name}: "))),
+            "{name}: the loader must run and prefix its finding: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|finding| finding.contains(needle)),
+            "{name}: finding must carry {needle:?}: {findings:?}"
+        );
+    }
+
+    let covered: BTreeSet<&str> = cases.iter().map(|(name, _, _)| *name).collect();
+    let loaders: BTreeSet<&str> = config::validated_loaders().collect();
+    assert_eq!(
+        covered, loaders,
+        "a loader in validate_text lacks a coverage row (or vice versa)"
+    );
+}
+
+#[test]
+fn conformance_writes_defaults_report_and_opts_into_block() {
+    // The write-strictness opt-in: `conformance.writes: report | block`,
+    // default `report`; an explicit `block` restores the write-time
+    // rejection of newly introduced markdown and Error-severity
+    // conformance findings.
+    let root = temp_vault("conformance-writes");
+    let vault = Vault::discover(&root).unwrap();
+
+    // Default: `report` (resolved from the registry row).
+    let entry = config::get(&vault, "conformance.writes").unwrap();
+    assert_eq!(entry.entry.default.as_deref(), Some("report"));
+    assert_eq!(entry.entry.source, ConfigValueSource::Default);
+    assert_eq!(
+        vault.conformance_writes_mode().unwrap(),
+        nask_core::conformance::ConformanceWrites::Report
+    );
+
+    // Explicit opt-in: `block`.
+    append_config(&root, "conformance:\n  writes: block\n");
+    let entry = config::get(&vault, "conformance.writes").unwrap();
+    assert_eq!(entry.entry.value.as_deref(), Some("block"));
+    assert_eq!(
+        vault.conformance_writes_mode().unwrap(),
+        nask_core::conformance::ConformanceWrites::Block
+    );
+
+    // Unknown value: loud, never a silent fallback to `report`.
+    let unknown = temp_vault("conformance-writes-unknown");
+    append_config(&unknown, "conformance:\n  writes: sometimes\n");
+    let unknown_vault = Vault::discover(&unknown).unwrap();
+    let error = unknown_vault.conformance_writes_mode().unwrap_err();
+    assert!(
+        error.to_string().contains("conformance.writes"),
+        "the refusal names the key: {error}"
+    );
+}

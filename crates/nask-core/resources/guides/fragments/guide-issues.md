@@ -1,0 +1,120 @@
+# Issues: statuses, transitions, and types
+
+Issues are the tracked work queue: one Markdown file per issue, filed
+under its status directory, with frontmatter facts (type, status,
+priority, labels, parent) and a body. This page explains how an issue
+moves through its status machine, what each status allows, and how the
+issue type map shapes creation, hierarchy, and closure.
+
+## How issue statuses work
+
+An issue lives at `issues/<status>/<ID>-<slug>.md`; its directory
+matches its `status` field. The status set, the allowed transitions,
+and the close rule come from the vault's status machine. `vault_info`
+reports the effective machine for the vault you are working in; the
+generated `Status machine` section renders the two built-in machines.
+
+A vault with no `status_*` keys runs the built-in simple machine:
+`open`, `in_progress`, `blocked`, and `deferred` move freely among
+themselves (forward, backward, sideways), and only `in_progress` — the
+done-adjacent status — may close. A close from `open`, `blocked`, or
+`deferred` rejects with a message naming the allowed targets; move to
+`in_progress` first. Closing also requires a non-empty reason and
+rejects unchecked `## Subtasks` items unless forced.
+
+A transition that violates the machine rejects loudly: the message
+names the allowed targets, the close-only rule when the target is
+`closed`, and the escape hatch when one exists. Read the error — it
+carries the way out. Moving an issue is always `issue_update` with a
+`status` value; `closed` moves through close (with its reason and
+subtask guard-rails), and `--reopen` returns a closed issue to `open`.
+
+The full review-as-state machine is opt-in: `nask init --workflow fsm`
+writes the `status_*` keys, or add them to `.nask/nask.yaml`. Its
+sequence runs `open` → `in_progress` → `review` → `fix` → `re_review` →
+`integrate` → `closed`; a rule'd status may only move to its listed
+targets. The close wall gates the transition to `closed`: under the FSM
+only `integrate` may close directly. `deferred` is the universal escape
+hatch — off-sequence and rule-less, enterable from any non-terminal status,
+and free to exit anywhere, including `closed` (so it closes too). A
+vault with `status_fsm: false` leaves transitions free-form. Status
+directories are created for the machine's reachable statuses; `nask
+vault doctor fix` materialises any missing ones.
+
+## Issue types and hierarchy
+
+Every issue carries a type from the vault's type map — the built-in
+default map is `task`, `bug`, `feature`, `sub-issue`, and `epic`.
+Validation and roll-up follow the map: a `leaf: true` type is
+child-only — it requires a parent and may never be a parent itself
+(`sub-issue` in the default map); a `done_when_children_done: true`
+type rolls progress up from its children and doctor suggests closing it
+once every child is closed (`epic` in the default map). Every other
+type may parent and be parented.
+
+Parent edges are managed with `parent` on `issue_update` and
+`issue_create`: the parent must exist, must not be a leaf type or a
+trashed issue, and the edge may not form a cycle. Setting `parent` to
+an empty value clears the edge — rejected for a leaf-type issue, which
+requires a parent. Id aliases (a path, the file stem, `<id>.md`)
+resolve, and the edge stores the canonical id. Enumerating the live
+children of an issue is `list` with `parent` set to its id.
+
+Per-type `initial`, `sequence`, and `exit_rules` override the flat
+machine for that type; they are configured in the `types:` map of
+`.nask/nask.yaml`.
+
+## Creating and updating issues
+
+`issue_create` takes the type, a birth-state priority and labels, and
+an optional parent. A bundled template named after a declared type
+infers that type (`--template epic` creates an `epic`); an explicit
+type always wins, and every other template shapes only the body. The
+bundled issue templates are `task`, `bug`, `feature`, `sub-issue`,
+`epic`, `chore`, `qa-review`, and `security-review`.
+
+`issue_update` changes type, status, priority, labels, parent, close,
+and reopen, and it carries the `subtask` op for `## Subtasks`
+checklists (toggling an item's state; the item text comes from the
+template or the body). Every update takes the `expect_version` token
+from your last read, so a concurrent edit lands as a stale-version
+error instead of a silent overwrite. Reading an issue in full is the
+`read` tool's `full` view; pass `all: true` to include the managed
+`## Comments` and `## History` lines, or list just the comments with
+`list_elements`.
+
+The body is whole-container: `issue_update`'s body replaces the entire
+`## Description` content container — a leading `## Description` heading
+is normalised away and any sibling section inside the container (for
+example `## Context` or `## Subtasks`) is destroyed — so it is refused
+unless `allow_replace` is set. For a targeted change use a
+section-scoped edit or a relationships op instead; frontmatter,
+`## History`, and `## Comments` are the only protected regions, and a
+type change re-validates the current status against the new type's
+machine.
+
+## Archive and reopen
+
+Closing keeps the live issue file in place; compaction folds closed
+issues into the JSONL archive, where the record is the durable
+history. `vault archive hydrate` materialises an archived record back
+to markdown with its slug, comments, history, linked commits, and
+hand-added fields intact, and leaves both the status and the record
+unchanged — the live file shadows the record. Reopening
+(`issue_update` with `--reopen`) is the status transition back to
+`open` and implies hydration. The read-only archive reports are
+`vault archive list`, `vault archive inspect`, and `vault archive
+verify`. Compaction touches only closed issues (naming a non-closed one
+is refused); `dry_run` lists what would compact without writing, and a
+re-run over an already-archived set is a no-op. Hydration's
+`if_missing` turns a live-file collision into a no-op and `force`
+overwrites the live file, bypassing the `archive.hydrate_statuses`
+gate; the whole request is classified before any write.
+
+## Live data and tuning
+
+`vault_info` reports this vault's effective status machine and issue
+type map — the values the tools enforce, including any configured
+overrides. The `status_*` keys tune the machine and the `types:` map
+tunes the type map: `nask://config/workflows` and
+`nask://config/issue-types` document both.

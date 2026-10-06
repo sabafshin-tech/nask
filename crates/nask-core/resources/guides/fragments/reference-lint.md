@@ -1,0 +1,99 @@
+# Lint rules: nask policy and the rumdl catalogue
+
+Nask lints in-process with the pinned `rumdl` library's Markdown rules
+plus its own native rules, and it curates the default set: rules that
+conflict with the canonical document format are disabled, and a small
+set of opt-in rules ships enabled. This page covers the policy, the
+override mechanics, and the native rule ids; the generated section
+closes with the full rule catalogue.
+
+## The default rule set
+
+Six Markdown rules are disabled by default because they conflict with
+nask's canonical output:
+
+| Rule | Why it is disabled |
+| --- | --- |
+| `MD012` | an empty `## Description` renders consecutive blank lines in the canonical issue format |
+| `MD013` | line length: URLs, tables, and code samples exceed any reasonable limit |
+| `MD025` | the frontmatter `title:` counts as an implicit H1, so the canonical body heading always duplicates it |
+| `MD033` | the canonical `<details>`/`<summary>` blocks are inline HTML; the native `DETAILS` rule validates their structure |
+| `MD072` | the canonical output writes `type` before `title` |
+| `MD082` | template skeletons are `# Title` followed directly by `## Section` headings |
+
+Everything else the library ships default-on runs. The canonical writer
+emits the line and spacing rules clean, so hand edits surface them:
+blank lines around fences and lists (`MD031`, `MD032`), bare URLs
+(`MD034`), fenced-code languages (`MD040`), and blank lines around
+tables (`MD058`). `MD024` runs with its default same-parent semantics —
+the same text at a different level or under a different parent stays
+allowed. `MD001`, `MD014`, and `MD064` are never disabled.
+
+## Curated opt-ins
+
+These rules are off in the library's default set and enabled by nask's
+curation:
+
+| Rule | Curation |
+| --- | --- |
+| `MD060` | table format with the `compact` style and `aligned-delimiter = false` — the shape the table writer emits |
+| `MD070` | nested fence collisions |
+| `MD073` | hand-written `<!-- toc -->` blocks; the auto table of contents is marker-free, so tool output stays inert |
+| `MD080` | heading-anchor collisions at H1 and H2 (`levels = [1, 2]`), so repeatable `###` subsections never collide |
+| `MD083` | mojibake |
+| `MD084` | invisible characters |
+| `MD085` | paragraph continuation indent |
+| `MD088` | look-alike Unicode quotes |
+
+`MD063` (heading capitalization) and `MD087` (unused disable comments)
+stay off: the first would impose a case style on authored headings, and
+the second's findings arrive through a report path the lint run does not
+use.
+
+## Vault overrides
+
+A vault `.rumdl.toml` overrides the curation through the same surface
+the library defines: the `[global]` rule lists — `enable`, `disable`,
+`extend-enable`, `extend-disable`, and the `all` keyword — decide rule
+inclusion, with the optional `flavor` setting, and the `[MD060]` section
+overrides that rule's configuration (`enabled = false` turns it off
+authoritatively; `style = "any"` relaxes the format check). Every other
+per-rule section is ignored: the rule lists and the `MD060` section are
+the supported override surface. `respect-gitignore` and the `exclude`
+globs scope which files are walked, and an unknown rule id is a loud
+error.
+
+## Native rules
+
+Nask's own checks report these rule ids; the full catalogue of Markdown
+rules follows in the generated section.
+
+| Id | Reports |
+| --- | --- |
+| `PARSE` | a document that does not parse |
+| `SCHEMA` | a frontmatter that fails the type's schema |
+| `VALUE` | a frontmatter value of the wrong type |
+| `WIKILINK` | a wikilink that does not resolve |
+| `MARKDOWN-LINK` | a Markdown link that violates the link rules |
+| `SELF-LINK` | a body link resolving to its own source node |
+| `LAYOUT` | a managed file outside the expected layout |
+| `TYPE` | an issue type that is not configured |
+| `SUBTASKS` | an issue closed with unchecked subtask items |
+| `HIERARCHY` | an issue closed with open children |
+| `DETAILS` | a `<details>` block without a usable `<summary>` |
+| `TABLE-SEPARATOR` | over-long GFM table delimiters |
+| `SLUG-MISMATCH` | an issue filename slug that does not match its title |
+| `MISSING-PROJECT` | a missing `project` field while `projects:` is configured |
+| `UNKNOWN-PROJECT` | a `project` value not in the configured list |
+| `AMBIGUOUS-WIKILINK` | a stem that matches several nodes |
+| `RELATED` | an empty `## Related` section |
+| `RELISSUE` | an issue reference that must be a wikilink |
+| `RELTARGET` | a `## Related` target that does not resolve |
+| `HISTORY` | a History section that violates its append-only shape |
+| `COMMENTS` | a Comments block that violates the thread shape |
+| `SUPERSEDE-CYCLE` | a supersede graph cycle |
+| `SUPERSEDE-SELF` | a self-referencing supersede edge |
+| `SUPERSEDE-ORPHAN` | a supersede edge whose id does not resolve |
+| `SUPERSEDE-SYMMETRY` | a missing or inverted `superseded_by` entry |
+| `SUPERSEDE-ADR` | an ADR superseding a lower-numbered ADR |
+| `ARCHIVE` | an archive record that fails its integrity checks |

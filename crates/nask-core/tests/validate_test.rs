@@ -1,0 +1,194 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! `validate_run` tests: the shared validate + lint runner
+//! both frontends call, so the CLI `validate` and the MCP `validate` tool
+//! cannot drift. Covers whole-vault and scoped runs, schema violations vs
+//! lint findings, the `findings_only` prune, and the typed target-
+//! resolution errors.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::path::PathBuf;
+
+use nask_core::lint::LintError;
+use nask_core::validate::{ValidateOptions, validate_run};
+use nask_core::vault::Vault;
+
+fn vault_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nask-validate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn init_vault(name: &str) -> Vault {
+    Vault::init(&vault_dir(name), "TEST").expect("init")
+}
+
+/// A schema-valid, lint-clean doc.
+const GOOD_DOC: &str = "---\ntype: \"doc\"\ntitle: \"Good\"\n---\n\n# Good\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [[good]]\n";
+
+/// A schema-valid doc with a dangling link (lint finding, no violation).
+const LINTY_DOC: &str = "---\ntype: \"doc\"\ntitle: \"Linty\"\n---\n\n# Linty\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [gone](docs/gone.md)\n";
+
+/// An `adr` without the mandatory `status` field (schema violation).
+const BAD_ADR: &str = "---\ntype: \"adr\"\ntitle: \"Bad Adr\"\n---\n\n# Bad Adr\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [[bad-adr]]\n";
+
+fn seed_vault(name: &str) -> Vault {
+    let vault = init_vault(name);
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    std::fs::write(vault.docs_dir().join("good.md"), GOOD_DOC).unwrap();
+    std::fs::write(vault.docs_dir().join("linty.md"), LINTY_DOC).unwrap();
+    std::fs::write(vault.docs_dir().join("bad-adr.md"), BAD_ADR).unwrap();
+    vault
+}
+
+#[test]
+fn whole_vault_run_reports_violations_and_findings() {
+    // Schema violations and lint findings ride ONE report: the violation
+    // list is the schema channel, `findings` the per-file lint channel
+    // (both frontends serialize the same shape).
+    let vault = seed_vault("whole");
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: false,
+        },
+    )
+    .expect("run");
+    assert_eq!(run.validated, 3, "every doc is checked");
+    assert_eq!(run.violations.len(), 1, "{:?}", run.violations);
+    assert!(
+        run.violations[0].contains("bad-adr.md") && run.violations[0].contains("status"),
+        "the violation names the file and the missing field: {:?}",
+        run.violations
+    );
+    assert_eq!(run.findings.len(), 3, "clean files are included by default");
+    let linty = run
+        .findings
+        .iter()
+        .find(|report| report.path.ends_with("linty.md"))
+        .expect("linty report");
+    assert!(
+        linty
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "MARKDOWN-LINK"),
+        "the dangling link is reported: {:?}",
+        linty.findings
+    );
+    let good = run
+        .findings
+        .iter()
+        .find(|report| report.path.ends_with("good.md"))
+        .expect("good report");
+    assert!(good.is_clean(), "{:?}", good.findings);
+}
+
+#[test]
+fn paths_scope_both_phases() {
+    let vault = seed_vault("scoped");
+    let paths = [PathBuf::from("docs/linty.md")];
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect("run");
+    assert_eq!(run.validated, 1);
+    assert!(run.violations.is_empty());
+    assert_eq!(run.findings.len(), 1);
+    assert!(run.findings[0].path.ends_with("linty.md"));
+}
+
+#[test]
+fn directory_targets_recurse() {
+    let vault = seed_vault("dir");
+    let paths = [PathBuf::from("docs")];
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect("run");
+    assert_eq!(run.validated, 3);
+}
+
+#[test]
+fn findings_only_prunes_clean_files() {
+    let vault = seed_vault("findings-only");
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .expect("run");
+    assert_eq!(run.validated, 3, "the checked count is unchanged");
+    assert_eq!(
+        run.findings.len(),
+        2,
+        "only files with findings or failing blocks survive: {:?}",
+        run.findings.iter().map(|r| &r.path).collect::<Vec<_>>()
+    );
+    assert!(
+        run.findings
+            .iter()
+            .all(|report| !report.path.ends_with("good.md")),
+        "the clean file is pruned"
+    );
+}
+
+#[test]
+fn paths_outside_the_vault_are_rejected() {
+    let vault = seed_vault("outside");
+    // The sibling file EXISTS: containment binds on canonical forms, so
+    // this is a containment rejection, not a not-found fallback.
+    let outside = std::env::temp_dir().join(format!(
+        "nask-validate-outside-file-{}.md",
+        std::process::id()
+    ));
+    std::fs::write(&outside, "outside\n").unwrap();
+    let paths = [outside.clone()];
+    let error = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect_err("outside path must be rejected");
+    assert!(
+        matches!(error, LintError::PathOutsideVault { .. }),
+        "{error:?}"
+    );
+    std::fs::remove_file(&outside).ok();
+}
+
+#[test]
+fn missing_targets_are_rejected() {
+    let vault = seed_vault("missing");
+    let paths = [PathBuf::from("docs/nope.md")];
+    let error = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect_err("missing path must be rejected");
+    assert!(matches!(error, LintError::PathNotFound { .. }), "{error:?}");
+}

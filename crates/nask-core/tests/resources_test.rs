@@ -1,0 +1,720 @@
+// Copyright 2026 Afshin Sabahi (sabafshin)
+// SPDX-License-Identifier: MIT
+
+//! Bundled resource layout tests: every content-like string
+//! ships under `resources/`; the embedded consts resolve to those files
+//! and parse as the data they claim to be.
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests exercise failure paths and unwrap freely"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use nask_core::archive::ArchiveConfig;
+use nask_core::resources;
+use nask_core::workflow::{DEFAULT_CONFIG_YAML, TypeMachine};
+
+/// The bundled resource root for the core crate.
+fn resources_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
+}
+
+fn read_relative(path: &str) -> String {
+    fs::read_to_string(resources_root().join(path)).expect(path)
+}
+
+/// The repository root (`crates/nask-core` → `../..`).
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+/// One wiki-tree source page (or generated mirror).
+fn wiki_page(path: &str) -> String {
+    fs::read_to_string(repo_root().join("wiki").join(path))
+        .unwrap_or_else(|error| panic!("wiki/{path}: {error}"))
+}
+
+/// The served bytes of one registry page — the bytes every read channel
+/// returns.
+fn served_page(uri: &str) -> String {
+    let page = nask_core::guide::page_by_uri(uri).unwrap_or_else(|| panic!("{uri} is registered"));
+    match &page.source {
+        nask_core::guide::PageSource::Authored { body, .. } => (*body).to_string(),
+        nask_core::guide::PageSource::Runtime { bytes } => bytes.render(),
+    }
+}
+
+#[test]
+fn guides_prompts_schema_and_gitignore_load_from_resource_files() {
+    for (embedded, path) in [
+        (resources::VAULT_GUIDE, "guides/vault-guide.md"),
+        (resources::PROMPT_VAULT_GUIDE, "prompts/vault-guide.md"),
+        (resources::PROMPT_NEW_ADR, "prompts/new_adr.md"),
+        (resources::PROMPT_TRIAGE_ISSUE, "prompts/triage_issue.md"),
+        (resources::DEFAULT_SCHEMA_YAML, "schemas/default.yaml"),
+        (
+            resources::ARCHIVE_GITIGNORE_SECTION,
+            "misc/archive-gitignore.txt",
+        ),
+        (
+            resources::VAULT_GITIGNORE_SECTION,
+            "misc/vault-gitignore.txt",
+        ),
+        (
+            resources::SCOPED_NASK_GITIGNORE,
+            "misc/scoped-nask-gitignore.txt",
+        ),
+        (
+            resources::SCOPED_DOCS_GITIGNORE,
+            "misc/scoped-docs-gitignore.txt",
+        ),
+        (
+            resources::SCOPED_ISSUES_GITIGNORE,
+            "misc/scoped-issues-gitignore.txt",
+        ),
+    ] {
+        let on_disk = read_relative(path);
+        assert!(!on_disk.trim().is_empty(), "{path} must not be empty");
+        assert_eq!(embedded, on_disk, "embedded const must load {path}");
+    }
+}
+
+#[test]
+fn default_config_fragment_parses_as_types_and_archive_config() {
+    // The built-in default fragment: a vault without a `types:` key
+    // behaves as if it were present, and `nask init --write-full` writes
+    // it. It carries the default type map (flat task/bug/feature, leaf
+    // sub-issue, epic rollup) plus the default archive policy.
+    let on_disk = read_relative("misc/default-config.yaml");
+    assert_eq!(
+        DEFAULT_CONFIG_YAML, on_disk,
+        "the embedded default config must load misc/default-config.yaml"
+    );
+    let machine = TypeMachine::load_from_config(DEFAULT_CONFIG_YAML).unwrap();
+    assert_eq!(machine.default_type(), "task");
+    for flat in ["task", "bug", "feature"] {
+        let config = machine.machine_for(flat).expect("default type");
+        assert!(!config.leaf, "{flat} must not be leaf");
+        assert!(!config.done_when_children_done, "{flat}");
+    }
+    assert!(
+        machine.machine_for("sub-issue").unwrap().leaf,
+        "sub-issue is the default leaf type"
+    );
+    let epic = machine.machine_for("epic").unwrap();
+    assert!(epic.done_when_children_done, "epic rolls up from children");
+    assert!(!epic.leaf, "epic is the rollup parent");
+    let archive = ArchiveConfig::load_from_config(DEFAULT_CONFIG_YAML).unwrap();
+    assert_eq!(archive.hard_limit, 1000, "default archive policy");
+}
+
+#[test]
+fn default_schema_is_valid_yaml_with_doc_types() {
+    let doc: serde_yaml::Mapping = serde_yaml::from_str(resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let doc_types = doc
+        .get(serde_yaml::Value::String("doc_types".to_string()))
+        .expect("doc_types key");
+    let types = doc_types.as_mapping().expect("doc_types mapping");
+    assert!(types.contains_key(serde_yaml::Value::String("doc".to_string())));
+    // The docs-side `issue` type is dropped: the tracker owns issues, so
+    // the default schema no longer advertises an issue doc type (issue
+    // files validate against a built-in spec).
+    assert!(!types.contains_key(serde_yaml::Value::String("issue".to_string())));
+}
+
+#[test]
+fn prompt_templates_render_with_context() {
+    let adr = resources::render_prompt(
+        resources::PROMPT_NEW_ADR,
+        &[("title", "Choose a protocol"), ("status", "proposed")],
+    )
+    .unwrap();
+    assert!(adr.contains("Choose a protocol"), "{adr}");
+    assert!(adr.contains("\"proposed\""), "{adr}");
+    assert!(adr.contains("doc_create"), "{adr}");
+
+    let triage = resources::render_prompt(
+        resources::PROMPT_TRIAGE_ISSUE,
+        &[
+            ("id", "NASK-0001"),
+            ("title", "Broken sync"),
+            ("status", "open"),
+        ],
+    )
+    .unwrap();
+    assert!(triage.contains("NASK-0001"), "{triage}");
+    assert!(triage.contains("Broken sync"), "{triage}");
+    assert!(triage.contains("currently open"), "{triage}");
+
+    let guide = resources::render_prompt(
+        resources::PROMPT_VAULT_GUIDE,
+        &[("vault_root", "/tmp/vault")],
+    )
+    .unwrap();
+    assert!(guide.contains("/tmp/vault"), "{guide}");
+    // The guide advertises the folded `search(scope)` surface and the
+    // query-dsl resource, never the folded-away tool pair.
+    assert!(guide.contains("search"), "{guide}");
+    assert!(guide.contains("nask://reference/query-dsl"), "{guide}");
+    assert!(!guide.contains("doc_query"), "{guide}");
+    assert!(!guide.contains("issue_query"), "{guide}");
+    // The literal `{{name}}` survives rendering (raw block in the file).
+    assert!(guide.contains("nask://template/{{name}}"), "{guide}");
+}
+
+#[test]
+fn guide_and_prompt_instruct_template_following() {
+    // Agents must follow the template structure and preserve every field
+    // and section when creating a doc from a template — the MCP tool
+    // guides instruct exactly that.
+    let guide = resources::VAULT_GUIDE;
+    for fragment in [
+        "template structure exactly",
+        "keep every frontmatter field and body",
+    ] {
+        assert!(
+            guide.contains(fragment),
+            "vault-guide must instruct template following: missing {fragment:?}"
+        );
+    }
+    let prompt = resources::PROMPT_VAULT_GUIDE;
+    assert!(
+        prompt.contains("template structure")
+            && prompt.contains("preserve all fields and sections"),
+        "vault_guide prompt must instruct template following: {prompt}"
+    );
+}
+
+#[test]
+fn doc_template_families_live_in_consolidated_subdirs() {
+    // Consolidated families: the research doc types (research-brief /
+    // research-note / experiment-report) share one `research/` subdir
+    // and the decision types (decision / decision-brief / decision-log)
+    // one `decision/` subdir, with dash naming for the individual
+    // templates. No per-type subdir remains for a consolidated family.
+    let docs = resources_root().join("templates").join("docs");
+    for (family, files) in [
+        (
+            "research",
+            &[
+                "research-brief.md",
+                "research-note.md",
+                "experiment-report.md",
+            ][..],
+        ),
+        (
+            "decision",
+            &["decision.md", "decision-brief.md", "decision-log.md"][..],
+        ),
+    ] {
+        for file in files {
+            assert!(
+                docs.join(family).join(file).exists(),
+                "missing {family}/{file}"
+            );
+        }
+    }
+    for gone in [
+        "research-brief",
+        "research-note",
+        "experiment-report",
+        "decision-brief",
+        "decision-log",
+    ] {
+        assert!(
+            !docs.join(gone).exists(),
+            "per-type subdir {gone}/ must be consolidated away"
+        );
+    }
+}
+
+#[test]
+fn research_docs_live_in_category_subdirs() {
+    // The repo's research notes are organized into category subdirs
+    // (docs/research/<category>/), matching the research-note `category`
+    // frontmatter convention.
+    let research = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .join("docs")
+        .join("research");
+    let notes_in = |category: &str| -> Vec<String> {
+        let dir = research.join(category);
+        let mut notes: Vec<String> = fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("docs/research/{category} must exist: {e}"))
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "md"))
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        notes.sort();
+        notes
+    };
+    assert!(
+        !notes_in("projects").is_empty(),
+        "projects/ must hold notes"
+    );
+    assert!(!notes_in("mcp").is_empty(), "mcp/ must hold notes");
+    assert!(
+        !notes_in("standards").is_empty(),
+        "standards/ must hold notes"
+    );
+    assert!(!notes_in("tooling").is_empty(), "tooling/ must hold notes");
+    // No notes remain flat under docs/research/.
+    let flat: Vec<String> = fs::read_dir(&research)
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| {
+            std::path::Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension == "md")
+        })
+        .collect();
+    assert!(flat.is_empty(), "no flat research notes: {flat:?}");
+}
+
+#[test]
+fn the_guide_corpus_lists_details_tools_and_all_conformance_keys() {
+    // The MCP-facing guide pages must keep pace with the tool set and
+    // the conformance rules (the topic pages split the vault-guide
+    // corpus): the issues guide names the unified `list_elements` read
+    // and the `read` surface's view switch, and the conformance config
+    // page documents the supersede_*/details_summary/table_separator
+    // severity keys. The retired codeblock/details LIST tools are gone
+    // (folded into `list_elements`); the section/table reads are the
+    // `read` tool's `section`/`table` views.
+    let issues = served_page("nask://guide/issues");
+    for tool in ["list_elements", "view"] {
+        assert!(
+            issues.contains(tool),
+            "the issues guide must list the {tool} tool/view:\n{issues}"
+        );
+    }
+    let conformance = wiki_page("config/conformance.md");
+    for key in [
+        "supersede_cycle",
+        "supersede_orphan",
+        "supersede_self",
+        "supersede_symmetry",
+        "supersede_adr",
+        "details_summary",
+        "table_separator",
+    ] {
+        assert!(
+            conformance.contains(key),
+            "the conformance page must document the {key} conformance key:\n{conformance}"
+        );
+    }
+}
+
+#[test]
+fn vault_guide_never_advertises_retired_mcp_tool_names() {
+    // The guide is served at runtime (`nask://guide` plus the server
+    // instructions), so advertising a retired MCP tool name makes every
+    // follower call a nonexistent tool (method-not-found). The retired
+    // families fold into `edit` element ops, `search`'s scope,
+    // `list_elements`, and `read`'s view enum; the guide must present
+    // them through the fold successors only.
+    //
+    // The guard iterates THE one table
+    // (`nask_core::tool_filter::RETIRED_TOOL_ROUTES`); the table is the
+    // single place retirements land — never a duplicated literal list.
+    let guide = resources::VAULT_GUIDE;
+    let routes = nask_core::tool_filter::RETIRED_TOOL_ROUTES;
+    assert!(
+        routes.len() >= 57,
+        "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
+    );
+    for (retired, successor) in routes {
+        // The guard validates the successor is a LIVE fold successor,
+        // not `edit` specifically.
+        assert!(
+            matches!(
+                *successor,
+                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+            ),
+            "every fold routes into a live successor tool: {retired} -> {successor}"
+        );
+        assert!(
+            !guide.contains(retired),
+            "vault-guide advertises retired MCP tool {retired:?} \
+             — present it as an `edit` element op or a `search` scope instead:\n{guide}"
+        );
+    }
+}
+
+#[test]
+fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
+    // An agent reading nask://guide/issues discovers the default simple
+    // close rule (in_progress only) AND the opt-in FSM's close wall +
+    // deferred escape hatch without hitting a transition error first.
+    let guide = served_page("nask://guide/issues");
+    for fragment in [
+        "close rule",
+        "only `in_progress`",
+        "done-adjacent",
+        "close wall",
+        "only `integrate`",
+        "may close directly",
+        "deferred",
+        "universal escape",
+        "enterable from any non-terminal status",
+        "transition to `closed`",
+        "nask init --workflow fsm",
+    ] {
+        assert!(
+            guide.contains(fragment),
+            "the issues guide must document the close rules: missing {fragment:?}\n{guide}"
+        );
+    }
+}
+
+// The system-instruction payload is directive-shaped — the five workflow
+// directives at the locked sizes, zero tool-name enumeration (the harness
+// already lists the tools).
+#[test]
+fn instructions_are_locked_directives_without_enumeration() {
+    let main = resources::INSTRUCTIONS.trim();
+    let codex = resources::INSTRUCTIONS_CODEX_SAFE.trim();
+    // The directive payload sizes are locked (665 / 498).
+    assert_eq!(main.chars().count(), 665, "{main}");
+    assert_eq!(codex.chars().count(), 498, "{codex}");
+
+    for fragment in [
+        "closes from in_progress only",
+        "follow the template exactly",
+        "Never hand-edit frontmatter or links",
+        "unique substring",
+        "call validate",
+        "nask://guide",
+    ] {
+        assert!(
+            main.contains(fragment),
+            "instructions must carry {fragment:?}:\n{main}"
+        );
+    }
+    // The codex-safe variant keeps the same directive set (its
+    // close-rule, hand-edit, and validate directives are present; the
+    // doctor recovery and wikilink form compress).
+    for fragment in [
+        "closes from in_progress only",
+        "follow the template exactly",
+        "Never hand-edit frontmatter or links",
+        "call validate",
+    ] {
+        assert!(
+            codex.contains(fragment),
+            "codex-safe instructions must carry {fragment:?}:\n{codex}"
+        );
+    }
+
+    // Zero enumeration: no tool-name list, no prompt/resource list —
+    // the two anti-pattern arms.
+    for fragment in ["Tools:", "Resources:", "Prompts:", "tool list"] {
+        assert!(
+            !main.contains(fragment),
+            "instructions must not enumerate: found {fragment:?}:\n{main}"
+        );
+    }
+
+    // No exact retired MCP tool name may appear (the prefixes as
+    // anchors are the ratified shape; an exact retired name would make
+    // followers call a nonexistent MCP tool).
+    for (retired, _) in nask_core::tool_filter::RETIRED_TOOL_ROUTES {
+        assert!(
+            !main.contains(retired),
+            "instructions advertise retired MCP tool {retired:?}:\n{main}"
+        );
+    }
+    // Family globs (`doc_frontmatter_*`) evade the exact-name check; the
+    // folded families must never appear in either payload, even as a
+    // prefix.
+    for prefix in [
+        "doc_frontmatter_",
+        "doc_link_",
+        "doc_wikilink_",
+        "doc_line_",
+    ] {
+        for (label, payload) in [("main", main), ("codex", codex)] {
+            assert!(
+                !payload.contains(prefix),
+                "{label} instructions advertise the retired family {prefix}*:\n{payload}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_validation_guide_documents_lint_blocks_gate() {
+    // The validation guide documents the lint.blocks gate in
+    // current-state terms: the gate, both modes, and the diagram/math
+    // languages it validates — no forward-looking parser-version
+    // promises.
+    let guide = wiki_page("guide/validation.md");
+    for fragment in [
+        "lint.blocks",
+        "heuristic",
+        "strict",
+        "mermaid",
+        "katex",
+        "plantuml",
+    ] {
+        assert!(
+            guide.contains(fragment),
+            "the validation guide must document the lint.blocks gate: missing {fragment:?}:\n{guide}"
+        );
+    }
+}
+
+#[test]
+fn bundled_resources_are_project_generic() {
+    // Everything bundled under `resources/` ships into user
+    // vaults (the guide, prompt templates, schema, doc templates,
+    // presets), so it is written for users running nask in THEIR OWN
+    // projects — no nask-repo-only artifacts: no nask-internal issue
+    // ids (`NASK-xxxx`) and no research-note paths that only nask's own
+    // repo has (users' vaults cannot have them; dangling references
+    // read as broken promises). The `docs/research/<category>/`
+    // convention and `<slug>` placeholders are the tool's own generic
+    // behavior and stay. (`NASK_ACTOR` is an env var, not an id — the
+    // id pattern is `NASK-` + alphanumeric.)
+    let files = resource_files(&resources_root());
+    assert!(
+        files.len() > 10,
+        "expected the whole bundled resource tree, got {} files",
+        files.len()
+    );
+    for (path, text) in &files {
+        assert!(
+            !has_internal_issue_id(text),
+            "{path} must not reference nask-internal issue ids:\n{text}"
+        );
+        for slug in [
+            "block-parser-assessment-2026-08-07",
+            "design-doc-variants-2026-08-09",
+            "issue-scale-storage-2026-08-04",
+            "import-performance-2026-08-08",
+        ] {
+            assert!(
+                !text.contains(slug),
+                "{path} must not reference the nask-repo research note {slug}"
+            );
+        }
+    }
+}
+
+/// All files under `resources/`, as `(path, content)`.
+fn resource_files(root: &std::path::Path) -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).expect("resource dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                let text = fs::read_to_string(&path).expect("resource file");
+                out.push((path.to_string_lossy().to_string(), text));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
+}
+
+/// True when `text` contains a nask-internal issue id (`NASK-` followed
+/// by an alphanumeric run, e.g. `NASK-aaaaaa`). Case-sensitive on
+/// purpose: prose spells the tool name `Nask`, and `NASK_ACTOR` is an
+/// environment variable, not an id.
+fn has_internal_issue_id(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find("NASK-") {
+        let tail = &rest[pos + "NASK-".len()..];
+        if tail
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return true;
+        }
+        rest = tail;
+    }
+    false
+}
+
+#[test]
+fn op_reference_never_advertises_retired_mcp_tool_names() {
+    // The retired-name guard covers the op-reference too: it is served
+    // at runtime (`nask://reference/op`), so the same no-retired-names
+    // contract applies — it presents the folded families as `{op: ...}`
+    // operations only (bare op tags like `related_add` are fine, no
+    // `doc_`/`issue_` tool prefix). Iterates THE one table.
+    let reference = resources::OP_REFERENCE;
+    let routes = nask_core::tool_filter::RETIRED_TOOL_ROUTES;
+    assert!(
+        routes.len() >= 57,
+        "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
+    );
+    for (retired, successor) in routes {
+        // `search`, `list_elements`, `read`, `list`, and `issue_update`
+        // join `edit` as live fold successors (the query pair folds into
+        // search's scope param; the list reads fold into list_elements's
+        // element param; the read family folds into read's view param;
+        // the entity listings fold into list's kind param; the subtask
+        // toggle folds into issue_update's subtask op).
+        assert!(
+            matches!(
+                *successor,
+                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+            ),
+            "every fold routes into a live successor tool: {retired} -> {successor}"
+        );
+        assert!(
+            !reference.contains(retired),
+            "op-reference must not advertise retired MCP tool name {retired:?} — \
+             present the op tag instead"
+        );
+    }
+}
+
+#[test]
+fn op_reference_documents_every_element_op_tag() {
+    // The resource carries the FULL op reference — every ElementOp kind
+    // must be documented by its `op` tag. Tags are extracted from the
+    // schemars schema (the same oneOf const discriminators the
+    // surface-eval harness extracts), so the guard stays in sync with
+    // the union without a duplicate list.
+    let schema = serde_json::to_value(schemars::schema_for!(nask_core::element_ops::ElementOp))
+        .expect("schema serializes");
+    let mut tags = Vec::new();
+    collect_op_consts(&schema, &mut tags);
+    assert!(
+        tags.len() >= 28,
+        "expected the full 28-variant union, got {tags:?}"
+    );
+    for tag in tags {
+        assert!(
+            resources::OP_REFERENCE.contains(&format!("`{tag}`")),
+            "op-reference must document the `{tag}` op"
+        );
+    }
+}
+
+#[test]
+fn op_reference_enumerates_the_curated_codeblock_languages() {
+    // The curated fence-language list must be discoverable from the
+    // served per-op reference, not only from the runtime rejection the
+    // caller triggers by failing.
+    let reference = resources::OP_REFERENCE;
+    for lang in nask_core::codeblock::CODEBLOCK_LANGS {
+        assert!(
+            reference.contains(&format!("`{lang}`")),
+            "op-reference must enumerate the `{lang}` language"
+        );
+    }
+}
+
+/// Collect every `properties.op.const` string in the schema tree.
+fn collect_op_consts(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(tag) = map
+                .get("op")
+                .and_then(|op| op.get("const"))
+                .and_then(serde_json::Value::as_str)
+            {
+                out.push(tag.to_string());
+            }
+            for child in map.values() {
+                collect_op_consts(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_op_consts(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The single-source resource read arms — the ONE function both
+// frontends (MCP `resources/read` + `resource_get` tool, CLI `nask
+// resource get`) compose for every nask:// URI. Byte-exact serving is the
+// contract: the same URI returns the same bytes through every channel.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_resource_uri_serves_every_uri_family_from_one_source() {
+    let dir = std::env::temp_dir().join(format!("nask-read-uri-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+
+    // Static bundled references serve verbatim: one assertion per
+    // page-registry row, so a page can never be omitted from the
+    // byte-identity list.
+    for page in nask_core::guide::PAGES {
+        let (body, caching) = resources::read_resource_uri(&vault, page.uri).expect(page.uri);
+        let expected = match &page.source {
+            nask_core::guide::PageSource::Authored { body: embedded, .. } => embedded.to_string(),
+            nask_core::guide::PageSource::Runtime { bytes } => bytes.render(),
+        };
+        assert_eq!(body, expected, "{} must serve its registry bytes", page.uri);
+        assert_eq!(
+            caching,
+            resources::ResourceCaching::Static,
+            "{} is a static bundled page",
+            page.uri
+        );
+    }
+
+    // The effective schema is vault-derived YAML.
+    let (schema_yaml, schema_caching) =
+        resources::read_resource_uri(&vault, "nask://schema").expect("schema");
+    assert!(schema_yaml.contains("doc_types:"), "{schema_yaml}");
+    assert_eq!(schema_caching, resources::ResourceCaching::VaultDerived);
+
+    // A template renders with an empty context.
+    let (adr, adr_caching) =
+        resources::read_resource_uri(&vault, "nask://template/adr").expect("template/adr");
+    assert!(adr.contains("### Context"), "{adr}");
+    assert_eq!(adr_caching, resources::ResourceCaching::VaultDerived);
+
+    // Unknown URIs fail loudly naming the valid families.
+    let error = resources::read_resource_uri(&vault, "nask://nope").expect_err("unknown uri");
+    let message = error.to_string();
+    assert!(message.contains("unknown resource"), "{message}");
+    for valid in ["nask://guide", "nask://schema", "nask://template/{name}"] {
+        assert!(
+            message.contains(valid),
+            "the error must name valid URIs: missing {valid}: {message}"
+        );
+    }
+    // An empty template name is its own loud error.
+    let error = resources::read_resource_uri(&vault, "nask://template/").expect_err("empty name");
+    assert!(error.to_string().contains("empty template name"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resource_caching_class_carries_the_ttl_decision_table() {
+    // Caching values, single-sourced: static references cache long and
+    // public; vault-derived results cache briefly and privately.
+    assert_eq!(resources::ResourceCaching::Static.ttl_ms(), 300_000);
+    assert_eq!(resources::ResourceCaching::Static.cache_scope(), "public");
+    assert_eq!(resources::ResourceCaching::VaultDerived.ttl_ms(), 60_000);
+    assert_eq!(
+        resources::ResourceCaching::VaultDerived.cache_scope(),
+        "private"
+    );
+}
