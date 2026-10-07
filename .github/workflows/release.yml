@@ -12,7 +12,7 @@ defaults:
 jobs:
   plan:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -33,15 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
-          - runner: macos-15
+          - runner: macos-latest
             target: aarch64-apple-darwin
-          - runner: windows-2025
+          - runner: windows-latest
             target: x86_64-pc-windows-msvc
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
@@ -91,7 +91,7 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
@@ -147,7 +147,7 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --notes-file release-notes.md "${flags[@]}"
   release-plz-release:
     if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
@@ -174,7 +174,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
   release-plz-pr:
     if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
       group: release-plz-${{ github.ref }}
