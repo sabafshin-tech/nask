@@ -1,0 +1,245 @@
+name: release
+"on":
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions:
+  contents: read
+env:
+  DO_NOT_TRACK: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          install_args: "aqua:axodotdev/cargo-dist"
+      - name: Plan the release
+        id: plan
+        run: |
+          set -euo pipefail
+          mise exec -- dist plan --output-format=json > dist-plan.json
+          prerelease="$(jq -r '.announcement_is_prerelease' dist-plan.json)"
+          if [[ "${prerelease}" != "true" && "${prerelease}" != "false" ]]; then
+            echo "dist plan did not report announcement_is_prerelease; falling back to the tag shape" >&2
+            case "${GITHUB_REF_NAME}" in
+              *-*) prerelease=true ;;
+              *) prerelease=false ;;
+            esac
+          fi
+          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+  build:
+    needs: plan
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-26-intel
+            target: x86_64-apple-darwin
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+          target: ${{ matrix.target }}
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p nask --target "${TARGET}"
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ext=""
+          if [[ "${TARGET}" == *-windows-msvc ]]; then ext=".exe"; fi
+          cp "target/${TARGET}/release/nask${ext}" "dist/nask${ext}"
+          cd dist
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            7z a -tzip "nask-${TARGET}.zip" "nask${ext}"
+            sha256sum "nask-${TARGET}.zip" > "nask-${TARGET}.zip.sha256"
+            rm "nask${ext}"
+          else
+            tar -czf "nask-${TARGET}.tar.gz" nask
+            if [[ "${RUNNER_OS}" == "macOS" ]]; then
+              shasum -a 256 "nask-${TARGET}.tar.gz" > "nask-${TARGET}.tar.gz.sha256"
+            else
+              sha256sum "nask-${TARGET}.tar.gz" > "nask-${TARGET}.tar.gz.sha256"
+            fi
+            rm nask
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nask-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+  release:
+    needs: [plan, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          install_args: "github:taiki-e/parse-changelog"
+      - name: Generate GitHub token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: nask-*
+          merge-multiple: true
+          path: dist
+      - name: Release notes from the curated changelog
+        id: curated-notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          code=0
+          mise exec -- scripts/release-notes.sh "${TAG#v}" release-notes.md || code=$?
+          case "${code}" in
+            0) echo "found=true" >> "${GITHUB_OUTPUT}" ;;
+            3) echo "found=false" >> "${GITHUB_OUTPUT}" ;;
+            *) echo "release-notes.sh failed unexpectedly (exit ${code})" >&2; exit 1 ;;
+          esac
+      - name: Generate release notes (git-cliff fallback)
+        if: steps.curated-notes.outputs.found != 'true'
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: cliff.toml
+          args: --latest --strip header --output release-notes.md
+      - name: Shape the prerelease notes
+        if: needs.plan.outputs.prerelease == 'true'
+        run: mise exec -- scripts/release-notes.sh --shape release-notes.md
+      - name: Attest build provenance
+        id: attest
+        if: vars.ATTESTATIONS_ENABLED == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Collect the attestation bundle
+        if: vars.ATTESTATIONS_ENABLED == 'true'
+        run: |
+          set -euo pipefail
+          cp "${{ steps.attest.outputs.bundle-path }}" dist/nask-attestation.json
+      - name: Create GitHub Release (draft)
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft)
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            flags+=(--prerelease --latest=false)
+          else
+            flags+=(--latest)
+          fi
+          gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --notes-file release-notes.md "${flags[@]}"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "${GITHUB_REF_NAME}" --draft=false
+  release-plz-release:
+    if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - name: Generate GitHub token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Run release-plz
+        uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+  release-plz-pr:
+    if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - name: Generate GitHub token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Run release-plz
+        uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
