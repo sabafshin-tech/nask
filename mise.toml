@@ -1,5 +1,3 @@
-# Repository tool pins. rustup is pinned here; the Rust toolchain is read from
-# rust-toolchain.toml via idiomatic discovery and stays the single toolchain pin.
 [settings]
 idiomatic_version_file_enable_tools = ["rust"]
 

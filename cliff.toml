@@ -1,7 +1,3 @@
-# Changelog configuration for release-plz (release PRs) and the release
-# workflow's git-cliff step (GitHub Release notes). Groups follow the
-# commitlint types in commitlint.config.cjs.
-
 [changelog]
 body = """
 {% if version %}\

@@ -6,8 +6,6 @@ cargo-dist-version = "0.33.0"
 ci = ["github"]
 pr-run-mode = "plan"
 
-# release.yml is authored and maintained in this repository; dist neither
-# generates nor checks it.
 allow-dirty = ["ci"]
 
 targets = [
@@ -19,8 +17,6 @@ targets = [
   "aarch64-pc-windows-msvc",
 ]
 
-# Native release carriers: .tar.gz on linux/macOS, .zip on windows. Pinned
-# because dist defaults unix archives to .tar.xz.
 unix-archive = ".tar.gz"
 windows-archive = ".zip"
 
@@ -28,7 +24,4 @@ installers = ["shell", "powershell", "homebrew"]
 tap = "sabafshin-tech/homebrew-tap"
 publish-jobs = ["homebrew"]
 
-# Deferred until flip: attestations need a public repository or GitHub
-# Enterprise Cloud. Flip together with the release workflow's
-# ATTESTATIONS_ENABLED variable.
 github-attestations = false

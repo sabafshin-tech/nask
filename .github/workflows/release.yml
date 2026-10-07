@@ -21,8 +21,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
-      # dist is provisioned through mise (locked by mise.lock). The install is
-      # scoped to cargo-dist; the Rust toolchain stays with the action above.
       - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
         with:
           install_args: "aqua:axodotdev/cargo-dist"
@@ -134,11 +132,6 @@ jobs:
         with:
           config: cliff.toml
           args: --latest --strip header --output release-notes.md
-      # Inactive until flip: private repositories need GitHub Enterprise Cloud
-      # for attestations. Set the ATTESTATIONS_ENABLED repository variable and
-      # flip github-attestations in dist-workspace.toml in lockstep.
-      # Verify at flip with:
-      #   gh attestation verify nask-x86_64-unknown-linux-gnu.tar.gz --repo sabafshin-tech/nask
       - name: Attest build provenance
         if: vars.ATTESTATIONS_ENABLED == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

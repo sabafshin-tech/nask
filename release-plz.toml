@@ -22,10 +22,7 @@ publish = false
 name = "nask-mcp"
 publish = false
 
-# Release PR changelog rendering; values mirror cliff.toml, the rendering
-# source for the release workflow's git-cliff step.
 [changelog]
-# Empty so the rendered changelog carries no preamble, matching cliff.toml.
 header = ""
 body = """
 {% if version %}\
