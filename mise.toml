@@ -13,3 +13,6 @@ idiomatic_version_file_enable_tools = ["rust"]
 "aqua:EmbarkStudios/cargo-deny" = "0.20.2"
 "aqua:rustsec/rustsec/cargo-audit" = "0.22.2"
 "aqua:rust-lang/rustup" = "1.29.1"
+"aqua:axodotdev/cargo-dist" = "0.33.0"
+"aqua:orhun/git-cliff" = "2.14.2"
+"aqua:release-plz/release-plz" = "0.3.169"
