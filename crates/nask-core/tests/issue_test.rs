@@ -4662,6 +4662,129 @@ fn description_below_the_managed_tail_survives_the_next_write() {
 }
 
 // ---------------------------------------------------------------------------
+// A folded `## Related` / `## Subtasks` block is body content, never the
+// managed tail. The tail is the sections the fold logic owns — `## History`
+// and `## Comments` — so a fold the issue render never emits must not become
+// the description boundary: excluded from the description region it has no
+// slot, and the next write dropped it in silence.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_folded_related_block_in_an_issue_survives_the_next_write() {
+    let vault = temp_vault("folded-related-issue-body");
+    let rest = "## Description\n\nBody.\n\n<details>\n<summary>Related (1 entry) — tool-managed; use nask related tools, do not edit manually</summary>\n\n## Related\n\n- [[NASK-zz90]]\n\n</details>";
+    let path = write_handwritten_issue(&vault, "NASK-zz83", "folded-related", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let mut issue = parse_issue(&path.display().to_string(), &text).expect("parse should succeed");
+    assert!(
+        issue.body.contains("[[NASK-zz90]]"),
+        "the folded Related block stays inside the description region: {}",
+        issue.body
+    );
+
+    issue
+        .add_comment("probe", "tester", "2026-09-24T00:00:01Z", None)
+        .expect("comment should succeed");
+    write_issue(&vault, &issue).expect("write should succeed");
+
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("## Related") && after.contains("[[NASK-zz90]]"),
+        "the hand-written folded Related block survives the write: {after}"
+    );
+    assert_eq!(
+        after.matches("## Related").count(),
+        1,
+        "the block is carried once, never duplicated: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_folded_subtasks_block_in_an_issue_survives_the_next_write() {
+    let vault = temp_vault("folded-subtasks-issue-body");
+    let rest = "## Description\n\nBody.\n\n<details>\n<summary>Subtasks (1 entry) — tool-managed; use nask subtask tools, do not edit manually</summary>\n\n## Subtasks\n\n- [ ] a checklist item that must not be lost\n\n</details>";
+    let path = write_handwritten_issue(&vault, "NASK-zz82", "folded-subtasks", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let mut issue = parse_issue(&path.display().to_string(), &text).expect("parse should succeed");
+    assert!(
+        issue
+            .body
+            .contains("a checklist item that must not be lost"),
+        "the folded Subtasks block stays inside the description region: {}",
+        issue.body
+    );
+    assert_eq!(
+        issue.subtasks.len(),
+        1,
+        "the checklist reads from the preserved block: {:?}",
+        issue.subtasks
+    );
+
+    issue
+        .add_comment("probe", "tester", "2026-09-24T00:00:01Z", None)
+        .expect("comment should succeed");
+    write_issue(&vault, &issue).expect("write should succeed");
+
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("## Subtasks")
+            && after.contains("- [ ] a checklist item that must not be lost"),
+        "the hand-written folded Subtasks block survives the write: {after}"
+    );
+    assert_eq!(
+        after.matches("## Subtasks").count(),
+        1,
+        "the block is carried once, never duplicated: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn folded_history_and_comments_still_form_the_managed_tail() {
+    // The boundary narrowing is scoped to Related/Subtasks: a folded
+    // History/Comments tail is still the tail — excluded from the
+    // description region and read back as the managed sections.
+    let text = "---\nid: NASK-zz81\ntitle: Folded tail\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n\n</details>\n";
+    let issue = parse_issue("issues/NASK-zz81.md", text).expect("a folded tail parses");
+    assert_eq!(
+        issue.body, "Body.",
+        "the folded tail is not part of the description"
+    );
+    assert_eq!(issue.history, vec!["2026-09-23T00:00:00Z created"]);
+    assert_eq!(issue.comments.len(), 1, "the folded Comments read");
+    let rendered = render_issue(&issue);
+    assert_eq!(
+        rendered.matches("## History").count(),
+        1,
+        "the tail renders once: {rendered}"
+    );
+    let reread = parse_issue("issues/NASK-zz81.md", &rendered).expect("the render reparses");
+    assert_eq!(reread.history, issue.history);
+    assert_eq!(reread.comments.len(), 1);
+}
+
+#[test]
+fn a_folded_related_block_after_the_tail_is_refused_loudly() {
+    // A fold below the tail cannot be carried either: the render emits the
+    // description first and the tail last, so the block has no slot after
+    // it. The write refuses loudly — never the silent drop the boundary
+    // narrowing removed for the shapes the description can carry.
+    let text = "---\nid: NASK-zz80\ntitle: Folded related after the tail\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n<details>\n<summary>Related (1 entry) — tool-managed; use nask related tools, do not edit manually</summary>\n\n## Related\n\n- [[NASK-zz90]]\n\n</details>\n";
+    let err = parse_issue("issues/NASK-zz80.md", text).expect_err(
+        "a folded Related block below the tail has no render slot and must \
+         be refused, not dropped",
+    );
+    let message = err.to_string();
+    assert!(
+        matches!(err, IssueError::Parse(_)) && message.contains("## History"),
+        "the refusal is a loud parse error naming the tail seam: {message}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // A section after `## History`: the tail's bullet-only refusal covers the
 // whole region after the tail boundary, so a trailing `## Related` is
 // refused. Content after the managed tail has no slot in the render (the

@@ -3613,24 +3613,28 @@ fn unread_after_tail(path: &str, region: &str) -> IssueError {
 
 /// The managed tail's `(start, end)` byte range in `rest`.
 ///
-/// The tail begins at the FIRST of the folded block's opener and the bare
-/// `## History` heading — the minimum, not the folded tail unconditionally:
-/// a bare `## History` above a folded `## Comments` block would otherwise
-/// fall inside the description region and the next render would emit the
-/// section a second time. It ends past the tail's last section, with every
-/// managed folded block's end folded in (a block's closer sits beyond its
-/// inner heading's section range), so the returned end is the tail's last
-/// byte.
+/// The tail owns exactly the sections the fold logic owns — `## History`
+/// and `## Comments` ([`crate::fold::folded_managed_sections`]). A folded
+/// `## Related` / `## Subtasks` block is body content, not a tail
+/// boundary: the issue render emits no fold for those sections, so a
+/// boundary there would exclude the block from the description region and
+/// drop it on the next write.
+///
+/// The tail begins at the FIRST of the folded tail block's opener and the
+/// bare `## History` heading — the minimum, not the folded tail
+/// unconditionally: a bare `## History` above a folded `## Comments`
+/// block would otherwise fall inside the description region and the next
+/// render would emit the section a second time. It ends past the tail's
+/// last section, with every folded tail block's end folded in (a block's
+/// closer sits beyond its inner heading's section range), so the returned
+/// end is the tail's last byte.
 fn managed_tail_bounds(
     rest: &str,
     history: Option<&crate::parse::Heading>,
     comments: Option<&crate::parse::Heading>,
 ) -> (usize, usize) {
-    let folded = crate::details::details_blocks(rest).blocks;
-    let folded_start = folded
-        .iter()
-        .find(|block| crate::fold::is_managed_summary(&block.summary))
-        .map(|block| block.start);
+    let folded = crate::fold::folded_managed_sections(rest);
+    let folded_start = folded.first().map(|block| block.start);
     let start = match (folded_start, history.map(|heading| heading.start)) {
         (Some(folded), Some(history)) => folded.min(history),
         (folded, history) => folded.or(history).unwrap_or(rest.len()),
@@ -3642,7 +3646,6 @@ fn managed_tail_bounds(
     };
     let end = folded
         .iter()
-        .filter(|block| crate::fold::is_managed_summary(&block.summary))
         .map(|block| block.end)
         .chain(std::iter::once(sections_end))
         .max()
@@ -3840,15 +3843,19 @@ fn body_and_history<'a>(
         )));
     }
 
-    // The description ends at the first managed-tail boundary. Use the
-    // details scanner for folded tails so the entire opener, summary, and
-    // block body stay outside the editable description; a bare tail ends
-    // at the `## History` heading from the same fence-aware scan the
-    // section matcher uses — a heading quoted inside a fenced block is
-    // content, not a boundary. `## Comments` is only a valid tail boundary
-    // after History; keeping it in the description lets the
-    // misplaced-section check below reject a hand-written Comments heading
-    // that appears before the managed tail.
+    // The description ends at the first managed-tail boundary: the folded
+    // tail scanner's blocks (`## History` / `## Comments` only — the
+    // sections the fold logic owns) and the bare `## History` heading. The
+    // entire opener, summary, and block body of a folded tail stay outside
+    // the editable description, while a folded `## Related`/`## Subtasks`
+    // block stays inside it — the issue render emits no fold for those
+    // sections, so a boundary there would drop the block on the next
+    // write. A bare tail ends at the `## History` heading from the same
+    // fence-aware scan the section matcher uses — a heading quoted inside
+    // a fenced block is content, not a boundary. `## Comments` is only a
+    // valid tail boundary after History; keeping it in the description
+    // lets the misplaced-section check below reject a hand-written
+    // Comments heading that appears before the managed tail.
     let (body_end, tail_end) = managed_tail_bounds(rest, history_heading, comments_heading);
     // The description container normally precedes the tail. A hand-written
     // file may place it after (the tail is not last); the render always emits
