@@ -491,6 +491,53 @@ url = "https://github.com/rvben/rumdl/releases/download/v0.2.78/rumdl-v0.2.78-x8
 url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/598548749"
 provenance = "github-attestations"
 
+[[tools."github:taiki-e/parse-changelog"]]
+version = "0.6.17"
+backend = "github:taiki-e/parse-changelog"
+specifiers = ["0.6.17"]
+
+[tools."github:taiki-e/parse-changelog"."platforms.linux-arm64"]
+checksum = "sha256:cbf0b19835ece96822e8c7c92225961c3e1265cbe7c546645560fafb2ee08efc"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722256"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.linux-arm64-musl"]
+checksum = "sha256:bff12e434d13ef150e27c0494a0486ed4b3e85ba9e204fff06dfdfb19329f940"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722145"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.linux-x64"]
+checksum = "sha256:a6b306a8c27a84ecd37f63b28bb6e3daf0654777740300886169cab0ed914818"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722082"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.linux-x64-musl"]
+checksum = "sha256:d78fe1527b14d55328e3e8e130123cdbb3606d4055ca207f7e03ae51fc3c7e03"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722224"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.macos-arm64"]
+checksum = "sha256:282d25dc8a8c2e667e22de70df284edfa5e24a6f3308b2a9b74557dbaaed4d9b"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722102"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.macos-x64"]
+checksum = "sha256:f252807a41d5b10839e63c5c39b342586b5ccdba2d61373e40356f4cf03a8369"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722184"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/parse-changelog"."platforms.windows-x64"]
+checksum = "sha256:7490992dc03e2b08ab892d490aab4915c1ee0abdbb0de55a4ae1e1ac395a79ec"
+url = "https://github.com/taiki-e/parse-changelog/releases/download/v0.6.17/parse-changelog-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/taiki-e/parse-changelog/releases/assets/440722375"
+provenance = "github-attestations"
+
 [[tools.rust]]
 version = "1.97.1"
 backend = "core:rust"
