@@ -9,6 +9,7 @@ changelog_update = false
 name = "nask"
 changelog_update = true
 changelog_include = ["nask-core", "nask-api", "nask-mcp"]
+git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "nask-core"
