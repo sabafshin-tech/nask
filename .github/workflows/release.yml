@@ -141,10 +141,16 @@ jobs:
           config: cliff.toml
           args: --latest --strip header --output release-notes.md
       - name: Attest build provenance
+        id: attest
         if: vars.ATTESTATIONS_ENABLED == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
+      - name: Collect the attestation bundle
+        if: vars.ATTESTATIONS_ENABLED == 'true'
+        run: |
+          set -euo pipefail
+          cp "${{ steps.attest.outputs.bundle-path }}" dist/nask-attestation.json
       - name: Create GitHub Release (draft)
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
