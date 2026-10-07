@@ -18943,3 +18943,185 @@ async fn vault_info_serves_a_configured_fsm_vault() -> anyhow::Result<()> {
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// A vault whose discovery spelling detours through an existing sibling —
+/// `<base>/<name>-sibling/../<name>`, the raw `..` root form a field
+/// session can hand discovery (e.g. `NASK_VAULT=.../repos/nask/../nask-dev`)
+/// — must not change how doc targets resolve. Returns the canonical vault
+/// directory and the raw spelling.
+fn dotdot_vault(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let real = temp_vault(name);
+    let sibling = nask_core::test_support::scratch_path(format!(
+        "{}-sibling",
+        real.file_name().expect("vault dir name").to_string_lossy()
+    ));
+    fs::create_dir_all(&sibling).expect("sibling dir");
+    let raw = sibling
+        .join("..")
+        .join(real.file_name().expect("vault dir name"));
+    (real, raw)
+}
+
+/// `read` with a `..`-form vault root: the raw reported path, the
+/// vault-relative path, the stem, and the id must all resolve.
+#[tokio::test]
+async fn dotdot_vault_root_serves_path_addressed_reads() -> anyhow::Result<()> {
+    let (vault_root, raw) = dotdot_vault("dotdot-root-read");
+    let vault = Vault::discover(&raw)?;
+    assert_eq!(
+        vault.root,
+        fs::canonicalize(&vault_root)?,
+        "discovery must normalise the `..` spelling away"
+    );
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dotdot Root Read",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let created = created.structured_content.expect("create payload");
+    let id = created["id"].as_str().expect("id").to_string();
+    let reported = created["path"].as_str().expect("path").to_string();
+    let stem = std::path::Path::new(&reported)
+        .file_stem()
+        .expect("stem")
+        .to_string_lossy()
+        .to_string();
+    let relative = format!("docs/{stem}.md");
+
+    for target in [&reported, &relative, &stem, &id] {
+        let read = client
+            .call_tool(
+                CallToolRequestParams::new("read").with_arguments(args(&json!({"target": target}))),
+            )
+            .await?;
+        assert!(
+            !read.is_error.unwrap_or(false),
+            "read {target:?}: {}",
+            first_text(&read)
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// Element-op writes with a `..`-form vault root: addressing the doc by
+/// the reported path, the vault-relative path, the stem, and the id must
+/// all succeed — the write seam must not choke on the root's spelling.
+#[tokio::test]
+async fn dotdot_vault_root_serves_element_writes() -> anyhow::Result<()> {
+    let (_real, raw) = dotdot_vault("dotdot-root-write");
+    let vault = Vault::discover(&raw)?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dotdot Root Write",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let created = created.structured_content.expect("create payload");
+    let id = created["id"].as_str().expect("id").to_string();
+    let reported = created["path"].as_str().expect("path").to_string();
+    let stem = std::path::Path::new(&reported)
+        .file_stem()
+        .expect("stem")
+        .to_string_lossy()
+        .to_string();
+    let relative = format!("docs/{stem}.md");
+
+    for (n, target) in [&id, &stem, &relative, &reported].into_iter().enumerate() {
+        let version = mcp_doc_version(&client, &id).await;
+        let written = call_edit_elements(
+            &client,
+            target,
+            &version,
+            json!([{"op": "section_add", "position": "end",
+                    "content": format!("## Probe {n}\n\nprobe body {n}\n")}]),
+            false,
+        )
+        .await?;
+        assert!(
+            !written.is_error.unwrap_or(false),
+            "element-op write by {target:?}: {}",
+            first_text(&written)
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// `delete` with a `..`-form vault root: addressing the doc by its id and
+/// by the reported path must both succeed.
+#[tokio::test]
+async fn dotdot_vault_root_serves_delete() -> anyhow::Result<()> {
+    let (_real, raw) = dotdot_vault("dotdot-root-delete");
+    let vault = Vault::discover(&raw)?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dotdot Root Delete",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let created = created.structured_content.expect("create payload");
+    let id = created["id"].as_str().expect("id").to_string();
+    let reported = created["path"].as_str().expect("path").to_string();
+
+    for target in [&id, &reported] {
+        let version = mcp_doc_version(&client, &id).await;
+        let deleted = client
+            .call_tool(
+                CallToolRequestParams::new("delete").with_arguments(args(&json!({
+                    "target": target,
+                    "expect_version": version,
+                }))),
+            )
+            .await?;
+        assert!(
+            !deleted.is_error.unwrap_or(false),
+            "delete by {target:?}: {}",
+            first_text(&deleted)
+        );
+        // Restore so the second delete form addresses a live doc again.
+        let restored = client
+            .call_tool(
+                CallToolRequestParams::new("restore").with_arguments(args(&json!({"target": &id}))),
+            )
+            .await?;
+        assert!(
+            !restored.is_error.unwrap_or(false),
+            "restore after delete by {target:?}: {}",
+            first_text(&restored)
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}

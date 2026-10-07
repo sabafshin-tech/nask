@@ -39,7 +39,11 @@
 //!
 //! Fixture policy: `fixtures/vault/` holds committed deterministic vault
 //! content (NO RNG — the fixture bytes ARE the seed), copied into a fresh
-//! temp vault at test start via the house `temp_vault()` pattern.
+//! temp vault at test start via the house `temp_vault()` pattern. Fixture
+//! conformance is its own gate: every committed file's `## Comments`
+//! section must parse with the canonical comment reader
+//! (`fixture_comment_sections_parse`) — a stale thread shape fails the
+//! suite instead of slipping past the existence-only grounding checks.
 //!
 //! Regeneration (deliberate, in the PR that changes the surface):
 //!
@@ -66,6 +70,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use nask_core::comment;
+use nask_core::parse::Document;
 use nask_core::vault::Vault;
 use nask_mcp::NaskServer;
 use rmcp::model::Tool;
@@ -1705,6 +1711,58 @@ fn manifest_is_wellformed() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture conformance — comment sections parse with the canonical reader
+// ---------------------------------------------------------------------------
+
+/// Every committed fixture file's `## Comments` section parses with the
+/// canonical comment reader — the durable guard against stale
+/// heading-shaped thread bytes. The selection instruments never read
+/// fixture comments, so without this gate a stale shape ships silently.
+/// At least one fixture must carry a non-empty thread so the guard
+/// cannot be satisfied by deleting the comment sections outright.
+#[test]
+fn fixture_comment_sections_parse() {
+    let root = eval_dir().join(FIXTURES_SUBDIR);
+    let mut files = Vec::new();
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)
+            .expect("walk fixture vault")
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(!files.is_empty(), "fixture vault carries no markdown files");
+    files.sort();
+    let mut stale = Vec::new();
+    let mut threaded_files = 0usize;
+    for path in &files {
+        let text = fs::read_to_string(path).expect("read fixture file");
+        let doc = Document::parse(&text)
+            .unwrap_or_else(|error| panic!("{}: fixture does not parse: {error}", path.display()));
+        match comment::comments(&doc.body) {
+            Ok(comments) => threaded_files += usize::from(!comments.is_empty()),
+            Err(error) => stale.push(format!("{}: {error}", path.display())),
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "fixture comment sections are not the canonical fenced-YAML block:\n{}",
+        stale.join("\n")
+    );
+    assert!(
+        threaded_files > 0,
+        "no fixture file carries a comment thread (the fixtures must keep one)"
+    );
 }
 
 // ---------------------------------------------------------------------------
