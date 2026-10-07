@@ -50,7 +50,7 @@ fn every_config_page_is_served_static_and_nonempty() {
     let root = temp_vault("pages");
     let vault = Vault::discover(&root).unwrap();
     let uris: Vec<&str> = guide::config_pages().map(|page| page.uri).collect();
-    assert_eq!(uris.len(), 9, "8 authored pages + 1 runtime-rendered");
+    assert_eq!(uris.len(), 10, "9 authored pages + 1 runtime-rendered");
     for uri in uris {
         let (body, caching) = resources::read_resource_uri(&vault, uri)
             .unwrap_or_else(|error| panic!("{uri} must be served: {error}"));

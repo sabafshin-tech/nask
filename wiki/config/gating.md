@@ -52,4 +52,6 @@ the `vault doctor` exemption keep a bad edit visible and repairable.
 ## See also
 
 - [Configuration reference](./reference.md) — the `tools.*` rows.
+- [Using nask as an MCP server](../guide/mcp.md) — client entries and
+  the per-client names this block keys on.
 - [Nask vault guide](../guide/README.md) — vault layout and tool usage.

@@ -2,7 +2,8 @@
 
 An MCP client sees three channels — tools, resources, and prompts — plus
 the server's instruction text. This page covers what lands on each
-channel, how results are shaped, and where gating applies.
+channel, how results are shaped, and where gating applies; for wiring a
+client to the server, see [Using nask as an MCP server](mcp.md).
 
 ## Instructions and discovery
 

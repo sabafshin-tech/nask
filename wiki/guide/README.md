@@ -46,10 +46,12 @@ directory at server start.
   doctor](validation.md), [Troubleshooting and recovery](troubleshooting.md),
   and [Lint rules: nask policy and the rumdl catalogue](../reference/lint.md).
 - **Walk it end to end** — [Scenarios: end-to-end walks](scenarios.md).
-- **Work through a client** — [Notes for agents](agents.md) and the
+- **Work through a client** — [Notes for agents](agents.md), [Using
+  nask as an MCP server](mcp.md) for the client wiring, and the
   [CLI command index](../reference/cli.md).
 - **Configure the vault** — [Configuration
-  overview](../config/overview.md) and the [Configuration
+  overview](../config/overview.md), [Environment
+  overrides](../config/environment.md), and the [Configuration
   reference](../config/reference.md); one page per area follows from
   there.
 
@@ -69,6 +71,7 @@ directory at server start.
 | [Troubleshooting and recovery](troubleshooting.md) | `nask://guide/troubleshooting` | Failure → recovery map | both |
 | [Scenarios: end-to-end walks](scenarios.md) | `nask://guide/scenarios` | Runnable walks | both |
 | [Notes for agents](agents.md) | `nask://guide/agents` | Channels, result shapes, gating | agent |
+| [Using nask as an MCP server](mcp.md) | `nask://guide/mcp` | Client setup, transports, vault selection | both |
 | [Unified edit — element-op reference](../reference/op.md) | `nask://reference/op` | Element-op wire shapes and batch rules | both |
 | [The read surface: views and parameters](../reference/read.md) | `nask://reference/read` | Views, parameters, version tokens | both |
 | [Query DSL reference](../reference/query-dsl.md) | `nask://reference/query-dsl` | Search grammar, fields, scopes | both |
@@ -84,6 +87,7 @@ directory at server start.
 | [Configuring conformance, sections, and lint](../config/conformance.md) | `nask://config/conformance` | Conformance, section toggles, lint modes | admin |
 | [Configuring paths and multi-board layout](../config/paths.md) | `nask://config/paths` | Content roots and project scoping | admin |
 | [Configuring tool gating](../config/gating.md) | `nask://config/gating` | The `tools:` block | admin |
+| [Environment overrides](../config/environment.md) | `nask://config/environment` | Environment variables and precedence | admin |
 
 ## See also
 

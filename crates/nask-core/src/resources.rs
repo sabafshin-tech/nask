@@ -57,9 +57,9 @@ use crate::vault::Vault;
 // which owns the page table and the wiki-source generation; re-exported
 // here so the bundled-content accessors keep one import path.
 pub use crate::guide::{
-    CONFIG_CONFORMANCE, CONFIG_DOC_TYPES, CONFIG_GATING, CONFIG_ISSUE_TYPES, CONFIG_OVERVIEW,
-    CONFIG_PATHS, CONFIG_TEMPLATES, CONFIG_WORKFLOWS, DOC_TYPES, OP_REFERENCE, QUERY_DSL,
-    VAULT_GUIDE,
+    CONFIG_CONFORMANCE, CONFIG_DOC_TYPES, CONFIG_ENVIRONMENT, CONFIG_GATING, CONFIG_ISSUE_TYPES,
+    CONFIG_OVERVIEW, CONFIG_PATHS, CONFIG_TEMPLATES, CONFIG_WORKFLOWS, DOC_TYPES, OP_REFERENCE,
+    QUERY_DSL, VAULT_GUIDE,
 };
 
 /// The system-instruction payload wired

@@ -13,7 +13,9 @@ those defaults.
 | File | `.nask/nask.yaml` — tracked in git, comment-friendly, edited by hand or through `nask config`. |
 | Environment | A few keys have env shadows that WIN over the file: `NASK_DOCS_DIR`, `NASK_ISSUES_DIR` (paths), `NASK_ACTOR` (author), `NASK_VAULT` (discovery). |
 
-Precedence, per key: environment > file > default.
+Precedence, per key: environment > file > default. The
+[Environment overrides](nask://config/environment) page carries the variable
+inventory, the exact semantics, and the shell forms.
 
 ## Inspecting the surface
 
@@ -89,4 +91,6 @@ surface.
 
 - [Configuration reference](nask://config/reference) — the complete key table
   (generated from the registry that also drives `config list`).
+- [Environment overrides](nask://config/environment) — the variables that
+  shadow the file, and their precedence.
 - [Nask vault guide](nask://guide) — vault layout and tool usage.

@@ -54,4 +54,6 @@ projects:
 ## See also
 
 - [Configuration reference](nask://config/reference) — the `paths` and `projects` rows.
+- [Environment overrides](nask://config/environment) — `NASK_DOCS_DIR` and
+  `NASK_ISSUES_DIR`, the layer above these keys.
 - [Nask vault guide](nask://guide) — vault layout and discovery rules.
