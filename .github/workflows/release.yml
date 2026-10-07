@@ -3,7 +3,8 @@ name: release
   push:
     branches: [main]
     tags: ["v*"]
-permissions: {}
+permissions:
+  contents: read
 env:
   GIT_TERMINAL_PROMPT: 0
 defaults:
