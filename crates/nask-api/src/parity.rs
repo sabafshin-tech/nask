@@ -265,5 +265,8 @@ pub const CLI_ONLY: &[&[&str]] = &[
 /// its per-element verb grammar over the same core scanners. `list` is
 /// the same shape: its MCP-side ONE tool covers the CLI-side `doc list` /
 /// `issue list` porcelain pair (folded above into `CLI_ONLY`),
-/// kind-discriminated on the wire.
+/// kind-discriminated on the wire. The wire window is wider than either
+/// CLI face by design: `offset` (both kinds) and the doc kind's `limit`
+/// are wire-only, and the wire's `limit` defaults to 20 where the CLI
+/// issue face's `--limit` defaults to all.
 pub const MCP_ONLY: &[&str] = &["list", "list_elements"];
