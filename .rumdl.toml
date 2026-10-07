@@ -27,3 +27,7 @@ enabled = true
 
 [MD088]
 enabled = true
+
+[per-file-ignores]
+# The PR template opens with a guidance comment by design.
+".github/pull_request_template.md" = ["MD041"]
