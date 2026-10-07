@@ -182,4 +182,3 @@ The MCP `config` tool carries the same `where`, `list`, `get`, and
   roots the two directory variables shadow.
 - [Using nask as an MCP server](../guide/mcp.md) — the client entry
   that carries these variables into a spawned server.
-</file_text>

@@ -128,4 +128,3 @@ on [Configuring tool gating](../config/gating.md).
   the server entry can carry.
 - [Troubleshooting and recovery](./troubleshooting.md) — the wider
   failure map.
-</file_text>

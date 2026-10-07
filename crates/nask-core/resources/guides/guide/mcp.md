@@ -128,4 +128,3 @@ on [Configuring tool gating](nask://config/gating).
   the server entry can carry.
 - [Troubleshooting and recovery](nask://guide/troubleshooting) — the wider
   failure map.
-</file_text>
