@@ -54,4 +54,6 @@ projects:
 ## See also
 
 - [Configuration reference](./reference.md) — the `paths` and `projects` rows.
+- [Environment overrides](./environment.md) — `NASK_DOCS_DIR` and
+  `NASK_ISSUES_DIR`, the layer above these keys.
 - [Nask vault guide](../guide/README.md) — vault layout and discovery rules.

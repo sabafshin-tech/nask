@@ -46,10 +46,12 @@ directory at server start.
   doctor](nask://guide/validation), [Troubleshooting and recovery](nask://guide/troubleshooting),
   and [Lint rules: nask policy and the rumdl catalogue](nask://reference/lint).
 - **Walk it end to end** — [Scenarios: end-to-end walks](nask://guide/scenarios).
-- **Work through a client** — [Notes for agents](nask://guide/agents) and the
+- **Work through a client** — [Notes for agents](nask://guide/agents), [Using
+  nask as an MCP server](nask://guide/mcp) for the client wiring, and the
   [CLI command index](nask://reference/cli).
 - **Configure the vault** — [Configuration
-  overview](nask://config/overview) and the [Configuration
+  overview](nask://config/overview), [Environment
+  overrides](nask://config/environment), and the [Configuration
   reference](nask://config/reference); one page per area follows from
   there.
 
@@ -69,6 +71,7 @@ directory at server start.
 | [Troubleshooting and recovery](nask://guide/troubleshooting) | `nask://guide/troubleshooting` | Failure → recovery map | both |
 | [Scenarios: end-to-end walks](nask://guide/scenarios) | `nask://guide/scenarios` | Runnable walks | both |
 | [Notes for agents](nask://guide/agents) | `nask://guide/agents` | Channels, result shapes, gating | agent |
+| [Using nask as an MCP server](nask://guide/mcp) | `nask://guide/mcp` | Client setup, transports, vault selection | both |
 | [Unified edit — element-op reference](nask://reference/op) | `nask://reference/op` | Element-op wire shapes and batch rules | both |
 | [The read surface: views and parameters](nask://reference/read) | `nask://reference/read` | Views, parameters, version tokens | both |
 | [Query DSL reference](nask://reference/query-dsl) | `nask://reference/query-dsl` | Search grammar, fields, scopes | both |
@@ -84,6 +87,7 @@ directory at server start.
 | [Configuring conformance, sections, and lint](nask://config/conformance) | `nask://config/conformance` | Conformance, section toggles, lint modes | admin |
 | [Configuring paths and multi-board layout](nask://config/paths) | `nask://config/paths` | Content roots and project scoping | admin |
 | [Configuring tool gating](nask://config/gating) | `nask://config/gating` | The `tools:` block | admin |
+| [Environment overrides](nask://config/environment) | `nask://config/environment` | Environment variables and precedence | admin |
 
 ## See also
 

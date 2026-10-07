@@ -205,6 +205,8 @@ pub const CONFIG_CONFORMANCE: &str = include_str!("../resources/guides/config/co
 pub const CONFIG_PATHS: &str = include_str!("../resources/guides/config/paths.md");
 /// The `nask://config/gating` body.
 pub const CONFIG_GATING: &str = include_str!("../resources/guides/config/gating.md");
+/// The `nask://config/environment` body.
+pub const CONFIG_ENVIRONMENT: &str = include_str!("../resources/guides/config/environment.md");
 
 /// The authored half of the `nask://guide/issues` hybrid page: the
 /// explanation of the issue workflow. The generated half is the
@@ -239,6 +241,8 @@ const GUIDE_TROUBLESHOOTING: &str = include_str!("../resources/guides/guide/trou
 const GUIDE_SCENARIOS: &str = include_str!("../resources/guides/guide/scenarios.md");
 /// The `nask://guide/agents` body.
 const GUIDE_AGENTS: &str = include_str!("../resources/guides/guide/agents.md");
+/// The `nask://guide/mcp` body.
+const GUIDE_MCP: &str = include_str!("../resources/guides/guide/mcp.md");
 /// The `nask://reference/read` body.
 const REFERENCE_READ: &str = include_str!("../resources/guides/reference/read.md");
 /// The `nask://reference/cli` body.
@@ -466,6 +470,24 @@ pub const PAGES: &[Page] = &[
         },
         audience: PageAudience::AgentFirst,
         priority: 21,
+        caching: ResourceCaching::Static,
+        owner: "resources",
+        index: false,
+    },
+    Page {
+        uri: "nask://guide/mcp",
+        stem: "guide/mcp",
+        wiki_path: "guide/mcp.md",
+        title: "Using nask as an MCP server",
+        description: "Connecting an MCP client: the server entry, vault selection, the stdio \
+                      and HTTP transports, and startup troubleshooting.",
+        family: PageFamily::Guide,
+        source: PageSource::Authored {
+            body: GUIDE_MCP,
+            resource_path: "resources/guides/guide/mcp.md",
+        },
+        audience: PageAudience::Both,
+        priority: 22,
         caching: ResourceCaching::Static,
         owner: "resources",
         index: false,
@@ -738,6 +760,24 @@ pub const PAGES: &[Page] = &[
         },
         audience: PageAudience::Both,
         priority: 48,
+        caching: ResourceCaching::Static,
+        owner: "config",
+        index: false,
+    },
+    Page {
+        uri: "nask://config/environment",
+        stem: "config/environment",
+        wiki_path: "config/environment.md",
+        title: "Environment overrides",
+        description: "The environment variables nask reads: vault discovery, content roots, \
+                      author identity, precedence over the config file, and shell examples.",
+        family: PageFamily::Config,
+        source: PageSource::Authored {
+            body: CONFIG_ENVIRONMENT,
+            resource_path: "resources/guides/config/environment.md",
+        },
+        audience: PageAudience::Both,
+        priority: 49,
         caching: ResourceCaching::Static,
         owner: "config",
         index: false,
