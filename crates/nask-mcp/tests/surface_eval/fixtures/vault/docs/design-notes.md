@@ -34,10 +34,14 @@ The canonical blank line after the frontmatter fence is serializer-owned:
 
 ## Comments
 
-### c1
-
-Round-trip checked against the fixture bytes — stable.
-
-#### c1-r1
-
-Agreed; the trailing newline is part of the contract too.
+```yaml
+- id: "c1"
+  author: "TEST"
+  at: "2026-08-21T13:00:00Z"
+  body: "Round-trip checked against the fixture bytes — stable."
+  replies:
+    - id: "c1-r1"
+      author: "TEST"
+      at: "2026-08-21T13:15:00Z"
+      body: "Agreed; the trailing newline is part of the contract too."
+```

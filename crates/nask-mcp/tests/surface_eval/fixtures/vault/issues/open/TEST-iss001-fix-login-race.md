@@ -22,13 +22,16 @@ for the surface-eval harness; deterministic bytes.
 
 ## Comments
 
-### c1
-
-Reproduction script lives in the ticket attachment; race window is ~40ms.
-
-### c2
-
-Lock-first approach confirmed as the fix direction.
+```yaml
+- id: "c1"
+  author: "TEST"
+  at: "2026-08-21T10:00:00Z"
+  body: "Reproduction script lives in the ticket attachment; race window is ~40ms."
+- id: "c2"
+  author: "TEST"
+  at: "2026-08-21T11:00:00Z"
+  body: "Lock-first approach confirmed as the fix direction."
+```
 
 ## History
 
