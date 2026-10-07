@@ -111,7 +111,25 @@ jobs:
           pattern: nask-*
           merge-multiple: true
           path: dist
-      - name: Generate release notes
+      - name: Release notes from the curated changelog
+        id: curated-notes
+        continue-on-error: true
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          awk -v v="${version}" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && $0 ~ "^## \\[" { exit }
+            on { print }
+          ' crates/nask-cli/CHANGELOG.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md || {
+            echo "no curated entry for ${version}; falling back to git-cliff" >&2
+            exit 2
+          }
+      - name: Generate release notes (git-cliff fallback)
+        if: steps.curated-notes.outcome == 'failure'
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           config: cliff.toml
