@@ -14,10 +14,11 @@ hooks = [
   { id = "mixed-line-ending", args = ["--fix=lf"] },
   { id = "check-added-large-files", args = ["--maxkb=1024"] },
   { id = "check-case-conflict" },
-  # In a linked worktree the commit-message file is relativised with `..`
-  # components, which the Windows-name pattern matches at the commit-msg stage;
-  # git-internal paths are not workspace names, so they are excluded here.
-  { id = "check-illegal-windows-names", exclude = '(^|/)\.git/' },
+  # At the commit-msg stage git's message file is relativised from the worktree
+  # root, so git-internal message paths carry `..` components, which the
+  # Windows-name pattern matches. Excluding that path shape also covers bare and
+  # oddly-named git dirs, where no `.git/` component appears.
+  { id = "check-illegal-windows-names", exclude = '(^|/)\.\./' },
   { id = "check-executables-have-shebangs" },
   { id = "check-shebang-scripts-are-executable" },
   { id = "check-symlinks" },
