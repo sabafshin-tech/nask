@@ -19,6 +19,11 @@ targets = [
   "aarch64-pc-windows-msvc",
 ]
 
+# Native release carriers: .tar.gz on linux/macOS, .zip on windows. Pinned
+# because dist defaults unix archives to .tar.xz.
+unix-archive = ".tar.gz"
+windows-archive = ".zip"
+
 installers = ["shell", "powershell", "homebrew"]
 tap = "sabafshin-tech/homebrew-tap"
 publish-jobs = ["homebrew"]
