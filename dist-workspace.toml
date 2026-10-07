@@ -20,8 +20,6 @@ targets = [
 unix-archive = ".tar.gz"
 windows-archive = ".zip"
 
-installers = ["shell", "powershell", "homebrew"]
-tap = "sabafshin-tech/homebrew-tap"
-publish-jobs = ["homebrew"]
+installers = ["shell", "powershell"]
 
 github-attestations = false
