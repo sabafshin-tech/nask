@@ -17,11 +17,15 @@ if [[ ! -f "${changelog}" ]]; then
   exit 2
 fi
 
-awk -v v="${version}" '
-  $0 ~ "^## \\[" v "\\]" { on = 1; next }
-  on && $0 ~ "^## \\[" { exit }
-  on { print }
-' "${changelog}" > "${output}"
+# parse-changelog exits 1 for a missing version as well as for every other
+# failure, so the parsed release list is the only signal that separates them.
+releases="$(parse-changelog --json "${changelog}")"
+if ! grep -qF "\"version\":\"${version}\"" <<<"${releases}"; then
+  echo "release-notes.sh: no curated entry for ${version}" >&2
+  exit 3
+fi
+
+parse-changelog "${changelog}" "${version}" > "${output}"
 
 if ! grep -q '[^[:space:]]' "${output}"; then
   rm -f "${output}"

@@ -105,6 +105,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          install_args: "github:taiki-e/parse-changelog"
       - name: Generate GitHub token
         id: generate-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -124,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           code=0
-          scripts/release-notes.sh "${TAG#v}" release-notes.md || code=$?
+          mise exec -- scripts/release-notes.sh "${TAG#v}" release-notes.md || code=$?
           case "${code}" in
             0) echo "found=true" >> "${GITHUB_OUTPUT}" ;;
             3) echo "found=false" >> "${GITHUB_OUTPUT}" ;;
