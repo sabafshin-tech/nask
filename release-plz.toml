@@ -1,6 +1,63 @@
-# Changelog rendering is shared with the release workflow's git-cliff step.
 [workspace]
-changelog_config = "cliff.toml"
 
 # Semver prereleases (for example v0.1.0-beta.1) ship as GitHub pre-releases.
 git_release_type = "auto"
+
+# Release PR changelog rendering; values mirror cliff.toml, the rendering
+# source for the release workflow's git-cliff step.
+[changelog]
+# Empty so the rendered changelog carries no preamble, matching cliff.toml.
+header = ""
+body = """
+{% if version %}\
+
+    ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+
+{% else %}\
+
+    ## [unreleased]
+
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+
+    ### {{ group | striptags | trim | upper_first }}
+
+    {% for commit in commits %}
+        - {% if commit.scope %}*({{ commit.scope }})* {% endif %}\
+            {% if commit.breaking %}[**breaking**] {% endif %}\
+            {{ commit.message | upper_first }}\
+    {% endfor %}
+{% endfor %}
+"""
+trim = true
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+commit_preprocessors = []
+postprocessors = []
+link_parsers = []
+commit_parsers = [
+    { message = "^chore\\(deps.*\\)", group = "Dependencies" },
+    { message = "^build\\(deps.*\\)", group = "Dependencies" },
+    { message = "^fix\\(deps.*\\)", group = "Dependencies" },
+    { message = "^chore\\(release\\): prepare for", skip = true },
+    { message = "^chore\\(pr\\)", skip = true },
+    { message = "^chore\\(pull\\)", skip = true },
+    { message = "^Merge branch", skip = true },
+    { message = "^Merge remote-tracking branch", skip = true },
+    { message = "^Merge pull request", skip = true },
+    { message = "^feat", group = "Features" },
+    { message = "^fix", group = "Bug Fixes" },
+    { message = "^refactor", group = "Refactor" },
+    { message = "^perf", group = "Performance" },
+    { message = "^docs", group = "Documentation" },
+    { message = "^style", group = "Styling" },
+    { message = "^test", group = "Testing" },
+    { message = "^build", group = "Build" },
+    { message = "^ci", group = "Continuous Integration" },
+    { message = "^chore", group = "Miscellaneous" },
+    { message = "^revert", group = "Revert" },
+    { message = "^security", group = "Security" },
+    { body = "\\bsecurity\\b", group = "Security" },
+    { message = ".*", group = "Other" },
+]
