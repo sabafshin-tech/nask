@@ -14,7 +14,10 @@ hooks = [
   { id = "mixed-line-ending", args = ["--fix=lf"] },
   { id = "check-added-large-files", args = ["--maxkb=1024"] },
   { id = "check-case-conflict" },
-  { id = "check-illegal-windows-names" },
+  # In a linked worktree the commit-message file is relativised with `..`
+  # components, which the Windows-name pattern matches at the commit-msg stage;
+  # git-internal paths are not workspace names, so they are excluded here.
+  { id = "check-illegal-windows-names", exclude = '(^|/)\.git/' },
   { id = "check-executables-have-shebangs" },
   { id = "check-shebang-scripts-are-executable" },
   { id = "check-symlinks" },
@@ -70,3 +73,11 @@ name = "gitleaks (secret scan)"
 language = "system"
 entry = "gitleaks protect --staged --no-banner"
 pass_filenames = false
+
+# ── URL repo hooks (managed runtime needed — commitlint needs npm deps) ──
+[[repos]]
+repo = "https://github.com/alessandrojcm/commitlint-pre-commit-hook"
+rev = "v9.26.0"
+hooks = [
+  { id = "commitlint", stages = ["commit-msg"], additional_dependencies = ["@commitlint/config-conventional@21.0.0"] },
+]
