@@ -20,7 +20,7 @@ body = """
     {% for commit in commits %}
         - {% if commit.scope %}*({{ commit.scope }})* {% endif %}\
             {% if commit.breaking %}[**breaking**] {% endif %}\
-            {{ commit.message | upper_first }}\
+            {{ commit.message | upper_first }}{% for link in commit.links | unique(attribute="href") %}{% if not commit.message is containing(link.href) %} ([{{ link.text }}]({{ link.href }})){% endif %}{% endfor %}\
     {% endfor %}
 {% endfor %}
 """
@@ -34,7 +34,9 @@ conventional_commits = true
 filter_unconventional = true
 require_conventional = false
 split_commits = false
-commit_preprocessors = []
+commit_preprocessors = [
+    { pattern = "\\(#([0-9]+)\\)", replace = "([#$1](https://github.com/sabafshin-tech/nask/pull/$1))" },
+]
 protect_breaking_commits = true
 commit_parsers = [
     { message = "^chore\\(deps.*\\)", group = "Dependencies" },
@@ -61,7 +63,9 @@ commit_parsers = [
 ]
 filter_commits = false
 fail_on_unmatched_commit = false
-link_parsers = []
+link_parsers = [
+    { pattern = "#(\\d+)", href = "https://github.com/sabafshin-tech/nask/pull/$1" },
+]
 tag_pattern = "v[0-9].*"
 use_branch_tags = false
 topo_order = false
