@@ -1,7 +1,26 @@
 [workspace]
 
-# Semver prereleases (for example v0.1.0-beta.1) ship as GitHub pre-releases.
 git_release_type = "auto"
+git_tag_enable = true
+git_release_enable = false
+changelog_update = false
+
+[[package]]
+name = "nask"
+changelog_update = true
+changelog_include = ["nask-core", "nask-api", "nask-mcp"]
+
+[[package]]
+name = "nask-core"
+publish = false
+
+[[package]]
+name = "nask-api"
+publish = false
+
+[[package]]
+name = "nask-mcp"
+publish = false
 
 # Release PR changelog rendering; values mirror cliff.toml, the rendering
 # source for the release workflow's git-cliff step.
