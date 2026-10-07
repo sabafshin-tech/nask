@@ -5,6 +5,8 @@ name: release
     tags: ["v*"]
 permissions:
   contents: read
+env:
+  DO_NOT_TRACK: true
 defaults:
   run:
     shell: bash
