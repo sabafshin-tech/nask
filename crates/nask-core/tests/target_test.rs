@@ -174,6 +174,44 @@ fn resolves_imported_doc_by_id_stem_and_path() {
     assert_eq!(by_path.path(), &created.path);
 }
 
+/// A vault discovered through a `..`-spelled root resolves doc targets
+/// exactly like a canonical root, including the doc reader's round-trip
+/// through the stored path the write and delete seams re-address.
+#[test]
+fn resolves_targets_under_a_dotdot_spelled_root() {
+    let vault = temp_vault("dotdot-root");
+    let sibling = vault.root.with_file_name(format!(
+        "{}-sibling",
+        vault.root.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(&sibling).unwrap();
+    let raw = sibling.join("..").join(vault.root.file_name().unwrap());
+    let vault = Vault::discover(&raw).unwrap();
+
+    let created = imported_doc(&vault, "Dotdot root doc");
+    let id = created.field_str("id").unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    // The stored path itself must round-trip (the checked write and
+    // delete seams re-read docs by it).
+    let reread = doc::read_doc(&vault, &created.path.display().to_string()).unwrap();
+    assert_eq!(reread.path, created.path);
+
+    let by_path = resolve(&vault, &format!("docs/{stem}.md")).unwrap();
+    assert_eq!(by_path.path(), &created.path);
+
+    let by_id = resolve(&vault, &id).unwrap();
+    assert_eq!(by_id.path(), &created.path);
+
+    fs::remove_dir_all(&vault.root).ok();
+    fs::remove_dir_all(&sibling).ok();
+}
+
 #[test]
 fn resolves_live_issue_before_any_archived_record() {
     let vault = temp_vault("live-issue");

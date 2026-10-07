@@ -12,6 +12,7 @@
 )]
 
 use std::fs;
+use std::path::Component;
 
 use nask_core::vault::{Vault, VaultError};
 use serial_test::serial;
@@ -45,6 +46,27 @@ fn init_is_idempotent() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A `.`/`..`-spelled init root returns the canonical root, matching
+/// discovery — the returned vault never carries lexical noise.
+#[test]
+fn init_normalizes_dotdot_spelled_root() {
+    let dir = temp_dir("init-dotdot");
+    fs::create_dir_all(&dir).unwrap();
+    let sibling = dir.with_file_name(format!(
+        "{}-sibling",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(&sibling).unwrap();
+    let raw = sibling.join("..").join(dir.file_name().unwrap());
+
+    let vault = Vault::init(&raw, "NASK").expect("init through the raw spelling");
+    assert_eq!(vault.root, fs::canonicalize(&dir).unwrap());
+    assert_eq!(vault.docs_dir(), vault.root.join("docs"));
+
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&sibling).ok();
+}
+
 #[test]
 fn discover_finds_vault_from_subdirectory() {
     let dir = temp_dir("discover");
@@ -54,6 +76,81 @@ fn discover_finds_vault_from_subdirectory() {
     let found = Vault::discover(&sub).expect("discover should walk up");
     assert_eq!(found.root, dir);
     fs::remove_dir_all(&dir).ok();
+}
+
+/// A `..`-spelled discovery root — the raw form a caller can hand
+/// discovery (for example `NASK_VAULT=<dir>/../<name>`) — is
+/// canonicalized, so every path derived from the root is clean and all
+/// resolution seams address one shared spelling.
+#[test]
+fn discover_normalizes_dotdot_spelled_root() {
+    let dir = temp_dir("discover-dotdot");
+    let _vault = Vault::init(&dir, "NASK").unwrap();
+    let sibling = dir.with_file_name(format!(
+        "{}-sibling",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(&sibling).unwrap();
+    let raw = sibling.join("..").join(dir.file_name().unwrap());
+
+    let found = Vault::discover(&raw).expect("discover through the raw spelling");
+    let canonical = fs::canonicalize(&dir).unwrap();
+    assert_eq!(found.root, canonical);
+    assert!(
+        !found
+            .root
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir)),
+        "the discovered root carries no `.`/`..` components: {:?}",
+        found.root
+    );
+    assert_eq!(found.docs_dir(), canonical.join("docs"));
+
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&sibling).ok();
+}
+
+/// A trailing `.` spelling (e.g. `<dir>/.`) discovers the same vault:
+/// Rust's path components normalise interior and trailing `.` away, so
+/// the spelling never changes resolution, and discovery must not reject
+/// it.
+#[test]
+fn discover_accepts_dot_spelled_root() {
+    let dir = temp_dir("discover-dot");
+    let _vault = Vault::init(&dir, "NASK").unwrap();
+
+    let found = Vault::discover(&dir.join(".")).expect("discover through the `.` spelling");
+    assert_eq!(found.root, dir);
+    assert_eq!(found.docs_dir(), dir.join("docs"));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A clean spelling — including a symlinked one — is never rewritten:
+/// normalisation folds only `.`/`..` components.
+#[cfg(unix)]
+#[test]
+fn discover_preserves_clean_symlinked_root_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("discover-symlink-root");
+    let _vault = Vault::init(&dir, "NASK").unwrap();
+    let link = dir.with_file_name(format!(
+        "{}-link",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    if symlink(&dir, &link).is_err() {
+        // Symlinks unavailable in this environment — nothing to assert.
+        fs::remove_dir_all(&dir).ok();
+        return;
+    }
+    let found = Vault::discover(&link).expect("discover through the symlink");
+    assert_eq!(
+        found.root, link,
+        "a clean symlinked spelling must be preserved"
+    );
+    fs::remove_dir_all(&dir).ok();
+    let _ = fs::remove_file(&link);
 }
 
 #[test]

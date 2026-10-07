@@ -73,6 +73,12 @@ pub struct Vault {
 impl Vault {
     /// Walk up from `start` looking for a `.nask/` directory.
     ///
+    /// The returned root is canonicalized when the discovered spelling
+    /// carried `.` or `..` components, so a raw root form (for example
+    /// `NASK_VAULT=<dir>/../<name>`) cannot leak into every path derived
+    /// from the root; a clean spelling — relative, absolute, or
+    /// symlinked — is returned byte-for-byte unchanged.
+    ///
     /// # Errors
     ///
     /// [`VaultError::NotFound`] when no parent directory of `start`
@@ -82,11 +88,12 @@ impl Vault {
         let mut dir = Some(start.to_path_buf());
         while let Some(candidate) = dir {
             if candidate.join(".nask").is_dir() {
-                let nask_yaml = candidate.join(".nask").join("nask.yaml");
+                let root = normalized_root(candidate);
+                let nask_yaml = root.join(".nask").join("nask.yaml");
                 let prefix = read_prefix(&nask_yaml).unwrap_or_else(|| DEFAULT_PREFIX.to_string());
-                let paths = read_paths(&nask_yaml, &candidate);
+                let paths = read_paths(&nask_yaml, &root);
                 let vault = Vault {
-                    root: candidate,
+                    root,
                     prefix,
                     paths,
                 };
@@ -638,6 +645,25 @@ impl Vault {
 
 // ── private helpers ──────────────────────────────────────────────────
 
+/// The discovered root in one shared form: canonicalized (and stripped
+/// of a Windows verbatim prefix) when the caller's spelling carried `.`
+/// or `..` components, and returned byte-for-byte unchanged otherwise.
+/// Normalizing here keeps every path derived from the root free of
+/// lexical noise, so all resolution seams (target, doc, index, graph)
+/// compare and re-address the same spelling. A clean spelling — even a
+/// symlinked or relative one — is never rewritten.
+fn normalized_root(candidate: PathBuf) -> PathBuf {
+    if !candidate
+        .components()
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return candidate;
+    }
+    fs::canonicalize(&candidate)
+        .map(|canonical| crate::target::normalize_verbatim(&canonical))
+        .unwrap_or(candidate)
+}
+
 /// Shared vault-skeleton creation: writes `nask.yaml` (minimal or full)
 /// for the chosen workflow, creates directories, and appends the
 /// gitignore sections. Never writes `.nask/schema.yaml` (schema stays
@@ -708,15 +734,21 @@ fn init_inner(
         crate::edit_batch::write_atomic(&nask_yaml, &content)?;
     }
 
+    // A `.`/`..`-spelled root is canonicalized once the skeleton exists
+    // (canonicalization needs the directories on disk), so the returned
+    // vault shares one clean spelling with discovery.
+    let root = normalized_root(root.to_path_buf());
+    let nask_yaml = root.join(".nask").join("nask.yaml");
+
     // schema.yaml is intentionally NEVER written — schema stays
     // built-in-only (minimal init). The
     // built-in DocSchema from resources/schemas/default.yaml is
     // always used; any schema.yaml on disk is ignored.
 
     let stored_prefix = read_prefix(&nask_yaml).unwrap_or_else(|| prefix.to_string());
-    let paths = read_paths(&nask_yaml, root);
+    let paths = read_paths(&nask_yaml, &root);
     let vault = Vault {
-        root: root.to_path_buf(),
+        root,
         prefix: stored_prefix,
         paths,
     };
