@@ -86,6 +86,28 @@ fn the_wiki_tree_scans_clean() {
     );
 }
 
+/// Masking preserves the source's line structure: a finding after the
+/// page's fenced blocks reports the line the match physically sits on,
+/// with that line's text — not a shifted index.
+#[test]
+fn findings_after_fenced_blocks_report_the_physical_line() {
+    let page = repo_root().join("wiki/guide/validation.md");
+    let mut text =
+        fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    text.push_str("\nThe parser lives in crates/nask-core/src.\n");
+    let findings = scan_wiki_text("wiki/guide/validation.md", &text);
+    let probe = findings
+        .iter()
+        .find(|finding| finding.class == "internal-narration")
+        .expect("the appended probe fires the internal-narration class");
+    assert_eq!(
+        probe.line,
+        text.lines().count(),
+        "the finding must report the physical source line of its match"
+    );
+    assert_eq!(probe.text, "The parser lives in crates/nask-core/src.");
+}
+
 /// Positive controls: every class flags its canonical shape. The probe
 /// lines are the shapes the classes exist for; a class whose pattern
 /// stops matching them is dead weight and fails here.

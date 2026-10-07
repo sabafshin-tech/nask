@@ -1004,14 +1004,18 @@ pub fn masked_code(source: &str) -> String {
 }
 
 /// Mask fenced code blocks and inline code spans with spaces, preserving
-/// byte offsets. The mask is only used to locate link syntax — code
-/// spans carry example syntax, never live links.
+/// byte offsets and the trailing newline of every line, so masked lines
+/// align with the source lines by index. The mask is only used to locate
+/// link syntax — code spans carry example syntax, never live links.
 fn mask_code(source: &str) -> Vec<u8> {
     let mut mask = source.as_bytes().to_vec();
     let mut offset = 0usize;
     let mut in_fence = false;
     for line in source.split_inclusive('\n') {
-        let range = offset..offset + line.len();
+        // The newline byte survives: callers map a masked line back to
+        // the source by index, so masking must not merge lines.
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let range = offset..offset + content.len();
         let trimmed = line.trim_start();
         let fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
         if fence {
