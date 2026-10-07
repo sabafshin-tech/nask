@@ -33,7 +33,10 @@ fn render(findings: &[VocabularyFinding]) -> String {
 /// A deterministic vault for the resource listing (the templates arm
 /// needs a real vault; the static resources do not).
 fn fixture_vault() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-vocabulary-gate-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-vocabulary-gate-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("fixture vault");
     dir

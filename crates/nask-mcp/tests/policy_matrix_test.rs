@@ -9,7 +9,7 @@
 //!
 //! - every router tool (`NaskServer::tool_router().list_all()`) is a
 //!   [`nask_api::MCP_POLICY`] row or the guard fails;
-//! - every CLI leaf (`nask_cli::command_tree()`) is a
+//! - every CLI leaf (`nask::command_tree()`) is a
 //!   [`nask_api::CLI_POLICY`] row or the guard fails;
 //! - every `edit` operation (the live schema's `ElementOp` discriminator
 //!   set plus the coordinate splices and `search_replace`) is an
@@ -110,7 +110,7 @@ fn schema_has_property(schema: &Value, property: &str) -> bool {
 
 /// Partition + wiring drifts for the clap tree.
 fn cli_drifts() -> Vec<PolicyDrift> {
-    let paths: Vec<Vec<String>> = nask_cli::command_tree();
+    let paths: Vec<Vec<String>> = nask::command_tree();
     let live: Vec<String> = paths.iter().map(|path| path.join("/")).collect();
     let mut drifts = check_partition(PolicySurface::Cli, CLI_POLICY, &live);
     for path in &paths {
@@ -119,7 +119,7 @@ fn cli_drifts() -> Vec<PolicyDrift> {
             continue;
         };
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        let Some(surface) = nask_cli::command_arg_surface(&refs) else {
+        let Some(surface) = nask::command_arg_surface(&refs) else {
             drifts.push(PolicyDrift {
                 surface: name,
                 kind: PolicyDriftKind::WiringMismatch,
@@ -449,7 +449,7 @@ fn a_deliberately_dropped_row_fails_the_partition() {
 
     // The same probe for the CLI and op partitions: the guard's failure
     // mode covers every registry family, not only the MCP tools.
-    let cli_live: Vec<String> = nask_cli::command_tree()
+    let cli_live: Vec<String> = nask::command_tree()
         .iter()
         .map(|path| path.join("/"))
         .collect();
@@ -556,7 +556,7 @@ fn the_doc_rename_requiredness_decision_is_pinned() {
     // The argv shape the decision accounts for: the flag exists
     // (presence) but is not clap-required — the runtime empty-token path
     // rejects with the typed class.
-    let surface = nask_cli::command_arg_surface(&["doc", "rename"]).expect("the leaf resolves");
+    let surface = nask::command_arg_surface(&["doc", "rename"]).expect("the leaf resolves");
     let flag = surface
         .flags
         .iter()

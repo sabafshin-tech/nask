@@ -3769,7 +3769,7 @@ fn resolve_target_uses_indexed_resolver_without_linear_scan() {
     reason = "a temp-vault lint run: fs setup + lint_context errors are test-fixture noise"
 )]
 fn lint_per_file_graph_lookups_are_o1_not_whole_vault() {
-    let dir = std::env::temp_dir().join(format!("nask-lint-probe-{}", std::process::id()));
+    let dir = crate::test_support::scratch_path(format!("nask-lint-probe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let vault = crate::vault::Vault::init(&dir, "TEST").unwrap();

@@ -35,7 +35,10 @@ use nask_core::unified::{
 use nask_core::vault::Vault;
 
 fn temp_vault(name: &str) -> Vault {
-    let root = std::env::temp_dir().join(format!("nask-unified-{name}-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-unified-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     Vault::init(&root, "NASK").expect("vault init")
 }
@@ -3257,8 +3260,10 @@ fn edit_verification_rides_fresh_post_edit_graph_under_notify_policy() {
     // after the cache prime would be reported broken (the stale graph
     // lacks it). The report rides a FRESH post-mutation graph like
     // `rename_report` does.
-    let root =
-        std::env::temp_dir().join(format!("nask-unified-verify-notify-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-unified-verify-notify-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     let vault = Vault::init(&root, "NASK").unwrap();
     fs::create_dir_all(vault.docs_dir()).unwrap();
@@ -3454,7 +3459,10 @@ fn edit_result_new_lint_findings_is_the_delta_not_the_absolute_count() {
 /// a self-link.
 #[test]
 fn edit_elements_related_add_rejects_configured_self_path() {
-    let dir = std::env::temp_dir().join(format!("nask-unified-custom-self-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-unified-custom-self-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     let _seeded = Vault::init(&dir, "NASK").expect("vault init");
     fs::write(
@@ -3489,8 +3497,10 @@ fn edit_elements_related_add_rejects_configured_self_path() {
 /// through `LinkTargets`, never the default literal.
 #[test]
 fn edit_elements_related_add_names_configured_trash_archive() {
-    let dir =
-        std::env::temp_dir().join(format!("nask-unified-trash-custom-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-unified-trash-custom-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     let _seeded = Vault::init(&dir, "NASK").expect("vault init");
     fs::write(

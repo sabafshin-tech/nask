@@ -35,7 +35,8 @@ use nask_core::vault::Vault;
 use serde_yaml::{Mapping, Value};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-doc-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-doc-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -1664,8 +1665,10 @@ fn symlink_or_skip(target: &std::path::Path, link: &std::path::Path) -> bool {
 #[test]
 fn doc_write_rejects_symlinked_dir_escaping_outward() {
     let vault = init_vault("symlink-write");
-    let outside =
-        std::env::temp_dir().join(format!("nask-doc-symlink-outside-{}", std::process::id()));
+    let outside = nask_core::test_support::scratch_path(format!(
+        "nask-doc-symlink-outside-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&outside);
     fs::create_dir_all(&outside).unwrap();
 
@@ -1705,7 +1708,7 @@ fn doc_write_rejects_symlinked_dir_escaping_outward() {
 #[test]
 fn doc_rename_rejects_symlinked_dir_escaping_outward() {
     let vault = init_vault("symlink-rename");
-    let outside = std::env::temp_dir().join(format!(
+    let outside = nask_core::test_support::scratch_path(format!(
         "nask-doc-symlink-ren-outside-{}",
         std::process::id()
     ));

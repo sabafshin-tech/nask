@@ -250,8 +250,10 @@ mod mutation_lock_tests {
     /// the worker-occupancy gap this test pins.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn config_set_parks_on_the_mutation_lock() -> anyhow::Result<()> {
-        let root =
-            std::env::temp_dir().join(format!("nask-mcp-config-lock-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-config-lock-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let server =
             crate::NaskServer::with_vault(Vault::init(&root, "TEST")?).expect("server with vault");

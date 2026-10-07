@@ -14,3 +14,4 @@ Thumbs.db
 .rumdl_cache/
 __pycache__/
 .venv/
+.mcp.json

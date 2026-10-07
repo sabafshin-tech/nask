@@ -61,6 +61,8 @@ pub mod subtask;
 pub mod target;
 pub mod telemetry;
 pub mod template;
+#[doc(hidden)]
+pub mod test_support;
 pub mod tool_filter;
 pub mod unified;
 pub mod validate;

@@ -8,7 +8,7 @@
 //! sockets. Teardown is `client.cancel()` then joining the server task.
 //!
 //! Parity (Finding 10): the CLI subcommand tree (walked via clap
-//! introspection in `nask_cli::command_tree()`) is checked against the
+//! introspection in `nask::command_tree()`) is checked against the
 //! macro-generated `NaskServer::tool_router()` through the public
 //! [`nask_mcp::PARITY`] table — both directions.
 #![expect(
@@ -155,7 +155,8 @@ impl ClientHandler for TestClient2026 {
 /// Create a fresh temp vault (`.nask/` skeleton only; `docs/` appears on
 /// first write).
 fn temp_vault(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-mcp-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     Vault::init(&dir, "TEST").expect("vault init");
     dir
@@ -6973,7 +6974,10 @@ async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> 
     // A real git repo at the vault root (gix's own init API, no git
     // CLI): two newest commits reference TEST-zz99, an older one is
     // past the max_commits cap.
-    let root = std::env::temp_dir().join(format!("nask-mcp-issue-links-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-issue-links-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     gix::init(&root).expect("gix init");
     let mut config = fs::OpenOptions::new()
@@ -7043,7 +7047,8 @@ async fn issue_links_finds_lowercase_reference_by_canonical_id() -> anyhow::Resu
     // Case-insensitive key matching (locked decision): a commit
     // referencing the issue in all-lowercase must be found by the
     // canonical-id query through the MCP surface.
-    let root = std::env::temp_dir().join(format!("nask-mcp-ci-lookup-{}", std::process::id()));
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-mcp-ci-lookup-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     gix::init(&root).expect("gix init");
     let mut config = fs::OpenOptions::new()
@@ -7126,7 +7131,10 @@ async fn issue_links_shared_cache_refreshes_on_head_change() -> anyhow::Result<(
     // with an unchanged HEAD return the cached walk, and a new commit
     // (HEAD moves) is visible on the next call without a server
     // restart.
-    let root = std::env::temp_dir().join(format!("nask-mcp-cache-refresh-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-cache-refresh-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     gix::init(&root).expect("gix init");
     let mut config = fs::OpenOptions::new()
@@ -7220,7 +7228,10 @@ async fn issue_links_shared_cache_refreshes_on_head_change() -> anyhow::Result<(
 
 #[tokio::test]
 async fn issue_update_close_captures_linked_commits() -> anyhow::Result<()> {
-    let root = std::env::temp_dir().join(format!("nask-mcp-close-capture-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-close-capture-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     gix::init(&root).expect("gix init");
     let mut config = fs::OpenOptions::new()
@@ -9482,6 +9493,16 @@ async fn instructions_carry_locked_directives_on_initialize_and_discover() -> an
         Some(expected),
         "discover-era instructions must be the locked directive text verbatim"
     );
+    // A discover request is a bootstrap probe: the server remains open to
+    // either lifecycle until a real request carrying per-request metadata
+    // commits it. Drive one before cancelling — a cancel straight after the
+    // probe closes the transport mid-handshake, which is not a served
+    // disconnect and has no clean server exit.
+    let listed = discover_client.list_resources(None).await?;
+    assert!(
+        !listed.resources.is_empty(),
+        "the committed discover-era server serves its resources"
+    );
     discover_client
         .cancel()
         .await
@@ -9691,7 +9712,9 @@ async fn resource_results_carry_ttl_and_cache_scope() -> anyhow::Result<()> {
 
     drop(client.cancel().await);
     let _ = server_handle.await;
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("nask-mcp-resource-ttl"));
+    let _ = std::fs::remove_dir_all(nask_core::test_support::scratch_path(
+        "nask-mcp-resource-ttl",
+    ));
     Ok(())
 }
 
@@ -9752,7 +9775,9 @@ async fn resource_hints_ride_discover_ingress() -> anyhow::Result<()> {
 
     drop(client.cancel().await);
     let _ = server_handle.await;
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("nask-mcp-resource-ttl-disc"));
+    let _ = std::fs::remove_dir_all(nask_core::test_support::scratch_path(
+        "nask-mcp-resource-ttl-disc",
+    ));
     Ok(())
 }
 
@@ -11872,7 +11897,7 @@ async fn list_kind_issue_parent_filter_enumerates_children() -> anyhow::Result<(
 #[test]
 fn parity_cli_commands_and_mcp_tools_match() {
     let cli_leaves: std::collections::BTreeSet<Vec<String>> =
-        nask_cli::command_tree().into_iter().collect();
+        nask::command_tree().into_iter().collect();
 
     let mapped_cli: std::collections::BTreeSet<Vec<String>> = PARITY
         .iter()
@@ -15938,7 +15963,9 @@ async fn resource_get_ttl_fields_gate_on_protocol_version() -> anyhow::Result<()
 
     drop(client_2026.cancel().await);
     let _ = server_handle.await;
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("nask-mcp-resource-get-ttl"));
+    let _ = std::fs::remove_dir_all(nask_core::test_support::scratch_path(
+        "nask-mcp-resource-get-ttl",
+    ));
 
     // Pre-2026-07-28 negotiation (the spawn_server default client):
     // the hint fields stay null — the same gate the resource methods
@@ -16037,7 +16064,9 @@ async fn resource_get_is_always_listed_regardless_of_client_capabilities() -> an
 
     drop(client_2026.cancel().await);
     let _ = server_handle.await;
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("nask-mcp-resource-get-invariant"));
+    let _ = std::fs::remove_dir_all(nask_core::test_support::scratch_path(
+        "nask-mcp-resource-get-invariant",
+    ));
 
     // The default (2025-11-25) negotiation sees the tool too.
     let (server_handle, client) = spawn_server(Vault::init(

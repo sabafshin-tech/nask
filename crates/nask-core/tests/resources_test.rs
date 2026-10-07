@@ -609,7 +609,8 @@ fn collect_op_consts(value: &serde_json::Value, out: &mut Vec<String>) {
 
 #[test]
 fn read_resource_uri_serves_every_uri_family_from_one_source() {
-    let dir = std::env::temp_dir().join(format!("nask-read-uri-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-read-uri-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
 

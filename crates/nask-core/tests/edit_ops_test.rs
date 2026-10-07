@@ -994,7 +994,10 @@ fn list_item_add_mixed_kind_is_md032_clean_under_vault_rules() {
     // mixed-kind adds — both mixed outputs must be MD032-clean under the
     // rules a vault actually loads (`vault_markdown_rules`), not just
     // under hand-picked ones.
-    let dir = std::env::temp_dir().join(format!("nask-editops-listkind-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-editops-listkind-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     let vault = Vault::init(&dir, "NASK").expect("vault init");
     let rules = vault_markdown_rules(&vault);

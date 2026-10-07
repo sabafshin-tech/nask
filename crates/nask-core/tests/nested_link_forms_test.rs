@@ -67,8 +67,10 @@ fn doc_text(id: &str, title: &str) -> String {
 }
 
 fn temp_vault(name: &str) -> Vault {
-    let root =
-        std::env::temp_dir().join(format!("nask-nested-forms-{name}-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-nested-forms-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     Vault::init(&root, "TEST").expect("vault init")
 }

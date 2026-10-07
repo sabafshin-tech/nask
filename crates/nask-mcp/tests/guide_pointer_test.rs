@@ -44,7 +44,10 @@ fn wiki_corpus() -> String {
 
 /// A deterministic vault for the listing.
 fn fixture_vault(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-guide-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-guide-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     dir
 }

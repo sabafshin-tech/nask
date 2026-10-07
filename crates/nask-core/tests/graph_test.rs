@@ -26,7 +26,10 @@ use nask_core::issue::IssueStatus;
 use nask_core::vault::{PathsConfig, Vault};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-graph-test-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-graph-test-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -1785,7 +1788,8 @@ fn doc_frontmatter_id_resolves_for_wikilinks_and_never_for_markdown_links() {
 
 #[test]
 fn vault_link_targets_collects_frontmatter_ids() {
-    let dir = std::env::temp_dir().join(format!("nask-graph-docids-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-graph-docids-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -1811,7 +1815,8 @@ fn vault_link_targets_collects_frontmatter_ids() {
 fn wikilink_add_tool_resolves_a_doc_id_end_to_end() {
     // The full tool path: element_ops::link_targets must feed the
     // frontmatter ids into the edit-op validation.
-    let dir = std::env::temp_dir().join(format!("nask-graph-e2e-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-graph-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();

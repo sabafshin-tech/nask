@@ -116,7 +116,7 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["doc", "edit"],
     /* The diagnose parent `vault doctor` is NOT a parity leaf: it is a
     parent command (its `fix` subcommand is the exact MCP pair above).
-    The CLI_ONLY synthetic mapping in `nask-cli` still gates the bare
+    The CLI_ONLY synthetic mapping in `nask` still gates the bare
     diagnose invocation by the `doctor` name. */
     /* The read-only archive reports: `list` and `inspect` are human
     renderings of state the archive-aware MCP `list` tool and the

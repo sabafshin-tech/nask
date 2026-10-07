@@ -96,7 +96,10 @@ fn args(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value>
 
 /// A fresh temp vault skeleton for the scenarios.
 fn temp_root(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-mcp-stall-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-stall-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     dir
 }

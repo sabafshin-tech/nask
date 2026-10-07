@@ -4,9 +4,9 @@
 //! nask-mcp — rmcp 3.x (2026-07-28 spec) MCP server exposing Nask vault
 //! capabilities over stdio.
 //!
-//! Parity rule: every tool here has a 1:1 CLI counterpart in nask-cli and
+//! Parity rule: every tool here has a 1:1 CLI counterpart in `nask` and
 //! vice versa — enforced by `tests/mcp_test.rs` against the [`PARITY`]
-//! table, walking the real clap tree (`nask_cli::command_tree`) and the
+//! table, walking the real clap tree (`nask::command_tree`) and the
 //! macro-generated `tool_router()`.
 //!
 //! Structure follows the rmcp `counter.rs` pattern: tools and prompts live

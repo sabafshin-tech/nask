@@ -28,7 +28,7 @@ use nask_core::unified;
 use nask_core::vault::Vault;
 
 fn temp_vault(name: &str) -> Vault {
-    let root = std::env::temp_dir().join(format!(
+    let root = nask_core::test_support::scratch_path(format!(
         "nask-sreplace-counters-{name}-{}",
         std::process::id()
     ));

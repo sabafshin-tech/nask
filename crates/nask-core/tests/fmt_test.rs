@@ -26,7 +26,8 @@ use nask_core::vault::Vault;
 /// upward, so the scratch must stay off the repository tree — a scratch
 /// inside it would resolve the workspace's own vault.
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-fmt-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-fmt-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::create_dir_all(dir.join("issues")).unwrap();
@@ -292,7 +293,10 @@ fn explicit_paths_are_vault_contained() {
     let vault = init_vault("containment");
     write(&vault, "docs/plain.md", MD032_PLAIN);
 
-    let outside = std::env::temp_dir().join(format!("nask-fmt-outside-{}.md", std::process::id()));
+    let outside = nask_core::test_support::scratch_path(format!(
+        "nask-fmt-outside-{}.md",
+        std::process::id()
+    ));
     fs::write(&outside, MD032_PLAIN).unwrap();
     let error = format_vault(
         &vault,

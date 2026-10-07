@@ -575,7 +575,10 @@ mod tests {
     use super::*;
 
     fn scratch_vault(name: &str) -> Vault {
-        let dir = std::env::temp_dir().join(format!("nask-fmt-seam-{name}-{}", std::process::id()));
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-fmt-seam-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::create_dir_all(dir.join("issues")).unwrap();

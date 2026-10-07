@@ -97,7 +97,10 @@ impl GitRepo for MockRepo {
 }
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()
@@ -429,7 +432,10 @@ fn cache_invalidates_on_head_change() {
 
 #[test]
 fn gix_walk_finds_commits_and_resolves_short_sha() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-gix-walk-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-gix-walk-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -465,7 +471,10 @@ fn gix_walk_finds_commits_and_resolves_short_sha() {
 
 #[test]
 fn gix_close_capture_e2e_archive_and_hydration() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-gix-close-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-gix-close-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -501,7 +510,10 @@ fn gix_close_capture_e2e_archive_and_hydration() {
 
 #[test]
 fn gix_walk_truncation_flag_at_max_commits() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-gix-trunc-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-gix-trunc-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -529,7 +541,10 @@ fn gix_walk_truncation_flag_at_max_commits() {
 
 #[test]
 fn gix_subject_trims_trailing_newline() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-gix-trim-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-gix-trim-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -553,7 +568,10 @@ fn gix_subject_trims_trailing_newline() {
 
 #[test]
 fn gix_custom_prefix_config_finds_links() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-gix-prefix-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-gix-prefix-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -583,7 +601,10 @@ fn gix_custom_prefix_config_finds_links() {
 /// that git-links is the only git-dependent surface).
 #[test]
 fn gix_open_in_non_git_dir_is_feature_aware_not_a_generic_git_error() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-nongit-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-nongit-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -620,7 +641,10 @@ fn gix_open_in_non_git_dir_is_feature_aware_not_a_generic_git_error() {
 /// canonical case so non-canonical-case references are reachable.
 #[test]
 fn gix_case_insensitive_lookup_finds_lowercase_reference_by_canonical_id() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-ci-lookup-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-ci-lookup-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -653,7 +677,10 @@ fn gix_case_insensitive_lookup_finds_lowercase_reference_by_canonical_id() {
 /// lowercase query does not match a canonical-case reference.
 #[test]
 fn gix_case_insensitive_false_rejects_lowercase_matches() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-ci-false-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-ci-false-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -814,7 +841,10 @@ fn cache_reuses_walk_until_head_or_config_changes() {
 /// the variant the close-capture call sites treat as best-effort-silent.
 #[test]
 fn gix_empty_repo_returns_no_head() {
-    let dir = std::env::temp_dir().join(format!("nask-gitlinks-nohead-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-nohead-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 

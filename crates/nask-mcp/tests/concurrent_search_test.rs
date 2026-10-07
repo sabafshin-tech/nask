@@ -59,8 +59,10 @@ fn args(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value>
 
 /// A fresh temp vault for the contention tests.
 fn temp_vault(name: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("nask-mcp-concurrent-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-mcp-concurrent-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     Vault::init(&dir, "TEST").expect("vault init");
     dir

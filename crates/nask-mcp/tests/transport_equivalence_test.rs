@@ -51,7 +51,7 @@ fn nask_bin() -> PathBuf {
     panic!(
         "the nask CLI binary was not found — the workspace test gate \
          (`cargo test --workspace`) builds it; for this target alone run \
-         `cargo build -p nask-cli` first"
+         `cargo build -p nask` first"
     );
 }
 
@@ -196,7 +196,10 @@ impl Drop for Pair {
 }
 
 fn temp_vault(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nask-equivalence-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-equivalence-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp dir");
     Vault::init(&dir, "TEST").expect("vault init");

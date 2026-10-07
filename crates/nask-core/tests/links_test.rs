@@ -68,7 +68,8 @@ fn assert_related_persisted(vault: &Vault, doc_id: &str, kind: RelatedKind, targ
 }
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-links-{name}-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-links-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()
@@ -1218,7 +1219,10 @@ fn doc_supersedes_add_rejects_self_unknown_and_trashed() {
 /// `issues/.archive/trash.jsonl` literal.
 #[test]
 fn deleted_target_message_uses_configured_trash_archive() {
-    let dir = std::env::temp_dir().join(format!("nask-links-trash-custom-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-links-trash-custom-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     let _seeded = Vault::init(&dir, "NASK").expect("vault init");
     fs::write(
@@ -1386,7 +1390,10 @@ fn stale_links_error_names_the_sender_token() {
 /// misses it and accepts the link).
 #[test]
 fn issue_related_add_rejects_a_link_to_the_configured_self_path() {
-    let dir = std::env::temp_dir().join(format!("nask-links-custom-self-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-links-custom-self-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let _seeded = Vault::init(&dir, "NASK").expect("init");
@@ -1455,7 +1462,7 @@ fn issue_related_add_rejects_the_source_relative_issue_path_spelling() {
 /// `../board/open/x.md` must be rejected from `notes/anchor.md`.
 #[test]
 fn issue_related_add_rejects_the_source_relative_configured_issue_path() {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = nask_core::test_support::scratch_path(format!(
         "nask-links-custom-relative-issuepath-{}",
         std::process::id()
     ));
@@ -1498,7 +1505,7 @@ fn issue_related_add_rejects_the_source_relative_configured_issue_path() {
 /// never accepted as an ordinary doc link.
 #[test]
 fn issue_related_add_rejects_configured_issue_path_form() {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = nask_core::test_support::scratch_path(format!(
         "nask-links-custom-issuepath-{}",
         std::process::id()
     ));

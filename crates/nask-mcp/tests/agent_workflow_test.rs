@@ -26,9 +26,9 @@
 //!
 //! Transport note: gate 4's cross-transport companion (CLI write → MCP
 //! edit, and vice versa) lives in `crates/nask-cli/tests/
-//! agent_workflow_cli_test.rs` — the CLI must not link `nask-mcp`, so
-//! the companion drives the real `nask mcp` stdio server with raw
-//! JSON-RPC frames instead.
+//! agent_workflow_cli_test.rs` — the companion drives the real
+//! `nask mcp` stdio server (in process inside that child) with raw
+//! JSON-RPC frames.
 //!
 //! Vocabulary note: the "`line_insert` blank-line-fix op" is the folded
 //! coordinate splice `{"kind": "insert", "range": [n, n]}` on the
@@ -70,7 +70,7 @@ fn args(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value>
 /// A fresh temp vault for ONE gate (no cross-gate coupling). Returns
 /// the scratch root (cleaned up by the gate) and the vault handle.
 fn temp_vault(name: &str) -> (std::path::PathBuf, Vault) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = nask_core::test_support::scratch_path(format!(
         "nask-mcp-agent-workflow-{name}-{}",
         std::process::id()
     ));

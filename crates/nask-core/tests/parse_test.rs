@@ -616,7 +616,8 @@ fn document_roundtrip_is_byte_stable_for_crlf() {
 
 #[test]
 fn document_parse_file_reads_and_roundtrips() {
-    let path = std::env::temp_dir().join(format!("nask-parse-test-{}.md", std::process::id()));
+    let path =
+        nask_core::test_support::scratch_path(format!("nask-parse-test-{}.md", std::process::id()));
     let text = "---\ntitle: File\n---\nBody\n";
     fs::write(&path, text).expect("write temp file");
     let doc = Document::parse_file(&path).expect("parse file");
@@ -626,7 +627,10 @@ fn document_parse_file_reads_and_roundtrips() {
 
 #[test]
 fn document_parse_file_missing_errors_with_io() {
-    let path = std::env::temp_dir().join(format!("nask-parse-missing-{}.md", std::process::id()));
+    let path = nask_core::test_support::scratch_path(format!(
+        "nask-parse-missing-{}.md",
+        std::process::id()
+    ));
     let err = Document::parse_file(&path).expect_err("missing file must fail");
     assert!(matches!(err, ParseError::Io(_)));
 }

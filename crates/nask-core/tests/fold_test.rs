@@ -41,7 +41,8 @@ use nask_core::target::{ManagedSection, ProtectedRangeKind, Target, TargetKind};
 use nask_core::vault::Vault;
 
 fn temp_vault(name: &str) -> Vault {
-    let root = std::env::temp_dir().join(format!("nask-fold-{name}-{}", std::process::id()));
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-fold-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     Vault::init(&root, "NASK").expect("vault init")
 }

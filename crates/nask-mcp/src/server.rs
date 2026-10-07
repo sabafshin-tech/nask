@@ -428,7 +428,7 @@ fn resource_from_entry(entry: resources::ResourceEntry) -> Resource {
     resource
 }
 
-/// Run the stdio MCP server (used by `nask mcp` and MCP clients directly).
+/// Run the stdio MCP server (used by `nask mcp`).
 ///
 /// The `RunningService` returned by `serve()` must be awaited via
 /// `waiting()` (Finding 9) or the server exits immediately.
@@ -444,7 +444,7 @@ pub async fn run_stdio_async() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Blocking entrypoint for the CLI shim (`nask mcp`).
+/// Blocking entrypoint for the `nask mcp` subcommand.
 ///
 /// # Errors
 ///

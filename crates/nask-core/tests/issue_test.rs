@@ -148,7 +148,8 @@ fn write_issue_strips_stale_content_hash_and_word_count() {
     // its frontmatter loses them on the next canonical write — the
     // renderer emits only the struct fields, so obsolete derived keys
     // disappear naturally.
-    let root = std::env::temp_dir().join(format!("nask-issue-strip-{}", std::process::id()));
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-issue-strip-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let vault = Vault::init(&root, "NASK").unwrap();
     let issue = nask_core::issue::create_issue(&vault, "Strip me", None).unwrap();
@@ -1074,7 +1075,10 @@ use nask_core::vault::Vault;
 use std::fs;
 
 fn temp_vault(name: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-issue-file-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-issue-file-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     Vault::init(&dir, "NASK").unwrap()
@@ -1130,7 +1134,8 @@ fn create_issue_guards_reserved_device_name_titles() {
 
 #[test]
 fn create_issue_uses_vault_prefix() {
-    let dir = std::env::temp_dir().join(format!("nask-issue-prefix-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-issue-prefix-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "KB").unwrap();
@@ -2507,7 +2512,10 @@ use nask_core::workflow::TypeMachine;
 /// A temp vault whose `nask.yaml` carries the given config text instead of
 /// the init default.
 fn temp_vault_with_config(name: &str, config: &str) -> Vault {
-    let dir = std::env::temp_dir().join(format!("nask-issue-type-{name}-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-issue-type-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -4177,7 +4185,8 @@ fn issue_body_round_trip_is_byte_stable_for_both_shapes() {
 
 #[test]
 fn issue_template_render_keeps_the_description_heading() {
-    let dir = std::env::temp_dir().join(format!("nask-37yt-tpl-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-37yt-tpl-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();

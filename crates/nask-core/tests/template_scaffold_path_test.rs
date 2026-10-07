@@ -93,7 +93,8 @@ fn related_destinations(text: &str) -> Vec<String> {
 /// Each bundled type's created directory, as vault-relative segments,
 /// derived from the real create path in a scratch vault.
 fn created_dirs() -> BTreeMap<String, Vec<String>> {
-    let dir = std::env::temp_dir().join(format!("nask-scaffold-path-{}", std::process::id()));
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-scaffold-path-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch vault dir");
     let vault = Vault::init(&dir, "NASK").expect("scratch vault init");

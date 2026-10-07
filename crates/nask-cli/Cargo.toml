@@ -1,5 +1,5 @@
 [package]
-name = "nask-cli"
+name = "nask"
 description = "Nask CLI — typed Markdown knowledge base, one command per capability"
 version.workspace = true
 edition.workspace = true
@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 nask-api = { workspace = true }
 nask-core = { workspace = true }
+nask-mcp = { workspace = true }
 clap = { workspace = true }
 clap_complete = "4"
 serde = { workspace = true }

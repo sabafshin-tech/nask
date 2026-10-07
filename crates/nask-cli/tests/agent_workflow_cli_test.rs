@@ -17,10 +17,9 @@
 //!   bound to T MUST succeed, and the MCP `read` MUST agree on the
 //!   resulting token.
 //!
-//! Why a subprocess MCP server: the CLI must not link `nask-mcp`, so
-//! the MCP face is driven the way agents drive it — the real `nask mcp`
-//! server over piped stdio with raw JSON-RPC frames; `nask mcp` execs
-//! the sibling `nask-mcp` binary in place.
+//! Why a subprocess MCP server: the MCP face is driven the way agents
+//! drive it — the real `nask mcp` server (running in process inside that
+//! child) over piped stdio with raw JSON-RPC frames.
 //! Determinism: strict request→response exchanges, no sleeps, no
 //! polling; scratch vault removed at the end.
 #![expect(
@@ -123,13 +122,15 @@ fn mcp_read_version(
     reason = "one cross-transport checklist: both legs read as one token chain"
 )]
 fn gate4c_version_tokens_agree_across_cli_and_mcp_transports() {
-    let dir = std::env::temp_dir().join(format!("nask-cli-agent-workflow-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-cli-agent-workflow-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch dir");
 
-    // The vault and the MCP server face. `nask mcp` execs the sibling
-    // `nask-mcp` binary (built alongside by the workspace build), so
-    // this child IS the real server over stdio.
+    // The vault and the MCP server face. `nask mcp` runs the server in
+    // process, so this child IS the real server over stdio.
     run(nask(&dir).args(["init", "--prefix", "TEST"]));
     let mut server = nask(&dir)
         .args(["mcp"])
@@ -137,7 +138,7 @@ fn gate4c_version_tokens_agree_across_cli_and_mcp_transports() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn `nask mcp` (the sibling nask-mcp binary must be built)");
+        .expect("spawn `nask mcp`");
     let stdin = server.stdin.as_mut().expect("stdin");
     let stdout = server.stdout.take().expect("stdout");
     let mut reader = std::io::BufReader::new(stdout);

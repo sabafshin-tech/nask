@@ -154,6 +154,27 @@ pub async fn serve_http(server: NaskServer, options: &HttpOptions) -> anyhow::Re
     serve_on(listener, server, options).await
 }
 
+/// Blocking entrypoint for the `nask mcp --http` subcommand.
+///
+/// Builds a multi-threaded tokio runtime around [`serve_http`] — the
+/// same construction the stdio blocking entrypoint uses
+/// ([`crate::run_stdio`]) — and serves until the process ends.
+///
+/// # Errors
+///
+/// [`anyhow::Error`] when the tokio runtime cannot be built, the server
+/// cannot be constructed, or [`serve_http`] fails — including a refused
+/// bind/allowlist combination.
+pub fn serve_http_blocking(options: &HttpOptions) -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let server = NaskServer::new()?;
+        serve_http(server, options).await
+    })
+}
+
 /// Serve on an already-bound listener — the integration harness binds an
 /// ephemeral loopback port and reads the assigned address.
 ///
@@ -184,7 +205,7 @@ async fn serve_on(
     options: &HttpOptions,
 ) -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
-    eprintln!("nask-mcp: serving MCP over HTTP on http://{addr}/mcp");
+    eprintln!("nask mcp: serving MCP over HTTP on http://{addr}/mcp");
     let service = build_service(server, options);
     let router = axum::Router::new().nest_service("/mcp", service);
     axum::serve(listener, router)
@@ -204,8 +225,10 @@ mod tests {
     use nask_core::vault::Vault;
 
     fn temp_server(name: &str) -> NaskServer {
-        let root =
-            std::env::temp_dir().join(format!("nask-mcp-http-{name}-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-http-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let vault = Vault::init(&root, "TEST").expect("vault init");
         NaskServer::with_vault(vault).expect("server with vault")
@@ -290,7 +313,10 @@ mod tests {
 
         impl ClientHandler for ProbeClient {}
 
-        let root = std::env::temp_dir().join(format!("nask-mcp-http-lock-{}", std::process::id()));
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-http-lock-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         Vault::init(&root, "TEST").expect("vault init");
         let server = NaskServer::with_vault(Vault::discover(&root).expect("discover vault"))

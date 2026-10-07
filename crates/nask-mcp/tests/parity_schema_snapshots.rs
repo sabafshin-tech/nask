@@ -5,7 +5,7 @@
 //!
 //! Golden: `tests/snapshots/parity_schema_snapshot.json` — for every op
 //! in the [`nask_api::PARITY`] table, the CLI argument surface (long
-//! flags + positionals, via `nask_cli::command_arg_surface`) and the
+//! flags + positionals, via `nask::command_arg_surface`) and the
 //! MCP input schema (property names + required), captured from the REAL
 //! registries (`Cli::command()` and `NaskServer::tool_router()`).
 //! `MCP_ONLY` tools ride along with `"cli": null` — the golden makes
@@ -107,7 +107,7 @@ fn parity_schema_snapshot_matches_live_surfaces() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
 
     // REAL registries — the same sources the name-walk parity uses.
-    let cli_tree: BTreeSet<Vec<String>> = nask_cli::command_tree().into_iter().collect();
+    let cli_tree: BTreeSet<Vec<String>> = nask::command_tree().into_iter().collect();
     let tools = NaskServer::tool_router().list_all();
     assert!(
         !tools.is_empty(),
@@ -117,7 +117,7 @@ fn parity_schema_snapshot_matches_live_surfaces() {
     let mut snapshot: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
     for (cli_path, tool_name) in PARITY {
-        let cli = nask_cli::command_arg_surface(cli_path).unwrap_or_else(|| {
+        let cli = nask::command_arg_surface(cli_path).unwrap_or_else(|| {
             panic!("PARITY path {cli_path:?} does not resolve in the clap tree")
         });
         let tool = tools

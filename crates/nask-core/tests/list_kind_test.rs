@@ -30,17 +30,26 @@ use nask_core::{
 };
 
 fn temp_vault(name: &str) -> Vault {
-    let root = std::env::temp_dir().join(format!("nask-listkind-{name}-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-listkind-{name}-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     Vault::init(&root, "NASK").expect("vault init")
 }
 
 /// An in-memory issue with the given type/status/labels (no file
 /// writes — `filter_issues` operates on the parsed pool).
+///
+/// The pool vault is process-scoped and shared by every test in this binary,
+/// so it deliberately builds its path from the containment root without the
+/// thread-registered cleanup: a registration would reap the pool when the
+/// first creating test thread exits, racing its concurrent users.
 fn pooled_issue(id: &str, issue_type: &str, status: IssueStatus, labels: &[&str]) -> issue::Issue {
     let mut issue = issue::create_issue(
         &Vault::init(
-            &std::env::temp_dir().join(format!("nask-listkind-pool-{}", std::process::id())),
+            &nask_core::test_support::scratch_root()
+                .join(format!("nask-listkind-pool-{}", std::process::id())),
             "NASK",
         )
         .expect("pool vault init"),

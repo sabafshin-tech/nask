@@ -1,7 +1,7 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! nask-cli library surface: the clap command tree.
+//! nask library surface: the clap command tree.
 //!
 //! The binary (`main.rs`) owns the implementations; this module exists so
 //! the MCP server's parity tests can walk the real command tree via
@@ -377,10 +377,6 @@ pub enum Commands {
     },
     /// Run the MCP server — stdio by default, streamable HTTP with
     /// `--http`.
-    ///
-    /// Hands this process over to the sibling `nask-mcp` binary, which
-    /// must sit alongside `nask` (or on `PATH`) — a one-prefix install
-    /// ships both. Without it the handover fails loudly on stderr.
     Mcp {
         /// Serve over streamable HTTP instead of stdio.
         #[arg(long)]

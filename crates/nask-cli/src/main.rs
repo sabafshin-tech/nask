@@ -1,7 +1,7 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! nask-cli — thin clap frontend over nask-core.
+//! nask — thin clap frontend over nask-core.
 //!
 //! Transport rule: complex content NEVER travels through argv. It goes via
 //! stdin (`-`), `--file`, or `@ref` only. Commands an agent types must stay
@@ -15,7 +15,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, bail};
 use clap::FromArgMatches;
-use nask_cli::{
+use nask::{
     Cli, CodeblockCommands, Commands, ConfigCommands, DocCalloutCommands, DocCategoryCommands,
     DocCommands, DocCommentCommands, DocDetailsCommands, DocFrontmatterCommands, DocItemCommands,
     DocLineCommands, DocLinkCommands, DocRelatedCommands, DocSectionCommands,
@@ -26,8 +26,8 @@ use nask_cli::{
 };
 // The --json output serializes the shared result DTOs (nask-api) so CLI
 // field names match the MCP structuredContent exactly (parity by
-// construction). The CLI does NOT link nask-mcp: `nask mcp` execs the
-// sibling server binary instead.
+// construction). The CLI links the `nask-mcp` library: `nask mcp` runs
+// the server in process.
 use nask_api::{
     ArchiveHydrateResult, ArchiveInspectResult, ArchiveListResult, ArchiveSummaryResult,
     ArchiveVerifyResult, ConfigCheckResult, ConfigEffectiveResult, ConfigEntryDto, ConfigGetResult,
@@ -109,11 +109,11 @@ fn main() {
 /// does not parse at all falls through to the normal gated path, where
 /// clap reports it.
 fn is_doctor_invocation() -> bool {
-    nask_cli::cli_command()
+    nask::cli_command()
         .try_get_matches_from(std::env::args_os())
         .ok()
         .is_some_and(|matches| {
-            let path = nask_cli::matched_command_path(&matches);
+            let path = nask::matched_command_path(&matches);
             matches!(
                 path.as_slice(),
                 [root, doctor, ..] if root == "vault" && doctor == "doctor"
@@ -147,7 +147,7 @@ fn real_main() -> anyhow::Result<()> {
         // stderr. `nask search` output must stay machine-parseable too.
         .with_writer(std::io::stderr)
         // NO_COLOR is honored through the single color decision point.
-        .with_ansi(nask_cli::color_enabled())
+        .with_ansi(nask::color_enabled())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
@@ -166,17 +166,17 @@ fn real_main() -> anyhow::Result<()> {
         // `tools:` block that fails to parse both stay reachable;
         // `doctor` reports config problems itself.
         if is_doctor_invocation() {
-            nask_cli::parse()
+            nask::parse()
         } else {
             match ToolFilter::new(config, &annotations) {
                 Ok(filter) if !filter.is_empty() => {
                     // Gating applied: hidden leaves + parse-time
                     // rejection of the gated commands themselves
                     // (hiding alone would be concealment).
-                    let filtered_cmd = nask_cli::filtered_command(&filter);
+                    let filtered_cmd = nask::filtered_command(&filter);
                     let mut matches = filtered_cmd.get_matches_from(std::env::args_os());
-                    let path = nask_cli::matched_command_path(&matches);
-                    if let Some(tool) = nask_cli::gated_command_tool(&path, &filter) {
+                    let path = nask::matched_command_path(&matches);
+                    if let Some(tool) = nask::gated_command_tool(&path, &filter) {
                         eprintln!(
                             "nask: `{}` is disabled by the vault's tools config (tool `{tool}`); \
                              remove the gate in .nask/nask.yaml to enable it",
@@ -192,7 +192,7 @@ fn real_main() -> anyhow::Result<()> {
                 Ok(_) => {
                     // No gating — the default parse path (the prepared
                     // tree keeps a single construction site).
-                    nask_cli::parse()
+                    nask::parse()
                 }
                 Err(e) => {
                     eprintln!("nask: tools config error: {e}");
@@ -202,7 +202,7 @@ fn real_main() -> anyhow::Result<()> {
         }
     } else {
         // No vault found — all tools enabled.
-        nask_cli::parse()
+        nask::parse()
     };
 
     match cli.command {
@@ -399,7 +399,7 @@ fn real_main() -> anyhow::Result<()> {
         Commands::Completion { shell } => {
             // The shared command tree (one construction site; clap's
             // debug-assertions stay green).
-            let mut cmd = nask_cli::cli_command();
+            let mut cmd = nask::cli_command();
             let name = cmd.get_name().to_string();
             clap_complete::generate(shell, &mut cmd, name, &mut std::io::stdout());
             Ok(())
@@ -5884,10 +5884,8 @@ fn parse_field_args(fields: &[String]) -> anyhow::Result<Vec<(String, serde_yaml
 /// Build [`ToolAnnotation`]s for the CLI from the shared gating table
 /// ([`nask_api::TOOL_ANNOTATIONS`]): every router tool plus the
 /// `CLI_ONLY` destructive synthetics — the identical set the MCP server
-/// gates with. Walking `NaskServer::tool_router()` would link the whole
-/// rmcp+tokio server stack into the CLI binary for a list of name/bool
-/// pairs. The table is proven equal to the live registry by the drift
-/// gate (`nask-mcp` `surface_snapshots.rs`).
+/// gates with. The table is proven equal to the live registry by the
+/// drift gate (`nask-mcp` `surface_snapshots.rs`).
 fn tool_annotations_for_cli() -> Vec<ToolAnnotation> {
     nask_api::TOOL_ANNOTATIONS
         .iter()
@@ -5898,20 +5896,13 @@ fn tool_annotations_for_cli() -> Vec<ToolAnnotation> {
         .collect()
 }
 
-/// `nask mcp`: launch the MCP server by handing THIS process over to the
-/// sibling `nask-mcp` binary. Layering: the CLI does not link nask-mcp
-/// (the rmcp/tokio server stack), so the server lives in its own
-/// binary and the subcommand execs it in place — same stdio contract
-/// (newline-delimited JSON-RPC on stdout, logs on stderr), same exit
-/// codes, no wrapper process left behind.
+/// `nask mcp`: run the MCP server.
 ///
-/// HTTP mode (`--http`) forwards the resolved bind/port and allowlist
-/// values verbatim; the server validates them (a non-loopback bind
-/// without an explicit allowlist is refused there). Stdio mode hands
-/// over with no arguments.
-///
-/// Lookup order: next to this executable first (the canonical install
-/// layout — cargo installs both bins into one prefix), then via `PATH`.
+/// stdio (default) serves the newline-delimited JSON-RPC frames on
+/// stdout with logs on stderr; HTTP mode (`--http`) passes the resolved
+/// bind/port and allowlist values to the server, which validates them —
+/// a non-loopback bind without an explicit allowlist is refused before
+/// the socket opens.
 fn cmd_mcp(
     http: bool,
     bind: std::net::IpAddr,
@@ -5919,64 +5910,16 @@ fn cmd_mcp(
     allowed_hosts: &[String],
     allowed_origins: &[String],
 ) -> anyhow::Result<()> {
-    let exe = std::env::current_exe().context("resolve current executable")?;
-    let sibling = exe.with_file_name("nask-mcp");
-    // Which lookup arm fired decides the failure wording: blaming the
-    // sibling path when the failed candidate is the PATH fallback
-    // misdirects the remediation.
-    let via_sibling = sibling.is_file();
-    let mut command = if via_sibling {
-        std::process::Command::new(&sibling)
-    } else {
-        std::process::Command::new("nask-mcp")
-    };
-
     if http {
-        command.arg("--http");
-        command.arg("--bind").arg(bind.to_string());
-        command.arg("--port").arg(port.to_string());
-        for host in allowed_hosts {
-            command.arg("--allowed-hosts").arg(host);
-        }
-        for origin in allowed_origins {
-            command.arg("--allowed-origins").arg(origin);
-        }
-    }
-
-    // All three stdio handles are inherited by default; nothing may be
-    // printed on our side before the handover or it would pollute the
-    // protocol stream.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let error = command.exec();
-        // exec only returns on failure.
-        Err(error).with_context(|| {
-            if via_sibling {
-                format!(
-                    "failed to exec {} — install the nask-mcp server binary alongside \
-                     nask (same directory or PATH)",
-                    sibling.display()
-                )
-            } else {
-                "failed to exec nask-mcp from PATH — install the nask-mcp server \
-                 binary alongside nask (same directory or PATH)"
-                    .to_string()
-            }
+        nask_mcp::http::serve_http_blocking(&nask_mcp::http::HttpOptions {
+            bind,
+            port,
+            allowed_hosts: allowed_hosts.to_vec(),
+            allowed_origins: allowed_origins.to_vec(),
         })
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().with_context(|| {
-            format!(
-                "failed to run nask-mcp — install the nask-mcp server binary alongside \
-                 nask (same directory or PATH)"
-            )
-        })?;
-        if !status.success() {
-            std::process::exit(status.code().unwrap_or(1));
-        }
-        Ok(())
+        .context("serve MCP over HTTP")
+    } else {
+        nask_mcp::run_stdio().context("serve MCP over stdio")
     }
 }
 

@@ -20,7 +20,7 @@ command's full grammar, flags, and defaults are one `nask <command>
 | `nask search` | the ranked query DSL over docs and issues |
 | `nask vault` | vault-scoped operator commands (below) |
 | `nask resource get` | fetch any served resource by URI |
-| `nask mcp` | hand over to the MCP server |
+| `nask mcp` | run the MCP server (stdio default; `--http` for streamable HTTP) |
 | `nask completion` | generate a shell completion script |
 
 The `vault` family groups the operator surfaces:
