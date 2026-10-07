@@ -57,8 +57,6 @@ commit_parsers = [
     { message = "^ci", group = "Continuous Integration" },
     { message = "^chore", group = "Miscellaneous" },
     { message = "^revert", group = "Revert" },
-    { message = "^security", group = "Security" },
-    { body = "\\bsecurity\\b", group = "Security" },
     { message = ".*", group = "Other" },
 ]
 filter_commits = false
