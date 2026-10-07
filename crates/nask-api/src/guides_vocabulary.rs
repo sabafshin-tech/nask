@@ -48,7 +48,9 @@ pub struct GuidesClass {
 /// promises (`will be`, `planned`, `once … lands`, `re-evaluat*`),
 /// channel claims (`served at`, `this wiki`), internal narration
 /// (crate paths, parser crate names), tracker references, hedges
-/// (`currently`, `today`), and placeholders.
+/// (`currently`, `today`), placeholders, and authoring-wrapper tags —
+/// the `…_text` tag family a stray `</file_text>` wrapper line belongs
+/// to.
 ///
 /// The `once … lands` pattern is anchored to the promise shape: a plain
 /// "lands as a loud error" (a result, not a roadmap) stays clean.
@@ -84,6 +86,10 @@ pub const GUIDES_CLASSES: &[GuidesClass] = &[
     GuidesClass {
         label: "placeholder",
         pattern: r"TODO|TBD|FIXME",
+    },
+    GuidesClass {
+        label: "wrapper-tag",
+        pattern: r"</?[a-z_]+_text>",
     },
 ];
 

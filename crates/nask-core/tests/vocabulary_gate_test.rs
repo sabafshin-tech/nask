@@ -175,3 +175,32 @@ fn retained_adjacent_scales_do_not_flag() {
         );
     }
 }
+
+/// Positive control: the wrapper-tag class catches the `…_text` tag family
+/// in a served guide line, so a stray authoring wrapper cannot ship
+/// through the resource scan. Word-boundary control: benign
+/// angle-bracket placeholders stay clean.
+#[test]
+fn the_resource_scan_fails_on_the_wrapper_tag_shape() {
+    for shape in [
+        "</file_text>",
+        "<file_text>",
+        "A stray </file_text> line rode the tail.",
+        "<output_text> wraps the payload.",
+    ] {
+        let findings = scan_text("crates/nask-core/resources/guides/vault-guide.md", shape);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.class == "wrapper-tag"),
+            "{shape:?} must classify as wrapper-tag: {findings:?}"
+        );
+    }
+    for benign in ["<title>", "The <type> segment names the target doc type."] {
+        let findings = scan_text("crates/nask-core/resources/guides/vault-guide.md", benign);
+        assert!(
+            findings.is_empty(),
+            "benign angle-bracket placeholders must not flag: {benign:?} -> {findings:?}"
+        );
+    }
+}
