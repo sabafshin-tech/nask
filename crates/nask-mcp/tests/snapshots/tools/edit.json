@@ -119,7 +119,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a markdown link to a doc section, or to the `## Related`\nsection when `related` is set (mutually exclusive with `path`).",
+            "description": "Add a markdown link to the target section, or to the `## Related`\nsection when `related` is set (mutually exclusive with `path`).",
             "properties": {
               "label": {
                 "description": "Link label (single line, no brackets).",
@@ -233,7 +233,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a `[[target]]` wikilink to a doc section.",
+            "description": "Add a `[[target]]` wikilink to the target section.",
             "properties": {
               "alias": {
                 "default": null,
@@ -342,7 +342,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Insert a new section after the section named by `path` (or at\nthe end of the document with `position: \"end\"`).",
+            "description": "Insert a new section after the section named by `path` (or at\nthe end of the target's body with `position: \"end\"`).",
             "properties": {
               "content": {
                 "description": "Section content: must contain a heading; the level of its first\nheading is normalized to the derived level.",
@@ -429,7 +429,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a row to the first GFM table of a doc section.",
+            "description": "Append a row to the first GFM table of the target section.",
             "properties": {
               "op": {
                 "const": "table_insert_row",
@@ -459,7 +459,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a column to the first GFM table of a doc section.",
+            "description": "Append a column to the first GFM table of the target section.",
             "properties": {
               "header": {
                 "description": "New column header (must not already exist in the table).",
@@ -494,7 +494,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a list item to the last list of a doc section.",
+            "description": "Append a list item to the last list of the target section.",
             "properties": {
               "bullet": {
                 "default": null,
@@ -529,7 +529,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a `> [!KIND]` callout at the end of a doc section.",
+            "description": "Append a `> [!KIND]` callout at the end of the target section.",
             "properties": {
               "kind": {
                 "description": "Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive).",
@@ -561,7 +561,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a fenced code block to a doc (the MD040 language rule\napplies).",
+            "description": "Add a fenced code block to the target's body (the MD040 language\nrule applies).",
             "properties": {
               "content": {
                 "description": "Block content (free text; may be empty).",
@@ -664,7 +664,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a collapsible `<details>` block to a doc.",
+            "description": "Add a collapsible `<details>` block to the target's body.",
             "properties": {
               "content": {
                 "description": "Block content (free text; may be empty).",

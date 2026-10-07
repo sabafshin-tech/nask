@@ -55,42 +55,42 @@ pub enum ElementOp {
     /// Relocate a research-note doc into another category directory
     /// (frontmatter + directory placement, atomic).
     CategorySet(CategorySetOp),
-    /// Add a markdown link to a doc section, or to the `## Related`
+    /// Add a markdown link to the target section, or to the `## Related`
     /// section when `related` is set (mutually exclusive with `path`).
     LinkAdd(LinkAddOp),
     /// Replace the label and/or uri of a markdown link by index.
     LinkEdit(LinkEditOp),
     /// Remove a markdown link by index.
     LinkRemove(LinkRemoveOp),
-    /// Add a `[[target]]` wikilink to a doc section.
+    /// Add a `[[target]]` wikilink to the target section.
     WikilinkAdd(WikilinkAddOp),
     /// Replace the target and/or alias of a wikilink by index.
     WikilinkEdit(WikilinkEditOp),
     /// Remove a wikilink by index.
     WikilinkRemove(WikilinkRemoveOp),
     /// Insert a new section after the section named by `path` (or at
-    /// the end of the document with `position: "end"`).
+    /// the end of the target's body with `position: "end"`).
     SectionAdd(SectionAddOp),
     /// Move a section (with its children) so it follows another section.
     SectionMove(SectionMoveOp),
     /// Remove a section by heading path (children included).
     SectionDelete(SectionDeleteOp),
-    /// Append a row to the first GFM table of a doc section.
+    /// Append a row to the first GFM table of the target section.
     TableInsertRow(TableInsertRowOp),
-    /// Append a column to the first GFM table of a doc section.
+    /// Append a column to the first GFM table of the target section.
     TableInsertColumn(TableInsertColumnOp),
-    /// Append a list item to the last list of a doc section.
+    /// Append a list item to the last list of the target section.
     ItemAdd(ItemAddOp),
-    /// Append a `> [!KIND]` callout at the end of a doc section.
+    /// Append a `> [!KIND]` callout at the end of the target section.
     CalloutAdd(CalloutAddOp),
-    /// Add a fenced code block to a doc (the MD040 language rule
-    /// applies).
+    /// Add a fenced code block to the target's body (the MD040 language
+    /// rule applies).
     CodeblockAdd(CodeblockAddOp),
     /// Replace the language and/or content of a fenced code block.
     CodeblockEdit(CodeblockEditOp),
     /// Remove a fenced code block by index.
     CodeblockRemove(CodeblockRemoveOp),
-    /// Add a collapsible `<details>` block to a doc.
+    /// Add a collapsible `<details>` block to the target's body.
     DetailsAdd(DetailsAddOp),
     /// Replace the summary and/or content of a details block.
     DetailsEdit(DetailsEditOp),

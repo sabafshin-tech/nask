@@ -1080,8 +1080,9 @@ pub enum DocCommands {
     },
     /// List docs, optionally filtered by type
     //
-    // Stays CLI-local (see mcp DocListArgs) — the `doc_type` help text
-    // differs per frontend by design.
+    // Stays CLI-local (see mcp ListArgs) — the `doc_type` help text
+    // differs per frontend by design, and the wire's `limit`/`offset`
+    // window stays wire-only.
     List {
         /// Only list docs of this type
         #[arg(long = "type")]
@@ -1926,10 +1927,15 @@ pub enum IssueCommands {
         json: bool,
     },
     /// List issues, optionally filtered and sorted
+    //
+    // Stays CLI-local (see mcp ListArgs) — the wire's unified `list` is
+    // wider at the parameter level: `offset` (both kinds) and the doc
+    // kind's `limit` are wire-only, and `--limit` here defaults to all
+    // where the wire's defaults to 20.
     List {
-        /// Filter/sort/limit parameters mirroring the MCP `list` tool's
-        /// issue arm: `--status`, `--sort` (default: severity, highest
-        /// impact first), `--limit` (default: all).
+        /// Filter/sort/limit parameters over the same core seam as the
+        /// MCP `list` tool's issue arm: `--status`, `--sort` (default:
+        /// severity, highest impact first), `--limit` (default: all).
         #[command(flatten)]
         params: nask_core::params::IssueListParams,
         /// Only list issues carrying this label (repeatable; matches any)

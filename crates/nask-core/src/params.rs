@@ -229,14 +229,14 @@ pub struct IssueRefParams {
     pub id: String,
 }
 
-/// Filter/sort/limit parameters of the CLI `nask issue list` command
-/// ONE definition consumed via `#[command(flatten)]` —
-/// the MCP `list` tool's issue arm mirrors these params with its own
-/// wire args. Semantics and
-/// defaults mirror the CLI flags exactly — `status` filters after an
-/// exact `IssueStatus` parse, `sort` defaults to `severity` (highest
-/// impact first, tie-breaking on priority), `limit` defaults to all —
-/// the ordering itself runs through
+/// Filter/sort/limit parameters of the CLI `nask issue list` command —
+/// ONE definition consumed via `#[command(flatten)]`. The MCP `list`
+/// tool's issue arm shares the same core filter/sort seam with its own
+/// wire args; the wire window differs by design (`limit` defaults to 20
+/// and `offset` is wire-only, while `--limit` here defaults to all).
+/// Shared semantics: `status` filters after an exact `IssueStatus`
+/// parse, and `sort` defaults to `severity` (highest impact first,
+/// tie-breaking on priority) — the ordering itself runs through
 /// [`crate::issue::sort_issues`] and the filtering through
 /// [`crate::issue::filter_issues`].
 ///

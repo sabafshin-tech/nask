@@ -161,9 +161,14 @@ pub enum ListKind {
     Issue,
 }
 
-/// Arguments for the unified `list` tool (mirrors `nask doc list` /
-/// `nask issue list`). Kind-scoped parameters are rejected loudly on
-/// the wrong kind — never silently ignored.
+/// Arguments for the unified `list` tool. Kind-scoped parameters are
+/// rejected loudly on the wrong kind — never silently ignored.
+//
+// Stays dual-defined: the CLI list faces (`nask doc list` / `nask
+// issue list`) are narrower at the parameter level — `offset` applies
+// to both kinds here and exists on neither CLI face, the doc kind's
+// `limit` is wire-only, and the CLI issue face's `--limit` defaults to
+// all where this tool defaults to 20.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {
