@@ -1,29 +1,18 @@
 <!--
-Title: `type(scope): subject` - imperative, no trailing period; it becomes the
-commit subject and must stand alone in `git log`.
-
-The description below becomes the commit body that lands on `main`. Write it
-for readers years from now: what changed, why, and how it was verified; scoped
-to the change, neutral in tone. Leave out anything that only makes sense during
-the review.
-
-Remove the guidance comments when filling in.
+Title: `type(scope): subject` - imperative, no trailing period.
 -->
 
 ## Summary
 
-<!-- A few sentences on what this change does: a reader should understand it
-without reading the diff. -->
+<!-- A few sentences on what this change does. -->
 
 ## Motivation
 
-<!-- Why it is needed: the problem solved and the context the diff cannot show.
-For a fix, the root cause; for a feature, the key design choices. -->
+<!-- Why it is needed: the problem solved and the context the diff cannot show. -->
 
 ## Changes
 
-<!-- The concrete changes, one bullet per component, module, or file group. No
-diff paste. -->
+<!-- The concrete changes, one bullet per component, module, or file group; no diff paste. -->
 
 ## Breaking Changes
 
@@ -31,10 +20,8 @@ diff paste. -->
 
 ## Verification
 
-<!-- What was run and what it showed: exact commands and results (tests, lints,
-builds), or the review performed for non-code changes. -->
+<!-- What was run and what it showed: exact commands and results. -->
 
-## Notes
+## Resolves
 
-<!-- Follow-ups, references, and anything else a future reader needs. Remove
-when empty. -->
+<!-- The tracker issue ids this change resolves, one per line. -->
