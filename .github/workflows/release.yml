@@ -5,8 +5,6 @@ name: release
     tags: ["v*"]
 permissions:
   contents: read
-env:
-  GIT_TERMINAL_PROMPT: 0
 defaults:
   run:
     shell: bash
