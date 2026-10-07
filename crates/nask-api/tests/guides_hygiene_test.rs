@@ -109,6 +109,8 @@ fn every_class_flags_its_canonical_shape() {
         ("tracker-ref", "Tracked as NASK-lzouad in the queue."),
         ("hedge", "The field currently accepts both spellings."),
         ("placeholder", "TODO: describe the toggle."),
+        ("wrapper-tag", "</file_text>"),
+        ("wrapper-tag", "<file_text>"),
     ];
     for (label, probe) in probes {
         let findings = scan_wiki_text("wiki/guide/README.md", probe);
@@ -133,6 +135,9 @@ fn mandated_vocabulary_and_examples_stay_clean() {
         "The parser crate `crates/nask-core` never fires inside a code span.",
         // A fenced example never fires.
         "```text\npreviously TODO v2\n```",
+        // Authoring-wrapper shapes inside code never fire.
+        "The `</file_text>` marker never fires inside a code span.",
+        "```html\n</file_text>\n```",
     ];
     for probe in benign {
         let findings = scan_wiki_text("wiki/guide/README.md", probe);

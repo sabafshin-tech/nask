@@ -8,7 +8,9 @@
 //! without reading the nask source tree: ADR numbers, issue ids,
 //! band/slice/decision labels, CI or build-gate claims, internal
 //! threshold names, owner-ruling language, internal contract vocabulary,
-//! retired flag names, and retired classification tokens.
+//! retired flag names, retired classification tokens, and
+//! authoring-wrapper tags (the `…_text` family a stray `</file_text>`
+//! line belongs to).
 //!
 //! This module is the ONE home for the pattern list: the workspace test
 //! suites scan every user-facing surface with these classes — the
@@ -52,6 +54,12 @@ pub struct VocabularyClass {
 /// the numeric-priority prose shapes (`priority (0-4)`, a numeric
 /// `priority:2` value, a malformed-numeric-value claim about
 /// `priority`).
+///
+/// The authoring-wrapper class anchors on the tag shape itself: an
+/// opening or closing bare tag whose name ends in `_text` — the wrapper
+/// family a stray `</file_text>` line belongs to. The angle brackets and
+/// the `_text` suffix keep benign placeholders (`<title>`, `<type>`)
+/// clean.
 ///
 /// The retained adjacent set must NOT flag: the postmortem incident
 /// ladder (`sev1`-`sev4`), the protocol-document severity
@@ -104,6 +112,10 @@ pub const VOCABULARY_CLASSES: &[VocabularyClass] = &[
     VocabularyClass {
         label: "retired-classification-token",
         pattern: r"severity:P[0-3]\b|\[P[0-3]\]|\*\*Severity\*\*:|critical\s*/\s*high\s*/\s*medium\s*/\s*low|Critical\s*/\s*Major\s*/\s*Minor|Critical\s*/\s*High\s*/\s*Med\s*/\s*Low|P0\s*\|\s*P1\s*\|\s*P2\s*\|\s*P3|priority \(0[-–]4\)|priority:\s*[0-9]|numeric value for `?priority`?",
+    },
+    VocabularyClass {
+        label: "wrapper-tag",
+        pattern: r"</?[a-z_]+_text>",
     },
 ];
 
