@@ -1378,6 +1378,15 @@ fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyho
     if args.dry_run {
         anyhow::bail!("--dry-run is not supported for --kind search_replace (single-op seam)");
     }
+    // `search_replace` is anchor-only by construction: a selector would be
+    // silently ignored, so it is argv over-acceptance — reject it loudly
+    // rather than let a caller believe it took effect.
+    if args.range.is_some() || args.section.is_some() {
+        anyhow::bail!(
+            "--range/--section do not apply to --kind search_replace; the anchor alone governs \
+             the match (drop the selector)"
+        );
+    }
     let anchor = args.anchor.ok_or_else(|| {
         anyhow::anyhow!("--kind search_replace needs --anchor (the unique string to find)")
     })?;

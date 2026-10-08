@@ -22875,6 +22875,51 @@ fn edit_anchor_only_requires_the_search_replace_kind() {
 }
 
 #[test]
+fn edit_search_replace_rejects_range_and_section() {
+    // `search_replace` is anchor-only by construction: a selector would be
+    // silently ignored, so the argv layer rejects it loudly — never a
+    // no-op that misleads the caller into believing the selector applied.
+    let dir = temp_dir("edit-search-replace-selector");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Selector Guard",
+        "# Selector Guard\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody line\n\n## Related\n\nrel\n",
+    );
+    let version = cli_doc_version(&dir, "selector-guard.md");
+
+    for selector in [vec!["--range", "14", "14"], vec!["--section", "Details"]] {
+        let mut args = vec![
+            "edit",
+            "selector-guard",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "body line",
+            "--content",
+            "must not land",
+        ];
+        args.extend(selector);
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "a selector on search_replace must fail loudly: {args:?}"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("search_replace"), "{err}");
+    }
+    let text = fs::read_to_string(dir.join("docs/selector-guard.md")).unwrap();
+    assert!(
+        !text.contains("must not land"),
+        "zero bytes on the selector rejection: {text}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn edit_search_replace_still_requires_expect_version_without_the_flag() {
     // Without `--anchor-only` the token requirement is preserved
     // verbatim at the argv layer.

@@ -3071,6 +3071,36 @@ fn search_replace_anchor_only_applies_with_no_token() {
 }
 
 #[test]
+fn search_replace_anchor_only_tolerant_tier_matches_with_whitespace() {
+    // The anchor-only opt-out shares the exact-first + tolerant cascade:
+    // a whitespace-variant anchor still resolves with no token, and the
+    // result is classified as a tolerant match carrying the verify hint.
+    let vault = temp_vault("sreplace-anchor-only-tolerant");
+    write_doc(&vault, "example", &doc_text());
+    let applied = unified::search_replace_anchor_only(
+        &vault,
+        "example",
+        "",
+        "  body",
+        "anchor-only tolerant",
+    )
+    .expect("anchor-only tolerant applies without a token");
+    assert!(applied.changed, "{applied:?}");
+    assert_ne!(
+        applied.match_kind,
+        nask_core::line_edit::MatchKind::Exact,
+        "the whitespace-variant anchor is a tolerant match"
+    );
+    assert!(
+        applied.verify_hint.is_some(),
+        "tolerant matches carry the verify hint"
+    );
+    let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
+    assert!(text.contains("anchor-only tolerant"), "{text}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn search_replace_anchor_only_supplied_token_is_still_enforced() {
     // When a token IS supplied it is still compared and enforced,
     // whatever the opt-out — a stale token rejects loudly, a current one
