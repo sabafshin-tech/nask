@@ -5742,13 +5742,15 @@ fn cmd_issue_subtask(command: SubtaskCommands) -> anyhow::Result<()> {
     }
 }
 
-/// `issue edit`: open the issue in `$EDITOR`, then re-validate it and
-/// refresh the derived state when the file changed: `updated_at` is
-/// bumped and the obsolete `content_hash`/`word_count` keys (written by
-/// earlier nask versions) are stripped — strip-on-write migration.
-/// The user's own edits are preserved —
-/// only the derived keys are rewritten. A no-op edit (unchanged file)
-/// touches nothing.
+/// `issue edit`: open the issue in `$EDITOR`, then repair the edited file
+/// to the canonical render when it changed. The repair re-parses the file,
+/// rewrites it as the canonical serialization — so a hand-mangled file is
+/// normalized, and the obsolete `content_hash`/`word_count` keys (written
+/// by earlier nask versions) strip as a consequence of the render — bumps
+/// `updated_at`, and appends the paired `## History` entry, both stamped
+/// from ONE shared timestamp (the pairing `nask vault doctor` asserts).
+/// The user's own edits are preserved as content. A no-op edit (unchanged
+/// file) touches nothing.
 ///
 /// Archived (compacted) issues are materialized first (hybrid
 /// hydration): the record is written to `issues/<status>/<id>.md` —
