@@ -96,4 +96,7 @@ rules follows in the generated section.
 | `SUPERSEDE-ORPHAN` | a supersede edge whose id does not resolve |
 | `SUPERSEDE-SYMMETRY` | a missing or inverted `superseded_by` entry |
 | `SUPERSEDE-ADR` | an ADR superseding a lower-numbered ADR |
+| `BLOCKED-CYCLE` | a dependency cycle across `blocked_by`/`blocks` |
+| `BLOCKED-SELF` | a self-referencing dependency edge |
+| `BLOCKED-ORPHAN` | a dependency edge whose id does not resolve |
 | `ARCHIVE` | an archive record that fails its integrity checks |

@@ -85,7 +85,7 @@ impl WarningFix {
             | "RELISSUE" | "RELTARGET" | "RELATED" | "HISTORY" | "COMMENTS" | "VALUE" | "TYPE"
             | "SUBTASKS" | "HIERARCHY" | "UNKNOWN-PROJECT" | "MISSING-PROJECT" | "BODY"
             | "SUPERSEDE-CYCLE" | "SUPERSEDE-SELF" | "SUPERSEDE-ORPHAN" | "SUPERSEDE-SYMMETRY"
-            | "SUPERSEDE-ADR" => Self::Edit,
+            | "SUPERSEDE-ADR" | "BLOCKED-CYCLE" | "BLOCKED-SELF" | "BLOCKED-ORPHAN" => Self::Edit,
             _ => Self::Manual,
         }
     }
@@ -365,6 +365,7 @@ mod tests {
         assert_eq!(WarningFix::for_rule("TABLE-SEPARATOR"), WarningFix::Fmt);
         assert_eq!(WarningFix::for_rule("SECTIONS"), WarningFix::DoctorFix);
         assert_eq!(WarningFix::for_rule("WIKILINK"), WarningFix::Edit);
+        assert_eq!(WarningFix::for_rule("BLOCKED-CYCLE"), WarningFix::Edit);
         assert_eq!(WarningFix::for_rule("BODY"), WarningFix::Edit);
         assert_eq!(WarningFix::for_rule("SOMETHING-ELSE"), WarningFix::Manual);
     }

@@ -511,8 +511,8 @@ pub enum VaultCommands {
     /// Lint the vault (or specific files): markdown rules (rumdl `MD0xx`),
     /// embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native
     /// checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER
-    /// — wikilinks, issue layout, supersedes/related-issues
-    /// consistency, `<details>` blocks).
+    /// — wikilinks, issue layout, supersedes/related-issues and
+    /// dependency-edge consistency, `<details>` blocks).
     ///
     /// Exit codes: 0 = clean, 1 = findings, 2 = error.
     ///
@@ -525,7 +525,8 @@ pub enum VaultCommands {
     /// `frontmatter`, `frontmatter_duplicate`, `frontmatter_style`,
     /// `empty_section`, `relissue`, `reltarget`, `supersede_cycle`,
     /// `supersede_orphan`, `supersede_self`, `supersede_symmetry`,
-    /// `supersede_adr`, `details_summary` severities: error | warn |
+    /// `supersede_adr`, `blocked_cycle`, `blocked_orphan`,
+    /// `blocked_self`, `details_summary` severities: error | warn |
     /// silent; `strict: true` flags extra sections). Frontmatter
     /// YAML-syntax findings (duplicate keys, YAML-1.1 ambiguous bare
     /// scalars, non-string keys) ride the same FRONTMATTER rule with their
@@ -537,6 +538,12 @@ pub enum VaultCommands {
     /// message), self-links, asymmetric `supersedes/superseded_by` pairs
     /// (warn by default), and non-monotonic ADR chains. Tool-written state
     /// is consistent by construction and lints clean.
+    ///
+    /// The dependency rules flag hand-edited `blocked_by` / `blocks`
+    /// frontmatter: cycles (with the path), ids that resolve to nothing
+    /// (deleted issues get a distinct message), and self-edges.
+    /// Closed/archived targets resolve by design, and tool-written state
+    /// lints clean.
     ///
     /// DETAILS findings cover `<details>` blocks: an unterminated block,
     /// a stray `</details>`, and an unclosed `<summary>` are errors; a

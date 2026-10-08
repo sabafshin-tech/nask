@@ -511,9 +511,9 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
         templates_check(vault, &mut b, schema.as_ref());
     }
 
-    // ── Supersedes (cross-cutting) ──────────────────────────────────────
+    // ── Supersedes + dependency cycles (cross-cutting) ──────────────────
     if full {
-        supersede_check(vault, &mut b, &all_docs)?;
+        link_checks(vault, &mut b, &all_docs)?;
     }
 
     // ── Archive ─────────────────────────────────────────────────────────
@@ -1671,9 +1671,13 @@ fn legacy_template_report(finding: &template::LegacyFlatTemplateFinding) -> Stri
     format!("[TEMPLATE] {}: {detail}", finding.path.display())
 }
 
-/// The supersedes/related-issues consistency check (cross-cutting,
-/// report-only).
-fn supersede_check(
+/// The supersedes/related-issues and dependency-edge consistency checks
+/// (cross-cutting, report-only). The supersedes check reports every
+/// SUPERSEDE-* finding for the walked docs; the dependency check reports
+/// non-self `blocked_by`/`blocks` cycles (multi-node cycles are legal
+/// writes — this check is their visibility surface; self-edges are the
+/// lint's report), each once on its minimal file-backed node.
+fn link_checks(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
@@ -1687,12 +1691,14 @@ fn supersede_check(
             continue;
         };
         for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
-            findings.push(format!(
-                "[{}] {}: {}",
-                finding.rule,
-                path.display(),
-                finding.message
-            ));
+            if finding.rule.starts_with("SUPERSEDE") {
+                findings.push(format!(
+                    "[{}] {}: {}",
+                    finding.rule,
+                    path.display(),
+                    finding.message
+                ));
+            }
         }
     }
     let healthy = findings.is_empty();
@@ -1704,6 +1710,25 @@ fn supersede_check(
         findings,
         false,
     );
+
+    // The dependency cycle check walks every file-backed entity (docs
+    // and issues — the edges are issue-to-issue, but hand-edited doc
+    // data is caught the same way the lint catches it).
+    let mut cycles: Vec<String> = Vec::new();
+    for entity in &links.entities {
+        for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
+            if finding.rule == "BLOCKED-CYCLE" {
+                cycles.push(format!(
+                    "[{}] {}: {}",
+                    finding.rule,
+                    vault.root.join(&entity.path).display(),
+                    finding.message
+                ));
+            }
+        }
+    }
+    let healthy = cycles.is_empty();
+    b.push_check("deps", None, healthy, "deps: ok".to_string(), cycles, false);
     Ok(())
 }
 

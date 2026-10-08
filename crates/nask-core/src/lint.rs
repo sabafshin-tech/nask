@@ -4,8 +4,9 @@
 //! Linting: markdown validity via rumdl (markdownlint `MD0xx`
 //! rules), embedded block validation ([`crate::lint_block`]), and
 //! nask-native checks (frontmatter schema, wikilink targets,
-//! issue layout/type/subtask invariants, supersedes/related-issues
-//! frontmatter consistency, and `<details>`-block structure).
+//! issue layout/type/subtask invariants, supersedes/related-issues and
+//! dependency-edge frontmatter consistency, and `<details>`-block
+//! structure).
 //!
 //! # rumdl integration (library crate, not CLI)
 //!
@@ -195,6 +196,9 @@ pub const NASK_DEFAULT_DISABLE: &[&str] = &["MD012", "MD013", "MD025", "MD033", 
 pub const NATIVE_RULE_IDS: &[&str] = &[
     "AMBIGUOUS-WIKILINK",
     "ARCHIVE",
+    "BLOCKED-CYCLE",
+    "BLOCKED-ORPHAN",
+    "BLOCKED-SELF",
     "COMMENTS",
     "DETAILS",
     "HIERARCHY",
@@ -1923,7 +1927,7 @@ pub struct LintInput<'a> {
 }
 
 /// One file-backed entity's supersedes-related frontmatter (a live doc
-/// or issue) — the per-file input of the SUPERSEDE-* rules.
+/// or issue) — the per-file input of the SUPERSEDE-* and BLOCKED-* rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkEntity {
     /// The canonical id (frontmatter `id` for docs, issue id).
@@ -1936,16 +1940,20 @@ pub struct LinkEntity {
     pub superseded_by: Vec<String>,
     /// The `related_issues` list as written.
     pub related_issues: Vec<String>,
+    /// The `blocked_by` list as written.
+    pub blocked_by: Vec<String>,
+    /// The `blocks` list as written.
+    pub blocks: Vec<String>,
     /// The ADR number of an ADR doc (`adr: "ADR-NNNN"`), `None` for
     /// everything else.
     pub adr: Option<u32>,
 }
 
-/// The vault-wide context of the SUPERSEDE-* rules: every file-backed
-/// entity, the resolvable id set (live docs, live issues, closed-archived
-/// issues), the `supersedes/superseded_by` edge lists of every resolvable
-/// node (archived records included), the ADR numbers, and the detected
-/// supersedes cycles.
+/// The vault-wide context of the SUPERSEDE-* and BLOCKED-* rules: every
+/// file-backed entity, the resolvable id set (live docs, live issues,
+/// closed-archived issues), the edge lists of every resolvable node
+/// (archived records included), the ADR numbers, and the detected
+/// cycles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkLintContext {
     /// File-backed entities (live docs + live issues).
@@ -1958,12 +1966,25 @@ pub struct LinkLintContext {
     /// `superseded_by` edge lists of every resolvable node (entities +
     /// archived issues) — the symmetry rule's mirror source.
     pub superseded_by_of: std::collections::BTreeMap<String, Vec<String>>,
+    /// `blocked_by` edge lists of every resolvable node that has edges
+    /// (entities + archived issues) — the dependency cycle walk's edge
+    /// source.
+    pub blocked_by_of: std::collections::BTreeMap<String, Vec<String>>,
+    /// `blocks` edge lists of every resolvable node that has edges
+    /// (entities + archived issues) — the dependency cycle walk's
+    /// inverse edge source.
+    pub blocks_of: std::collections::BTreeMap<String, Vec<String>>,
     /// ADR numbers of ADR docs (docs only — issues carry no number).
     pub adr: std::collections::BTreeMap<String, u32>,
     /// Detected supersedes cycles, each a path `[n0, n1, ..., n0]` with
     /// `n0` the lexicographically smallest *file-backed* node of the
     /// cycle — the file that reports it.
     pub cycles: Vec<Vec<String>>,
+    /// Detected non-self dependency cycles, each a path
+    /// `[n0, n1, ..., n0]` with `n0` the lexicographically smallest
+    /// *file-backed* node of the cycle — the file that reports it.
+    /// Self-edges are the BLOCKED-SELF rule's report, never a cycle.
+    pub blocked_cycles: Vec<Vec<String>>,
     /// The configured trash-archive display path (vault-relative): every
     /// deleted-issue finding names the REAL archive under custom
     /// `paths.issues` layouts, never the default literal.
@@ -1992,24 +2013,14 @@ fn frontmatter_adr(frontmatter: &serde_yaml::Mapping) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
-/// Collect the vault-wide supersedes/related-issues context: docs
+/// Collect the file-backed entities of the link context: the docs
 /// (frontmatter scan, best-effort — unreadable/unparseable files are
-/// skipped, they surface as PARSE findings), the given parsed issues,
-/// and the closed-archived issue records. Resolvable ids are entity ids
-/// plus archived issue ids; cycles are found by a per-entity DFS that
-/// reports each cycle once, on the lexicographically smallest
-/// file-backed node of the cycle (an all-archived cycle has no file to
-/// report on and is not reported — archived records are append-only
-/// history).
+/// skipped, they surface as PARSE findings) and the given parsed issues.
 ///
 /// # Errors
 ///
-/// [`LintError::Index`] / [`LintError::Archive`] when the vault walks
-/// fail.
-pub fn link_lint_context(
-    vault: &Vault,
-    issues: &[issue::Issue],
-) -> Result<LinkLintContext, LintError> {
+/// [`LintError::Index`] when the docs walk fails.
+fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntity>, LintError> {
     let mut entities = Vec::new();
     for path in crate::index::markdown_files(&vault.docs_dir())? {
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -2034,6 +2045,8 @@ pub fn link_lint_context(
             supersedes: frontmatter_list(&frontmatter, "supersedes"),
             superseded_by: frontmatter_list(&frontmatter, "superseded_by"),
             related_issues: frontmatter_list(&frontmatter, "related_issues"),
+            blocked_by: frontmatter_list(&frontmatter, "blocked_by"),
+            blocks: frontmatter_list(&frontmatter, "blocks"),
             adr: frontmatter_adr(&frontmatter),
         });
     }
@@ -2055,13 +2068,37 @@ pub fn link_lint_context(
             supersedes: parsed.supersedes.clone(),
             superseded_by: parsed.superseded_by.clone(),
             related_issues: parsed.related_issues.clone(),
+            blocked_by: parsed.blocked_by.clone(),
+            blocks: parsed.blocks.clone(),
             adr: None,
         });
     }
+    Ok(entities)
+}
+
+/// Collect the vault-wide supersedes/related-issues and dependency-edge
+/// context: the file-backed entities (docs and parsed issues) and the
+/// closed-archived issue records. Resolvable ids are entity ids plus
+/// archived issue ids; cycles are found by a per-entity DFS that reports
+/// each cycle once, on the lexicographically smallest file-backed node
+/// of the cycle (an all-archived cycle has no file to report on and is
+/// not reported — archived records are append-only history).
+///
+/// # Errors
+///
+/// [`LintError::Index`] / [`LintError::Archive`] when the vault walks
+/// fail.
+pub fn link_lint_context(
+    vault: &Vault,
+    issues: &[issue::Issue],
+) -> Result<LinkLintContext, LintError> {
+    let entities = link_entities(vault, issues)?;
     let archived = crate::archive::closed_effective_records(vault)?;
     let mut live = std::collections::BTreeSet::new();
     let mut supersedes_of = std::collections::BTreeMap::new();
     let mut superseded_by_of = std::collections::BTreeMap::new();
+    let mut blocked_by_of = std::collections::BTreeMap::new();
+    let mut blocks_of = std::collections::BTreeMap::new();
     let mut adr = std::collections::BTreeMap::new();
     for entity in &entities {
         live.insert(entity.id.clone());
@@ -2070,6 +2107,12 @@ pub fn link_lint_context(
         }
         if !entity.superseded_by.is_empty() {
             superseded_by_of.insert(entity.id.clone(), entity.superseded_by.clone());
+        }
+        if !entity.blocked_by.is_empty() {
+            blocked_by_of.insert(entity.id.clone(), entity.blocked_by.clone());
+        }
+        if !entity.blocks.is_empty() {
+            blocks_of.insert(entity.id.clone(), entity.blocks.clone());
         }
         if let Some(number) = entity.adr {
             adr.insert(entity.id.clone(), number);
@@ -2083,15 +2126,25 @@ pub fn link_lint_context(
         if !record.superseded_by.is_empty() {
             superseded_by_of.insert(record.id.clone(), record.superseded_by);
         }
+        if !record.blocked_by.is_empty() {
+            blocked_by_of.insert(record.id.clone(), record.blocked_by);
+        }
+        if !record.blocks.is_empty() {
+            blocks_of.insert(record.id.clone(), record.blocks);
+        }
     }
     let cycles = find_supersede_cycles(&entities, &live, &supersedes_of);
+    let blocked_cycles = find_blocked_cycles(&entities, &live, &blocked_by_of, &blocks_of);
     Ok(LinkLintContext {
         entities,
         live,
         supersedes_of,
         superseded_by_of,
+        blocked_by_of,
+        blocks_of,
         adr,
         cycles,
+        blocked_cycles,
         trash_archive: crate::graph::vault_relative_path(
             vault,
             &crate::archive::trash_archive_path(vault),
@@ -2168,18 +2221,83 @@ fn cycle_dfs(
     }
 }
 
-/// The SUPERSEDE-* findings for one file-backed entity: cycles (from the
-/// shared context), orphan ids (`supersedes` / `superseded_by` /
-/// `related_issues` that resolve to nothing — with a distinct message
-/// for deleted issues), self-links, `supersedes/superseded_by` asymmetry,
-/// and ADR monotonicity. Severities come from the conformance config
+/// Find non-self dependency cycles across the `blocked_by`/`blocks`
+/// pair: the walk's edge set is the union of the two fields, so a cycle
+/// is found whichever side declares it — `A.blocked_by: [B]` and
+/// `B.blocks: [A]` express the same edge `A -> B` (A depends on B) —
+/// and a hand-edited one-sided declaration is still walked. Self-edges
+/// are skipped: a self-edge is the BLOCKED-SELF rule's report, never a
+/// cycle. Each cycle is reported once, on the lexicographically smallest
+/// file-backed node of the cycle (the entity that will report the
+/// finding), like the supersedes walk.
+fn find_blocked_cycles(
+    entities: &[LinkEntity],
+    live: &std::collections::BTreeSet<String>,
+    blocked_by_of: &std::collections::BTreeMap<String, Vec<String>>,
+    blocks_of: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Vec<Vec<String>> {
+    // The forward adjacency: an edge `a -> b` means `a` depends on `b`.
+    // `blocked_by` declares it directly; `blocks` declares it from the
+    // inverse side (`b.blocks: [a]`). Sorted and deduplicated so the two
+    // declarations of one edge collapse into one walk step.
+    let mut depends_on: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (id, targets) in blocked_by_of {
+        for target in targets {
+            if target != id {
+                depends_on
+                    .entry(id.clone())
+                    .or_default()
+                    .push(target.clone());
+            }
+        }
+    }
+    for (id, targets) in blocks_of {
+        for target in targets {
+            if target != id {
+                // `id` blocks `target`: `target` depends on `id`.
+                depends_on
+                    .entry(target.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+    }
+    for targets in depends_on.values_mut() {
+        targets.sort();
+        targets.dedup();
+    }
+    let entity_ids: std::collections::BTreeSet<&str> =
+        entities.iter().map(|entity| entity.id.as_str()).collect();
+    let mut cycles = Vec::new();
+    for entity in entities {
+        let mut path = Vec::new();
+        cycle_dfs(
+            &entity.id,
+            &entity.id,
+            &mut path,
+            live,
+            &depends_on,
+            &entity_ids,
+            &mut cycles,
+        );
+    }
+    cycles
+}
+
+/// The SUPERSEDE-* and BLOCKED-* findings for one file-backed entity:
+/// cycles (from the shared context), orphan ids (`supersedes` /
+/// `superseded_by` / `related_issues` / `blocked_by` / `blocks` that
+/// resolve to nothing — with a distinct message for deleted issues),
+/// self-links/self-edges, `supersedes/superseded_by` asymmetry, and ADR
+/// monotonicity. Severities come from the conformance config
 /// (`supersede_cycle` / `supersede_orphan` / `supersede_self` /
-/// `supersede_symmetry` / `supersede_adr`; silent rules produce no
-/// finding).
+/// `supersede_symmetry` / `supersede_adr` / `blocked_cycle` /
+/// `blocked_orphan` / `blocked_self`; silent rules produce no finding).
 #[must_use]
 #[expect(
     clippy::too_many_lines,
-    reason = "one walker over the link-rule catalogue (RELISSUE through SUPERSEDE-ADR); splitting would scatter the shared resolves/is_deleted closures"
+    reason = "one walker over the link-rule catalogue (RELISSUE through BLOCKED-ORPHAN); splitting would scatter the shared resolves/is_deleted closures"
 )]
 pub fn link_findings(
     links: &LinkLintContext,
@@ -2315,6 +2433,67 @@ pub fn link_findings(
                         "ADR monotonicity: ADR-{source_adr:04} cannot supersede \
                          ADR-{target_adr:04} (a superseding ADR must have a higher number)"
                     ),
+                });
+            }
+        }
+    }
+
+    // BLOCKED-CYCLE: the non-self dependency cycles whose minimal
+    // file-backed node is this entity (each cycle is reported exactly
+    // once).
+    for cycle in &links.blocked_cycles {
+        if cycle.first().is_some_and(|first| first == &entity.id)
+            && let Some(severity) = conformance.blocked_cycle.as_lint_severity()
+        {
+            findings.push(Finding {
+                rule: "BLOCKED-CYCLE".to_string(),
+                severity,
+                line: 0,
+                column: 0,
+                message: format!("dependency cycle: {}", cycle.join(" -> ")),
+            });
+        }
+    }
+
+    // BLOCKED-SELF / BLOCKED-ORPHAN over the pair's two id lists.
+    for (field, ids) in [
+        ("blocked_by", &entity.blocked_by),
+        ("blocks", &entity.blocks),
+    ] {
+        for id in ids {
+            if id == &entity.id {
+                if let Some(severity) = conformance.blocked_self.as_lint_severity() {
+                    findings.push(Finding {
+                        rule: "BLOCKED-SELF".to_string(),
+                        severity,
+                        line: 0,
+                        column: 0,
+                        message: format!(
+                            "{field}: {id} is a self-edge: an entity cannot depend on itself"
+                        ),
+                    });
+                }
+                continue;
+            }
+            if resolves(id) {
+                continue;
+            }
+            if let Some(severity) = conformance.blocked_orphan.as_lint_severity() {
+                let message = if is_deleted(id) {
+                    format!(
+                        "{field}: {id} references a deleted issue (in {}) \
+                         — deleted issue refs stay dangling",
+                        links.trash_archive
+                    )
+                } else {
+                    format!("{field}: {id} does not resolve to any doc or issue in the vault")
+                };
+                findings.push(Finding {
+                    rule: "BLOCKED-ORPHAN".to_string(),
+                    severity,
+                    line: 0,
+                    column: 0,
+                    message,
                 });
             }
         }

@@ -171,7 +171,7 @@ Format markdown files with the fix-based engine: apply every available fix (mark
           recurses). Default: every doc and issue
 
 nask vault lint:
-Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks)
+Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues and dependency-edge consistency, `<details>` blocks)
       --json
           Emit typed JSON (per-file reports; field names match the MCP `validate` tool's `findings`)
 

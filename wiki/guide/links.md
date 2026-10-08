@@ -33,8 +33,10 @@ issue, mirrored by `blocks` on the blocker — the `deps_add` /
 `deps_remove` element ops (`nask issue deps add|remove|list`) keep both
 sides in sync. Edges are issue-to-issue: the target must resolve live or
 closed-archived, self-edges are rejected, and other cycles are legal
-writes. The `read` tool's `neighbors` and `path` views traverse them
-with the `blocked_by` and `blocks` edge filters.
+writes. The `BLOCKED-*` lint rules report cycles, orphan ids, and
+self-edges; `doctor` reports cycles. The `read` tool's `neighbors` and
+`path` views traverse them with the `blocked_by` and `blocks` edge
+filters.
 
 Readiness is derived from the edges, never stored: an issue is ready
 when it has no open blocker, where a blocker is open when its target
