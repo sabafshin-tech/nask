@@ -73,7 +73,7 @@ impl NaskServer {
                 .map_err(crate::tools::ToolError::rejection)?
                 .ok_or_else(|| {
                     crate::tools::ToolError::rejection(
-                        "index is not built (run `nask doctor --fix`)",
+                        "index is not built (run `nask vault index rebuild`)",
                     )
                 })?;
 

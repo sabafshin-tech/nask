@@ -14012,6 +14012,50 @@ fn doc_edit_rejects_changes_that_break_parse_or_schema() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn init_with_a_set_but_invalid_nask_vault_fails_loudly() {
+    // `init` honours the pinned-vault contract: a set-but-invalid
+    // NASK_VAULT is a loud failure, never a silent fallback that
+    // initialises the cwd (the `EnvVaultNotFound` path every other
+    // vault-requiring command already follows).
+    let dir = temp_dir_docs_walk("init-env-vault");
+    fs::create_dir_all(&dir).unwrap();
+    // A pinned path unrelated to the cwd (a sibling, not the cwd or below
+    // it): initialising the cwd cannot satisfy the pin.
+    let missing = nask_core::test_support::scratch_path(format!(
+        "nask-cli-init-env-missing-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&missing);
+
+    let out = nask()
+        .current_dir(&dir)
+        .env("NASK_VAULT", &missing)
+        .args(["init", "--prefix", "PROBE"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "a set-but-invalid NASK_VAULT must fail: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("NASK_VAULT"),
+        "the error names the env var: {all}"
+    );
+    assert!(
+        !dir.join(".nask").exists(),
+        "init must not create a vault in the cwd"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn nask_vault_env_overrides_cwd_discovery() {
     // Both scratch dirs use the escape hatch: this is a discovery-walk
     // test — every subprocess either pins NASK_VAULT explicitly or
@@ -22827,6 +22871,51 @@ fn edit_anchor_only_requires_the_search_replace_kind() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("anchor-only"), "{err}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn edit_search_replace_rejects_range_and_section() {
+    // `search_replace` is anchor-only by construction: a selector would be
+    // silently ignored, so the argv layer rejects it loudly — never a
+    // no-op that misleads the caller into believing the selector applied.
+    let dir = temp_dir("edit-search-replace-selector");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Selector Guard",
+        "# Selector Guard\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody line\n\n## Related\n\nrel\n",
+    );
+    let version = cli_doc_version(&dir, "selector-guard.md");
+
+    for selector in [vec!["--range", "14", "14"], vec!["--section", "Details"]] {
+        let mut args = vec![
+            "edit",
+            "selector-guard",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "body line",
+            "--content",
+            "must not land",
+        ];
+        args.extend(selector);
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "a selector on search_replace must fail loudly: {args:?}"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("search_replace"), "{err}");
+    }
+    let text = fs::read_to_string(dir.join("docs/selector-guard.md")).unwrap();
+    assert!(
+        !text.contains("must not land"),
+        "zero bytes on the selector rejection: {text}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

@@ -489,10 +489,11 @@
         },
         "enum_values": {
           "type": "array",
+          "minItems": 1,
           "items": {
             "type": "string"
           },
-          "description": "The closed value set, when constrained: the field must hold one of these strings (the FRONTMATTER rule); absent = unconstrained. Declaring a set implies a string field, so a non-string field_type alongside it is rejected."
+          "description": "The closed value set, when constrained: the field must hold one of these strings (the FRONTMATTER rule); absent = unconstrained. An empty set is refused at config load. Declaring a set implies a string field, so a non-string field_type alongside it is rejected."
         }
       },
       "required": [
@@ -526,10 +527,11 @@
         },
         "enum_values": {
           "type": "array",
+          "minItems": 1,
           "items": {
             "type": "string"
           },
-          "description": "The closed value set, when constrained: the field must hold one of these strings (enforced by the FRONTMATTER lint rule); absent = unconstrained. Declaring a set implies a string field, so a non-string field_type alongside it is rejected."
+          "description": "The closed value set, when constrained: the field must hold one of these strings (enforced by the FRONTMATTER lint rule); absent = unconstrained. An empty set is refused at config load. Declaring a set implies a string field, so a non-string field_type alongside it is rejected."
         }
       },
       "required": [

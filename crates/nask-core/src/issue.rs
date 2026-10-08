@@ -2977,23 +2977,24 @@ fn capture_extra_keys(yaml: &Mapping) -> Mapping {
 }
 
 /// Normalize a user-supplied issue body at create time:
-/// when the body starts with the canonical `## Description` heading,
-/// drop the heading and the blank lines around it — the render always
-/// prepends `## Description\n\n`, so a body that carries the heading
-/// would render two headings (MD024 duplicate heading, lint-dirty by
-/// construction). A body that does not start with the exact heading
-/// line passes through unchanged.
+/// when the body starts with a `## Description` heading (matched
+/// case-insensitively, the same case policy the parse-side container
+/// lookup applies), drop the heading and the blank lines around it — the
+/// render always prepends `## Description\n\n`, so a body that carries the
+/// heading would render two headings (MD024 duplicate heading, lint-dirty
+/// by construction). A body that does not start with the heading line
+/// passes through unchanged.
 fn strip_leading_description_heading(body: &str) -> String {
     let body = body.trim_start_matches('\n');
     let Some(first_line_end) = body.find('\n') else {
-        return if body.trim_end() == "## Description" {
+        return if body.trim_end().eq_ignore_ascii_case("## Description") {
             String::new()
         } else {
             body.to_string()
         };
     };
     let first_line = &body[..first_line_end];
-    if first_line.trim_end() != "## Description" {
+    if !first_line.trim_end().eq_ignore_ascii_case("## Description") {
         return body.to_string();
     }
     // The heading line and the blank lines after it are consumed; the
@@ -3811,14 +3812,16 @@ fn body_and_history<'a>(
     // fence-aware scan the managed-tail sections use, so a
     // `## Description` line quoted inside a fenced block is content, not
     // the body start. The container is exactly level 2 — the level the
-    // render emits and the create-time normalizer matches; a deeper
-    // heading with the same title is body content, and matching it would
-    // drop the prose above it. Without the heading the description is
+    // render emits and the create-time normalizer matches — and its title
+    // folds case-insensitively, so a `## description` hand-written heading
+    // is the same container (the two lookups share one case policy); a
+    // deeper heading with the same title is body content, and matching it
+    // would drop the prose above it. Without the heading the description is
     // everything before the managed tail (empty for the canonical shape;
     // prose in a hand-written file canonicalizes on the next render).
     let desc_heading = headings
         .iter()
-        .find(|heading| heading.level == 2 && heading.title == "Description");
+        .find(|heading| heading.level == 2 && heading.title.eq_ignore_ascii_case("Description"));
     let desc_start = desc_heading.map_or(0, |heading| {
         rest[heading.start..]
             .find('\n')

@@ -5,8 +5,8 @@
 # metrics.json `stage` value and the findings-digest title — data here,
 # never hardcoded in surface_eval.rs).
 [meta]
-stage = "post_8gfh_s5_list_kind"
-title = "POST-8GFH S5 (list(kind) + subtask absorption)"
+stage = "unified_surface_fold"
+title = "unified surface fold"
 #
 # Shape (one block per removed name):
 #

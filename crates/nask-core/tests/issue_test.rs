@@ -4446,11 +4446,10 @@ fn fenced_description_quote_above_the_body_survives_the_next_write() {
 
 #[test]
 fn fenced_description_quote_above_the_real_heading_leaves_the_body_clean() {
-    // With a real heading present: a raw scan matching the quotation first
-    // would start the body with a stray closing fence and a duplicate
-    // heading. The real heading must win over the first textual match. The
-    // prose above the heading is body content, so the body is the whole
-    // region — a superset of the description below the heading.
+    // With a real heading present, the real heading is the container: the
+    // fenced example's quoted `## Description` line and the prose above the
+    // real heading are body content, so the body is the whole region — a
+    // superset of the description below the heading.
     let vault = temp_vault("fgotqr-fenced-description-heading");
     let rest = "Preamble prose outside the description.\n\n```text\n## Description\n```\n\n## Description\n\nMore prose with the sentinel marker.";
     let path = write_handwritten_issue(&vault, "NASK-zz98", "fenced-heading", rest);
@@ -4476,11 +4475,10 @@ fn fenced_description_quote_above_the_real_heading_leaves_the_body_clean() {
 }
 
 #[test]
-fn a_level_three_description_subheading_does_not_move_the_body_start() {
-    // The container is exactly `## Description`: the render emits that level
-    // and the create-time normalizer matches the same line. A deeper heading
-    // is body content, so recognising it as the container would drop the
-    // prose above it.
+fn a_level_three_description_subheading_stays_body_content() {
+    // The container is exactly level 2 — the level the render emits and the
+    // create-time normalizer matches. A deeper heading is body content, so
+    // recognising it as the container would drop the prose above it.
     let vault = temp_vault("fgotqr-level-three-description");
     let rest = "Intro prose that must survive.\n\n### Description\n\nDetails below the subheading.";
     let path = write_handwritten_issue(&vault, "NASK-zz97", "level-three", rest);
@@ -4502,6 +4500,49 @@ fn a_level_three_description_subheading_does_not_move_the_body_start() {
     assert!(
         after.contains("Intro prose that must survive."),
         "the prose above the subheading survives the write: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_lowercase_description_heading_is_the_container() {
+    // The boundary lookup folds case, sharing the create-time normalizer's
+    // case policy: a hand-written `## description` is the container, so the
+    // heading is not body content and the render emits ONE canonical
+    // `## Description` heading (never a duplicate).
+    let vault = temp_vault("iyuqh1-lowercase-description");
+    let rest = "Intro prose that must survive.\n\n## description\n\nBody below the container.";
+    let path = write_handwritten_issue(&vault, "NASK-zz96", "lowercase-description", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let mut issue = parse_issue(&path.display().to_string(), &text).expect("parse should succeed");
+    assert!(
+        issue.body.contains("Body below the container."),
+        "the container content is the body: {}",
+        issue.body
+    );
+    assert!(
+        !issue.body.contains("## description"),
+        "the container heading is not body content: {}",
+        issue.body
+    );
+
+    issue
+        .add_comment("probe", "tester", "2026-09-23T00:00:01Z", None)
+        .expect("comment should succeed");
+    write_issue(&vault, &issue).expect("write should succeed");
+
+    let after = fs::read_to_string(&path).unwrap();
+    let headings =
+        after.matches("## Description").count() + after.matches("## description").count();
+    assert_eq!(
+        headings, 1,
+        "exactly one description heading after the write: {after}"
+    );
+    assert!(
+        after.contains("Intro prose that must survive.")
+            && after.contains("Body below the container."),
+        "both regions survive the write: {after}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

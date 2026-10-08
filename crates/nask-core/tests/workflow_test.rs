@@ -70,8 +70,13 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 // Configuration
 // ---------------------------------------------------------------------------
 
+/// Pins the shipped default FSM literal shape. It deliberately diverges
+/// from the imported nd reference config by one edge: the `review` exit
+/// rules carry `integrate` (the direct review→integrate path the close
+/// gate needs), which the nd reference does not. Do not "restore nd
+/// parity" by dropping it.
 #[test]
-fn default_fsm_matches_nd_recommended_config() {
+fn default_fsm_pins_the_shipped_config() {
     let machine = default_fsm();
     assert!(machine.fsm);
     assert_eq!(

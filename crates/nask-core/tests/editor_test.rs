@@ -222,6 +222,15 @@ fn schema_is_draft7_and_covers_the_config_surface() {
         section_kind,
         &serde_json::json!(["required", "optional", "repeatable"])
     );
+    // An empty `enum_values` set is refused at config load (schema.rs
+    // `validate_field_spec`), so the editor schema mirrors the rejection
+    // with `minItems: 1` on both field-spec shapes.
+    for def in ["field-spec", "issue-field-spec"] {
+        assert_eq!(
+            schema["definitions"][def]["properties"]["enum_values"]["minItems"], 1,
+            "{def} enum_values must mirror the runtime empty-set rejection"
+        );
+    }
     assert_eq!(
         schema["properties"]["archive"]["properties"]["format"]["enum"],
         serde_json::json!(["jsonl"]),

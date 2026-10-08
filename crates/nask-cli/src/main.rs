@@ -702,12 +702,24 @@ fn cmd_config_schema(print: bool) -> anyhow::Result<()> {
 
 fn cmd_init(prefix: Option<&str>, workflow: InitWorkflow, write_full: bool) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
-    if let Ok(existing) = Vault::discover_with_env(&cwd) {
-        println!(
-            "nask vault already initialized at {}",
-            existing.root.display()
-        );
-        return Ok(());
+    match Vault::discover_with_env(&cwd) {
+        Ok(existing) => {
+            println!(
+                "nask vault already initialized at {}",
+                existing.root.display()
+            );
+            return Ok(());
+        }
+        // A pinned `NASK_VAULT` the cwd cannot satisfy is a loud failure:
+        // initialising the cwd would leave the pin naming no vault. When
+        // the pinned path is the cwd itself (or lies below it), discovery
+        // from the pin walks up to the vault the cwd init creates, so the
+        // pin IS satisfied — fall through and initialise here.
+        Err(VaultError::EnvVaultNotFound(pinned)) if !pinned.starts_with(&cwd) => {
+            return Err(VaultError::EnvVaultNotFound(pinned).into());
+        }
+        // Plain `NotFound`, or a pin the cwd satisfies: initialise here.
+        Err(_) => {}
     }
     let vault = Vault::init_with_workflow(&cwd, prefix.unwrap_or("NASK"), workflow, write_full)?;
     println!("initialized nask vault at {}", vault.root.display());
@@ -1365,6 +1377,15 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
 fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
     if args.dry_run {
         anyhow::bail!("--dry-run is not supported for --kind search_replace (single-op seam)");
+    }
+    // `search_replace` is anchor-only by construction: a selector would be
+    // silently ignored, so it is argv over-acceptance — reject it loudly
+    // rather than let a caller believe it took effect.
+    if args.range.is_some() || args.section.is_some() {
+        anyhow::bail!(
+            "--range/--section do not apply to --kind search_replace; the anchor alone governs \
+             the match (drop the selector)"
+        );
     }
     let anchor = args.anchor.ok_or_else(|| {
         anyhow::anyhow!("--kind search_replace needs --anchor (the unique string to find)")
@@ -5730,13 +5751,15 @@ fn cmd_issue_subtask(command: SubtaskCommands) -> anyhow::Result<()> {
     }
 }
 
-/// `issue edit`: open the issue in `$EDITOR`, then re-validate it and
-/// refresh the derived state when the file changed: `updated_at` is
-/// bumped and the obsolete `content_hash`/`word_count` keys (written by
-/// earlier nask versions) are stripped — strip-on-write migration.
-/// The user's own edits are preserved —
-/// only the derived keys are rewritten. A no-op edit (unchanged file)
-/// touches nothing.
+/// `issue edit`: open the issue in `$EDITOR`, then repair the edited file
+/// to the canonical render when it changed. The repair re-parses the file,
+/// rewrites it as the canonical serialization — so a hand-mangled file is
+/// normalized, and the obsolete `content_hash`/`word_count` keys (written
+/// by earlier nask versions) strip as a consequence of the render — bumps
+/// `updated_at`, and appends the paired `## History` entry, both stamped
+/// from ONE shared timestamp (the pairing `nask vault doctor` asserts).
+/// The user's own edits are preserved as content. A no-op edit (unchanged
+/// file) touches nothing.
 ///
 /// Archived (compacted) issues are materialized first (hybrid
 /// hydration): the record is written to `issues/<status>/<id>.md` —
