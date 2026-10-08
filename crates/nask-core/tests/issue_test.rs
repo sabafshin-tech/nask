@@ -4504,6 +4504,49 @@ fn a_level_three_description_subheading_stays_body_content() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+#[test]
+fn a_lowercase_description_heading_is_the_container() {
+    // The boundary lookup folds case, sharing the create-time normalizer's
+    // case policy: a hand-written `## description` is the container, so the
+    // heading is not body content and the render emits ONE canonical
+    // `## Description` heading (never a duplicate).
+    let vault = temp_vault("iyuqh1-lowercase-description");
+    let rest = "Intro prose that must survive.\n\n## description\n\nBody below the container.";
+    let path = write_handwritten_issue(&vault, "NASK-zz96", "lowercase-description", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let mut issue = parse_issue(&path.display().to_string(), &text).expect("parse should succeed");
+    assert!(
+        issue.body.contains("Body below the container."),
+        "the container content is the body: {}",
+        issue.body
+    );
+    assert!(
+        !issue.body.contains("## description"),
+        "the container heading is not body content: {}",
+        issue.body
+    );
+
+    issue
+        .add_comment("probe", "tester", "2026-09-23T00:00:01Z", None)
+        .expect("comment should succeed");
+    write_issue(&vault, &issue).expect("write should succeed");
+
+    let after = fs::read_to_string(&path).unwrap();
+    let headings =
+        after.matches("## Description").count() + after.matches("## description").count();
+    assert_eq!(
+        headings, 1,
+        "exactly one description heading after the write: {after}"
+    );
+    assert!(
+        after.contains("Intro prose that must survive.")
+            && after.contains("Body below the container."),
+        "both regions survive the write: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 // ---------------------------------------------------------------------------
 // The preamble — any content between the frontmatter and the
 // `## Description` heading — is body content, not a boundary. A description
