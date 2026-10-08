@@ -1,10 +1,10 @@
-# NASK-kwls surface-eval POST-8GFH S5 (list(kind) + subtask absorption) — findings digest
+# Surface-eval unified_surface_fold — findings digest
 
 Advisory signals (measured vs expected; deviations are findings to investigate, never triggers):
 
 | signal | measured | expected (advisory) |
 | --- | --- | --- |
-| bill_bytes | 72897 B | Δ +263 B (+0.36%) vs pre-fold baseline 72634 B; corpus ref 161547 B (secondary); final band 71835-145393 B (B10 re-set over the v4 corpus-ratio band) |
+| bill_bytes | 72897 B | Δ +263 B (+0.36%) vs pre-fold baseline 72634 B; corpus ref 161547 B (secondary); final band 71835-145393 B (re-set over the corpus-ratio band) |
 | tokens_est | ~18225 (chars/4 approx) | advisory ±20%; bytes authoritative |
 | SDR_core | 1.000 | 1.000 floor — no core case loses UNIQUE |
 | AR_all | 0.000 | program aim ≤ 0.100, non-increasing |
@@ -32,4 +32,4 @@ Per-family SDR (core UNIQUE / core):
 
 Probe states kept as fold evidence: read-section-view [UNIQUE], unified-edit [UNIQUE], toc-compute [UNIQUE], link-list-trio [UNIQUE], link-graph-view [UNIQUE], link-add-external [UNIQUE], related-add [UNIQUE], query-doc-boundary [UNIQUE], query-issue-boundary [UNIQUE], vault-overview [UNIQUE], doctor-fix-repair [UNIQUE]
 
-Paste-ready: `nd comments add NASK-kwls --body-file baseline/findings.md`
+Paste-ready: attach `baseline/findings.md` to the change note.
