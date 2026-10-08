@@ -712,10 +712,11 @@ fn cmd_init(prefix: Option<&str>, workflow: InitWorkflow, write_full: bool) -> a
         }
         // A pinned `NASK_VAULT` the cwd cannot satisfy is a loud failure:
         // initialising the cwd would leave the pin naming no vault. When
-        // the pinned path is the cwd itself (or lies below it), discovery
-        // from the pin walks up to the vault the cwd init creates, so the
-        // pin IS satisfied — fall through and initialise here.
-        Err(VaultError::EnvVaultNotFound(pinned)) if !pinned.starts_with(&cwd) => {
+        // the pinned path resolves to the cwd itself (or lies below it),
+        // discovery from the pin walks up to the vault the cwd init
+        // creates, so the pin IS satisfied — fall through and initialise
+        // here.
+        Err(VaultError::EnvVaultNotFound(pinned)) if !pin_within(&pinned, &cwd) => {
             return Err(VaultError::EnvVaultNotFound(pinned).into());
         }
         // Plain `NotFound`, or a pin the cwd satisfies: initialise here.
@@ -724,6 +725,32 @@ fn cmd_init(prefix: Option<&str>, workflow: InitWorkflow, write_full: bool) -> a
     let vault = Vault::init_with_workflow(&cwd, prefix.unwrap_or("NASK"), workflow, write_full)?;
     println!("initialized nask vault at {}", vault.root.display());
     Ok(())
+}
+
+/// True when `pin` resolves to `dir` itself or below it. The comparison
+/// runs on canonical forms: a symlinked or `.`/`..`-spelled pin that
+/// resolves inside counts as inside, and a lexical prefix that resolves
+/// outside does not.
+fn pin_within(pin: &Path, dir: &Path) -> bool {
+    canonical_form(pin).starts_with(canonical_form(dir))
+}
+
+/// Canonical form of `path` for containment comparison. The whole path
+/// is canonicalized when it exists (symlinks and `.`/`..` resolved);
+/// otherwise the longest existing ancestor is canonicalized and the
+/// not-yet-existing tail is carried over as written — a pinned vault may
+/// name a directory below the cwd that does not exist yet. A path with
+/// no existing ancestor is compared as written.
+fn canonical_form(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(canonical) = fs::canonicalize(ancestor) {
+            let canonical = normalize_verbatim(&canonical);
+            if let Ok(tail) = path.strip_prefix(ancestor) {
+                return canonical.join(tail);
+            }
+        }
+    }
+    path.to_path_buf()
 }
 
 #[expect(

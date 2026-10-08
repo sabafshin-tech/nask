@@ -14055,6 +14055,94 @@ fn init_with_a_set_but_invalid_nask_vault_fails_loudly() {
     fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
+#[test]
+fn init_accepts_a_symlink_pin_resolving_to_the_cwd() {
+    // The pinned-vault guard compares canonical containment, not lexical
+    // spelling: a pin spelled through a symlink that resolves to the cwd
+    // names the vault init here creates, so init falls through instead of
+    // refusing. Discovery resolves the same pin once the vault exists.
+    let real = temp_dir_docs_walk("init-pin-symlink");
+    let sub = real.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let link = nask_core::test_support::scratch_path(format!(
+        "nask-cli-init-pin-link-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let pinned = link.join("sub");
+
+    let out = nask()
+        .current_dir(&sub)
+        .env("NASK_VAULT", &pinned)
+        .args(["init", "--prefix", "PROBE"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "a symlink pin naming the cwd must init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(sub.join(".nask").exists(), "init created the cwd vault");
+
+    // The pin now resolves: discovery from it lands on the created vault.
+    let out = nask()
+        .current_dir(&sub)
+        .env("NASK_VAULT", &pinned)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "the symlink pin must resolve after init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    fs::remove_file(&link).ok();
+    fs::remove_dir_all(&real).ok();
+}
+
+#[test]
+fn init_with_a_dotdot_pin_resolving_outside_the_cwd_stays_fatal() {
+    // The containment check decides by canonical form: `<sub>/../outside`
+    // starts with `<sub>` lexically, but resolves beside it — initialising
+    // the cwd leaves the pin naming no vault, so the guard must refuse
+    // and leave the cwd untouched.
+    let real = temp_dir_docs_walk("init-pin-dotdot-escape");
+    let sub = real.join("sub");
+    let outside = real.join("outside");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let escaped = sub.join("..").join("outside");
+
+    let out = nask()
+        .current_dir(&sub)
+        .env("NASK_VAULT", &escaped)
+        .args(["init", "--prefix", "PROBE"])
+        .output()
+        .unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "a `..` escape must stay fatal: {all}"
+    );
+    assert!(
+        all.contains("NASK_VAULT"),
+        "the error names the env var: {all}"
+    );
+    assert!(
+        !sub.join(".nask").exists(),
+        "the refused pin must not initialise the cwd"
+    );
+
+    fs::remove_dir_all(&real).ok();
+}
+
 #[test]
 fn nask_vault_env_overrides_cwd_discovery() {
     // Both scratch dirs use the escape hatch: this is a discovery-walk
