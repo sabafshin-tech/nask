@@ -46,7 +46,8 @@ naming the working alternatives; `meta` serves docs and live issues.
   leaf rejects naming its candidates. An empty path reads the whole
   body.
 - `rows` slices one table's data rows by 1-based inclusive range.
-- `depth` (1–3), `edge` (`all`, `wikilink`, `related`, `supersedes`),
+- `depth` (1–3), `edge` (`all`, `wikilink`, `related`, `supersedes`,
+  `blocked_by`, `blocks`),
   and `direction` (`both`, `in`, `out`) tune `neighbors`; `edge` also
   filters `path`.
 - `to` names the other endpoint of a `path` read; a missing path is

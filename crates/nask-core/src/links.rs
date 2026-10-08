@@ -3,7 +3,8 @@
 
 //! Tool-generated link management: vault-level orchestration
 //! for `## Related` body entries and the ID-based frontmatter
-//! `supersedes` / `superseded_by` fields on docs and issues.
+//! `supersedes` / `superseded_by` fields on docs and issues, plus the
+//! issue-to-issue `blocked_by` / `blocks` dependency pair.
 //!
 //! Conventions:
 //!
@@ -16,10 +17,14 @@
 //!   allowed. The vault-root form (`docs/...`) is accepted as input and
 //!   canonicalised on write.
 //! - Frontmatter stays ID-based: `related_issues` / `supersedes` /
-//!   `superseded_by` hold ids only — compaction-stable by construction.
+//!   `superseded_by` / `blocked_by` / `blocks` hold ids only —
+//!   compaction-stable by construction.
 //! - `supersedes` is a directed acyclic graph: adding an edge that
 //!   closes a cycle is rejected with the cycle path; ADR chains are
 //!   monotonic (a superseding ADR carries a higher number).
+//! - `blocked_by` is a directed dependency edge between issues,
+//!   mirror-maintained with the target's `blocks`. Cycles are legal
+//!   writes (`doctor` flags them); only self-edges are rejected.
 
 use std::path::Path;
 
@@ -117,6 +122,22 @@ pub struct SupersedesOut {
     pub supersedes: Vec<String>,
     /// The source's `superseded_by` list after the operation.
     pub superseded_by: Vec<String>,
+}
+
+/// The result of a dependency operation: the (possibly empty) frontmatter
+/// edge lists of the edited issue after the operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepsOut {
+    /// The edited issue id.
+    pub id: String,
+    /// The target id the operation was about (add/remove only).
+    pub target: Option<String>,
+    /// Whether the source `blocked_by` list changed.
+    pub changed: bool,
+    /// The source's `blocked_by` list after the operation.
+    pub blocked_by: Vec<String>,
+    /// The source's `blocks` list after the operation.
+    pub blocks: Vec<String>,
 }
 
 /// Errors from the tool-generated link operations.
@@ -280,6 +301,27 @@ fn validate_supersedes_target(
             archive: trash_archive_display(vault),
         }),
         Node::Doc(id) | Node::Issue(id) | Node::Archived(id) if id == source_id => {
+            Err(LinksError::SelfLink(id.clone()))
+        }
+        _ => Ok(node),
+    }
+}
+
+/// Validate a dependency target for an add: dependency edges are
+/// issue-to-issue, so the target must resolve to a live or
+/// closed-archived ISSUE (a doc is not an issue), must not be deleted,
+/// and must not be the source itself. Returns the resolved node.
+fn validate_deps_target(vault: &Vault, source_id: &str, target: &str) -> Result<Node, LinksError> {
+    let Some(node) = resolve_node(vault, target)? else {
+        return Err(LinksError::TargetNotFound(target.to_string()));
+    };
+    match &node {
+        Node::Deleted(_) => Err(LinksError::Deleted {
+            target: target.to_string(),
+            archive: trash_archive_display(vault),
+        }),
+        Node::Doc(_) => Err(LinksError::NotAnIssue(target.to_string())),
+        Node::Issue(id) | Node::Archived(id) if id == source_id => {
             Err(LinksError::SelfLink(id.clone()))
         }
         _ => Ok(node),
@@ -506,6 +548,44 @@ fn remove_superseded_by(vault: &Vault, node: &Node, source_id: &str) -> Result<(
             }
         }
         Node::Deleted(_) => {}
+    }
+    Ok(())
+}
+
+/// Add `source_id` to the target issue's `blocks` (the inverse of a
+/// `blocked_by` edge), through the canonical checked write path. The
+/// inverse target's version is captured by a same-call re-read and
+/// threaded through the checked writer — no internal fresh-version
+/// substitution. Docs and deleted nodes carry no managed `blocks`
+/// field and are skipped.
+fn add_blocks(vault: &Vault, node: &Node, source_id: &str) -> Result<(), LinksError> {
+    match node {
+        Node::Issue(target_issue_id) | Node::Archived(target_issue_id) => {
+            let mut target_issue = issue::read_issue(vault, target_issue_id)?;
+            let target_version = target_issue.version();
+            if push_unique(&mut target_issue.blocks, source_id) {
+                target_issue.record_change(&issue::now_rfc3339(), &format!("blocks: {source_id}"));
+                issue::write_issue_checked(vault, &target_issue, &target_version)?;
+            }
+        }
+        Node::Doc(_) | Node::Deleted(_) => {}
+    }
+    Ok(())
+}
+
+/// Remove `source_id` from the target issue's `blocks`. Same checked-seam
+/// contract as [`add_blocks`].
+fn remove_blocks(vault: &Vault, node: &Node, source_id: &str) -> Result<(), LinksError> {
+    match node {
+        Node::Issue(target_issue_id) | Node::Archived(target_issue_id) => {
+            let mut target_issue = issue::read_issue(vault, target_issue_id)?;
+            let target_version = target_issue.version();
+            if remove_id(&mut target_issue.blocks, source_id) {
+                target_issue.record_change(&issue::now_rfc3339(), &format!("blocks: -{source_id}"));
+                issue::write_issue_checked(vault, &target_issue, &target_version)?;
+            }
+        }
+        Node::Doc(_) | Node::Deleted(_) => {}
     }
     Ok(())
 }
@@ -1269,5 +1349,136 @@ pub fn issue_supersedes_list(vault: &Vault, id: &str) -> Result<SupersedesOut, L
         changed: false,
         supersedes: source.supersedes,
         superseded_by: source.superseded_by,
+    })
+}
+
+/// Add a `blocked_by` edge to an ISSUE: the source gains the target in
+/// its `blocked_by` list and the target gains the source in its `blocks`
+/// list — the mirror-maintained directed dependency pair. The target
+/// must resolve to a live or closed-archived issue (dependency edges are
+/// issue-to-issue; docs and deleted issues are rejected loudly). Cycles
+/// are legal writes — `doctor` flags them — and only a self-edge is
+/// rejected at the operation. Works on archived issues (materialize +
+/// re-compact).
+///
+/// `expected_version` is the caller-supplied token from a prior numbered
+/// read; the seam validates the token against the just-read source issue
+/// before any byte on disk is touched. The inverse target write uses the
+/// target's same-call re-read version (no fresh-version substitution).
+///
+/// # Errors
+///
+/// [`LinksError::Issue`] / [`LinksError::TargetNotFound`] /
+/// [`LinksError::Deleted`] / [`LinksError::NotAnIssue`] /
+/// [`LinksError::SelfLink`] / [`LinksError::Precondition`] (class
+/// `precondition_required`) / [`LinksError::Precondition`] (class
+/// `precondition_failed`).
+pub fn issue_deps_add(
+    vault: &Vault,
+    id: &str,
+    target: &str,
+    expected_version: &str,
+) -> Result<DepsOut, LinksError> {
+    if expected_version.is_empty() {
+        return Err(LinksError::Precondition(
+            crate::mutation::PreconditionError::required(id),
+        ));
+    }
+    let mut source = issue::read_issue(vault, id)?;
+    issue::validate_issue_version_on_disk(vault, &source, expected_version)?;
+    let source_id = source.id.clone();
+    let node = validate_deps_target(vault, &source_id, target)?;
+    let target_id = node
+        .id()
+        .ok_or_else(|| LinksError::Deleted {
+            target: target.to_string(),
+            archive: trash_archive_display(vault),
+        })?
+        .to_string();
+    let changed = push_unique(&mut source.blocked_by, &target_id);
+    if changed {
+        source.record_change(&issue::now_rfc3339(), &format!("blocked_by: {target_id}"));
+        issue::write_issue_checked(vault, &source, expected_version)?;
+    }
+    add_blocks(vault, &node, &source_id)?;
+    let after = issue::read_issue(vault, id)?;
+    Ok(DepsOut {
+        id: source_id,
+        target: Some(target_id),
+        changed,
+        blocked_by: after.blocked_by,
+        blocks: after.blocks,
+    })
+}
+
+/// Remove a `blocked_by` edge from an ISSUE: the target leaves the
+/// source's `blocked_by` and, when the target still resolves, the source
+/// leaves the target's `blocks`. No-op when the edge is absent. The
+/// target is resolved to its canonical id first (a stem/path argument
+/// removes the edge written with the id); an unresolvable target removes
+/// the normalized id from the source only.
+///
+/// `expected_version` is the caller-supplied token from a prior numbered
+/// read; the seam validates the token against the just-read source issue
+/// before any byte on disk is touched. A no-op match is also gated: the
+/// token is validated even when nothing on disk changes.
+///
+/// # Errors
+///
+/// [`LinksError::Issue`] when the issue does not exist;
+/// [`LinksError::Precondition`] (class `precondition_required`) when
+/// `expected_version` is empty; [`LinksError::Precondition`] (class
+/// `precondition_failed`) when the caller's token does not match the
+/// current rendered issue.
+pub fn issue_deps_remove(
+    vault: &Vault,
+    id: &str,
+    target: &str,
+    expected_version: &str,
+) -> Result<DepsOut, LinksError> {
+    if expected_version.is_empty() {
+        return Err(LinksError::Precondition(
+            crate::mutation::PreconditionError::required(id),
+        ));
+    }
+    let mut source = issue::read_issue(vault, id)?;
+    issue::validate_issue_version_on_disk(vault, &source, expected_version)?;
+    let source_id = source.id.clone();
+    let node = resolve_node(vault, target)?;
+    let target_id = node
+        .as_ref()
+        .and_then(Node::id)
+        .map_or_else(|| graph::normalize_target(target), str::to_string);
+    let changed = remove_id(&mut source.blocked_by, &target_id);
+    if changed {
+        source.record_change(&issue::now_rfc3339(), &format!("blocked_by: -{target_id}"));
+        issue::write_issue_checked(vault, &source, expected_version)?;
+    }
+    if let Some(node) = node {
+        remove_blocks(vault, &node, &source_id)?;
+    }
+    let after = issue::read_issue(vault, id)?;
+    Ok(DepsOut {
+        id: source_id,
+        target: Some(target_id),
+        changed,
+        blocked_by: after.blocked_by,
+        blocks: after.blocks,
+    })
+}
+
+/// List an ISSUE's `blocked_by` / `blocks` frontmatter lists.
+///
+/// # Errors
+///
+/// [`LinksError::Issue`] when the issue does not exist.
+pub fn issue_deps_list(vault: &Vault, id: &str) -> Result<DepsOut, LinksError> {
+    let source = issue::read_issue(vault, id)?;
+    Ok(DepsOut {
+        id: source.id,
+        target: None,
+        changed: false,
+        blocked_by: source.blocked_by,
+        blocks: source.blocks,
     })
 }

@@ -4815,6 +4815,145 @@ fn issue_related_and_supersedes_mirror_the_doc_surface() {
     fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+fn issue_deps_add_remove_list_round_trip() {
+    let dir = temp_dir("issue-deps-e2e");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+
+    // Self-edges are rejected before any write.
+    let self_edge = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "deps",
+            "add",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            &blocked,
+        ])
+        .output()
+        .unwrap();
+    assert!(!self_edge.status.success(), "self-edge must fail");
+    assert!(
+        String::from_utf8_lossy(&self_edge.stderr).contains("self"),
+        "{}",
+        String::from_utf8_lossy(&self_edge.stderr)
+    );
+
+    // Add: the source gains `blocked_by`, the target the inverse
+    // `blocks`, and the porcelain prints the detail lines + the token.
+    let add = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "deps",
+            "add",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            &blocker,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_out = String::from_utf8_lossy(&add.stdout);
+    assert!(
+        add_out.contains("blocked_by edge") && add_out.contains("version:"),
+        "{add_out}"
+    );
+    let blocked_file = fs::read_to_string(issue_file(&dir, &blocked)).unwrap();
+    let blocker_file = fs::read_to_string(issue_file(&dir, &blocker)).unwrap();
+    assert!(
+        blocked_file.contains("blocked_by:\n- ") && blocked_file.contains(&blocker),
+        "{blocked_file}"
+    );
+    assert!(
+        blocker_file.contains("blocks:\n- ") && blocker_file.contains(&blocked),
+        "{blocker_file}"
+    );
+
+    // List: both directions render the two frontmatter lists.
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["issue", "deps", "list", &blocked])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let list_out = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        list_out.contains(&format!("blocked_by: [{blocker}]")) && list_out.contains("blocks: []"),
+        "{list_out}"
+    );
+    let listed_reverse = nask()
+        .current_dir(&dir)
+        .args(["issue", "deps", "list", &blocker])
+        .output()
+        .unwrap();
+    assert!(listed_reverse.status.success());
+    let reverse_out = String::from_utf8_lossy(&listed_reverse.stdout);
+    assert!(
+        reverse_out.contains(&format!("blocks: [{blocked}]"))
+            && reverse_out.contains("blocked_by: []"),
+        "{reverse_out}"
+    );
+
+    // Remove: both sides clear; a second remove is a no-op.
+    let remove = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "deps",
+            "remove",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            &blocker,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+    let blocked_file = fs::read_to_string(issue_file(&dir, &blocked)).unwrap();
+    let blocker_file = fs::read_to_string(issue_file(&dir, &blocker)).unwrap();
+    // The frontmatter list is gone (the History entries recording the
+    // add/remove keep the `blocked_by:` text).
+    assert!(!blocked_file.contains("blocked_by:\n"), "{blocked_file}");
+    assert!(!blocker_file.contains("blocks:\n"), "{blocker_file}");
+    let again = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "deps",
+            "remove",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            &blocker,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        again.status.success(),
+        "a no-op remove succeeds: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Built-in issue templates — `issue create --template <name>`
 // ---------------------------------------------------------------------------

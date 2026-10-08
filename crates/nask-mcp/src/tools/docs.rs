@@ -613,7 +613,8 @@ pub struct ReadArgs {
     #[serde(default)]
     pub depth: Option<usize>,
     /// The edge filter name (`all` | `wikilink` | `related` |
-    /// `supersedes`); `neighbors` and `path` only. Defaults to `all`.
+    /// `supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`
+    /// only. Defaults to `all`.
     #[serde(default)]
     pub edge: Option<String>,
     /// The direction name (`both` | `in` | `out`); `neighbors` only.
@@ -658,9 +659,11 @@ pub struct EditArgs {
     /// batch's target. On issues: live issues accept the link and
     /// wikilink ops, the body-content ops (sections, tables, items,
     /// callouts, code blocks, details), the relationships ops (related,
-    /// supersedes), the line ops, and `comment_add`; archived issues keep
-    /// the relationships, line, and comment ops. Frontmatter and
-    /// category stay doc-only; `## Related` stays with `related_add`,
+    /// supersedes, deps), the line ops, and `comment_add`; archived
+    /// issues keep the relationships, line, and comment ops. The
+    /// dependency pair (`deps_add`/`deps_remove`) is issue-to-issue and
+    /// rejects doc targets. Frontmatter and category stay doc-only;
+    /// `## Related` stays with `related_add`,
     /// `## Subtasks` with `issue_update`'s subtask op, and the
     /// History/Comments tail stays protected.
     pub target: String,
@@ -684,11 +687,13 @@ pub struct EditArgs {
     /// defaults are served at the `nask://reference/op` resource.
     ///
     /// Solo ops: `category_set`, `supersedes_add`, `supersedes_remove`,
-    /// `line_insert`, `line_replace`, `line_remove`, and
-    /// `search_replace` must be the sole op of their batch (each writes
+    /// `deps_add`, `deps_remove`, `line_insert`, `line_replace`,
+    /// `line_remove`, and `search_replace` must be the sole op of their
+    /// batch (each writes
     /// outside the ordinary text chain). The delegated ops
-    /// (`category_set`, the supersedes pair, and the line trio) are not
-    /// simulated under `dry_run` — the report says so; `search_replace`
+    /// (`category_set`, the supersedes and deps pairs, and the line
+    /// trio) are not simulated under `dry_run` — the report says so;
+    /// `search_replace`
     /// rejects `dry_run` loudly.
     ///
     /// Every operation is classified BEFORE anything is written: a
@@ -712,8 +717,8 @@ pub struct EditArgs {
     pub operations: Vec<serde_json::Value>,
     /// Validate and report without writing anything. Text mutations
     /// report their would-be result; the delegated ops (`category_set`,
-    /// the supersedes pair, the line trio) are not simulated — their
-    /// report says so; `search_replace` rejects `dry_run` loudly.
+    /// the supersedes and deps pairs, the line trio) are not simulated —
+    /// their report says so; `search_replace` rejects `dry_run` loudly.
     #[serde(default)]
     pub dry_run: bool,
     /// Response text policy: the resulting document is OMITTED from a

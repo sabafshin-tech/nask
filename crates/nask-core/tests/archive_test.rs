@@ -2663,6 +2663,8 @@ fn scale_issue(id: &str, slug: &str, n: u64) -> nask_core::issue::Issue {
         related_issues: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
         comments: Vec::new(),
         slug: slug.to_string(),
         linked_commits: None,

@@ -227,6 +227,8 @@ fn nodes_and_archived_accessors_reflect_assemble_state() {
         markdown_links: vec![],
         related_issues: vec![],
         supersedes: vec![],
+        blocked_by: vec![],
+        blocks: vec![],
     }]);
     // nodes() returns the path-sorted node set assembled from the input.
     let node_paths: Vec<&str> = graph
@@ -627,6 +629,8 @@ fn dangling_index_characterization_archived_sources_count() {
         markdown_links: vec![],
         related_issues: vec![],
         supersedes: vec![],
+        blocked_by: vec![],
+        blocks: vec![],
     }]);
     assert_eq!(
         graph.dangling(),
@@ -2992,6 +2996,115 @@ fn neighbors_serves_supersedes_edges_and_issue_targets() {
         .neighbors(&s2_path, &only_wikilink)
         .expect("s2 wikilink-only");
     assert!(result.neighbors.is_empty(), "{result:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+fn neighbors_serves_dependency_edges_and_edge_filters() {
+    let vault = Vault::init(&temp_dir("deps-traversal"), "TEST").expect("init");
+    let blocked = issue::create_issue(&vault, "Blocked", None).expect("blocked");
+    let blocker = issue::create_issue(&vault, "Blocker", None).expect("blocker");
+    let mut edge = blocked.clone();
+    edge.blocked_by = vec![blocker.id.clone()];
+    issue::write_issue(&vault, &edge).expect("edge write");
+    let mut mirror = blocker.clone();
+    mirror.blocks = vec![blocked.id.clone()];
+    issue::write_issue(&vault, &mirror).expect("mirror write");
+
+    let graph = build_vault_graph_cached(&vault).expect("graph");
+    let blocked_path = graph
+        .resolve_target(&blocked.id)
+        .expect("blocked node")
+        .to_string();
+    let blocker_path = graph
+        .resolve_target(&blocker.id)
+        .expect("blocker node")
+        .to_string();
+
+    // `blocked_by` out from the blocked issue: the blocker at depth 1.
+    let options = TraversalOptions {
+        depth: 1,
+        edge: TraversalEdge::BlockedBy,
+        direction: TraversalDirection::Out,
+    };
+    let result = graph.neighbors(&blocked_path, &options).expect("neighbors");
+    assert_eq!(result.neighbors.len(), 1, "{result:?}");
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocker.id.as_str())
+    );
+    assert_eq!(result.neighbors[0].edge, "blocked_by");
+
+    // `blocked_by` in from the blocker reveals the same edge reversed.
+    let options = TraversalOptions {
+        direction: TraversalDirection::In,
+        ..options
+    };
+    let result = graph.neighbors(&blocker_path, &options).expect("neighbors");
+    assert_eq!(result.neighbors.len(), 1, "{result:?}");
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocked.id.as_str())
+    );
+
+    // `blocks` walks the mirror field outward.
+    let options = TraversalOptions {
+        depth: 1,
+        edge: TraversalEdge::Blocks,
+        direction: TraversalDirection::Out,
+    };
+    let result = graph.neighbors(&blocker_path, &options).expect("neighbors");
+    assert_eq!(result.neighbors.len(), 1, "{result:?}");
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocked.id.as_str())
+    );
+    assert_eq!(result.neighbors[0].edge, "blocks");
+
+    // The dependency filters are disjoint from the other classes.
+    let options = TraversalOptions {
+        depth: 3,
+        edge: TraversalEdge::Supersedes,
+        direction: TraversalDirection::Both,
+    };
+    let result = graph.neighbors(&blocked_path, &options).expect("neighbors");
+    assert!(result.neighbors.is_empty(), "{result:?}");
+
+    // `all` carries the dependency edges.
+    let result = graph.neighbors(&blocked_path, &both()).expect("neighbors");
+    assert!(
+        result.neighbors.iter().any(|hit| hit.edge == "blocked_by"),
+        "{result:?}"
+    );
+
+    // The shortest-path walk honours the filter and reports the edge name.
+    let path = graph
+        .path(&blocked_path, &blocker_path, TraversalEdge::BlockedBy)
+        .expect("path");
+    assert!(path.found);
+    assert_eq!(path.edges, vec!["blocked_by"]);
+    let path = graph
+        .path(&blocked_path, &blocker_path, TraversalEdge::Blocks)
+        .expect("path");
+    assert!(path.found);
+    assert_eq!(path.edges, vec!["blocks"]);
+    let path = graph
+        .path(&blocked_path, &blocker_path, TraversalEdge::Supersedes)
+        .expect("path");
+    assert!(!path.found);
+
+    // The wire names round-trip.
+    assert_eq!(
+        TraversalEdge::parse("blocked_by"),
+        Some(TraversalEdge::BlockedBy)
+    );
+    assert_eq!(TraversalEdge::parse("blocks"), Some(TraversalEdge::Blocks));
+    assert_eq!(TraversalEdge::BlockedBy.as_str(), "blocked_by");
+    assert_eq!(TraversalEdge::Blocks.as_str(), "blocks");
     fs::remove_dir_all(&vault.root).ok();
 }
 

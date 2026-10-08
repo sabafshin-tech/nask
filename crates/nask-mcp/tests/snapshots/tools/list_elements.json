@@ -5,11 +5,11 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
+  "description": "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, deps, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
   "inputSchema": {
     "$defs": {
       "ListElement": {
-        "description": "The element kind a [`list_elements`] call lists: comments, code\nblocks, details blocks, links, wikilinks, related entries,\nsupersedes edges, and subtasks. The wire values are stable lowercase\ntags — renames are breaking changes.\n\nFrontmatter is deliberately NOT an element kind: frontmatter reads\nabsorb into the `read` tool's `meta` view, and the supersedes edges\nare listed here as a kind of their own.",
+        "description": "The element kind a [`list_elements`] call lists: comments, code\nblocks, details blocks, links, wikilinks, related entries,\nsupersedes edges, dependency edges, and subtasks. The wire values\nare stable lowercase tags — renames are breaking changes.\n\nFrontmatter is deliberately NOT an element kind: frontmatter reads\nabsorb into the `read` tool's `meta` view, and the supersedes and\ndependency edges are listed here as kinds of their own.",
         "oneOf": [
           {
             "const": "comment",
@@ -44,6 +44,11 @@
           {
             "const": "supersedes",
             "description": "The `supersedes` / `superseded_by` frontmatter edge lists\n(docs AND issues; the lists ride the envelope, `items` stays\nempty).",
+            "type": "string"
+          },
+          {
+            "const": "deps",
+            "description": "The `blocked_by` / `blocks` frontmatter edge lists (issues only;\nthe lists ride the envelope, `items` stays empty).",
             "type": "string"
           },
           {

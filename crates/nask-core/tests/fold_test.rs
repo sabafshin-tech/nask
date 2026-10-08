@@ -80,6 +80,8 @@ fn issue_with_tail() -> nask_core::issue::Issue {
         related_issues: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
         comments: vec![nask_core::comment::DocComment {
             id: "c1".to_string(),
             author: "Alice".to_string(),

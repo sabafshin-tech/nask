@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-DEPS-REMOVE 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-deps\-remove \- Remove a `blocked_by` edge (a no\-op when the edge is absent; the target\*(Aqs inverse `blocks` edge is removed too)
+.SH SYNOPSIS
+\fBnask issue deps remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fITARGET\fR>
+.SH DESCRIPTION
+Remove a `blocked_by` edge (a no\-op when the edge is absent; the target\*(Aqs inverse `blocks` edge is removed too)
+.SH OPTIONS
+.TP
+\fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
+Expect\-version token for the issue\*(Aqs current bytes (mandatory — any surface that serves it works; a stale token rejects the remove loudly; a no\-op remove still validates the token)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIID\fR>
+Issue id
+.TP
+<\fITARGET\fR>
+The blocking issue id (PREFIX\-xxxx)
+.SH VERSION
+v0.1.0

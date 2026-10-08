@@ -231,7 +231,7 @@ pub const MCP_POLICY: &[PolicyRow] = &[
 ];
 
 /// The CLI leaf policy matrix: every leaf of the clap tree (the `PARITY`
-/// cli paths plus every `CLI_ONLY` path — 107 rows, sorted by path).
+/// cli paths plus every `CLI_ONLY` path — 110 rows, sorted by path).
 ///
 /// Porcelain verbs route through the same core seam as their MCP pair;
 /// their class rows must agree with the pair's row (the guard checks
@@ -264,6 +264,7 @@ pub const CLI_POLICY: &[PolicyRow] = &[
     row("doc/wikilink/list", PolicyClass::ReadOnly),
     row("issue/comment/list", PolicyClass::ReadOnly),
     row("issue/comment/show", PolicyClass::ReadOnly),
+    row("issue/deps/list", PolicyClass::ReadOnly),
     row("issue/links", PolicyClass::ReadOnly),
     row("issue/list", PolicyClass::ReadOnly),
     row("issue/query", PolicyClass::ReadOnly),
@@ -313,6 +314,8 @@ pub const CLI_POLICY: &[PolicyRow] = &[
     row("doc/wikilink/edit", PolicyClass::Mandatory),
     row("doc/wikilink/remove", PolicyClass::Mandatory),
     row("issue/delete", PolicyClass::Mandatory),
+    row("issue/deps/add", PolicyClass::Mandatory),
+    row("issue/deps/remove", PolicyClass::Mandatory),
     row("issue/related/remove", PolicyClass::Mandatory),
     row("issue/supersedes/add", PolicyClass::Mandatory),
     row("issue/supersedes/remove", PolicyClass::Mandatory),
@@ -380,7 +383,7 @@ pub const EDIT_OP_POLICY: &[PolicyRow] = &[
     // The anchored-replace class: the token is mandatory by default,
     // with the anchor-only opt-out available on the call.
     row("search_replace", PolicyClass::AnchoredReplace),
-    // Element ops (sorted by tag).
+    // Element ops (grouped by family).
     row("frontmatter_set", PolicyClass::Mandatory),
     row("frontmatter_set_json", PolicyClass::Mandatory),
     row("frontmatter_remove", PolicyClass::Mandatory),
@@ -410,6 +413,8 @@ pub const EDIT_OP_POLICY: &[PolicyRow] = &[
     row("related_remove", PolicyClass::Mandatory),
     row("supersedes_add", PolicyClass::Mandatory),
     row("supersedes_remove", PolicyClass::Mandatory),
+    row("deps_add", PolicyClass::Mandatory),
+    row("deps_remove", PolicyClass::Mandatory),
     row("comment_add", PolicyClass::OptionalHonoured),
     // `line_insert`: an anchored insert is relaxed, the line-number form
     // is a coordinate splice (mode-dependent). `line_replace` /
@@ -662,6 +667,14 @@ pub const CLI_OP_LINKS: &[CliOpLink] = &[
     CliOpLink {
         cli: "issue/supersedes/remove",
         op: "supersedes_remove",
+    },
+    CliOpLink {
+        cli: "issue/deps/add",
+        op: "deps_add",
+    },
+    CliOpLink {
+        cli: "issue/deps/remove",
+        op: "deps_remove",
     },
     CliOpLink {
         cli: "doc/line/replace",
@@ -1057,7 +1070,7 @@ mod tests {
                 .iter()
                 .filter(|row| row.class == PolicyClass::ReadOnly)
                 .count(),
-            46,
+            47,
             "the CLI read-only row count is pinned by review"
         );
     }

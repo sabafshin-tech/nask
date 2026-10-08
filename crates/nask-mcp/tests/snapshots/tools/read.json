@@ -112,7 +112,7 @@
       },
       "edge": {
         "default": null,
-        "description": "The edge filter name (`all` | `wikilink` | `related` |\n`supersedes`); `neighbors` and `path` only. Defaults to `all`.",
+        "description": "The edge filter name (`all` | `wikilink` | `related` |\n`supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`\nonly. Defaults to `all`.",
         "type": [
           "string",
           "null"

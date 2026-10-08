@@ -384,7 +384,9 @@ fn minimal_payload(tag: &str) -> Value {
         "link_add" => serde_json::json!({"label": "l", "uri": "https://example.com"}),
         "link_edit" | "link_remove" | "wikilink_edit" | "wikilink_remove" | "codeblock_edit"
         | "codeblock_remove" | "details_edit" | "details_remove" => index_payload,
-        "wikilink_add" | "supersedes_add" | "supersedes_remove" => target_payload,
+        "wikilink_add" | "supersedes_add" | "supersedes_remove" | "deps_add" | "deps_remove" => {
+            target_payload
+        }
         "section_add" => serde_json::json!({"content": "c"}),
         "section_move" | "section_delete" | "related_add" | "related_remove" | "line_remove" => {
             empty_payload

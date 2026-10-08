@@ -522,6 +522,39 @@ pub struct IssueSupersedesRemoveParams {
     pub target: String,
 }
 
+/// CLI parameters of `nask issue deps add` (the MCP face is the `deps_add` element op of
+/// the unified `edit` tool).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub struct IssueDepsAddParams {
+    /// Issue id.
+    pub id: String,
+    /// Expect-version token for the issue's current bytes (mandatory —
+    /// any surface that serves it works; a stale token rejects the add
+    /// loudly).
+    #[arg(long = "expect-version")]
+    pub expect_version: String,
+    /// The blocking issue id (PREFIX-xxxx; live or closed-archived —
+    /// dependency edges are issue-to-issue).
+    pub target: String,
+}
+
+/// CLI parameters of `nask issue deps remove` (the MCP face is the `deps_remove` element
+/// op of the unified `edit` tool).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub struct IssueDepsRemoveParams {
+    /// Issue id.
+    pub id: String,
+    /// Expect-version token for the issue's current bytes (mandatory — any
+    /// surface that serves it works; a stale token rejects the remove
+    /// loudly; a no-op remove still validates the token).
+    #[arg(long = "expect-version")]
+    pub expect_version: String,
+    /// The blocking issue id (PREFIX-xxxx).
+    pub target: String,
+}
+
 // ---------------------------------------------------------------------------
 // Frontmatter
 // ---------------------------------------------------------------------------

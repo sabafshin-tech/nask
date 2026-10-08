@@ -38,8 +38,8 @@ reported separately as `unimported`.
 
 `list_elements` lists one element kind of any doc or issue target:
 comments, codeblocks, details, links, wikilinks, related entries,
-supersedes edges, or subtasks. Each kind returns the durable inventory
-with the indexes the edit ops address.
+supersedes edges, dependency edges, or subtasks. Each kind returns the
+durable inventory with the indexes the edit ops address.
 
 ## Index staleness
 

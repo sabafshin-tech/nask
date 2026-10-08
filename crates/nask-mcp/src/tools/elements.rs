@@ -26,7 +26,7 @@ use crate::NaskServer;
 impl NaskServer {
     /// List one element kind of any doc/issue target.
     #[tool(
-        description = "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
+        description = "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, deps, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,
