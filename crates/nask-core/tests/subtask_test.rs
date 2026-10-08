@@ -64,6 +64,8 @@ fn make_issue() -> Issue {
         related_issues: vec![],
         supersedes: vec![],
         superseded_by: vec![],
+        blocked_by: vec![],
+        blocks: vec![],
         comments: vec![],
         project: None,
         slug: String::new(),

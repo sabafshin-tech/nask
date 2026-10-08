@@ -114,6 +114,14 @@ pub enum ElementOp {
     /// (and the target's inverse list when it still resolves). Runs
     /// ALONE like `supersedes_add`.
     SupersedesRemove(SupersedesRemoveOp),
+    /// Add a `blocked_by` edge to the batch target issue's frontmatter
+    /// and keep the target's inverse `blocks` in sync (two entities
+    /// written — the op runs ALONE in its batch; issues only).
+    DepsAdd(DepsAddOp),
+    /// Remove a `blocked_by` edge from the batch target issue's
+    /// frontmatter (and the target's inverse `blocks` when it still
+    /// resolves). Runs ALONE like `deps_add`.
+    DepsRemove(DepsRemoveOp),
     /// Append a comment (or nested reply) to the batch target's managed
     /// `## Comments` — a doc body section OR an issue's struct-threaded
     /// comments. The issue side funnels through the same core function,
@@ -539,6 +547,25 @@ pub struct SupersedesRemoveOp {
     pub target: String,
 }
 
+/// Payload of [`ElementOp::DepsAdd`]: the blocking issue
+/// (live or closed-archived — resolved archive-aware; deleted rejected;
+/// docs rejected — dependency edges are issue-to-issue).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepsAddOp {
+    /// The blocking issue id (PREFIX-xxxx).
+    pub target: String,
+}
+
+/// Payload of [`ElementOp::DepsRemove`]: the edge target to remove
+/// (resolved to its canonical id first).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DepsRemoveOp {
+    /// The blocking issue id (PREFIX-xxxx).
+    pub target: String,
+}
+
 /// Payload of [`ElementOp::CommentAdd`]: mirrors `nask doc comment add`
 /// / `nask issue comment add`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -676,6 +703,8 @@ impl ElementOp {
             Self::RelatedRemove(_) => "related_remove",
             Self::SupersedesAdd(_) => "supersedes_add",
             Self::SupersedesRemove(_) => "supersedes_remove",
+            Self::DepsAdd(_) => "deps_add",
+            Self::DepsRemove(_) => "deps_remove",
             Self::CommentAdd(_) => "comment_add",
             Self::LineInsert(_) => "line_insert",
             Self::LineReplace(_) => "line_replace",
@@ -709,6 +738,7 @@ impl ElementOp {
             | Self::DetailsAdd(_)
             | Self::RelatedAdd(_)
             | Self::SupersedesAdd(_)
+            | Self::DepsAdd(_)
             | Self::CommentAdd(_)
             | Self::LineInsert(_) => EditKind::Insert,
             Self::FrontmatterRemove(_)
@@ -719,6 +749,7 @@ impl ElementOp {
             | Self::DetailsRemove(_)
             | Self::RelatedRemove(_)
             | Self::SupersedesRemove(_)
+            | Self::DepsRemove(_)
             | Self::LineRemove(_) => EditKind::Delete,
         }
     }
@@ -734,6 +765,9 @@ impl ElementOp {
     ///   write TWO entities (the source's frontmatter list plus the
     ///   target's inverse `superseded_by`) through the links seam, each
     ///   a full read-validate-write cycle against disk state;
+    /// - [`ElementOp::DepsAdd`] / [`ElementOp::DepsRemove`] write two
+    ///   entities the same way (the source's `blocked_by` plus the
+    ///   target's inverse `blocks`);
     /// - the line trio resolves its address against
     ///   a FRESH snapshot and persists through the unified line seam —
     ///   the retired tools' entity-agnostic semantics, preserved by
@@ -746,6 +780,8 @@ impl ElementOp {
             Self::CategorySet(_)
                 | Self::SupersedesAdd(_)
                 | Self::SupersedesRemove(_)
+                | Self::DepsAdd(_)
+                | Self::DepsRemove(_)
                 | Self::LineInsert(_)
                 | Self::LineReplace(_)
                 | Self::LineRemove(_)
@@ -777,7 +813,8 @@ impl ElementOp {
     }
 
     /// Whether the op supports the resolved target entity. Every op
-    /// applies to docs; on issues, the relationships family, the line
+    /// applies to docs EXCEPT the dependency pair (issue-to-issue
+    /// edges); on issues, the relationships family, the line
     /// trio (the retired tools' entity-agnostic contract — the unified
     /// line seam handles docs AND issues), the link family, and the
     /// body-content family apply to LIVE issues (archived records keep
@@ -787,7 +824,9 @@ impl ElementOp {
     #[must_use]
     pub const fn supports(&self, kind: crate::target::TargetKind) -> bool {
         match kind {
-            crate::target::TargetKind::ImportedDoc => true,
+            crate::target::TargetKind::ImportedDoc => {
+                !matches!(self, Self::DepsAdd(_) | Self::DepsRemove(_))
+            }
             crate::target::TargetKind::LiveIssue => {
                 matches!(
                     self,
@@ -795,6 +834,8 @@ impl ElementOp {
                         | Self::RelatedRemove(_)
                         | Self::SupersedesAdd(_)
                         | Self::SupersedesRemove(_)
+                        | Self::DepsAdd(_)
+                        | Self::DepsRemove(_)
                         | Self::CommentAdd(_)
                         | Self::LineInsert(_)
                         | Self::LineReplace(_)
@@ -827,6 +868,8 @@ impl ElementOp {
                         | Self::RelatedRemove(_)
                         | Self::SupersedesAdd(_)
                         | Self::SupersedesRemove(_)
+                        | Self::DepsAdd(_)
+                        | Self::DepsRemove(_)
                         | Self::CommentAdd(_)
                         | Self::LineInsert(_)
                         | Self::LineReplace(_)
@@ -2120,6 +2163,16 @@ impl ElementOp {
                     .to_string(),
                 suggestion:
                     "send supersedes_add / supersedes_remove alone as the sole op of its \
+                     own edit call; it cannot compose with other ops"
+                        .to_string(),
+            }),
+            Self::DepsAdd(_) | Self::DepsRemove(_) => Err(ElementOpError::Failed {
+                reason: "deps ops write both entities (the source's `blocked_by` \
+                         list plus the target's inverse `blocks`) and run through \
+                         the links seam, not the text pipeline"
+                    .to_string(),
+                suggestion:
+                    "send deps_add / deps_remove alone as the sole op of its \
                      own edit call; it cannot compose with other ops"
                         .to_string(),
             }),

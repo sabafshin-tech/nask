@@ -164,6 +164,12 @@ pub struct GraphNode {
     /// `supersedes` ids from the frontmatter — the DEPENDS-adjacent
     /// traversal edges.
     pub supersedes: Vec<String>,
+    /// `blocked_by` ids from the frontmatter — the dependency traversal
+    /// edges (issue-to-issue by the tool-managed contract).
+    pub blocked_by: Vec<String>,
+    /// `blocks` ids from the frontmatter — the inverse dependency
+    /// traversal edges.
+    pub blocks: Vec<String>,
     /// The frontmatter `status` string (`open`, `in_progress`, ...), when
     /// present: what an issue NODE declares, layout-independent
     /// — the overview's `by_status` counts the SAME token `list_issues`
@@ -194,6 +200,10 @@ pub struct ArchivedNode {
     pub related_issues: Vec<String>,
     /// `supersedes` ids of the archived record (traversal edges).
     pub supersedes: Vec<String>,
+    /// `blocked_by` ids of the archived record (traversal edges).
+    pub blocked_by: Vec<String>,
+    /// `blocks` ids of the archived record (traversal edges).
+    pub blocks: Vec<String>,
 }
 
 impl ArchivedNode {
@@ -211,6 +221,8 @@ impl ArchivedNode {
             markdown_links: extract_markdown_links(&issue.body),
             related_issues: issue.related_issues.clone(),
             supersedes: issue.supersedes.clone(),
+            blocked_by: issue.blocked_by.clone(),
+            blocks: issue.blocks.clone(),
         }
     }
 }
@@ -1796,6 +1808,8 @@ fn graph_node(path: &str, text: &str) -> GraphNode {
         markdown_links: extract_markdown_links(text),
         related_issues: extract_frontmatter_list(text, "related_issues"),
         supersedes: extract_frontmatter_list(text, "supersedes"),
+        blocked_by: extract_frontmatter_list(text, "blocked_by"),
+        blocks: extract_frontmatter_list(text, "blocks"),
         status: extract_frontmatter_str(text, "status"),
     }
 }
@@ -3065,8 +3079,8 @@ pub const TRAVERSAL_MAX_NEIGHBORS: usize = 128;
 
 /// The edge classes of the typed traversal. `wikilink` covers BOTH body
 /// link forms (wikilinks and internal markdown links are one REFERENCE
-/// class in the graph); `related` and `supersedes` are the frontmatter
-/// id edges; `all` unions the three.
+/// class in the graph); `related`, `supersedes`, `blocked_by`, and
+/// `blocks` are the frontmatter id edges; `all` unions the five.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraversalEdge {
     /// Any edge.
@@ -3077,10 +3091,17 @@ pub enum TraversalEdge {
     Related,
     /// `supersedes` frontmatter edges.
     Supersedes,
+    /// `blocked_by` frontmatter edges (the issue dependency direction:
+    /// outbound = the nodes this one is blocked by).
+    BlockedBy,
+    /// `blocks` frontmatter edges (the inverse dependency direction:
+    /// outbound = the nodes this one blocks).
+    Blocks,
 }
 
 impl TraversalEdge {
-    /// The edge name (`all` | `wikilink` | `related` | `supersedes`).
+    /// The edge name (`all` | `wikilink` | `related` | `supersedes` |
+    /// `blocked_by` | `blocks`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -3088,6 +3109,8 @@ impl TraversalEdge {
             Self::Wikilink => "wikilink",
             Self::Related => "related",
             Self::Supersedes => "supersedes",
+            Self::BlockedBy => "blocked_by",
+            Self::Blocks => "blocks",
         }
     }
 
@@ -3099,6 +3122,8 @@ impl TraversalEdge {
             "wikilink" => Some(Self::Wikilink),
             "related" => Some(Self::Related),
             "supersedes" => Some(Self::Supersedes),
+            "blocked_by" => Some(Self::BlockedBy),
+            "blocks" => Some(Self::Blocks),
             _ => None,
         }
     }
@@ -3174,8 +3199,8 @@ pub struct TraversalNode {
 pub struct TraversalHit {
     /// The reached node.
     pub node: TraversalNode,
-    /// The edge type traversed into the node (`wikilink`, `related`, or
-    /// `supersedes`).
+    /// The edge type traversed into the node (`wikilink`, `related`,
+    /// `supersedes`, `blocked_by`, or `blocks`).
     pub edge: &'static str,
     /// The hop depth (1-based) at first reach.
     pub depth: usize,
@@ -3278,6 +3303,20 @@ impl Graph {
                     .map(|dest| (dest.to_string(), "supersedes"))
             }));
         }
+        if matches!(edge, TraversalEdge::All | TraversalEdge::BlockedBy) {
+            edges.extend(node.blocked_by.iter().filter_map(|id| {
+                self.resolve_target(id)
+                    .filter(|dest| dest != &node.path)
+                    .map(|dest| (dest.to_string(), "blocked_by"))
+            }));
+        }
+        if matches!(edge, TraversalEdge::All | TraversalEdge::Blocks) {
+            edges.extend(node.blocks.iter().filter_map(|id| {
+                self.resolve_target(id)
+                    .filter(|dest| dest != &node.path)
+                    .map(|dest| (dest.to_string(), "blocks"))
+            }));
+        }
         edges
     }
 
@@ -3319,6 +3358,20 @@ impl Graph {
                 self.resolve_target(id)
                     .filter(|dest| dest != &node.path)
                     .map(|dest| (dest.to_string(), "supersedes"))
+            }));
+        }
+        if matches!(edge, TraversalEdge::All | TraversalEdge::BlockedBy) {
+            edges.extend(node.blocked_by.iter().filter_map(|id| {
+                self.resolve_target(id)
+                    .filter(|dest| dest != &node.path)
+                    .map(|dest| (dest.to_string(), "blocked_by"))
+            }));
+        }
+        if matches!(edge, TraversalEdge::All | TraversalEdge::Blocks) {
+            edges.extend(node.blocks.iter().filter_map(|id| {
+                self.resolve_target(id)
+                    .filter(|dest| dest != &node.path)
+                    .map(|dest| (dest.to_string(), "blocks"))
             }));
         }
         edges
@@ -3649,6 +3702,8 @@ mod index_tests {
             markdown_links: vec![],
             related_issues: vec![],
             supersedes: vec![],
+            blocked_by: vec![],
+            blocks: vec![],
         }]);
         // `docs/iso.md` is linkless but the archived issue backlinks it ->
         // not an orphan. `docs/main.md` has an outbound link -> not orphan.
@@ -3679,6 +3734,8 @@ mod index_tests {
             markdown_links: vec![],
             related_issues: vec![],
             supersedes: vec![],
+            blocked_by: vec![],
+            blocks: vec![],
         }]);
         // Archived self-link stays in its own backlinks (no live self-filter
         // for archived sources); an unlinked archived path yields nothing.

@@ -39,6 +39,8 @@ fn make_issue() -> Issue {
         related_issues: vec![],
         supersedes: vec![],
         superseded_by: vec![],
+        blocked_by: vec![],
+        blocks: vec![],
         comments: vec![],
         project: None,
         slug: String::new(),
@@ -95,6 +97,8 @@ fn link_frontmatter_fields_are_byte_stable_when_empty() {
         related_issues: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
         ..plain.clone()
     };
     assert_eq!(render_issue(&plain), render_issue(&with_empty));

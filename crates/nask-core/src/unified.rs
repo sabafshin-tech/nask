@@ -8,7 +8,7 @@
 //! and target identity, and a unified `edit` applying a versioned batch
 //! through the protected-range machinery. Domain-specific operations
 //! (comments, history, query, graph, links, subtasks,
-//! related/supersedes, create/import) stay dedicated tools; the generic
+//! related/supersedes/deps, create/import) stay dedicated tools; the generic
 //! edit surface coexists with them and knows what it must not touch
 //! (managed sections and managed frontmatter fields are protected, and
 //! edits into them are loud errors).
@@ -833,8 +833,9 @@ pub enum UnifiedEditError {
     /// relationships family runs on issue targets too).
     #[error(transparent)]
     Issues(#[from] crate::issue::IssueError),
-    /// A links-seam failure (the delegated supersedes pair
-    /// writes both entities through `crate::links`).
+    /// A links-seam failure (the delegated two-entity pairs
+    /// — supersedes and deps — write both entities through
+    /// `crate::links`).
     #[error(transparent)]
     Links(#[from] crate::links::LinksError),
     /// An archive failure (archived-issue comment writes
@@ -2332,7 +2333,8 @@ fn parse_traversal_edge(
             crate::graph::TraversalEdge::parse(name).ok_or_else(|| ReadViewError::Invalid {
                 view,
                 message: format!(
-                    "unknown edge filter `{name}` — valid: all, wikilink, related, supersedes"
+                    "unknown edge filter `{name}` — valid: all, wikilink, related, supersedes, \
+                     blocked_by, blocks"
                 ),
             })
         }
@@ -2788,8 +2790,8 @@ fn element_addressed_titles(before: &str, ops: &[ElementOp]) -> Vec<String> {
 ///   pipeline; every op declares entity support
 ///   ([`ElementOp::supports`]) and an unsupported combination rejects
 ///   per operation;
-/// - delegated ops — `category_set` (file move), the supersedes
-///   pair (two-entity writes through the links seam), and the line
+/// - delegated ops — `category_set` (file move), the supersedes and
+///   deps pairs (two-entity writes through the links seam), and the line
 ///   trio (unified line seam) — run ALONE in
 ///   their batch and execute through their own seams;
 /// - the vault-wide link-target context is resolved ONCE per batch
@@ -2899,13 +2901,50 @@ fn edit_elements_pipeline(
         return Err(stale_rejection(ops.len(), error).with_rejection_version(&current_version));
     }
 
-    // Delegated ops (file moves, two-entity supersedes writes, line
+    // Entity support on the doc side: the dependency pair is
+    // issue-to-issue (the only doc-unsupported family) and rejects per
+    // operation.
+    let unsupported: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| !op.supports(crate::target::TargetKind::ImportedDoc))
+        .map(|(index, _)| index)
+        .collect();
+    if !unsupported.is_empty() {
+        let verdicts: Vec<OpVerdict> = ops
+            .iter()
+            .enumerate()
+            .map(|(index, op)| {
+                if unsupported.contains(&index) {
+                    OpVerdict::fail(
+                        index,
+                        op.edit_kind(),
+                        format!(
+                            "{} does not apply to doc targets: dependency edges \
+                             (blocked_by/blocks) are issue-to-issue",
+                            op.tag()
+                        ),
+                        "run the op against an issue id; doc-side edges use related \
+                         or supersedes"
+                            .to_string(),
+                    )
+                } else {
+                    OpVerdict::pass(index, op.edit_kind())
+                }
+            })
+            .collect();
+        return Err(
+            UnifiedEditError::Rejected(verdicts.into()).with_rejection_version(&current_version)
+        );
+    }
+
+    // Delegated ops (file moves, two-entity supersedes/deps writes, line
     // edits) compose with nothing: each re-reads its entity from disk,
     // so other uncommitted text would be dropped silently.
     let delegating = ops.iter().filter(|op| op.delegated()).count();
     if delegating > 0 && ops.len() > 1 {
-        let reason = "category_set, the supersedes pair, and line edits run alone: each \
-             re-reads its entity from disk and composes with nothing"
+        let reason = "category_set, the two-entity pairs (supersedes, deps), and line edits \
+             run alone: each re-reads its entity from disk and composes with nothing"
             .to_string();
         let suggestion =
             "send the delegated op as the sole op of this call; run the remaining ops afterward"
@@ -3346,17 +3385,21 @@ fn edit_elements_issue(
 
     // Entity support: doc-only ops on an issue reject per operation
     // (the relationships family is the only entity expansion).
-    // The delegation exemption is SUPERSEDES-ONLY: the issue pipeline
-    // executes just the supersedes pair through the links seam, so
-    // category_set must not ride the exemption — it rejects loudly
-    // (without this it falls through every net and silently no-ops).
+    // The delegation exemption is the TWO-ENTITY PAIRS: the issue
+    // pipeline executes just the supersedes and deps pairs through the
+    // links seam, so category_set must not ride the exemption — it
+    // rejects loudly (without this it falls through every net and
+    // silently no-ops).
     let unsupported: Vec<usize> = ops
         .iter()
         .enumerate()
         .filter(|(_, op)| {
             let delegated_executed = matches!(
                 op,
-                ElementOp::SupersedesAdd(_) | ElementOp::SupersedesRemove(_)
+                ElementOp::SupersedesAdd(_)
+                    | ElementOp::SupersedesRemove(_)
+                    | ElementOp::DepsAdd(_)
+                    | ElementOp::DepsRemove(_)
             );
             !op.supports(target.kind()) && !delegated_executed
         })
@@ -3390,8 +3433,8 @@ fn edit_elements_issue(
                                 "{} does not apply to issue targets: issue-side edits \
                                  cover links, wikilinks, body content (sections, tables, \
                                  items, callouts, code blocks, details), lines, related, \
-                                 supersedes, and comments; frontmatter and category stay \
-                                 doc-only",
+                                 supersedes, deps, and comments; frontmatter and category \
+                                 stay doc-only",
                                 op.tag()
                             ),
                             "edit a doc target with this op, or use issue_update for \
@@ -3405,7 +3448,7 @@ fn edit_elements_issue(
                     OpVerdict::fail(
                         index,
                         op.edit_kind(),
-                        "delegated ops (the supersedes pair and line edits) run alone: \
+                        "delegated ops (the two-entity pairs and line edits) run alone: \
                          each re-reads its entity from disk and composes with nothing"
                             .to_string(),
                         "send the delegated op as the sole op of this call; run the \
@@ -3632,6 +3675,50 @@ fn edit_elements_issue(
                     format!("{verb} supersedes edge {} -> {edge_target}", out.id),
                     format!("supersedes: [{}]", out.supersedes.join(", ")),
                     format!("superseded_by: [{}]", out.superseded_by.join(", ")),
+                ],
+                keys: Vec::new(),
+                from: None,
+                to: None,
+            });
+            delegated_ran = true;
+        }
+    }
+
+    // Delegated deps execution (runs alone — the struct is pristine, the
+    // links seam re-reads and writes both entities).
+    let deps_op = ops.iter().enumerate().find_map(|(index, op)| match op {
+        ElementOp::DepsAdd(inner) => Some((index, true, &inner.target)),
+        ElementOp::DepsRemove(inner) => Some((index, false, &inner.target)),
+        _ => None,
+    });
+    if let Some((index, is_add, edge_target)) = deps_op {
+        if dry_run {
+            if let Some(slot) = &mut slots[index] {
+                slot.details = vec![format!(
+                    "dry run: deps_{} not simulated (the links seam writes both entities)",
+                    if is_add { "add" } else { "remove" }
+                )];
+                slot.changed = false;
+            }
+        } else {
+            let out = if is_add {
+                crate::links::issue_deps_add(vault, &issue.id, edge_target, version)?
+            } else {
+                crate::links::issue_deps_remove(vault, &issue.id, edge_target, version)?
+            };
+            let verb = match (is_add, out.changed) {
+                (true, true) => "added",
+                (true, false) => "already present",
+                (false, true) => "removed",
+                (false, false) => "no-op",
+            };
+            slots[index] = Some(ElementOpReport {
+                op: if is_add { "deps_add" } else { "deps_remove" }.to_string(),
+                changed: out.changed,
+                details: vec![
+                    format!("{verb} blocked_by edge {} -> {edge_target}", out.id),
+                    format!("blocked_by: [{}]", out.blocked_by.join(", ")),
+                    format!("blocks: [{}]", out.blocks.join(", ")),
                 ],
                 keys: Vec::new(),
                 from: None,
@@ -4741,12 +4828,12 @@ pub fn kind_of(vault: &crate::vault::Vault, reference: &str) -> Result<TargetKin
 
 /// The element kind a [`list_elements`] call lists: comments, code
 /// blocks, details blocks, links, wikilinks, related entries,
-/// supersedes edges, and subtasks. The wire values are stable lowercase
-/// tags — renames are breaking changes.
+/// supersedes edges, dependency edges, and subtasks. The wire values
+/// are stable lowercase tags — renames are breaking changes.
 ///
 /// Frontmatter is deliberately NOT an element kind: frontmatter reads
-/// absorb into the `read` tool's `meta` view, and the supersedes edges
-/// are listed here as a kind of their own.
+/// absorb into the `read` tool's `meta` view, and the supersedes and
+/// dependency edges are listed here as kinds of their own.
 #[derive(
     Debug,
     Clone,
@@ -4776,6 +4863,9 @@ pub enum ListElement {
     /// (docs AND issues; the lists ride the envelope, `items` stays
     /// empty).
     Supersedes,
+    /// The `blocked_by` / `blocks` frontmatter edge lists (issues only;
+    /// the lists ride the envelope, `items` stays empty).
+    Deps,
     /// The `## Subtasks` checklist (issues only).
     Subtask,
 }
@@ -4792,22 +4882,23 @@ impl ListElement {
             Self::Wikilink => "wikilink",
             Self::Related => "related",
             Self::Supersedes => "supersedes",
+            Self::Deps => "deps",
             Self::Subtask => "subtask",
         }
     }
 
     /// Whether the retired surface served this element on the resolved
     /// entity (the `edit` seam's `supports()` convention, read side).
-    /// Docs serve every kind except subtask; issues (live or archived)
-    /// serve comment, related, supersedes, and subtask; plain Markdown
-    /// is never an element-listing target.
+    /// Docs serve every kind except subtask and deps; issues (live or
+    /// archived) serve comment, related, supersedes, deps, and subtask;
+    /// plain Markdown is never an element-listing target.
     #[must_use]
     pub const fn supports(self, kind: TargetKind) -> bool {
         match kind {
-            TargetKind::ImportedDoc => !matches!(self, Self::Subtask),
+            TargetKind::ImportedDoc => !matches!(self, Self::Subtask | Self::Deps),
             TargetKind::LiveIssue | TargetKind::ArchivedIssue => matches!(
                 self,
-                Self::Comment | Self::Related | Self::Supersedes | Self::Subtask
+                Self::Comment | Self::Related | Self::Supersedes | Self::Deps | Self::Subtask
             ),
             TargetKind::PlainMarkdown => false,
         }
@@ -4951,6 +5042,12 @@ pub struct ListElementsResult {
     /// `supersedes` only: the entity's `superseded_by` frontmatter list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub superseded_by: Vec<String>,
+    /// `deps` only: the issue's `blocked_by` frontmatter list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// `deps` only: the issue's `blocks` frontmatter list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<String>,
 }
 
 /// Errors from [`list_elements`]. Unsupported element×entity
@@ -4968,7 +5065,7 @@ pub enum ListElementsError {
     /// A doc-side element was requested at an issue target.
     #[error(
         "{element} lists apply to nask docs; issue bodies have no {element} element — \
-         issue-side elements are comment, related, supersedes, subtask"
+         issue-side elements are comment, related, supersedes, deps, subtask"
     )]
     DocOnlyElement {
         /// The requested element's tag.
@@ -4980,6 +5077,12 @@ pub enum ListElementsError {
          a doc has no managed `## Subtasks` checklist"
     )]
     SubtaskOnDoc,
+    /// The issue-side deps element was requested at a doc target.
+    #[error(
+        "deps lists apply to issues; dependency edges (blocked_by/blocks) are \
+         issue-to-issue — a doc has no dependency element"
+    )]
+    DepsOnDoc,
     /// A non-empty `section` was passed for a whole-entity element.
     #[error(
         "section scoping applies to the link and wikilink element lists; \
@@ -5074,6 +5177,7 @@ pub fn list_elements(
     if !element.supports(kind) {
         return Err(match element {
             ListElement::Subtask => ListElementsError::SubtaskOnDoc,
+            ListElement::Deps => ListElementsError::DepsOnDoc,
             other => ListElementsError::DocOnlyElement {
                 element: other.tag(),
             },
@@ -5177,6 +5281,8 @@ fn assemble_doc_listing(
         stray_closes: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
     };
     match element {
         ListElement::Codeblock => {
@@ -5258,7 +5364,9 @@ fn assemble_doc_listing(
             result.supersedes = crate::links::doc_string_list(doc, "supersedes");
             result.superseded_by = crate::links::doc_string_list(doc, "superseded_by");
         }
-        ListElement::Subtask => unreachable!("rejected by supports() for docs"),
+        ListElement::Deps | ListElement::Subtask => {
+            unreachable!("rejected by supports() for docs")
+        }
     }
     Ok(result)
 }
@@ -5282,6 +5390,8 @@ fn assemble_issue_listing(
         stray_closes: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
     };
     match element {
         ListElement::Comment => {
@@ -5319,6 +5429,10 @@ fn assemble_issue_listing(
         ListElement::Supersedes => {
             result.supersedes = issue.supersedes;
             result.superseded_by = issue.superseded_by;
+        }
+        ListElement::Deps => {
+            result.blocked_by = issue.blocked_by;
+            result.blocks = issue.blocks;
         }
         ListElement::Codeblock
         | ListElement::Details

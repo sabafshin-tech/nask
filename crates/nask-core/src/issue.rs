@@ -275,6 +275,8 @@ pub(crate) const RESERVED_ISSUE_KEYS: &[&str] = &[
     "related_issues",
     "supersedes",
     "superseded_by",
+    "blocked_by",
+    "blocks",
     "linked_commits",
     "subtasks",
     "history",
@@ -363,6 +365,17 @@ pub struct Issue {
     /// inverse of [`Issue::supersedes`]; ID-based, tool-managed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub superseded_by: Vec<String>,
+    /// Blocked-by ids from the `blocked_by` frontmatter field (the
+    /// outbound edge of the dependency pair; ID-based, tool-managed,
+    /// mirror-maintained with the target's [`Issue::blocks`]). Cycles
+    /// are legal writes — `doctor` flags them; only self-edges are
+    /// rejected at the operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// Blocking ids from the `blocks` frontmatter field (the inverse of
+    /// [`Issue::blocked_by`]; ID-based, tool-managed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<String>,
     /// The threaded `## Comments` section (fenced-YAML comment list, ids
     /// `c1…`, replies `c1-r1…` one level deep — the same shape as doc
     /// comments, see [`crate::comment`]). Rendered after `## History`;
@@ -1020,6 +1033,8 @@ pub fn create_issue_full_with_fields(
         related_issues: Vec::new(),
         supersedes: Vec::new(),
         superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
         comments: Vec::new(),
         slug: final_slug.clone(),
         linked_commits: None,
@@ -2901,6 +2916,8 @@ pub fn parse_issue(path: &str, text: &str) -> Result<Issue, IssueError> {
     let related_issues = string_list_field(&yaml, path, "related_issues")?;
     let supersedes = string_list_field(&yaml, path, "supersedes")?;
     let superseded_by = string_list_field(&yaml, path, "superseded_by")?;
+    let blocked_by = string_list_field(&yaml, path, "blocked_by")?;
+    let blocks = string_list_field(&yaml, path, "blocks")?;
 
     let (body, history, comments_rest) = body_and_history(path, rest)?;
     // The `## Comments` section lives after `## History` in the document;
@@ -2953,6 +2970,8 @@ pub fn parse_issue(path: &str, text: &str) -> Result<Issue, IssueError> {
         related_issues,
         supersedes,
         superseded_by,
+        blocked_by,
+        blocks,
         comments,
         slug,
         linked_commits,
@@ -3391,6 +3410,8 @@ fn issue_frontmatter(issue: &Issue) -> serde_yaml::Mapping {
         ("related_issues", &issue.related_issues),
         ("supersedes", &issue.supersedes),
         ("superseded_by", &issue.superseded_by),
+        ("blocked_by", &issue.blocked_by),
+        ("blocks", &issue.blocks),
     ] {
         if !values.is_empty() {
             let seq: Vec<Value> = values.iter().map(|v| Value::String(v.clone())).collect();
