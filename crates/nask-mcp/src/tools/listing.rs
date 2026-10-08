@@ -8,12 +8,14 @@
 //! gate and a limit/offset window; the issue arm offers the
 //! filter/sort/limit seam plus `issue_type` filter and `label`/`reverse`,
 //! all running through the shared core `filter_issues`/`sort_issues` so
-//! the transports cannot drift. Kind-scoped parameters are rejected
-//! loudly on the wrong kind, and the result is the kind-tagged
-//! [`nask_api::ListResult`] union.
+//! the transports cannot drift; the ready arm is the same pipeline with
+//! the derived readiness filter applied — the issues with no open
+//! blockers, from the shared readiness predicate. Kind-scoped parameters
+//! are rejected loudly on the wrong kind, and the result is the
+//! kind-tagged [`nask_api::ListResult`] union.
 
 use nask_api::{DocListError, ListResult, UnimportedDocSummary};
-use nask_core::{doc, issue, unified, workflow::TypeMachine};
+use nask_core::{doc, issue, readiness, unified, workflow::TypeMachine};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
 
@@ -45,10 +47,10 @@ impl NaskServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<Json<ListResult>, crate::tools::ToolError> {
-        // Both arms walk and read the corpus — the doc arm parses every
-        // doc file, the issue arm reads every issue plus the archive log
-        // — blocking work that must not sit on a runtime thread: run it
-        // on the blocking pool.
+        // Every arm walks and reads the corpus — the doc arm parses every
+        // doc file, the issue and ready arms read every issue plus the
+        // archive log — blocking work that must not sit on a runtime
+        // thread: run it on the blocking pool.
         let vault = self.vault.clone();
         let result =
             tokio::task::spawn_blocking(move || -> Result<ListResult, crate::tools::ToolError> {
@@ -90,7 +92,7 @@ impl NaskServer {
                                 .collect(),
                         })
                     }
-                    ListKind::Issue => {
+                    ListKind::Issue | ListKind::Ready => {
                         args.reject_doc_side_params()?;
                         let window = args.window();
                         let machine: TypeMachine = vault
@@ -108,8 +110,9 @@ impl NaskServer {
                         };
                         // Same pipeline and semantics as the CLI `issue list`
                         // handler, single-sourced in core: filter (status ∧ type
-                        // ∧ labels ∧ parent, the type validated loudly) → sort →
-                        // the limit/offset window.
+                        // ∧ labels ∧ parent, the type validated loudly) → the
+                        // derived readiness filter (kind: ready) → sort → the
+                        // limit/offset window.
                         let mut issues = list_issues_on_disk(&vault)?;
                         issue::filter_issues(
                             &mut issues,
@@ -120,6 +123,11 @@ impl NaskServer {
                             &machine,
                         )
                         .map_err(crate::tools::ToolError::rejection)?;
+                        if args.kind == ListKind::Ready {
+                            let readiness = readiness::gather(&vault)
+                                .map_err(crate::tools::ToolError::rejection)?;
+                            readiness.retain_ready(&mut issues);
+                        }
                         let sort = args.sort.as_deref().unwrap_or("severity");
                         let declared = vault
                             .declared_enum_fields()
@@ -135,12 +143,15 @@ impl NaskServer {
                             .map_err(crate::tools::ToolError::rejection)?;
                         let pool = list_issues_with_archive(&vault)?;
                         let hierarchy = nask_core::hierarchy::build(&pool);
-                        Ok(ListResult::Issue {
-                            issues: issues
-                                .iter()
-                                .map(|issue| summarize_issue(issue, &machine, &hierarchy))
-                                .collect(),
-                        })
+                        let rows: Vec<_> = issues
+                            .iter()
+                            .map(|issue| summarize_issue(issue, &machine, &hierarchy))
+                            .collect();
+                        if args.kind == ListKind::Ready {
+                            Ok(ListResult::Ready { issues: rows })
+                        } else {
+                            Ok(ListResult::Issue { issues: rows })
+                        }
                     }
                 }
             })
@@ -150,7 +161,7 @@ impl NaskServer {
     }
 }
 
-/// Which corpus the unified `list` tool serves. The values are stable
+/// Which listing the unified `list` tool serves. The values are stable
 /// wire identifiers — renames are breaking changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +170,12 @@ pub enum ListKind {
     Doc,
     /// List issues under `issues/`.
     Issue,
+    /// List the ready issues: the derived subset with no open blockers —
+    /// a `blocked_by` target that resolves (live or closed-archived) to
+    /// a non-closed issue. Readiness is derived at read time; closed,
+    /// deleted, and unresolvable targets never block, and the
+    /// issue-side filters compose.
+    Ready,
 }
 
 /// Arguments for the unified `list` tool. Kind-scoped parameters are
@@ -172,7 +189,8 @@ pub enum ListKind {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {
-    /// Which corpus to list.
+    /// Which listing to serve: `doc`, `issue`, or the derived `ready`
+    /// queue (the issues with no open blockers).
     pub kind: ListKind,
     /// (`kind: doc`) Only docs of this type; unknown types error
     /// loudly.

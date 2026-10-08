@@ -12,9 +12,9 @@ use crate::doc::{DocListError, DocSummary, UnimportedDocSummary};
 use crate::issue::IssueSummary;
 
 /// The result of the unified `list` tool: a kind-discriminated union —
-/// the `kind` tag names the corpus, the variant carries that corpus's
+/// the `kind` tag names the listing, the variant carries that listing's
 /// rows (the doc arm plus the per-file-resilient annexes, omitted when
-/// empty; the issue arm the full issue summaries).
+/// empty; the issue arm and the ready arm the full issue summaries).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ListResult {
@@ -36,6 +36,13 @@ pub enum ListResult {
     Issue {
         /// The issues (filtered, sorted, after the limit/offset
         /// window).
+        issues: Vec<IssueSummary>,
+    },
+    /// Ready listing (kind: ready): the derived subset of the issues
+    /// with no open blockers, filtered, sorted, and windowed like the
+    /// issue listing.
+    Ready {
+        /// The ready issues, after the limit/offset window.
         issues: Vec<IssueSummary>,
     },
 }

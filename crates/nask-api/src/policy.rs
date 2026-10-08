@@ -231,7 +231,7 @@ pub const MCP_POLICY: &[PolicyRow] = &[
 ];
 
 /// The CLI leaf policy matrix: every leaf of the clap tree (the `PARITY`
-/// cli paths plus every `CLI_ONLY` path — 110 rows, sorted by path).
+/// cli paths plus every `CLI_ONLY` path — 111 rows, sorted by path).
 ///
 /// Porcelain verbs route through the same core seam as their MCP pair;
 /// their class rows must agree with the pair's row (the guard checks
@@ -269,6 +269,7 @@ pub const CLI_POLICY: &[PolicyRow] = &[
     row("issue/list", PolicyClass::ReadOnly),
     row("issue/query", PolicyClass::ReadOnly),
     row("issue/read", PolicyClass::ReadOnly),
+    row("issue/ready", PolicyClass::ReadOnly),
     row("issue/related/list", PolicyClass::ReadOnly),
     row("issue/show", PolicyClass::ReadOnly),
     row("issue/supersedes/list", PolicyClass::ReadOnly),
@@ -1070,7 +1071,7 @@ mod tests {
                 .iter()
                 .filter(|row| row.class == PolicyClass::ReadOnly)
                 .count(),
-            47,
+            48,
             "the CLI read-only row count is pinned by review"
         );
     }

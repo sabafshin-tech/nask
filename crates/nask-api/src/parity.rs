@@ -255,9 +255,13 @@ pub const CLI_ONLY: &[&[&str]] = &[
     subtask toggle is the `subtask` op of `issue_update` — the human
     porcelain verbs stay CLI-only leaves over the same core
     filter/sort/pagination seam (`nask doc list`, `nask issue list`,
-    `nask issue subtask set`). */
+    `nask issue subtask set`). The derived ready listing is the same
+    fold shape: `nask issue ready` is the CLI face of the wire's
+    `kind: ready` arm — same predicate, same semantics, each side
+    covered by its own behavioural test. */
     &["doc", "list"],
     &["issue", "list"],
+    &["issue", "ready"],
     &["issue", "subtask", "set"],
 ];
 
@@ -268,9 +272,12 @@ pub const CLI_ONLY: &[&[&str]] = &[
 /// there is no single CLI leaf to map it to — the human-first CLI keeps
 /// its per-element verb grammar over the same core scanners. `list` is
 /// the same shape: its MCP-side ONE tool covers the CLI-side `doc list` /
-/// `issue list` porcelain pair (folded above into `CLI_ONLY`),
-/// kind-discriminated on the wire. The wire window is wider than either
-/// CLI face by design: `offset` (both kinds) and the doc kind's `limit`
-/// are wire-only, and the wire's `limit` defaults to 20 where the CLI
-/// issue face's `--limit` defaults to all.
+/// `issue list` / `issue ready` porcelain leaves (folded above into
+/// `CLI_ONLY`), kind-discriminated on the wire. The wire window is wider
+/// than either listing CLI face by design: `offset` (all kinds) and the
+/// doc kind's `limit` are wire-only, and the wire's `limit` defaults to
+/// 20 where the CLI issue face's `--limit` defaults to all. The wire's
+/// `kind: ready` arm is the derived ready listing — the same predicate
+/// and semantics as the CLI `nask issue ready` leaf, each side covered
+/// by its own behavioural test.
 pub const MCP_ONLY: &[&str] = &["list", "list_elements"];

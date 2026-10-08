@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "ListKind": {
-        "description": "Which corpus the unified `list` tool serves. The values are stable\nwire identifiers — renames are breaking changes.",
+        "description": "Which listing the unified `list` tool serves. The values are stable\nwire identifiers — renames are breaking changes.",
         "oneOf": [
           {
             "const": "doc",
@@ -19,6 +19,11 @@
           {
             "const": "issue",
             "description": "List issues under `issues/`.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "List the ready issues: the derived subset with no open blockers —\na `blocked_by` target that resolves (live or closed-archived) to\na non-closed issue. Readiness is derived at read time; closed,\ndeleted, and unresolvable targets never block, and the\nissue-side filters compose.",
             "type": "string"
           }
         ]
@@ -50,7 +55,7 @@
       },
       "kind": {
         "$ref": "#/$defs/ListKind",
-        "description": "Which corpus to list."
+        "description": "Which listing to serve: `doc`, `issue`, or the derived `ready`\nqueue (the issues with no open blockers)."
       },
       "label": {
         "default": [],

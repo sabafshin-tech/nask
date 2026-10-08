@@ -29,8 +29,11 @@ a follow-up read can target it directly.
 ## Listing
 
 `list` is the one listing surface: `kind: doc` with the `doc_type`
-filter, or `kind: issue` with status, issue type, sort, label, and
-reverse; both paginate with `limit` and `offset`. `list` with `parent`
+filter, `kind: issue` with status, issue type, sort, label, and
+reverse, or `kind: ready` — the derived ready queue, the issues with no
+open blockers (see [Links and references](links.md)); the issue filters
+compose with the ready listing. The listings paginate with `limit` and
+`offset`. `list` with `parent`
 set enumerates the live children of one issue — the hierarchy read.
 The listing is per-file resilient: unparseable files ride an `errors`
 list instead of failing the call, and not-yet-imported docs are
