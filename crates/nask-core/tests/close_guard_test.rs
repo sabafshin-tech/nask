@@ -60,15 +60,21 @@ fn reread(vault: &Vault, id: &str) -> Issue {
     issue::read_issue(vault, id).unwrap_or_else(|error| panic!("reread({id}): {error}"))
 }
 
-/// Pin `deps.close_gating` into the vault config.
+/// Pin `deps.close_gating` into the vault config (replacing any previous
+/// value — several tests switch modes).
 fn publish_gating(vault: &Vault, mode: &str) {
     use std::fmt::Write as _;
     let path = config::config_path(vault);
-    let mut text = fs::read_to_string(&path).unwrap();
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    let _ = write!(text, "deps:\n  close_gating: {mode}\n");
+    let current = fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = current
+        .lines()
+        .filter(|line| {
+            !line.starts_with("deps:") && !line.trim_start().starts_with("close_gating:")
+        })
+        .collect();
+    let mut text = lines.join("\n");
+    text.push_str("\ndeps:\n");
+    let _ = writeln!(text, "  close_gating: {mode}");
     fs::write(&path, text).unwrap();
 }
 
@@ -240,6 +246,46 @@ fn block_refuses_before_any_mutation_and_names_the_open_blockers() {
     assert_eq!(
         issue.history, history_before,
         "no history entry was written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn evaluate_is_the_shared_decision_for_a_status_write() {
+    let vault = temp_vault("evaluate");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    // off (the default): silent.
+    let issue = reread(&vault, &blocked.id);
+    assert!(
+        close_guard::evaluate(&vault, &issue, false)
+            .unwrap()
+            .is_none()
+    );
+
+    publish_gating(&vault, "block");
+    let error = close_guard::evaluate(&vault, &issue, false).unwrap_err();
+    assert!(error.to_string().contains(&blocker.id), "{error}");
+    assert!(
+        close_guard::evaluate(&vault, &issue, true)
+            .unwrap()
+            .is_none(),
+        "force bypasses the guard"
+    );
+
+    publish_gating(&vault, "report");
+    let warning = close_guard::evaluate(&vault, &issue, false)
+        .unwrap()
+        .expect("report warns");
+    assert_eq!(warning.rule, "BLOCKED-OPEN");
+    assert!(warning.message.contains(&blocker.id), "{warning:?}");
+    assert!(
+        close_guard::evaluate(&vault, &issue, true)
+            .unwrap()
+            .is_none(),
+        "force suppresses the report warning"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

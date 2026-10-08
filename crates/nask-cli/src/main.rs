@@ -5628,8 +5628,17 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 Ok(config) => config.status_machine(),
                 Err(_) => &fallback_machine,
             };
+            // The dependency close guard is the ONE seam every explicit
+            // close runs through (`deps.close_gating`): a `--status closed`
+            // write and the `--close` arm below both evaluate it before
+            // any mutation, and its report-mode warning prints after the
+            // write below.
+            let mut close_warning = None;
             if let Some(status) = status {
                 let parsed = status.parse::<IssueStatus>()?;
+                if parsed == IssueStatus::Closed {
+                    close_warning = nask_core::close_guard::evaluate(&vault, &issue, force)?;
+                }
                 if status_machine.fsm {
                     issue.set_status_checked(parsed, &now, status_machine)?;
                 } else {
@@ -5655,10 +5664,8 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             for label in &remove_label {
                 issue.remove_label(label, &now)?;
             }
-            // The dependency close guard runs before any mutation
-            // (`deps.close_gating`); its report-mode warning prints after
-            // the write below.
-            let mut close_warning = None;
+            // The guarded close seam: evaluates the dependency guard
+            // first, then runs the close.
             if let Some(reason) = close {
                 close_warning = nask_core::close_guard::close_issue(
                     &vault,

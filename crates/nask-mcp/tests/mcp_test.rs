@@ -13792,6 +13792,153 @@ async fn issue_update_close_gating_applies_on_the_fsm_workflow() -> anyhow::Resu
     Ok(())
 }
 
+/// A status write that lands on `closed` is a close entry point over
+/// MCP: the guard refuses under `block` (the ONE envelope, before any
+/// write), `force` overrides, and `report` closes with the warning on
+/// the summary.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[tokio::test]
+async fn issue_update_close_gating_guards_status_closed() -> anyhow::Result<()> {
+    let root = temp_vault("close-gating-status");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let blocked = create_issue(&client, "Blocked work", "body").await?;
+    let blocker = create_issue(&client, "Blocker", "body").await?;
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let add = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": blocked,
+                "expect_version": version,
+                "operations": [{"op": "deps_add", "target": blocker}],
+            }))),
+        )
+        .await?;
+    assert!(!add.is_error.unwrap_or(false), "{}", first_text(&add));
+    let version = mcp_issue_version(&client, &blocked).await;
+    let start = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "status": "in_progress",
+            }))),
+        )
+        .await?;
+    assert!(!start.is_error.unwrap_or(false), "{}", first_text(&start));
+    mcp_set_close_gating(&client, "block").await?;
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "status": "closed",
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a status write to closed is a guarded close: {}",
+        first_text(&refused)
+    );
+    assert!(
+        first_text(&refused).contains(&blocker),
+        "{}",
+        first_text(&refused)
+    );
+    let vault = Vault::discover(&root)?;
+    let on_disk = nask_core::issue::read_issue(&vault, &blocked)?;
+    assert_eq!(
+        on_disk.status,
+        nask_core::issue::IssueStatus::InProgress,
+        "the refusal wrote nothing"
+    );
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let forced = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "status": "closed",
+                "force": true,
+            }))),
+        )
+        .await?;
+    assert!(
+        !forced.is_error.unwrap_or(false),
+        "force closes through the status write: {}",
+        first_text(&forced)
+    );
+    let vault = Vault::discover(&root)?;
+    assert_eq!(
+        nask_core::issue::read_issue(&vault, &blocked)?.status,
+        nask_core::issue::IssueStatus::Closed
+    );
+
+    // report: the status write closes with the warning on the summary.
+    let blocked_second = create_issue(&client, "Second blocked", "body").await?;
+    let blocker_second = create_issue(&client, "Second blocker", "body").await?;
+    let version = mcp_issue_version(&client, &blocked_second).await;
+    let add = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": blocked_second,
+                "expect_version": version,
+                "operations": [{"op": "deps_add", "target": blocker_second}],
+            }))),
+        )
+        .await?;
+    assert!(!add.is_error.unwrap_or(false), "{}", first_text(&add));
+    let version = mcp_issue_version(&client, &blocked_second).await;
+    let start = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked_second,
+                "expect_version": version,
+                "status": "in_progress",
+            }))),
+        )
+        .await?;
+    assert!(!start.is_error.unwrap_or(false), "{}", first_text(&start));
+    mcp_set_close_gating(&client, "report").await?;
+
+    let version = mcp_issue_version(&client, &blocked_second).await;
+    let closed = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked_second,
+                "expect_version": version,
+                "status": "closed",
+            }))),
+        )
+        .await?;
+    assert!(
+        !closed.is_error.unwrap_or(false),
+        "report proceeds: {}",
+        first_text(&closed)
+    );
+    let payload = closed.structured_content.expect("structured content");
+    let warnings = payload["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings.iter().any(|warning| {
+            warning["rule"] == "BLOCKED-OPEN"
+                && warning["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(&blocker_second))
+        }),
+        "the status write warns like the close: {payload}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_links_reports_forward_backlinks_orphan_dangling() -> anyhow::Result<()> {
     let (server_handle, client) =

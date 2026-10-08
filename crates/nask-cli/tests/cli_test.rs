@@ -5294,6 +5294,114 @@ fn close_gating_defaults_off() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A status write that lands on `closed` is a close entry point: the
+/// guard refuses under `block` (before any write), `--force` overrides,
+/// and `report` closes with the warning.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_guards_the_status_closed_write() {
+    let dir = temp_dir("close-gating-status");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+    set_close_gating(&dir, "block");
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--status",
+            "closed",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "a status write to closed is a guarded close"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("cannot close") && stderr.contains(&blocker),
+        "{stderr}"
+    );
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "the refusal writes nothing (before any mutation)"
+    );
+
+    let forced = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--status",
+            "closed",
+            "--force",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        forced.status.success(),
+        "--force closes through the status write: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let read = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", &blocked, "--json"])
+        .output()
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&read.stdout).expect("issue JSON");
+    assert_eq!(payload["status"], "closed", "{payload}");
+
+    // report warns on the status write too.
+    let blocked_second = create_issue(&dir, "Second blocked");
+    let blocker_second = create_issue(&dir, "Second blocker");
+    add_blocker_edge(&dir, &blocked_second, &blocker_second);
+    step_status(&dir, &blocked_second, "in_progress");
+    set_close_gating(&dir, "report");
+    let closed = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked_second,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked_second),
+            "--status",
+            "closed",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        closed.status.success(),
+        "report proceeds: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&closed.stderr);
+    assert!(
+        stderr.contains("warning:")
+            && stderr.contains("BLOCKED-OPEN")
+            && stderr.contains(&blocker_second),
+        "the status write warns like the close: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// The guard also applies under the full FSM workflow: the refusal runs
 /// before the machine's close wall, and `--force` closes from
 /// `integrate`.

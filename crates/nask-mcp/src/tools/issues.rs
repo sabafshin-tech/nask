@@ -190,11 +190,25 @@ impl NaskServer {
             Ok(config) => config.status_machine(),
             Err(_) => &fallback_machine,
         };
+        // The dependency close guard is the ONE seam every explicit
+        // close runs through (`deps.close_gating`): a status write that
+        // lands on `closed` and the `close` arm below both evaluate it
+        // before any mutation; the report-mode warning rides the
+        // summary's bounded warnings.
+        let mut close_warning = None;
         if let Some(status) = args.status.as_deref() {
             let parsed: issue::IssueStatus = status
                 .parse()
                 // ONE envelope on the issue/doc mutation family.
                 .map_err(crate::tools::ToolError::rejection)?;
+            if parsed == issue::IssueStatus::Closed {
+                close_warning = nask_core::close_guard::evaluate(
+                    &self.vault,
+                    &issue,
+                    args.force.unwrap_or(false),
+                )
+                .map_err(crate::tools::ToolError::rejection)?;
+            }
             if status_machine.fsm {
                 issue
                     .set_status_checked(parsed, &now, status_machine)
@@ -250,12 +264,10 @@ impl NaskServer {
             )
             .map_err(crate::tools::ToolError::rejection)?;
         }
-        let mut close_warning = None;
         if let Some(reason) = args.close.as_deref() {
             let force = args.force.unwrap_or(false);
-            // The dependency close guard runs before any mutation
-            // (`deps.close_gating`); its report-mode warning rides the
-            // summary's bounded warnings below.
+            // The guarded close seam: evaluates the dependency guard
+            // first, then runs the close.
             close_warning = nask_core::close_guard::close_issue(
                 &self.vault,
                 &mut issue,

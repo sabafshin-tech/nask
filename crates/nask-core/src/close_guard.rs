@@ -13,8 +13,10 @@
 //! same predicate the ready listing reads — so readiness and the close
 //! guard can never disagree. Only `blocked_by` edges gate: the `blocked`
 //! status is never a close condition, and a missing, deleted, or closed
-//! blocker target never blocks. [`close_issue`] is the ONE seam every
-//! explicit close routes through.
+//! blocker target never blocks. Every close entry point runs
+//! [`evaluate`] before it mutates — the close operation through
+//! [`close_issue`], and a status write that lands on `closed` through
+//! the transports' status arm.
 
 use crate::issue::{Issue, IssueError};
 use crate::readiness;
@@ -85,7 +87,7 @@ pub fn close_issue(
     machine: &StatusMachine,
     force: bool,
 ) -> Result<Option<Warning>, IssueError> {
-    let warning = gate(vault, issue, force)?;
+    let warning = evaluate(vault, issue, force)?;
     if machine.fsm {
         issue.close_checked(reason, now, machine, force)?;
     } else {
@@ -94,9 +96,21 @@ pub fn close_issue(
     Ok(warning)
 }
 
-/// The guard evaluation: refuses under `block`, warns under `report`
-/// when an open blocker exists. `force` bypasses entirely.
-fn gate(vault: &Vault, issue: &Issue, force: bool) -> Result<Option<Warning>, IssueError> {
+/// Evaluate the dependency close guard for one explicit close of `issue`
+/// (the `deps.close_gating` policy over the shared readiness predicate).
+/// Every close entry point — the close operation and a status write that
+/// lands on `closed` — runs this before it mutates; `force` bypasses the
+/// guard entirely.
+///
+/// Returns the report-mode warning naming the open blockers when the
+/// guard permits the close with blockers open, `None` otherwise.
+///
+/// # Errors
+///
+/// [`IssueError::OpenBlockers`] when `deps.close_gating: block` refuses;
+/// the errors of [`crate::readiness::gather`] and
+/// [`Vault::close_gating`].
+pub fn evaluate(vault: &Vault, issue: &Issue, force: bool) -> Result<Option<Warning>, IssueError> {
     if force {
         return Ok(None);
     }
