@@ -3000,6 +3000,10 @@ fn neighbors_serves_supersedes_edges_and_issue_targets() {
 }
 
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
 fn neighbors_serves_dependency_edges_and_edge_filters() {
     let vault = Vault::init(&temp_dir("deps-traversal"), "TEST").expect("init");
     let blocked = issue::create_issue(&vault, "Blocked", None).expect("blocked");

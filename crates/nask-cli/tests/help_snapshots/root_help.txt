@@ -796,6 +796,9 @@ Commands:
               links, urls allowed
   supersedes  Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list)
               — ID-based, validated, acyclic
+  deps        Frontmatter `blocked_by` / `blocks` dependency operations on an issue (add, remove,
+              list) — directed issue-to-issue edges, kept in sync on both sides; self-edges are
+              rejected, other cycles are legal writes (`doctor` flags them)
   links       List git commits linked to this issue via commit-message references (resolved directly
               from the repository's history; no external git tooling required)
   help        Print this message or the help of the given subcommand(s)

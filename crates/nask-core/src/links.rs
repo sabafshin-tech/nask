@@ -311,11 +311,7 @@ fn validate_supersedes_target(
 /// issue-to-issue, so the target must resolve to a live or
 /// closed-archived ISSUE (a doc is not an issue), must not be deleted,
 /// and must not be the source itself. Returns the resolved node.
-fn validate_deps_target(
-    vault: &Vault,
-    source_id: &str,
-    target: &str,
-) -> Result<Node, LinksError> {
+fn validate_deps_target(vault: &Vault, source_id: &str, target: &str) -> Result<Node, LinksError> {
     let Some(node) = resolve_node(vault, target)? else {
         return Err(LinksError::TargetNotFound(target.to_string()));
     };

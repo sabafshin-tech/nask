@@ -36,8 +36,8 @@ the two ways to get it: re-read with `all: true`, or use
 coordinate splices (insert/update/replace/delete by 1-based line range
 or root-anchored section path) and typed element ops — frontmatter,
 category, links, wikilinks, sections, tables, items, callouts,
-codeblocks, details, lines, related, supersedes, comments. Ops validate
-before any write; a rejected batch is one JSON envelope
+codeblocks, details, lines, related, supersedes, deps, comments. Ops
+validate before any write; a rejected batch is one JSON envelope
 (`{"applied": false, "error": ..., "ops": [<per-op verdicts>],
 "version": ...}`) naming each failing op by index, token, field, and
 expected shape — diagnose, do not retry blind. `dry_run: true`
@@ -47,9 +47,9 @@ The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops
 (`link_edit`/`link_remove`, the codeblock/details edit/remove pair,
 `table_insert_column`, index-mode adds), the set/remove family,
-`delete`/`rename`, `supersedes_*`, and `search_replace` are
-token-mandatory (an absent token rejects with the typed
-`precondition_required` outcome). The append/insert classes
+`delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`, and
+`search_replace` are token-mandatory (an absent token rejects with the
+typed `precondition_required` outcome). The append/insert classes
 (`comment_add`, `item_add`, `callout_add`, `related_add`, `link_add`,
 `wikilink_add`, `table_insert_row`, `section_add`, append-mode
 `codeblock_add`/`details_add`, anchored `line_insert`) are token-optional

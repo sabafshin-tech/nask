@@ -2596,8 +2596,8 @@ mod tests {
         let members = schema["oneOf"].as_array().expect("oneOf at top level");
         assert_eq!(
             members.len(),
-            31,
-            "thirty-one fold variants after the 8gfh line-trio slice"
+            33,
+            "thirty-three fold variants: the dependency pair adds deps_add/deps_remove"
         );
         for member in members {
             let tag = &member["properties"]["op"]["const"];

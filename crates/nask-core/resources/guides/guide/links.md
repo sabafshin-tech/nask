@@ -20,13 +20,21 @@ ops.
   `issues/...` paths are rejected in doc links — issue references must
   use wikilinks.
 
-## Related sections and supersedes
+## Related sections, supersedes, and dependencies
 
 A doc's `## Related` section carries its outbound entries; the
 `related_add` / `related_remove` element ops edit them. Supersede edges
 are frontmatter data: `supersedes` and its inverse `superseded_by` stay
 symmetric, and the graph checks reject cycles, orphans, self-references,
 and an ADR superseding a lower-numbered ADR.
+
+Dependency edges are frontmatter data too: `blocked_by` on the blocked
+issue, mirrored by `blocks` on the blocker — the `deps_add` /
+`deps_remove` element ops (`nask issue deps add|remove|list`) keep both
+sides in sync. Edges are issue-to-issue: the target must resolve live or
+closed-archived, self-edges are rejected, and other cycles are legal
+writes. The `read` tool's `neighbors` and `path` views traverse them
+with the `blocked_by` and `blocks` edge filters.
 
 ## Reading the graph
 

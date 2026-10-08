@@ -188,7 +188,8 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["doc", "details", "remove"],
     // The relationships family folds the same way — porcelain verbs
     // preserved over the shared element-op seam (doc and issue sides;
-    // the issue pipeline answers issue targets).
+    // the issue pipeline answers issue targets). The dependency pair
+    // (`issue deps`) is issue-to-issue and folds into the same seam.
     &["doc", "related", "add"],
     &["doc", "related", "remove"],
     &["doc", "supersedes", "add"],
@@ -198,6 +199,8 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["issue", "related", "remove"],
     &["issue", "supersedes", "add"],
     &["issue", "supersedes", "remove"],
+    &["issue", "deps", "add"],
+    &["issue", "deps", "remove"],
     &["issue", "comment", "add"],
     // The single-comment fetch porcelain (`comment show`) is the CLI face
     // of the `list_elements` `item_id` selector; both families stay
@@ -217,11 +220,11 @@ pub const CLI_ONLY: &[&[&str]] = &[
     `nask doc query` / `nask issue query`. */
     &["doc", "query"],
     &["issue", "query"],
-    /* The 11 element LIST reads fold into the ONE
+    /* The 12 element LIST reads fold into the ONE
     `list_elements(target, element, section?)` tool on the MCP side;
     the human porcelain verbs stay CLI-only leaves over the same core
     scanners (`nask doc codeblock list`, `nask issue subtask list`,
-    and their 9 siblings). */
+    and their 10 siblings). */
     &["doc", "codeblock", "list"],
     &["doc", "details", "list"],
     &["doc", "comment", "list"],
@@ -231,6 +234,7 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["doc", "supersedes", "list"],
     &["issue", "related", "list"],
     &["issue", "supersedes", "list"],
+    &["issue", "deps", "list"],
     &["issue", "comment", "list"],
     &["issue", "subtask", "list"],
     /* The doc-read family folds into the unified `read` tool's `view`

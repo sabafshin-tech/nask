@@ -20,9 +20,9 @@ use nask::{
     DocCommands, DocCommentCommands, DocDetailsCommands, DocFrontmatterCommands, DocItemCommands,
     DocLineCommands, DocLinkCommands, DocRelatedCommands, DocSectionCommands,
     DocSupersedesCommands, DocTableCommands, DocWikilinkCommands, DoctorAreaChoice, IssueCommands,
-    IssueCommentCommands, IssueRelatedCommands, IssueSupersedesCommands, ResourceCommands,
-    SubtaskCommands, VaultArchiveCommands, VaultCommands, VaultDoctorCommands, VaultIndexCommands,
-    VaultResourcesCommands,
+    IssueCommentCommands, IssueDepsCommands, IssueRelatedCommands, IssueSupersedesCommands,
+    ResourceCommands, SubtaskCommands, VaultArchiveCommands, VaultCommands, VaultDoctorCommands,
+    VaultIndexCommands, VaultResourcesCommands,
 };
 // The --json output serializes the shared result DTOs (nask-api) so CLI
 // field names match the MCP structuredContent exactly (parity by
@@ -47,11 +47,11 @@ use nask_core::doc::{self, Doc};
 use nask_core::edit_ops;
 use nask_core::element_ops::{
     CalloutAddOp, CategorySetOp, CodeblockAddOp, CodeblockEditOp, CodeblockRemoveOp, CommentAddOp,
-    DetailsAddOp, DetailsEditOp, DetailsRemoveOp, ElementOp, FrontmatterRemoveOp,
-    FrontmatterSetJsonOp, FrontmatterSetOp, ItemAddOp, LinkAddOp, LinkEditOp, LinkRemoveOp,
-    RelatedAddOp, RelatedRemoveOp, SectionAddOp, SectionDeleteOp, SectionMoveOp, SupersedesAddOp,
-    SupersedesRemoveOp, TableInsertColumnOp, TableInsertRowOp, WikilinkAddOp, WikilinkEditOp,
-    WikilinkRemoveOp,
+    DepsAddOp, DepsRemoveOp, DetailsAddOp, DetailsEditOp, DetailsRemoveOp, ElementOp,
+    FrontmatterRemoveOp, FrontmatterSetJsonOp, FrontmatterSetOp, ItemAddOp, LinkAddOp, LinkEditOp,
+    LinkRemoveOp, RelatedAddOp, RelatedRemoveOp, SectionAddOp, SectionDeleteOp, SectionMoveOp,
+    SupersedesAddOp, SupersedesRemoveOp, TableInsertColumnOp, TableInsertRowOp, WikilinkAddOp,
+    WikilinkEditOp, WikilinkRemoveOp,
 };
 use nask_core::fmt;
 use nask_core::graph;
@@ -3623,6 +3623,64 @@ fn print_supersedes_lists(out: &links::SupersedesOut) {
     println!("superseded_by: [{}]", out.superseded_by.join(", "));
 }
 
+/// `issue deps`: directed `blocked_by` / `blocks` dependency edges on
+/// issue frontmatter — the target must resolve to a live or
+/// closed-archived issue, the inverse edge is kept in sync, self-edges
+/// are rejected and other cycles are legal writes (`doctor` flags them).
+/// The mutation verbs desugar into the delegated `deps_add`/`remove`
+/// element ops (the issue pipeline delegates them to the links seam);
+/// the porcelain output stays byte-stable.
+fn cmd_issue_deps(command: IssueDepsCommands) -> anyhow::Result<()> {
+    match command {
+        IssueDepsCommands::Add { params } => {
+            let P::IssueDepsAddParams {
+                id,
+                expect_version,
+                target,
+            } = params;
+            let vault = vault_from_cwd()?;
+            let op = ElementOp::DepsAdd(DepsAddOp { target });
+            let outcome = element_edit(&vault, &id, &expect_version, &[op])?;
+            for line in &outcome.result.elements[0].details {
+                println!("{line}");
+            }
+            // The token of the persisted state after the write.
+            println!("version: {}", outcome.result.version);
+            Ok(())
+        }
+        IssueDepsCommands::Remove { params } => {
+            let P::IssueDepsRemoveParams {
+                id,
+                expect_version,
+                target,
+            } = params;
+            let vault = vault_from_cwd()?;
+            let op = ElementOp::DepsRemove(DepsRemoveOp { target });
+            let outcome = element_edit(&vault, &id, &expect_version, &[op])?;
+            for line in &outcome.result.elements[0].details {
+                println!("{line}");
+            }
+            // The token of the persisted state after the write (a no-op
+            // remove still validates the token).
+            println!("version: {}", outcome.result.version);
+            Ok(())
+        }
+        IssueDepsCommands::List { params } => {
+            let P::IssueRefParams { id } = params;
+            let vault = vault_from_cwd()?;
+            let out = links::issue_deps_list(&vault, &id)?;
+            print_deps_lists(&out);
+            Ok(())
+        }
+    }
+}
+
+/// Print a dependency result's two lists.
+fn print_deps_lists(out: &links::DepsOut) {
+    println!("blocked_by: [{}]", out.blocked_by.join(", "));
+    println!("blocks: [{}]", out.blocks.join(", "));
+}
+
 /// `doc frontmatter`: frontmatter field edits. The doc is re-read, the
 /// mutation runs in memory on the frontmatter mapping (`serde_yaml`
 /// re-serializes and quotes values that need it), and the result is
@@ -5473,6 +5531,7 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
         } => cmd_issue_archive(&ids, closed_only, dry_run, json),
         IssueCommands::Related { command } => cmd_issue_related(command),
         IssueCommands::Supersedes { command } => cmd_issue_supersedes(command),
+        IssueCommands::Deps { command } => cmd_issue_deps(command),
         IssueCommands::Links { params, json } => {
             let P::IssueRefParams { id } = params;
             let vault = vault_from_cwd()?;

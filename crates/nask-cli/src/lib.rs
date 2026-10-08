@@ -2125,6 +2125,15 @@ pub enum IssueCommands {
         #[command(subcommand)]
         command: IssueSupersedesCommands,
     },
+    /// Frontmatter `blocked_by` / `blocks` dependency operations on an
+    /// issue (add, remove, list) — directed issue-to-issue edges, kept
+    /// in sync on both sides; self-edges are rejected, other cycles are
+    /// legal writes (`doctor` flags them).
+    Deps {
+        /// The deps subcommand to run.
+        #[command(subcommand)]
+        command: IssueDepsCommands,
+    },
     /// List git commits linked to this issue via commit-message
     /// references (resolved directly from the repository's history; no
     /// external git tooling required).
@@ -2211,6 +2220,34 @@ pub enum IssueSupersedesCommands {
         params: nask_core::params::IssueSupersedesRemoveParams,
     },
     /// List the issue's `supersedes` and `superseded_by` ids
+    List {
+        /// The op parameters (id).
+        #[command(flatten)]
+        params: nask_core::params::IssueRefParams,
+    },
+}
+
+/// Frontmatter `blocked_by` / `blocks` dependency subcommands on an
+/// issue: add, remove, list.
+#[derive(Subcommand)]
+pub enum IssueDepsCommands {
+    /// Add a `blocked_by` edge (the target gains the inverse `blocks`
+    /// edge; the target must resolve to a live or closed-archived issue;
+    /// self-edges are rejected, other cycles are legal writes — `doctor`
+    /// flags them)
+    Add {
+        /// The op parameters (id, version, target).
+        #[command(flatten)]
+        params: nask_core::params::IssueDepsAddParams,
+    },
+    /// Remove a `blocked_by` edge (a no-op when the edge is absent;
+    /// the target's inverse `blocks` edge is removed too)
+    Remove {
+        /// The op parameters (id, version, target).
+        #[command(flatten)]
+        params: nask_core::params::IssueDepsRemoveParams,
+    },
+    /// List the issue's `blocked_by` and `blocks` ids
     List {
         /// The op parameters (id).
         #[command(flatten)]

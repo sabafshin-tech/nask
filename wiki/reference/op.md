@@ -3,7 +3,8 @@
 The `edit` tool applies versioned batches of typed element operations
 (`{"op": "<name>", ...}`) to a resolved target. The target's entity (a
 doc or an issue) comes from the batch's `target` reference; every op
-below runs on docs, and on issues the relationships ops (`related_add`,
+below runs on docs EXCEPT the issue-only dependency pair (`deps_add`,
+`deps_remove`), and on issues the relationships ops (`related_add`,
 `related_remove`, `supersedes_add`, `supersedes_remove`, `comment_add`),
 the line ops (`line_insert`, `line_replace`, `line_remove`), the link
 ops (`link_add`, `link_edit`, `link_remove`, `wikilink_add`,
@@ -40,13 +41,14 @@ Batch rules (shared by every op):
   Creates have no lint gate, so the tool can never mint bytes that its
   own editors refuse to touch.
 - Solo ops — `category_set`, `supersedes_add`, `supersedes_remove`,
-  `line_insert`, `line_replace`, `line_remove`, and `search_replace` —
-  must be the sole op of their batch: each writes outside the ordinary
-  text chain (a file move, a two-entity write, a fresh-snapshot line
-  resolution, or a re-read of the target for the prose anchor). Under
-  `dry_run` the delegated ops (`category_set`, the supersedes pair, the
-  line trio) are not simulated — the report says so; `search_replace`
-  rejects `dry_run` loudly (it applies through the single-op line seam).
+  `deps_add`, `deps_remove`, `line_insert`, `line_replace`,
+  `line_remove`, and `search_replace` — must be the sole op of their
+  batch: each writes outside the ordinary text chain (a file move, a
+  two-entity write, a fresh-snapshot line resolution, or a re-read of
+  the target for the prose anchor). Under `dry_run` the delegated ops
+  (`category_set`, the supersedes and deps pairs, the line trio) are
+  not simulated — the report says so; `search_replace` rejects
+  `dry_run` loudly (it applies through the single-op line seam).
 - `related_add` and the link/wikilink adds validate written targets
   against the vault-wide link-target context, resolved once per batch.
 
@@ -186,8 +188,8 @@ Batch rules (shared by every op):
 
 `list_elements` reads one element kind of any target. Docs serve
 `codeblock`, `details`, `link`, `wikilink`, `comment`, `related`, and
-`supersedes`; issues serve `comment`, `related`, `supersedes`, and
-`subtask` — any other combination rejects loudly. `section` (a
+`supersedes`; issues serve `comment`, `related`, `supersedes`, `deps`,
+and `subtask` — any other combination rejects loudly. `section` (a
 root-anchored heading path) scopes the `link`/`wikilink` listings only;
 the other kinds cover the whole entity and reject a non-empty section.
 
@@ -206,9 +208,9 @@ The listed indexes are the ones the write ops address: `codeblock` and
 use; `subtask` items carry the 1-based indexes that `issue_update`'s
 `subtask` op addresses. Related entries are matched by target (via
 `related_remove`),
-never by index, and `supersedes` returns the entity's lists on the
-envelope. Every result carries the target's SHA-256 `version` token —
-the same token the write boundary compares.
+never by index, and `supersedes` and `deps` return the entity's lists
+on the envelope. Every result carries the target's SHA-256 `version`
+token — the same token the write boundary compares.
 
 ## Relationships (docs AND issues)
 
@@ -242,6 +244,19 @@ the same token the write boundary compares.
   `supersedes` and, when it still resolves, the source leaves the
   target's `superseded_by`. No-op when the edge is absent. Delegated:
   runs alone.
+- `deps_add` — `{target}`. Writes `blocked_by: [target]` on the source
+  and `blocks: [source]` on the target (both ID-based and kept in
+  sync). Validated: the target resolves to a live or closed-archived
+  issue — docs and deleted issues are rejected loudly (dependency edges
+  are issue-to-issue) — and self-edges are rejected; other cycles are
+  legal writes (`doctor` flags them). Re-adding an existing edge is a
+  no-op. Delegated: runs alone; the links seam writes both entities. On
+  issues a `blocked_by: <id>` history entry is recorded (and
+  `blocks: <id>` on the target).
+- `deps_remove` — `{target}`. The target leaves the source's
+  `blocked_by` and, when it still resolves, the source leaves the
+  target's `blocks`. No-op when the edge is absent. Delegated: runs
+  alone.
 - `comment_add` — `{body, reply_to?}`. Appends to the managed
   `## Comments` thread (ids `c1`, `c2`, ...; with `reply_to` a nested
   reply `c1-r1` — one level deep). The author resolves through the

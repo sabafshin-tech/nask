@@ -55,6 +55,9 @@ nask\-issue\-related(1)
 nask\-issue\-supersedes(1)
 Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list) — ID\-based, validated, acyclic
 .TP
+nask\-issue\-deps(1)
+Frontmatter `blocked_by` / `blocks` dependency operations on an issue (add, remove, list) — directed issue\-to\-issue edges, kept in sync on both sides; self\-edges are rejected, other cycles are legal writes (`doctor` flags them)
+.TP
 nask\-issue\-links(1)
 List git commits linked to this issue via commit\-message references (resolved directly from the repository\*(Aqs history; no external git tooling required)
 .TP

@@ -105,8 +105,10 @@ const SLICE3_PATHS: &[&[&str]] = &[
 ];
 
 /// Golden file + subtrees frozen for the folded relationships
-/// families (related, supersedes, comments — doc AND issue sides).
-/// The read verbs (`related list`, `supersedes list`, `comment list`)
+/// families (related, supersedes, deps, comments — doc AND issue
+/// sides).
+/// The read verbs (`related list`, `supersedes list`, `deps list`,
+/// `comment list`)
 /// stay dedicated tools and freeze too — the folded ops address the
 /// threads they return.
 const SLICE4_GOLDEN: &str = "relationships_family_grammar.txt";
@@ -130,6 +132,10 @@ const SLICE4_PATHS: &[&[&str]] = &[
     &["issue", "supersedes", "add"],
     &["issue", "supersedes", "remove"],
     &["issue", "supersedes", "list"],
+    &["issue", "deps"],
+    &["issue", "deps", "add"],
+    &["issue", "deps", "remove"],
+    &["issue", "deps", "list"],
     &["issue", "comment"],
     &["issue", "comment", "add"],
     &["issue", "comment", "list"],

@@ -13,12 +13,18 @@
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"
 )]
+#![expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
 
 use nask_core::doc;
 use nask_core::element_ops::{CommentAddOp, DepsAddOp, DepsRemoveOp, ElementOp};
 use nask_core::issue::{self, IssueStatus};
 use nask_core::links::{self, LinksError};
-use nask_core::unified::{ListElement, ReadView, ReadViewOptions, edit_elements, list_elements, read_view};
+use nask_core::unified::{
+    ListElement, ReadView, ReadViewOptions, edit_elements, list_elements, read_view,
+};
 use nask_core::vault::Vault;
 use std::fs;
 
@@ -68,7 +74,10 @@ fn deps_add_writes_both_sides_and_is_idempotent() {
     let out = links::issue_deps_add(&vault, &blocked.id, &blocker.id, &token).unwrap();
     assert!(out.changed);
     assert_eq!(out.blocked_by, vec![blocker.id.clone()]);
-    assert!(out.blocks.is_empty(), "the source declares no outgoing blocks");
+    assert!(
+        out.blocks.is_empty(),
+        "the source declares no outgoing blocks"
+    );
     assert_eq!(
         issue_field(&vault, &blocked.id, "blocked_by"),
         vec![blocker.id.clone()]
@@ -109,7 +118,7 @@ fn deps_add_writes_both_sides_and_is_idempotent() {
     assert!(!out.changed);
     assert_eq!(
         issue_field(&vault, &blocker.id, "blocks"),
-        vec![blocked.id.clone()],
+        vec![blocked.id],
         "the mirror never duplicates"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -134,16 +143,16 @@ fn deps_add_allows_other_cycles() {
     let vault = temp_vault("cycle");
     let a = create_issue(&vault, "A");
     let b = create_issue(&vault, "B");
-    let out = links::issue_deps_add(&vault, &a.id, &b.id, &vault_issue_version(&vault, &a.id))
-        .unwrap();
+    let out =
+        links::issue_deps_add(&vault, &a.id, &b.id, &vault_issue_version(&vault, &a.id)).unwrap();
     assert!(out.changed);
-    let out = links::issue_deps_add(&vault, &b.id, &a.id, &vault_issue_version(&vault, &b.id))
-        .unwrap();
+    let out =
+        links::issue_deps_add(&vault, &b.id, &a.id, &vault_issue_version(&vault, &b.id)).unwrap();
     assert!(out.changed, "a two-node cycle is a legal write");
     assert_eq!(issue_field(&vault, &a.id, "blocked_by"), vec![b.id.clone()]);
     assert_eq!(issue_field(&vault, &a.id, "blocks"), vec![b.id.clone()]);
     assert_eq!(issue_field(&vault, &b.id, "blocked_by"), vec![a.id.clone()]);
-    assert_eq!(issue_field(&vault, &b.id, "blocks"), vec![a.id.clone()]);
+    assert_eq!(issue_field(&vault, &b.id, "blocks"), vec![a.id]);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -160,8 +169,7 @@ fn deps_add_rejects_unknown_deleted_and_doc_targets() {
     // Trashed (deleted) issue.
     let deleted = create_issue(&vault, "Deleted");
     issue::delete_issue(&vault, &deleted.id).unwrap();
-    let error =
-        links::issue_deps_add(&vault, &source.id, &deleted.id, &token).unwrap_err();
+    let error = links::issue_deps_add(&vault, &source.id, &deleted.id, &token).unwrap_err();
     assert!(matches!(error, LinksError::Deleted { .. }), "{error:?}");
 
     // A doc is not an issue: dependency edges are issue-to-issue.
@@ -190,12 +198,15 @@ fn deps_add_accepts_archived_targets_and_keeps_the_mirror() {
         &vault_issue_version(&vault, &blocked.id),
     )
     .unwrap();
-    assert!(out.changed, "closed/archived targets are resolvable by design");
+    assert!(
+        out.changed,
+        "closed/archived targets are resolvable by design"
+    );
     let archived = issue::read_issue(&vault, &blocker.id).unwrap();
     assert_eq!(archived.status, IssueStatus::Closed);
     assert_eq!(
         archived.blocks,
-        vec![blocked.id.clone()],
+        vec![blocked.id],
         "the archived record carries the mirror edge"
     );
 
@@ -213,7 +224,10 @@ fn deps_add_accepts_archived_targets_and_keeps_the_mirror() {
     assert!(out.changed);
     let archived_source = issue::read_issue(&vault, &closed_source.id).unwrap();
     assert_eq!(archived_source.blocked_by, vec![third.id.clone()]);
-    assert_eq!(issue_field(&vault, &third.id, "blocks"), vec![closed_source.id.clone()]);
+    assert_eq!(
+        issue_field(&vault, &third.id, "blocks"),
+        vec![closed_source.id]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -226,13 +240,7 @@ fn deps_remove_clears_both_sides_and_validates_the_token_on_noop() {
     links::issue_deps_add(&vault, &blocked.id, &blocker.id, &before).unwrap();
 
     // A stale token rejects even though the edge exists (stale first).
-    let error = links::issue_deps_remove(
-        &vault,
-        &blocked.id,
-        &blocker.id,
-        &before,
-    )
-    .unwrap_err();
+    let error = links::issue_deps_remove(&vault, &blocked.id, &blocker.id, &before).unwrap_err();
     assert!(
         matches!(error, LinksError::Issue(_)) && error.to_string().contains("stale"),
         "{error:?}"
@@ -280,7 +288,7 @@ fn deps_list_reports_both_lists() {
     assert!(out.blocks.is_empty());
     assert!(out.target.is_none());
     let out = links::issue_deps_list(&vault, &blocker.id).unwrap();
-    assert_eq!(out.blocks, vec![blocked.id.clone()]);
+    assert_eq!(out.blocks, vec![blocked.id]);
     assert!(out.blocked_by.is_empty());
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -328,15 +336,16 @@ fn deps_element_op_writes_both_sides_and_runs_alone() {
         &vault,
         &blocked.id,
         &vault_issue_version(&vault, &blocked.id),
-        &[ElementOp::DepsAdd(DepsAddOp {
-            target: third.id.clone(),
-        })],
+        &[ElementOp::DepsAdd(DepsAddOp { target: third.id })],
         true,
         false,
     )
     .unwrap();
     assert!(!outcome.result.changed);
-    assert!(issue_field(&vault, &blocked.id, "blocked_by") == vec![blocker.id.clone()]);
+    assert_eq!(
+        issue_field(&vault, &blocked.id, "blocked_by"),
+        vec![blocker.id.clone()]
+    );
 
     // Solo: composing the two-entity write with another op rejects.
     let error = edit_elements(
@@ -392,9 +401,7 @@ fn deps_element_op_rejects_doc_targets_loudly() {
         &vault,
         &doc_id,
         &doc_version,
-        &[ElementOp::DepsAdd(DepsAddOp {
-            target: issue.id.clone(),
-        })],
+        &[ElementOp::DepsAdd(DepsAddOp { target: issue.id })],
         false,
         false,
     )
@@ -424,7 +431,7 @@ fn list_elements_serves_the_deps_kind_for_issues() {
     assert_eq!(out.blocked_by, vec![blocker.id.clone()]);
     assert!(out.blocks.is_empty());
     let out = list_elements(&vault, &blocker.id, ListElement::Deps, &[], None).unwrap();
-    assert_eq!(out.blocks, vec![blocked.id.clone()]);
+    assert_eq!(out.blocks, vec![blocked.id]);
 
     // A doc target rejects loudly: dependency edges are issue-to-issue.
     let doc_id = doc::create_doc_with(&vault, "doc", "A doc", None::<&str>, None::<&str>)
@@ -469,7 +476,10 @@ fn neighbors_view_filters_the_dependency_edges() {
     };
     assert_eq!(result.edge, "blocked_by");
     assert_eq!(result.neighbors.len(), 1, "{result:?}");
-    assert_eq!(result.neighbors[0].node.id.as_deref(), Some(blocker.id.as_str()));
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocker.id.as_str())
+    );
     assert_eq!(result.neighbors[0].edge, "blocked_by");
 
     // The reverse direction reveals the same edge from the blocker.
@@ -488,7 +498,10 @@ fn neighbors_view_filters_the_dependency_edges() {
         panic!("expected the neighbors payload, got {view:?}");
     };
     assert_eq!(result.neighbors.len(), 1, "{result:?}");
-    assert_eq!(result.neighbors[0].node.id.as_deref(), Some(blocked.id.as_str()));
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocked.id.as_str())
+    );
 
     // The `blocks` filter walks the mirror field.
     let view = read_view(
@@ -506,7 +519,10 @@ fn neighbors_view_filters_the_dependency_edges() {
         panic!("expected the neighbors payload, got {view:?}");
     };
     assert_eq!(result.neighbors.len(), 1, "{result:?}");
-    assert_eq!(result.neighbors[0].node.id.as_deref(), Some(blocked.id.as_str()));
+    assert_eq!(
+        result.neighbors[0].node.id.as_deref(),
+        Some(blocked.id.as_str())
+    );
     assert_eq!(result.neighbors[0].edge, "blocks");
 
     // The supersedes filter excludes dependency edges.

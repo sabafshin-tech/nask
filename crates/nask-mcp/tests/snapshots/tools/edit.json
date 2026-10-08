@@ -878,6 +878,44 @@
           },
           {
             "additionalProperties": false,
+            "description": "Add a `blocked_by` edge to the batch target issue's frontmatter\nand keep the target's inverse `blocks` in sync (two entities\nwritten — the op runs ALONE in its batch; issues only).",
+            "properties": {
+              "op": {
+                "const": "deps_add",
+                "type": "string"
+              },
+              "target": {
+                "description": "The blocking issue id (PREFIX-xxxx).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove a `blocked_by` edge from the batch target issue's\nfrontmatter (and the target's inverse `blocks` when it still\nresolves). Runs ALONE like `deps_add`.",
+            "properties": {
+              "op": {
+                "const": "deps_remove",
+                "type": "string"
+              },
+              "target": {
+                "description": "The blocking issue id (PREFIX-xxxx).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "Append a comment (or nested reply) to the batch target's managed\n`## Comments` — a doc body section OR an issue's struct-threaded\ncomments. The issue side funnels through the same core function,\nso validation matches the doc side exactly.",
             "properties": {
               "body": {
@@ -1104,7 +1142,7 @@
     "properties": {
       "dry_run": {
         "default": false,
-        "description": "Validate and report without writing anything. Text mutations\nreport their would-be result; the delegated ops (`category_set`,\nthe supersedes pair, the line trio) are not simulated — their\nreport says so; `search_replace` rejects `dry_run` loudly.",
+        "description": "Validate and report without writing anything. Text mutations\nreport their would-be result; the delegated ops (`category_set`,\nthe supersedes and deps pairs, the line trio) are not simulated —\ntheir report says so; `search_replace` rejects `dry_run` loudly.",
         "type": "boolean"
       },
       "expect_version": {
@@ -1126,14 +1164,14 @@
         "type": "boolean"
       },
       "operations": {
-        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`line_insert`, `line_replace`, `line_remove`, and\n`search_replace` must be the sole op of their batch (each writes\noutside the ordinary text chain). The delegated ops\n(`category_set`, the supersedes pair, and the line trio) are not\nsimulated under `dry_run` — the report says so; `search_replace`\nrejects `dry_run` loudly.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. `comment_add: unknown field 'text',\nexpected one of 'body', 'reply_to' (shape reference:\nnask://reference/op)` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
+        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`deps_add`, `deps_remove`, `line_insert`, `line_replace`,\n`line_remove`, and `search_replace` must be the sole op of their\nbatch (each writes\noutside the ordinary text chain). The delegated ops\n(`category_set`, the supersedes and deps pairs, and the line\ntrio) are not simulated under `dry_run` — the report says so;\n`search_replace`\nrejects `dry_run` loudly.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. `comment_add: unknown field 'text',\nexpected one of 'body', 'reply_to' (shape reference:\nnask://reference/op)` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
         "items": {
           "$ref": "#/$defs/EditOpArg"
         },
         "type": "array"
       },
       "target": {
-        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a\nplain Markdown path under the vault. The resolved entity is the\nbatch's target. On issues: live issues accept the link and\nwikilink ops, the body-content ops (sections, tables, items,\ncallouts, code blocks, details), the relationships ops (related,\nsupersedes), the line ops, and `comment_add`; archived issues keep\nthe relationships, line, and comment ops. Frontmatter and\ncategory stay doc-only; `## Related` stays with `related_add`,\n`## Subtasks` with `issue_update`'s subtask op, and the\nHistory/Comments tail stays protected.",
+        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a\nplain Markdown path under the vault. The resolved entity is the\nbatch's target. On issues: live issues accept the link and\nwikilink ops, the body-content ops (sections, tables, items,\ncallouts, code blocks, details), the relationships ops (related,\nsupersedes, deps), the line ops, and `comment_add`; archived\nissues keep the relationships, line, and comment ops. The\ndependency pair (`deps_add`/`deps_remove`) is issue-to-issue and\nrejects doc targets. Frontmatter and category stay doc-only;\n`## Related` stays with `related_add`,\n`## Subtasks` with `issue_update`'s subtask op, and the\nHistory/Comments tail stays protected.",
         "type": "string"
       }
     },
