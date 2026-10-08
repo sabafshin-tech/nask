@@ -13363,6 +13363,147 @@ async fn list_kind_issue_honors_status_type_sort_limit() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `list` tool's ready kind lists the derived ready queue: issues
+/// with an open blocker are excluded, closing the blocker readies them,
+/// the issue-side filters compose, and the doc-side params are rejected
+/// loudly.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[tokio::test]
+async fn list_kind_ready_lists_the_derived_ready_queue() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("issue-list-ready"), "TEST")?).await;
+    let free = create_issue(&client, "Free work", "free body").await?;
+    let blocked = create_issue(&client, "Blocked work", "blocked body").await?;
+    let blocker = create_issue(&client, "Blocker", "blocker body").await?;
+
+    // `blocked` gains the dependency edge through the shared element op.
+    let blocked_version = mcp_issue_version(&client, &blocked).await;
+    let add = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": blocked,
+                "expect_version": blocked_version,
+                "operations": [{"op": "deps_add", "target": blocker}],
+            }))),
+        )
+        .await?;
+    assert!(!add.is_error.unwrap_or(false), "{}", first_text(&add));
+
+    // kind: issue is the unfiltered listing.
+    let unfiltered = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args(&json!({"kind": "issue"}))),
+        )
+        .await?;
+    let unfiltered_json = unfiltered.structured_content.expect("structured content");
+    assert_eq!(
+        unfiltered_json["issues"].as_array().expect("issues").len(),
+        3,
+        "{unfiltered_json}"
+    );
+
+    let listed = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args(&json!({"kind": "ready"}))),
+        )
+        .await?;
+    let list_json = listed.structured_content.expect("structured content");
+    assert_eq!(list_json["kind"], "ready", "{list_json}");
+    let mut ids: Vec<&str> = list_json["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .map(|issue| issue["id"].as_str().expect("issue id"))
+        .collect();
+    ids.sort_unstable();
+    let mut expected = vec![free.as_str(), blocker.as_str()];
+    expected.sort_unstable();
+    assert_eq!(
+        ids, expected,
+        "the open blocker excludes its issue: {list_json}"
+    );
+
+    // The window applies to the ready listing like the issue listing.
+    let capped = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "ready", "limit": 1}))),
+        )
+        .await?;
+    let capped_json = capped.structured_content.expect("structured content");
+    assert_eq!(
+        capped_json["issues"].as_array().expect("issues").len(),
+        1,
+        "{capped_json}"
+    );
+
+    // Closing the blocker readies the blocked issue (the FSM requires
+    // the in_progress step before a close).
+    let blocker_version = mcp_issue_version(&client, &blocker).await;
+    let start = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocker,
+                "expect_version": blocker_version,
+                "status": "in_progress",
+            }))),
+        )
+        .await?;
+    assert!(!start.is_error.unwrap_or(false), "{}", first_text(&start));
+    let blocker_version = mcp_issue_version(&client, &blocker).await;
+    let close = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocker,
+                "expect_version": blocker_version,
+                "close": "done",
+            }))),
+        )
+        .await?;
+    assert!(!close.is_error.unwrap_or(false), "{}", first_text(&close));
+
+    let listed = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args(&json!({"kind": "ready"}))),
+        )
+        .await?;
+    let list_json = listed.structured_content.expect("structured content");
+    let mut ids: Vec<&str> = list_json["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .map(|issue| issue["id"].as_str().expect("issue id"))
+        .collect();
+    ids.sort_unstable();
+    let mut expected = vec![free.as_str(), blocked.as_str()];
+    expected.sort_unstable();
+    assert_eq!(
+        ids, expected,
+        "the closed blocker readies the issue: {list_json}"
+    );
+
+    // The doc-side param is rejected loudly on kind: ready.
+    let rejected = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "ready", "doc_type": "doc"}))),
+        )
+        .await;
+    match rejected {
+        Err(err) => assert!(!err.to_string().is_empty(), "must be loud: {err}"),
+        Ok(result) => assert!(
+            result.is_error.unwrap_or(false),
+            "doc_type must be rejected on kind: ready"
+        ),
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_links_reports_forward_backlinks_orphan_dangling() -> anyhow::Result<()> {
     let (server_handle, client) =

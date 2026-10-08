@@ -63,6 +63,7 @@ use nask_core::links;
 use nask_core::lint::{self, FileReport, Finding, Severity};
 use nask_core::params as P;
 use nask_core::parse::{self, Document};
+use nask_core::readiness;
 use nask_core::reindex;
 use nask_core::resources;
 use nask_core::schema::{self, DocSchema};
@@ -5234,6 +5235,104 @@ fn cmd_vault_archive_verify(log: Option<&Path>, json: bool) -> anyhow::Result<()
     Ok(())
 }
 
+/// The shared listing pipeline behind `nask issue list` and
+/// `nask issue ready`: the ONE core filter (status ∧ type ∧ labels ∧
+/// parent — the type filter validates loudly against the vault's type
+/// machine; the parent clause enumerates one parent's live children),
+/// the derived readiness filter (`ready`), the shared sort ordering,
+/// and the limit truncation.
+fn issue_listing(
+    vault: &Vault,
+    params: &P::IssueListParams,
+    label: &[String],
+    reverse: bool,
+    ready: bool,
+) -> anyhow::Result<Vec<issue::Issue>> {
+    let status_filter = params
+        .status
+        .as_deref()
+        .map(IssueStatus::from_str)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut issues = issue::list_issues(vault)?;
+    let machine = vault.type_machine()?;
+    issue::filter_issues(
+        &mut issues,
+        status_filter,
+        params.issue_type.as_deref(),
+        label,
+        params.parent.as_deref(),
+        &machine,
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if ready {
+        // The derived readiness filter: one shared predicate retains
+        // the issues with no open blockers.
+        let readiness = readiness::gather(vault)?;
+        readiness.retain_ready(&mut issues);
+    }
+    // One sort ordering serves the CLI and the MCP `list` tool's issue
+    // and ready arms. The declared enum fields carry the ranks a
+    // declared-field sort reads.
+    let declared = vault.declared_enum_fields()?;
+    issue::sort_issues(&mut issues, &params.sort, reverse, &declared)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if let Some(limit) = params.limit {
+        if limit == 0 {
+            return Err(anyhow::anyhow!("limit must be >= 1"));
+        }
+        issues.truncate(limit);
+    }
+    Ok(issues)
+}
+
+/// Render an issue listing — the shared presentation of `nask issue
+/// list` and `nask issue ready`: the text lines, or the typed
+/// `IssueListResult` envelope under `--json`.
+fn print_issue_listing(vault: &Vault, issues: &[issue::Issue], json: bool) -> anyhow::Result<()> {
+    let machine = vault.type_machine()?;
+    let pool = issue::list_issues_with_archive(vault)?;
+    let hierarchy = hierarchy::build(&pool);
+    if json {
+        print_json(&IssueListResult {
+            issues: issues
+                .iter()
+                .map(|issue| issue_summary(issue, &machine, &hierarchy))
+                .collect(),
+        });
+    } else {
+        for issue in issues {
+            let rollup = subtask::subtasks(&issue.body)
+                .map(|items| {
+                    let total = items.len();
+                    let done = total - subtask::unchecked_count(&items);
+                    format!(" ({done}/{total} subtasks)")
+                })
+                .unwrap_or_default();
+            let parent = issue
+                .parent
+                .as_deref()
+                .map(|parent| format!(" (parent: {parent})"))
+                .unwrap_or_default();
+            let progress = hierarchy::rollup_for(&hierarchy, issue, &machine)
+                .map(|rollup| format!(" ({}/{} children closed)", rollup.closed, rollup.total))
+                .unwrap_or_default();
+            println!(
+                "{} [{}] {} {} - {}{}{}{}",
+                issue.id,
+                issue.status,
+                issue.priority,
+                issue.r#type,
+                issue.title,
+                rollup,
+                parent,
+                progress
+            );
+        }
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "clap subcommand dispatch: one match arm per issue operation"
@@ -5403,97 +5502,24 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             Ok(())
         }
         IssueCommands::List {
-            params:
-                P::IssueListParams {
-                    status,
-                    issue_type,
-                    parent,
-                    sort,
-                    limit,
-                },
+            params,
             label,
             reverse,
             json,
         } => {
             let vault = vault_from_cwd()?;
-            let status_filter = status
-                .as_deref()
-                .map(IssueStatus::from_str)
-                .transpose()
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            let mut issues = issue::list_issues(&vault)?;
-            // The ONE shared core filter (status ∧ type ∧ labels ∧
-            // parent) — the type filter validates LOUDLY against the
-            // vault's type machine; the parent clause enumerates one
-            // parent's live children.
-            let machine = vault.type_machine()?;
-            issue::filter_issues(
-                &mut issues,
-                status_filter,
-                issue_type.as_deref(),
-                &label,
-                parent.as_deref(),
-                &machine,
-            )
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-            // One sort ordering serves the CLI and the MCP `list` tool's
-            // issue arm. The declared enum
-            // fields carry the ranks a declared-field sort reads.
-            let declared = vault.declared_enum_fields()?;
-            issue::sort_issues(&mut issues, &sort, reverse, &declared)
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            if let Some(limit) = limit {
-                if limit == 0 {
-                    return Err(anyhow::anyhow!("limit must be >= 1"));
-                }
-                issues.truncate(limit);
-            }
-            if json {
-                let machine = vault.type_machine()?;
-                let pool = issue::list_issues_with_archive(&vault)?;
-                let hierarchy = hierarchy::build(&pool);
-                print_json(&IssueListResult {
-                    issues: issues
-                        .iter()
-                        .map(|issue| issue_summary(issue, &machine, &hierarchy))
-                        .collect(),
-                });
-            } else {
-                let machine = vault.type_machine()?;
-                let pool = issue::list_issues_with_archive(&vault)?;
-                let hierarchy = hierarchy::build(&pool);
-                for issue in &issues {
-                    let rollup = subtask::subtasks(&issue.body)
-                        .map(|items| {
-                            let total = items.len();
-                            let done = total - subtask::unchecked_count(&items);
-                            format!(" ({done}/{total} subtasks)")
-                        })
-                        .unwrap_or_default();
-                    let parent = issue
-                        .parent
-                        .as_deref()
-                        .map(|parent| format!(" (parent: {parent})"))
-                        .unwrap_or_default();
-                    let progress = hierarchy::rollup_for(&hierarchy, issue, &machine)
-                        .map(|rollup| {
-                            format!(" ({}/{} children closed)", rollup.closed, rollup.total)
-                        })
-                        .unwrap_or_default();
-                    println!(
-                        "{} [{}] {} {} - {}{}{}{}",
-                        issue.id,
-                        issue.status,
-                        issue.priority,
-                        issue.r#type,
-                        issue.title,
-                        rollup,
-                        parent,
-                        progress
-                    );
-                }
-            }
-            Ok(())
+            let issues = issue_listing(&vault, &params, &label, reverse, false)?;
+            print_issue_listing(&vault, &issues, json)
+        }
+        IssueCommands::Ready {
+            params,
+            label,
+            reverse,
+            json,
+        } => {
+            let vault = vault_from_cwd()?;
+            let issues = issue_listing(&vault, &params, &label, reverse, true)?;
+            print_issue_listing(&vault, &issues, json)
         }
         IssueCommands::Query {
             limit,

@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-ISSUE-READY 1  "nask 0.1.0" "Nask Manual"
+.SH NAME
+nask\-issue\-ready \- List the ready issues — the derived subset with no open blockers (a `blocked_by` target that resolves live or closed\-archived to a non\-closed issue). Readiness is derived at read time; closed, deleted, and unresolvable targets never block
+.SH SYNOPSIS
+\fBnask issue ready\fR [\fB\-\-status\fR] [\fB\-\-type\fR] [\fB\-\-parent\fR] [\fB\-\-sort\fR] [\fB\-\-limit\fR] [\fB\-\-label\fR] [\fB\-\-reverse\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+List the ready issues — the derived subset with no open blockers (a `blocked_by` target that resolves live or closed\-archived to a non\-closed issue). Readiness is derived at read time; closed, deleted, and unresolvable targets never block.
+.PP
+The MCP counterpart is the `list` tool\*(Aqs `kind: ready` arm.
+.SH OPTIONS
+.TP
+\fB\-\-status\fR \fI<STATUS>\fR
+Only list issues with this status (open, `in_progress`, review, `needs_changes`, fix, `re_review`, integrate, blocked, deferred, closed)
+.TP
+\fB\-\-type\fR \fI<TYPE>\fR
+Only list issues of this type (one of the vault\*(Aqs configured `types:`, e.g. task, bug). Unknown types error loudly listing the valid types
+.TP
+\fB\-\-parent\fR \fI<ID>\fR
+Only list the live children of this issue id. An id that names no issue, or one with no children, yields an empty list rather than an error
+.TP
+\fB\-\-sort\fR \fI<SORT>\fR [default: severity]
+Sort column: id, severity, priority, status, created, updated (default: severity, highest impact first)
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR
+Maximum number of results returned (the vault may contain more; default: all)
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+Only list issues carrying this label (repeatable; matches any)
+.TP
+\fB\-\-reverse\fR
+Reverse the sort order
+.TP
+\fB\-\-json\fR
+Emit typed JSON (field names match the MCP tool outputs)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.1.0

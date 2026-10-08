@@ -4954,6 +4954,122 @@ fn issue_deps_add_remove_list_round_trip() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// `issue ready` derives readiness from the `blocked_by` edges: an
+/// issue with an open blocker is filtered out, and closing the blocker
+/// readies it. The `--json` face carries the same filtered set.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn issue_ready_lists_only_unblocked_issues() {
+    let dir = temp_dir("issue-ready");
+    init_ok(&dir);
+    let free = create_issue(&dir, "Free work");
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+
+    let add = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "deps",
+            "add",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            &blocker,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["issue", "ready"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let out = String::from_utf8_lossy(&listed.stdout);
+    assert!(out.contains(&free) && out.contains(&blocker), "{out}");
+    assert!(
+        !out.contains(&blocked),
+        "the issue with an open blocker is filtered out: {out}"
+    );
+
+    // Closing the blocker readies the blocked issue (the FSM requires
+    // the in_progress step before a close); the closed blocker compacts
+    // out of the live listing.
+    let start = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocker,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocker),
+            "--status",
+            "in_progress",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let close = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocker,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocker),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        close.status.success(),
+        "{}",
+        String::from_utf8_lossy(&close.stderr)
+    );
+
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["issue", "ready", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let payload: serde_json::Value =
+        serde_json::from_slice(&listed.stdout).expect("typed listing JSON");
+    let mut ids: Vec<&str> = payload["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .map(|issue| issue["id"].as_str().expect("issue id"))
+        .collect();
+    ids.sort_unstable();
+    let mut expected = vec![free.as_str(), blocked.as_str()];
+    expected.sort_unstable();
+    assert_eq!(ids, expected, "{payload}");
+    fs::remove_dir_all(&dir).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Built-in issue templates — `issue create --template <name>`
 // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ command's full grammar, flags, and defaults are one `nask <command>
 | `nask edit` | the unified versioned edit (splices and element ops) |
 | `nask delete` / `nask restore` | soft-delete into trash and undo it |
 | `nask doc` | document operations (create, show, read, list, query, toc, import, rename, and the doc-scoped edit families) |
-| `nask issue` | issue operations (create, show, read, list, update, archive, links, and the issue-scoped edit families) |
+| `nask issue` | issue operations (create, show, read, list, ready, update, archive, links, and the issue-scoped edit families) |
 | `nask search` | the ranked query DSL over docs and issues |
 | `nask vault` | vault-scoped operator commands (below) |
 | `nask resource get` | fetch any served resource by URI |

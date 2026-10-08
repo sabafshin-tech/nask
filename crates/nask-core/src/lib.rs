@@ -54,6 +54,7 @@ pub mod oslc;
 pub mod params;
 pub mod parse;
 pub mod query;
+pub mod readiness;
 pub mod reindex;
 pub mod resources;
 pub mod schema;

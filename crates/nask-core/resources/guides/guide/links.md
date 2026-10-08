@@ -36,6 +36,13 @@ closed-archived, self-edges are rejected, and other cycles are legal
 writes. The `read` tool's `neighbors` and `path` views traverse them
 with the `blocked_by` and `blocks` edge filters.
 
+Readiness is derived from the edges, never stored: an issue is ready
+when it has no open blocker, where a blocker is open when its target
+resolves (live or closed-archived) to a non-closed issue. Closed,
+deleted, and unresolvable targets never block. `nask issue ready` and
+the `list` tool's `kind: ready` return the same derived ready queue; the
+issue filters compose with it.
+
 ## Reading the graph
 
 `list_elements` returns a section's links and wikilinks in source order

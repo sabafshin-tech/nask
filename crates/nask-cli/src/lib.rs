@@ -1948,6 +1948,28 @@ pub enum IssueCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List the ready issues — the derived subset with no open blockers
+    /// (a `blocked_by` target that resolves live or closed-archived to a
+    /// non-closed issue). Readiness is derived at read time; closed,
+    /// deleted, and unresolvable targets never block.
+    ///
+    /// The MCP counterpart is the `list` tool's `kind: ready` arm.
+    Ready {
+        /// Filter/sort/limit parameters over the same core seam as
+        /// `issue list`: `--status`, `--sort` (default: severity,
+        /// highest impact first), `--limit` (default: all).
+        #[command(flatten)]
+        params: nask_core::params::IssueListParams,
+        /// Only list issues carrying this label (repeatable; matches any)
+        #[arg(long)]
+        label: Vec<String>,
+        /// Reverse the sort order
+        #[arg(long)]
+        reverse: bool,
+        /// Emit typed JSON (field names match the MCP tool outputs)
+        #[arg(long)]
+        json: bool,
+    },
     /// Search issues only (full-text + frontmatter filters)
     ///
     /// Exit codes: 0 = matches found, 1 = no matches, 2 = error
