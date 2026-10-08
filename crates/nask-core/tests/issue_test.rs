@@ -4446,11 +4446,10 @@ fn fenced_description_quote_above_the_body_survives_the_next_write() {
 
 #[test]
 fn fenced_description_quote_above_the_real_heading_leaves_the_body_clean() {
-    // With a real heading present: a raw scan matching the quotation first
-    // would start the body with a stray closing fence and a duplicate
-    // heading. The real heading must win over the first textual match. The
-    // prose above the heading is body content, so the body is the whole
-    // region — a superset of the description below the heading.
+    // With a real heading present, the real heading is the container: the
+    // fenced example's quoted `## Description` line and the prose above the
+    // real heading are body content, so the body is the whole region — a
+    // superset of the description below the heading.
     let vault = temp_vault("fgotqr-fenced-description-heading");
     let rest = "Preamble prose outside the description.\n\n```text\n## Description\n```\n\n## Description\n\nMore prose with the sentinel marker.";
     let path = write_handwritten_issue(&vault, "NASK-zz98", "fenced-heading", rest);
@@ -4476,11 +4475,10 @@ fn fenced_description_quote_above_the_real_heading_leaves_the_body_clean() {
 }
 
 #[test]
-fn a_level_three_description_subheading_does_not_move_the_body_start() {
-    // The container is exactly `## Description`: the render emits that level
-    // and the create-time normalizer matches the same line. A deeper heading
-    // is body content, so recognising it as the container would drop the
-    // prose above it.
+fn a_level_three_description_subheading_stays_body_content() {
+    // The container is exactly level 2 — the level the render emits and the
+    // create-time normalizer matches. A deeper heading is body content, so
+    // recognising it as the container would drop the prose above it.
     let vault = temp_vault("fgotqr-level-three-description");
     let rest = "Intro prose that must survive.\n\n### Description\n\nDetails below the subheading.";
     let path = write_handwritten_issue(&vault, "NASK-zz97", "level-three", rest);
