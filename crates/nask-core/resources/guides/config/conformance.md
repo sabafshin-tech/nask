@@ -24,6 +24,9 @@ value falls back to the default.
 | `conformance.supersede_self` | `error` | Self-links in supersedes. |
 | `conformance.supersede_symmetry` | `warn` | Asymmetric supersedes pairs. |
 | `conformance.supersede_adr` | `error` | Non-monotonic ADR chains. |
+| `conformance.blocked_cycle` | `error` | Dependency cycles. |
+| `conformance.blocked_orphan` | `error` | Dependency targets that resolve to nothing. |
+| `conformance.blocked_self` | `error` | Self-edges in dependencies. |
 | `conformance.details_summary` | `warn` | `<details>` without `<summary>`. |
 | `conformance.table_separator` | `error` | Over-long table delimiters. |
 | `conformance.stem_ambiguity` | `warn` | Wikilink stems matching several files. |

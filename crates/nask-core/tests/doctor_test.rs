@@ -1,7 +1,8 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: MIT
 
-//! Doctor `updated`/History pairing-check tests.
+//! Doctor `updated`/History pairing-check tests, plus the dependency
+//! cycle check.
 //!
 //! Contract under test:
 //! - `nask vault doctor` reports a history-enabled doc whose frontmatter
@@ -18,6 +19,9 @@
 //!   declares `history: false` is never checked. Archived records (the
 //!   compacted JSONL snapshots) stay out of scope — a drifted archived
 //!   record is never scanned or flagged.
+//! - The dependency cycle check reports non-self `blocked_by` / `blocks`
+//!   cycles (multi-node cycles are legal writes); self-edges are the
+//!   lint's report, never the doctor's.
 #![expect(
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"
@@ -369,6 +373,86 @@ fn doctor_never_scans_archived_records() {
         rows.iter()
             .any(|row| row.contains("archived records are out of scope")),
         "the healthy line documents the archived exclusion: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The rows of the dependency cycle check's event (`ok` line when
+/// healthy, one finding row per cycle otherwise).
+fn deps_rows(vault: &Vault) -> Vec<String> {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: false,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(vault, &options).unwrap();
+    run.events
+        .iter()
+        .find(|event| event.id == "deps")
+        .map(|event| event.lines.clone())
+        .unwrap_or_default()
+}
+
+/// Set a string-list frontmatter field on an issue file directly — the
+/// hand-edit scenario the check exists for.
+fn set_list(path: &PathBuf, key: &str, ids: &[&str]) {
+    let text = fs::read_to_string(path).unwrap();
+    let value = Value::Sequence(
+        ids.iter()
+            .map(|id| Value::String((*id).to_string()))
+            .collect(),
+    );
+    let out = parse::set_frontmatter_key(&text, key, value).unwrap();
+    fs::write(path, out).unwrap();
+}
+
+#[test]
+fn doctor_deps_check_passes_on_a_clean_vault() {
+    let vault = init_vault("deps-clean");
+    let rows = deps_rows(&vault);
+    assert_eq!(rows, vec!["deps: ok".to_string()], "{rows:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_non_self_dependency_cycles() {
+    let vault = init_vault("deps-cycle");
+    let a = issue::create_issue(&vault, "Alpha", None).unwrap();
+    let b = issue::create_issue(&vault, "Beta", None).unwrap();
+    let pa = issue::find_issue_path(&vault, &a.id).unwrap();
+    let pb = issue::find_issue_path(&vault, &b.id).unwrap();
+    set_list(&pa, "blocked_by", &[&b.id]);
+    set_list(&pb, "blocked_by", &[&a.id]);
+
+    let rows = deps_rows(&vault);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("[BLOCKED-CYCLE]") && row.contains(" -> ")),
+        "the cycle is reported with its path: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains(&a.id) && row.contains(&b.id)),
+        "the finding names the cycle's nodes: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_does_not_report_self_edges() {
+    let vault = init_vault("deps-self");
+    let a = issue::create_issue(&vault, "Alpha", None).unwrap();
+    let pa = issue::find_issue_path(&vault, &a.id).unwrap();
+    set_list(&pa, "blocked_by", &[&a.id]);
+
+    let rows = deps_rows(&vault);
+    assert_eq!(
+        rows,
+        vec!["deps: ok".to_string()],
+        "self-edges are the lint's report, never the doctor's: {rows:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

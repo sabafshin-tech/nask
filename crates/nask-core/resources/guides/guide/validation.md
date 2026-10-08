@@ -26,6 +26,8 @@ fill → validate → fix findings → re-validate clean.
   and link forms that must use a wikilink instead.
 - **Supersede graph** — cycles, orphans, self-references, and
   asymmetric `supersedes`/`superseded_by` pairs.
+- **Dependency edges** — cycles, orphans, and self-edges in
+  `blocked_by`/`blocks` frontmatter (`BLOCKED-*`).
 - **Native rules** — nask's own checks over the document, from parsing
   through layout, hierarchy, tables, and archive integrity. Their ids
   and the full lint policy are in [Lint rules: nask policy and the rumdl

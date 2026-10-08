@@ -34,6 +34,9 @@ writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),
 | `conformance.supersede_self` | enum: error / warn / silent | error | set | lenient | Supersedes self-link severity |
 | `conformance.supersede_symmetry` | enum: error / warn / silent | warn | set | lenient | Asymmetric supersedes pair severity |
 | `conformance.supersede_adr` | enum: error / warn / silent | error | set | lenient | Non-monotonic ADR chain severity |
+| `conformance.blocked_cycle` | enum: error / warn / silent | error | set | lenient | Dependency cycle severity |
+| `conformance.blocked_orphan` | enum: error / warn / silent | error | set | lenient | Dependency orphan target severity |
+| `conformance.blocked_self` | enum: error / warn / silent | error | set | lenient | Dependency self-edge severity |
 | `conformance.details_summary` | enum: error / warn / silent | warn | set | lenient | <details> without <summary> severity |
 | `conformance.table_separator` | enum: error / warn / silent | error | set | lenient | Over-long table delimiter severity |
 | `conformance.stem_ambiguity` | enum: error / warn / silent | warn | set | lenient | Ambiguous wikilink stem severity |

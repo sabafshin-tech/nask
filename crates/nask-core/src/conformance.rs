@@ -41,6 +41,11 @@
 //!   not corruption); severities are `supersede_cycle` /
 //!   `supersede_orphan` / `supersede_self` / `supersede_symmetry` /
 //!   `supersede_adr`.
+//! - The dependency-edge frontmatter rules (`BLOCKED-CYCLE` /
+//!   `BLOCKED-ORPHAN` / `BLOCKED-SELF`) error by default; severities are
+//!   `blocked_cycle` / `blocked_orphan` / `blocked_self`. Closed and
+//!   archived targets resolve by design; only nonexistent or deleted
+//!   targets are orphans.
 //! - The details-block convention rule (`DETAILS`: a `<details>` block
 //!   without `<summary>`) warns by default (renderers fall back to a
 //!   default label); severity is `details_summary`. The structural
@@ -183,6 +188,16 @@ pub struct ConformanceConfig {
     /// Severity of SUPERSEDE-ADR findings — a lower-numbered ADR
     /// superseding a higher-numbered one. Default `Error`.
     pub supersede_adr: RuleSeverity,
+    /// Severity of BLOCKED-CYCLE findings — a non-self `blocked_by` /
+    /// `blocks` cycle (the finding carries the path). Default `Error`.
+    pub blocked_cycle: RuleSeverity,
+    /// Severity of BLOCKED-ORPHAN findings — `blocked_by` / `blocks`
+    /// ids that resolve to no doc or issue (a deleted-issue target gets
+    /// a distinct message). Default `Error`.
+    pub blocked_orphan: RuleSeverity,
+    /// Severity of BLOCKED-SELF findings — an issue's own id in its
+    /// `blocked_by` / `blocks` list. Default `Error`.
+    pub blocked_self: RuleSeverity,
     /// Severity of DETAILS findings for a `<details>` block without a
     /// `<summary>` (renderers show a default label). Default `Warn`.
     /// The structural DETAILS failures (unclosed block, stray
@@ -237,6 +252,9 @@ impl Default for ConformanceConfig {
             supersede_self: RuleSeverity::Error,
             supersede_symmetry: RuleSeverity::Warn,
             supersede_adr: RuleSeverity::Error,
+            blocked_cycle: RuleSeverity::Error,
+            blocked_orphan: RuleSeverity::Error,
+            blocked_self: RuleSeverity::Error,
             details_summary: RuleSeverity::Warn,
             table_separator: RuleSeverity::Error,
             stem_ambiguity: RuleSeverity::Warn,
@@ -282,6 +300,9 @@ impl ConformanceConfig {
             supersede_self: severity("supersede_self").unwrap_or(RuleSeverity::Error),
             supersede_symmetry: severity("supersede_symmetry").unwrap_or(RuleSeverity::Warn),
             supersede_adr: severity("supersede_adr").unwrap_or(RuleSeverity::Error),
+            blocked_cycle: severity("blocked_cycle").unwrap_or(RuleSeverity::Error),
+            blocked_orphan: severity("blocked_orphan").unwrap_or(RuleSeverity::Error),
+            blocked_self: severity("blocked_self").unwrap_or(RuleSeverity::Error),
             details_summary: severity("details_summary").unwrap_or(RuleSeverity::Warn),
             table_separator: severity("table_separator").unwrap_or(RuleSeverity::Error),
             stem_ambiguity: severity("stem_ambiguity").unwrap_or(RuleSeverity::Warn),

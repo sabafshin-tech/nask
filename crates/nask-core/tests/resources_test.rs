@@ -260,6 +260,9 @@ fn the_guide_corpus_lists_details_tools_and_all_conformance_keys() {
         "supersede_self",
         "supersede_symmetry",
         "supersede_adr",
+        "blocked_cycle",
+        "blocked_orphan",
+        "blocked_self",
         "details_summary",
         "table_separator",
     ] {
