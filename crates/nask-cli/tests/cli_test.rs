@@ -14012,6 +14012,50 @@ fn doc_edit_rejects_changes_that_break_parse_or_schema() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn init_with_a_set_but_invalid_nask_vault_fails_loudly() {
+    // `init` honours the pinned-vault contract: a set-but-invalid
+    // NASK_VAULT is a loud failure, never a silent fallback that
+    // initialises the cwd (the `EnvVaultNotFound` path every other
+    // vault-requiring command already follows).
+    let dir = temp_dir_docs_walk("init-env-vault");
+    fs::create_dir_all(&dir).unwrap();
+    // A pinned path unrelated to the cwd (a sibling, not the cwd or below
+    // it): initialising the cwd cannot satisfy the pin.
+    let missing = nask_core::test_support::scratch_path(format!(
+        "nask-cli-init-env-missing-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&missing);
+
+    let out = nask()
+        .current_dir(&dir)
+        .env("NASK_VAULT", &missing)
+        .args(["init", "--prefix", "PROBE"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "a set-but-invalid NASK_VAULT must fail: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("NASK_VAULT"),
+        "the error names the env var: {all}"
+    );
+    assert!(
+        !dir.join(".nask").exists(),
+        "init must not create a vault in the cwd"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn nask_vault_env_overrides_cwd_discovery() {
     // Both scratch dirs use the escape hatch: this is a discovery-walk
     // test — every subprocess either pins NASK_VAULT explicitly or

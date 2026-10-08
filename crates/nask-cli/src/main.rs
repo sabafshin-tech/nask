@@ -702,12 +702,24 @@ fn cmd_config_schema(print: bool) -> anyhow::Result<()> {
 
 fn cmd_init(prefix: Option<&str>, workflow: InitWorkflow, write_full: bool) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
-    if let Ok(existing) = Vault::discover_with_env(&cwd) {
-        println!(
-            "nask vault already initialized at {}",
-            existing.root.display()
-        );
-        return Ok(());
+    match Vault::discover_with_env(&cwd) {
+        Ok(existing) => {
+            println!(
+                "nask vault already initialized at {}",
+                existing.root.display()
+            );
+            return Ok(());
+        }
+        // A pinned `NASK_VAULT` the cwd cannot satisfy is a loud failure:
+        // initialising the cwd would leave the pin naming no vault. When
+        // the pinned path is the cwd itself (or lies below it), discovery
+        // from the pin walks up to the vault the cwd init creates, so the
+        // pin IS satisfied — fall through and initialise here.
+        Err(VaultError::EnvVaultNotFound(pinned)) if !pinned.starts_with(&cwd) => {
+            return Err(VaultError::EnvVaultNotFound(pinned).into());
+        }
+        // Plain `NotFound`, or a pin the cwd satisfies: initialise here.
+        Err(_) => {}
     }
     let vault = Vault::init_with_workflow(&cwd, prefix.unwrap_or("NASK"), workflow, write_full)?;
     println!("initialized nask vault at {}", vault.root.display());
