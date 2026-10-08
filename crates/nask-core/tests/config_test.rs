@@ -371,6 +371,7 @@ fn candidate_validation_covers_every_loader() {
             "graph:\n  stale_policy: sometimes\n",
             "graph.stale_policy",
         ),
+        ("deps", "deps:\n  close_gating: bogus\n", "bogus"),
         ("projects", "projects: nope\n", "projects"),
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
         ("paths", "paths:\n  docs: .\n", "paths.docs"),

@@ -128,6 +128,8 @@ pub enum ConfigDomain {
     Sections,
     /// Doc-conformance severities.
     Conformance,
+    /// Dependency policy.
+    Deps,
     /// Embedded-block parser mode.
     Lint,
     /// Archive policy.
@@ -156,6 +158,7 @@ impl ConfigDomain {
             Self::Templates => "templates",
             Self::Sections => "sections",
             Self::Conformance => "conformance",
+            Self::Deps => "deps",
             Self::Lint => "lint",
             Self::Archive => "archive",
             Self::Index => "index",
@@ -347,6 +350,7 @@ const fn with_env(mut row: ConfigEntry, env: &'static str) -> ConfigEntry {
 // `ConformanceConfig::load_from_config`); all rows share the same shape.
 const SEVERITY_VALUES: &[&str] = &["error", "warn", "silent"];
 const CONFORMANCE_WRITES_VALUES: &[&str] = &["report", "block"];
+const CLOSE_GATING_VALUES: &[&str] = &["off", "report", "block"];
 const FIELD_KIND_VALUES: &[&str] = &["mandatory", "optional", "custom"];
 const FIELD_TYPE_VALUES: &[&str] = &["string", "int", "bool", "list", "map"];
 
@@ -413,6 +417,8 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("conformance.unknown_project", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Multi-board unknown project severity"),
     entry("conformance.link_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("silent"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Self-link finding severity (opt-in)"),
     entry("conformance.strict", ConfigDomain::Conformance, ConfigKind::Bool, Some("false"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Undeclared headings become findings"),
+    // ── deps ────────────────────────────────────────────────────────
+    entry("deps.close_gating", ConfigDomain::Deps, ConfigKind::Enum(CLOSE_GATING_VALUES), Some("off"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Explicit-close dependency guard: block refuses while an open blocker exists, report closes with a warning naming the blockers, off (the default) keeps the unguarded behaviour"),
     // ── lint ────────────────────────────────────────────────────────
     entry("lint.blocks", ConfigDomain::Lint, ConfigKind::Enum(&["strict", "heuristic"]), Some("heuristic"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Embedded-block parser mode"),
     // ── archive ─────────────────────────────────────────────────────
@@ -1196,6 +1202,10 @@ const LOADERS: &[ConfigLoader] = &[
         check: loader_graph_stale_policy,
     },
     ConfigLoader {
+        name: "deps",
+        check: loader_deps,
+    },
+    ConfigLoader {
         name: "projects",
         check: loader_projects,
     },
@@ -1383,6 +1393,27 @@ fn loader_graph_stale_policy(
                 ]
             })
             .unwrap_or_default(),
+        None => vec![format!("must be a string, found: {}", render_value(&value))],
+    }
+}
+
+/// The `deps:` check: the close-gating enum must be one of its values
+/// (the runtime loader refuses an unknown one).
+fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(value) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("deps".to_string()))
+            .and_then(Value::as_mapping)
+            .and_then(|block| block.get(Value::String("close_gating".to_string())))
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    match value.as_str() {
+        Some(mode) if crate::close_guard::CloseGating::parse(mode).is_some() => Vec::new(),
+        Some(mode) => vec![format!(
+            "must be `off`, `report`, or `block`, found: {mode}"
+        )],
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
 }

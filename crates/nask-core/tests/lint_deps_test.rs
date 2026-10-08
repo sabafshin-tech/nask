@@ -290,6 +290,11 @@ fn self_blocks_is_flagged() {
         "names the field: {}",
         selfs[0].message
     );
+    assert!(
+        selfs[0].message.contains("block itself"),
+        "the blocks-side self-edge reads precisely: {}",
+        selfs[0].message
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

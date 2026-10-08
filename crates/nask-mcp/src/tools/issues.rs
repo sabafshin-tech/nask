@@ -250,17 +250,21 @@ impl NaskServer {
             )
             .map_err(crate::tools::ToolError::rejection)?;
         }
+        let mut close_warning = None;
         if let Some(reason) = args.close.as_deref() {
             let force = args.force.unwrap_or(false);
-            if status_machine.fsm {
-                issue
-                    .close_checked(reason, &now, status_machine, force)
-                    .map_err(crate::tools::ToolError::rejection)?;
-            } else {
-                issue
-                    .close(reason, &now, force)
-                    .map_err(crate::tools::ToolError::rejection)?;
-            }
+            // The dependency close guard runs before any mutation
+            // (`deps.close_gating`); its report-mode warning rides the
+            // summary's bounded warnings below.
+            close_warning = nask_core::close_guard::close_issue(
+                &self.vault,
+                &mut issue,
+                reason,
+                &now,
+                status_machine,
+                force,
+            )
+            .map_err(crate::tools::ToolError::rejection)?;
             // Static capture (locked hybrid): populate `linked_commits`
             // from the dynamic query BEFORE the write, so the archived
             // record carries the commits. The gix walk runs on the
@@ -339,18 +343,27 @@ impl NaskServer {
         let mut summary = summarize_issue(&issue_after, &machine, &hierarchy);
         // The produced artifact's findings ride the payload as bounded
         // warnings; the opted-in body write's replacement notice heads
-        // the list.
-        if let Ok(path) = issue::find_issue_path(&self.vault, &issue_after.id) {
-            let mut bounded = crate::tools::file_warnings(&self.vault, &path);
-            if let Some(warning) = nask_core::warning::body_replace_warning(
-                &nask_core::graph::vault_relative_path(&self.vault, &path),
+        // the list, with the close guard's report-mode warning beside it
+        // (a closed issue's markdown compacts, so the cheap set may be
+        // empty while the guard warning still rides the payload).
+        let live_path = issue::find_issue_path(&self.vault, &issue_after.id).ok();
+        let mut bounded = match &live_path {
+            Some(path) => crate::tools::file_warnings(&self.vault, path),
+            None => nask_core::warning::BoundedWarnings::default(),
+        };
+        if let Some(warning) = &close_warning {
+            bounded.prepend(warning.clone());
+        }
+        if let Some(path) = &live_path
+            && let Some(warning) = nask_core::warning::body_replace_warning(
+                &nask_core::graph::vault_relative_path(&self.vault, path),
                 &pre_body,
                 &issue_after.body,
-            ) {
-                bounded.prepend(warning);
-            }
-            summary.set_warnings(bounded);
+            )
+        {
+            bounded.prepend(warning);
         }
+        summary.set_warnings(bounded);
         Ok(Json(summary))
     }
 

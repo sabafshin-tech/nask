@@ -5071,6 +5071,291 @@ fn issue_ready_lists_only_unblocked_issues() {
 }
 
 // ---------------------------------------------------------------------------
+// The opt-in dependency close guard — `deps.close_gating`
+// ---------------------------------------------------------------------------
+
+/// Add a `blocked_by` edge through the CLI surface.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+fn add_blocker_edge(dir: &std::path::Path, blocked: &str, blocker: &str) {
+    let add = nask()
+        .current_dir(dir)
+        .args([
+            "issue",
+            "deps",
+            "add",
+            blocked,
+            "--expect-version",
+            &cli_issue_version(dir, blocked),
+            blocker,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "deps add: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+}
+
+/// Write `deps.close_gating` through the CLI `config set` (the
+/// registry-driven, token-CAS write path).
+fn set_close_gating(dir: &std::path::Path, mode: &str) {
+    let token = config_token(dir);
+    let set = nask()
+        .current_dir(dir)
+        .args([
+            "config",
+            "set",
+            "deps.close_gating",
+            mode,
+            "--expect-version",
+            &token,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set.status.success(),
+        "config set deps.close_gating {mode}: {}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+}
+
+/// Step an issue onto `status` through the CLI (the FSM needs each step).
+fn step_status(dir: &std::path::Path, id: &str, status: &str) {
+    let step = nask()
+        .current_dir(dir)
+        .args([
+            "issue",
+            "update",
+            id,
+            "--expect-version",
+            &cli_issue_version(dir, id),
+            "--status",
+            status,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        step.status.success(),
+        "status {status}: {}",
+        String::from_utf8_lossy(&step.stderr)
+    );
+}
+
+/// `deps.close_gating: block` refuses an explicit close while an open
+/// blocker exists — before any write, naming the blocker — and `--force`
+/// overrides. The refusal is a usage-class error (exit 2).
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_block_refuses_and_force_overrides() {
+    let dir = temp_dir("close-gating-block");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+    set_close_gating(&dir, "block");
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "a refusal is an error");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("cannot close") && stderr.contains(&blocker),
+        "the refusal names the open blocker: {stderr}"
+    );
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "the refusal writes nothing (before any mutation)"
+    );
+
+    let forced = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+            "--force",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        forced.status.success(),
+        "--force closes anyway: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// `deps.close_gating: report` closes with the bounded warning naming the
+/// open blockers (the write-warning channel on stderr for the human
+/// surface).
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_report_warns_and_closes() {
+    let dir = temp_dir("close-gating-report");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+    set_close_gating(&dir, "report");
+
+    let closed = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        closed.status.success(),
+        "report proceeds: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&closed.stderr);
+    assert!(
+        stderr.contains("warning:") && stderr.contains("BLOCKED-OPEN") && stderr.contains(&blocker),
+        "the warning names the open blocker: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The guard defaults to `off`: a blocked close sibling configuration
+/// keeps today's behaviour (no refusal, no warning).
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_defaults_off() {
+    let dir = temp_dir("close-gating-off");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+
+    let closed = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        closed.status.success(),
+        "off keeps closing: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&closed.stderr);
+    assert!(
+        !stderr.contains("BLOCKED-OPEN"),
+        "off never warns: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The guard also applies under the full FSM workflow: the refusal runs
+/// before the machine's close wall, and `--force` closes from
+/// `integrate`.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_block_applies_on_the_fsm_workflow() {
+    let dir = temp_dir("close-gating-fsm");
+    init_fsm_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    for status in ["in_progress", "review", "fix", "re_review", "integrate"] {
+        step_status(&dir, &blocked, status);
+    }
+    set_close_gating(&dir, "block");
+
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "the FSM vault refuses too");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("cannot close") && stderr.contains(&blocker),
+        "{stderr}"
+    );
+
+    let forced = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+            "--force",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        forced.status.success(),
+        "force closes from integrate: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
 // Built-in issue templates — `issue create --template <name>`
 // ---------------------------------------------------------------------------
 

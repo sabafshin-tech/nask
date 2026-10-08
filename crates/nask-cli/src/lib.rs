@@ -2068,8 +2068,8 @@ pub enum IssueCommands {
         /// Reopen a closed issue
         #[arg(long)]
         reopen: bool,
-        /// Bypass the close guard-rail: allow closing with unchecked
-        /// `## Subtasks` items
+        /// Bypass the close guard-rails: allow closing with unchecked
+        /// `## Subtasks` items or while an open blocker exists
         #[arg(long)]
         force: bool,
         /// Extra frontmatter field `KEY=VALUE` (repeatable; values parse

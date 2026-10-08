@@ -335,6 +335,45 @@ impl Vault {
         }
     }
 
+    /// The dependency close-guard policy from `nask.yaml`
+    /// (`deps.close_gating`: `off` | `report` | `block`). Loading is
+    /// per-call — the vault carries no cached config state. A missing
+    /// key yields the default ([`crate::close_guard::CloseGating::Off`]);
+    /// an unknown value errors loudly (a typo'd opt-in must never
+    /// silently fall back, the `conformance.writes` policy).
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Config`] when `deps.close_gating` holds an unknown
+    /// or non-string value.
+    pub fn close_gating(&self) -> Result<crate::close_guard::CloseGating, VaultError> {
+        let nask_yaml = self.root.join(".nask").join("nask.yaml");
+        let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
+        let Ok(mapping): Result<Mapping, _> = serde_yaml::from_str(&text) else {
+            return Ok(crate::close_guard::CloseGating::Off);
+        };
+        let Some(block) = mapping
+            .get(Value::String("deps".to_string()))
+            .and_then(Value::as_mapping)
+        else {
+            return Ok(crate::close_guard::CloseGating::Off);
+        };
+        match block.get(Value::String("close_gating".to_string())) {
+            None => Ok(crate::close_guard::CloseGating::Off),
+            Some(Value::String(value)) => {
+                crate::close_guard::CloseGating::parse(value).ok_or_else(|| {
+                    VaultError::Config(format!(
+                        "deps.close_gating must be `off`, `report`, or `block`, found: {value}"
+                    ))
+                })
+            }
+            Some(other) => Err(VaultError::Config(format!(
+                "deps.close_gating must be a string, found: {}",
+                serde_yaml::to_string(other).unwrap_or_default().trim()
+            ))),
+        }
+    }
+
     /// The declared user issue fields from `nask.yaml` (the
     /// `issue_fields:` block): additive over the fixed
     /// issue core — new fields only; frozen-core names and `kind: auto`

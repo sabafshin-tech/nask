@@ -2469,7 +2469,12 @@ pub fn link_findings(
                         line: 0,
                         column: 0,
                         message: format!(
-                            "{field}: {id} is a self-edge: an entity cannot depend on itself"
+                            "{field}: {id} is a self-edge: {}",
+                            if field == "blocks" {
+                                "an issue cannot block itself"
+                            } else {
+                                "an entity cannot depend on itself"
+                            }
                         ),
                     });
                 }

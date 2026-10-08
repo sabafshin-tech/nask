@@ -907,7 +907,8 @@ Options:
           Reopen a closed issue
 
       --force
-          Bypass the close guard-rail: allow closing with unchecked `## Subtasks` items
+          Bypass the close guard-rails: allow closing with unchecked `## Subtasks` items or while an
+          open blocker exists
 
       --field <KEY=VALUE>
           Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved

@@ -47,6 +47,12 @@ writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),
 | `conformance.link_self` | enum: error / warn / silent | silent | set | lenient | Self-link finding severity (opt-in) |
 | `conformance.strict` | bool | false | set | lenient | Undeclared headings become findings |
 
+## deps
+
+| Key | Kind | Default | Set | Strictness | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `deps.close_gating` | enum: off / report / block | off | set | fatal | Explicit-close dependency guard: block refuses while an open blocker exists, report closes with a warning naming the blockers, off (the default) keeps the unguarded behaviour |
+
 ## doc-types
 
 | Key | Kind | Default | Set | Strictness | Effect |

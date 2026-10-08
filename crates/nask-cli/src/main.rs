@@ -5655,12 +5655,19 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             for label in &remove_label {
                 issue.remove_label(label, &now)?;
             }
+            // The dependency close guard runs before any mutation
+            // (`deps.close_gating`); its report-mode warning prints after
+            // the write below.
+            let mut close_warning = None;
             if let Some(reason) = close {
-                if status_machine.fsm {
-                    issue.close_checked(&reason, &now, status_machine, force)?;
-                } else {
-                    issue.close(&reason, &now, force)?;
-                }
+                close_warning = nask_core::close_guard::close_issue(
+                    &vault,
+                    &mut issue,
+                    &reason,
+                    &now,
+                    status_machine,
+                    force,
+                )?;
                 // Static capture (locked hybrid): populate
                 // `linked_commits` from the dynamic query BEFORE the
                 // write, so the archived record carries the commits.
@@ -5684,6 +5691,12 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             // to the archive — the record is re-read, never the pre-write
             // memory).
             println!("version: {}", issue::read_issue(&vault, &id)?.version());
+            // The close guard's report-mode warning heads the warnings
+            // (the closed issue's file is compacted, so the cheap set
+            // below has nothing to read).
+            if let Some(warning) = &close_warning {
+                print_warning(warning);
+            }
             // Warnings: the opted-in body write's replacement notice
             // heads the list, then the produced artifact's cheap set
             // (stderr — the human-mode channel).
