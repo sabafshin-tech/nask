@@ -4141,8 +4141,8 @@ fn issue_summary(
 /// The `issue show --json` shape: the shared [`IssueSummary`] DTO — the
 /// SAME serializer the MCP issue tools return as structuredContent —
 /// plus the CLI-only `body` / `comments` and the dynamic `--links`
-/// payload under the same keys `issue links --json` and the
-/// `issue_links` tool use. Built from [`issue_summary`] so the two
+/// payload under the same keys `issue links --json` and the `read`
+/// `view: commits` face use. Built from [`issue_summary`] so the two
 /// surfaces cannot drift.
 #[derive(serde::Serialize)]
 struct IssueDetailJson {
@@ -4154,7 +4154,7 @@ struct IssueDetailJson {
     /// The threaded `## Comments` entries.
     comments: Vec<comment::DocComment>,
     /// Commits whose messages reference this issue (`--links`), in the
-    /// same shape the `issue_links` tool returns.
+    /// same shape the `read` `view: commits` face returns.
     #[serde(skip_serializing_if = "Option::is_none")]
     linked_commits: Option<Vec<nask_core::git_links::LinkedCommit>>,
     /// True when the `--links` commit walk was truncated.
@@ -5446,8 +5446,8 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 let mut detail = issue_detail(&issue, &machine, &hierarchy);
                 // --links is honored in JSON mode too: the dynamic git
                 // links ride along as `linked_commits` — the same
-                // [`nask_core::git_links::LinkedCommit`] DTO the
-                // `issue_links` tool serializes — plus the truncation
+                // [`nask_core::git_links::LinkedCommit`] DTO the `read`
+                // `view: commits` face serializes — plus the truncation
                 // flag.
                 if links {
                     match resolve_linked_commits(&vault, &issue.id) {
@@ -6116,8 +6116,8 @@ fn cmd_issue_links(vault: &Vault, id: &str, json: bool) -> anyhow::Result<()> {
 
     if json {
         // The shared [`IssueLinksResult`] DTO — the exact shape the
-        // `issue_links` tool returns as structuredContent (id + commits
-        // + truncation flag).
+        // `read` tool's `commits` view returns as structuredContent (id
+        // + commits + truncation flag).
         print_json(&IssueLinksResult {
             id: id.to_string(),
             commits,

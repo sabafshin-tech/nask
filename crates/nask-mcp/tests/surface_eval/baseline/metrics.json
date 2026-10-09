@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 72897.0,
+      "measured": 77549.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 18225.0,
+      "measured": 19388.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -38,13 +38,13 @@
       "expected_note": "unique winner != expected tool; investigate before folding"
     },
     "p_flag_pairs": {
-      "measured": 1.0,
+      "measured": 2.0,
       "expected_min": null,
       "expected_max": 11.0,
-      "expected_note": "ratified conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
+      "expected_note": "conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
     },
     "mean_c": {
-      "measured": 0.50278338262528,
+      "measured": 0.4907089994223231,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
@@ -97,7 +97,7 @@
       ],
       "expect_tool": "doc_list",
       "relaxed": false,
-      "candidates": 2
+      "candidates": 3
     },
     {
       "id": "issue-list",
@@ -109,7 +109,7 @@
       ],
       "expect_tool": "issue_list",
       "relaxed": false,
-      "candidates": 2
+      "candidates": 3
     },
     {
       "id": "read-section-view",
@@ -121,7 +121,7 @@
       ],
       "expect_tool": "doc_section_read",
       "relaxed": false,
-      "candidates": 14
+      "candidates": 15
     },
     {
       "id": "unified-edit",
@@ -157,7 +157,7 @@
       ],
       "expect_tool": "doc_frontmatter_get",
       "relaxed": false,
-      "candidates": 14
+      "candidates": 15
     },
     {
       "id": "frontmatter-set",
@@ -169,7 +169,7 @@
       ],
       "expect_tool": "doc_frontmatter_set",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "frontmatter-remove",
@@ -181,7 +181,7 @@
       ],
       "expect_tool": "doc_frontmatter_remove",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "codeblock-add",
@@ -193,7 +193,7 @@
       ],
       "expect_tool": "doc_codeblock_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "codeblock-edit",
@@ -205,7 +205,7 @@
       ],
       "expect_tool": "doc_codeblock_edit",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "codeblock-remove",
@@ -217,7 +217,7 @@
       ],
       "expect_tool": "doc_codeblock_remove",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "callout-add",
@@ -229,7 +229,7 @@
       ],
       "expect_tool": "doc_callout_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "details-add",
@@ -241,7 +241,7 @@
       ],
       "expect_tool": "doc_details_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "table-row-insert",
@@ -253,7 +253,7 @@
       ],
       "expect_tool": "doc_table_insert_row",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "table-column-insert",
@@ -265,7 +265,7 @@
       ],
       "expect_tool": "doc_table_insert_column",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "toc-compute",
@@ -277,7 +277,7 @@
       ],
       "expect_tool": "doc_toc",
       "relaxed": false,
-      "candidates": 14
+      "candidates": 15
     },
     {
       "id": "line-insert",
@@ -289,7 +289,7 @@
       ],
       "expect_tool": "doc_line_insert",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "line-replace",
@@ -301,7 +301,7 @@
       ],
       "expect_tool": "doc_line_replace",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "section-delete",
@@ -313,7 +313,7 @@
       ],
       "expect_tool": "doc_section_delete",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "section-move",
@@ -325,7 +325,7 @@
       ],
       "expect_tool": "doc_section_move",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "wikilink-add",
@@ -337,7 +337,7 @@
       ],
       "expect_tool": "doc_wikilink_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "wikilink-remove",
@@ -349,7 +349,7 @@
       ],
       "expect_tool": "doc_wikilink_remove",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "link-list-trio",
@@ -361,7 +361,7 @@
       ],
       "expect_tool": "doc_link_list",
       "relaxed": false,
-      "candidates": 8
+      "candidates": 9
     },
     {
       "id": "link-graph-view",
@@ -373,7 +373,19 @@
       ],
       "expect_tool": "doc_links",
       "relaxed": false,
-      "candidates": 14
+      "candidates": 15
+    },
+    {
+      "id": "issue-commits-view",
+      "class": "probe",
+      "family": "links",
+      "outcome": "UNIQUE",
+      "winners": [
+        "read/commits"
+      ],
+      "expect_tool": "issue_links",
+      "relaxed": false,
+      "candidates": 15
     },
     {
       "id": "link-add-external",
@@ -385,7 +397,7 @@
       ],
       "expect_tool": "doc_link_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "related-add",
@@ -397,7 +409,7 @@
       ],
       "expect_tool": "doc_related_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "supersedes-add",
@@ -409,7 +421,7 @@
       ],
       "expect_tool": "doc_supersedes_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "doc-comment-add",
@@ -421,7 +433,7 @@
       ],
       "expect_tool": "doc_comment_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "issue-create",
@@ -445,7 +457,7 @@
       ],
       "expect_tool": "issue_update",
       "relaxed": false,
-      "candidates": 1
+      "candidates": 2
     },
     {
       "id": "issue-comment-add",
@@ -457,7 +469,7 @@
       ],
       "expect_tool": "issue_comment_add",
       "relaxed": false,
-      "candidates": 31
+      "candidates": 34
     },
     {
       "id": "subtask-set",
@@ -614,7 +626,7 @@
     "links": {
       "core": 2,
       "core_unique": 2,
-      "all": 5,
+      "all": 6,
       "sdr": 1.0
     },
     "query_search_vault": {
@@ -632,21 +644,28 @@
   },
   "flagged_pairs": [
     {
+      "a": "config",
+      "b": "config_set",
+      "nsim": 1.0,
+      "dsim": 0.25319941158372367,
+      "ssim": 0.5
+    },
+    {
       "a": "issue_create",
       "b": "issue_update",
       "nsim": 0.5,
-      "dsim": 0.2998401957887582,
+      "dsim": 0.29867095069901123,
       "ssim": 0.7272727272727273
     }
   ],
   "resources": {
     "captured_from": "nask_mcp::resource_listing(&vault) + nask_core::resources::read_resource_uri",
     "listing_note": "listing_bytes = UTF-8 bytes of the compact [{uri, name, description_bytes}] projection (the wire listing carries the same entries plus caching hints); served_bytes per entry is the read dispatch's text length",
-    "entry_count": 85,
-    "static_count": 28,
+    "entry_count": 87,
+    "static_count": 30,
     "template_count": 57,
-    "listing_bytes": 7780,
-    "served_total_bytes": 324204,
+    "listing_bytes": 7959,
+    "served_total_bytes": 342442,
     "entries": [
       {
         "uri": "nask://schema",
@@ -658,7 +677,7 @@
         "uri": "nask://guide",
         "name": "Nask vault guide",
         "description_bytes": 63,
-        "served_bytes": 6550
+        "served_bytes": 6935
       },
       {
         "uri": "nask://guide/overview",
@@ -688,25 +707,25 @@
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 7503
+        "served_bytes": 8516
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 2984
+        "served_bytes": 4114
       },
       {
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 2474
+        "served_bytes": 2676
       },
       {
         "uri": "nask://guide/validation",
         "name": "Validation, lint, and doctor",
         "description_bytes": 81,
-        "served_bytes": 4021
+        "served_bytes": 4134
       },
       {
         "uri": "nask://guide/troubleshooting",
@@ -724,19 +743,25 @@
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3107
+        "served_bytes": 3290
+      },
+      {
+        "uri": "nask://guide/mcp",
+        "name": "Using nask as an MCP server",
+        "description_bytes": 120,
+        "served_bytes": 5513
       },
       {
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 15127
+        "served_bytes": 16387
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 90,
-        "served_bytes": 6218
+        "served_bytes": 6462
       },
       {
         "uri": "nask://reference/query-dsl",
@@ -754,25 +779,25 @@
         "uri": "nask://reference/cli",
         "name": "CLI command index",
         "description_bytes": 67,
-        "served_bytes": 2567
+        "served_bytes": 2611
       },
       {
         "uri": "nask://reference/lint",
         "name": "Lint rules: nask policy and the rumdl catalogue",
         "description_bytes": 138,
-        "served_bytes": 21084
+        "served_bytes": 21277
       },
       {
         "uri": "nask://config/reference",
         "name": "Configuration reference",
-        "description_bytes": 199,
-        "served_bytes": 9749
+        "description_bytes": 163,
+        "served_bytes": 10418
       },
       {
         "uri": "nask://config/overview",
         "name": "Configuration overview",
         "description_bytes": 74,
-        "served_bytes": 4725
+        "served_bytes": 4976
       },
       {
         "uri": "nask://config/doc-types",
@@ -784,13 +809,13 @@
         "uri": "nask://config/issue-types",
         "name": "Configuring issue types and fields",
         "description_bytes": 97,
-        "served_bytes": 3031
+        "served_bytes": 2997
       },
       {
         "uri": "nask://config/workflows",
         "name": "Configuring workflows",
         "description_bytes": 79,
-        "served_bytes": 4565
+        "served_bytes": 4554
       },
       {
         "uri": "nask://config/templates",
@@ -802,19 +827,25 @@
         "uri": "nask://config/conformance",
         "name": "Configuring conformance, sections, and lint",
         "description_bytes": 72,
-        "served_bytes": 3904
+        "served_bytes": 4127
       },
       {
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
         "description_bytes": 81,
-        "served_bytes": 2598
+        "served_bytes": 2724
       },
       {
         "uri": "nask://config/gating",
         "name": "Configuring tool gating",
         "description_bytes": 75,
-        "served_bytes": 2257
+        "served_bytes": 2373
+      },
+      {
+        "uri": "nask://config/environment",
+        "name": "Environment overrides",
+        "description_bytes": 139,
+        "served_bytes": 6648
       },
       {
         "uri": "nask://template/adr",
@@ -898,7 +929,7 @@
         "uri": "nask://template/design",
         "name": "design template",
         "description_bytes": 60,
-        "served_bytes": 4592
+        "served_bytes": 4562
       },
       {
         "uri": "nask://template/design-doc",
@@ -1160,8 +1191,8 @@
       }
     ],
     "advisory": {
-      "listing_bytes_min": 6224.0,
-      "listing_bytes_max": 9336.0,
+      "listing_bytes_min": 6367.0,
+      "listing_bytes_max": 9551.0,
       "note": "vault-derived resources listing; advisory +/-20% drift band (findings input, never an auto-trigger)"
     }
   }

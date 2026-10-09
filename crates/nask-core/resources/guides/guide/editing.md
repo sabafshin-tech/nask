@@ -27,8 +27,9 @@ current one, and any current token works — the token is a freshness
 proof, not a capability. When managed content is hidden (a
 History/Comments tail or managed frontmatter fields), the payload's
 `hidden` manifest names each hidden span and `hidden_hint` points at
-the two ways to get it: re-read with `all: true`, or use
-`list_elements` for the structured inventories.
+the two ways to get it: re-read with `all: true`, or use the comments
+tool for the comment thread and `list_elements` for the other
+structured inventories.
 
 ## Edit batches
 
@@ -47,7 +48,8 @@ The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops
 (`link_edit`/`link_remove`, the codeblock/details edit/remove pair,
 `table_insert_column`, index-mode adds), the set/remove family,
-`delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`, and
+`delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`,
+`comment_update`, and
 `search_replace` are token-mandatory (an absent token rejects with the
 typed `precondition_required` outcome). The append/insert classes
 (`comment_add`, `item_add`, `callout_add`, `related_add`, `link_add`,
@@ -111,6 +113,22 @@ The payload key is per op family, identical on both transports:
 coordinate splices carry `text` (the `{"kind", "range"|"section",
 "text"}` elements on the CLI `--batch` flag and the MCP `operations`
 array), while element ops carry `content`.
+
+## Comments
+
+Comments are threaded, append-only records in a managed `## Comments`
+section (a doc body section or an issue's struct-threaded comments).
+The comments tool is the one surface for them on both entities: `op:
+list` enumerates the thread, `op: show` with a `comment_id` returns one
+comment verbatim (a top-level comment with its reply subtree, or a
+reply on its own — reach this path directly instead of enumerating to
+find one), `op: add` appends a comment (with `reply_to` for a reply
+nested one level deep), and `op: update` with a `comment_id` and a new
+`body` replaces an existing comment's text. Ids are `c1`, `c2`, ...;
+replies are `c1-r1`, `c1-r2`, .... The CLI keeps `nask doc comment` /
+`nask issue comment` porcelain for `list`, `show`, and `add` over the
+same core seam; `update` is wire-only. The same ops are available to
+`edit` as the `comment_add` and `comment_update` element ops.
 
 ## Rename a file stem
 

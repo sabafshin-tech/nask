@@ -104,7 +104,8 @@ pub struct IssueListResult {
     pub issues: Vec<IssueSummary>,
 }
 
-/// Result of `issue_links`.
+/// Result of the CLI `issue links` leaf — the same payload the `read`
+/// tool's `commits` view serves on the wire.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct IssueLinksResult {
     /// The queried issue id.

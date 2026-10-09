@@ -625,8 +625,8 @@ async fn gate4_read_edit_edit_token_coherence() -> anyhow::Result<()> {
 /// The EXACT `tools: {preset: safe}` MCP membership: the
 /// destructive-deny preset is named `safe`. The destructive router
 /// tools (`doc_create`, `doc_import`, `doc_rename`, `edit`, `delete`,
-/// and `issue_archive`) are removed from `tools/list`; the safe tracker
-/// writes (`issue_create`/`issue_update`/`issue_links`), the
+/// `comments`, and `issue_archive`) are removed from `tools/list`; the
+/// safe tracker writes (`issue_create`/`issue_update`), the
 /// non-destructive `restore`, and the derived-state `reindex` stay,
 /// along with every read/search tool. A drift in either direction
 /// fails this gate loudly.
@@ -639,7 +639,6 @@ async fn gate5_safe_preset_pins_exact_tool_membership() -> anyhow::Result<()> {
         "config",
         "config_set",
         "issue_create",
-        "issue_links",
         "issue_update",
         "list",
         "list_elements",

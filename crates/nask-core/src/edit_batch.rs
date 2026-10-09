@@ -453,13 +453,14 @@ impl Snapshot {
         // never hard failures). Bounds errors are already loud above.
         let note = degenerate_read_note(&self.text, total);
         // The manifest names its own recovery — one
-        // payload-level pointer naming the `all` flag and the structured
-        // `list_elements` path, present exactly when content is hidden.
+        // payload-level pointer naming the `all` flag, the comments
+        // tool for the thread, and `list_elements` for the other
+        // structured inventories, present exactly when content is hidden.
         let hidden_hint = (!hidden_ranges.is_empty()).then(|| {
-            "hidden managed content is served on demand: re-read with `all: true` to \
-             include these lines (each flagged `protected`), or use \
-             `list_elements` for the structured inventories (comments, related, \
-             subtasks)"
+            "hidden managed content is served on demand: re-read with all: true to \
+             include these lines (each flagged protected), or use the comments tool \
+             for the comment thread and list_elements for the other structured \
+             inventories (related, subtasks)"
                 .to_string()
         });
         Ok(NumberedRead {

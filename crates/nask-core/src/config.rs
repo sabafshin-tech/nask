@@ -1590,7 +1590,7 @@ fn unknown_and_misplaced_placements(
 /// domain, or the guard-shape scan). Similarity is retained for exactly one
 /// decision — whether the close guard refuses — and that exception is scoped to
 /// the single closed name `close_gating`, whose false-positive set is empty
-/// over the registry ([`is_close_gating_name`], [`NEAR_MATCH_FLOOR`]). Unrelated
+/// over the registry (the close-spelling matcher and its near-match floor). Unrelated
 /// top-level keys stay tolerated, and a misspelled block name carrying no guard
 /// child is tolerated too — the load-bearing case is the one that carries the
 /// guard child. The walk is registry-derived (a block's known children are its
@@ -1611,7 +1611,7 @@ pub fn block_key_findings(text: &str) -> Vec<String> {
 /// variant, or a close spelling) anywhere else — the typo'd, misplaced, and
 /// misspelled-block spellings of the opt-in, whatever their position or value
 /// shape. The guard-shaped half comes from the one whole-document guard scan
-/// ([`guard_scan_mapping`]), so a guard key is loud and refused in the same
+/// (the whole-document guard scan), so a guard key is loud and refused in the same
 /// places. [`Vault::close_gating`] refuses on a non-empty result: a wrong key
 /// must not fall open.
 #[must_use]

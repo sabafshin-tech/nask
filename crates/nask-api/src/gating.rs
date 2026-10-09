@@ -29,6 +29,9 @@ pub const TOOL_ANNOTATIONS: &[(&str, bool)] = &[
     // The archive hydrate verb — non-destructive (it
     // writes a markdown projection; the archive record is kept).
     ("archive_hydrate", false),
+    // The unified comments surface: it both reads and writes, and the
+    // update op replaces an existing comment body — destructive.
+    ("comments", true),
     ("config", false),
     ("config_set", false),
     ("delete", true),
@@ -42,7 +45,6 @@ pub const TOOL_ANNOTATIONS: &[(&str, bool)] = &[
     // Destructive: removes compacted markdown files; content preserved archive-side.
     ("issue_archive", true),
     ("issue_create", false),
-    ("issue_links", false),
     ("issue_update", false),
     ("list", false),
     ("list_elements", false),

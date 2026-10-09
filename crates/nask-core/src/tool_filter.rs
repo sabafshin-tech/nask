@@ -29,7 +29,7 @@ pub enum ToolPreset {
     /// All tools enabled (the default — no breaking change).
     All,
     /// Deny all tools with `destructive = true`; safe writes (the
-    /// tracker: `issue_create`/`issue_update`/`issue_links`) pass.
+    /// tracker: `issue_create`/`issue_update`) pass.
     /// Named `safe` deliberately — not `read-only`: safe tracker writes
     /// remain enabled, so a read-only name would misstate the contract.
     Safe,

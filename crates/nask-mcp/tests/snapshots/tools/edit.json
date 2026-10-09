@@ -943,6 +943,30 @@
           },
           {
             "additionalProperties": false,
+            "description": "Replace an existing comment's body on the batch target's managed\n`## Comments` — a doc body section OR an issue's struct-threaded\ncomments (live or archived). The comment's id, author, and\ncreation time are preserved; an issue records the edit in its\nhistory.",
+            "properties": {
+              "body": {
+                "description": "The replacement comment body (free text; may span lines).",
+                "type": "string"
+              },
+              "comment_id": {
+                "description": "The comment id to update (`c1`, `c2`, ...; a reply is `c1-r1`).",
+                "type": "string"
+              },
+              "op": {
+                "const": "comment_update",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "comment_id",
+              "body"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "Insert line(s) after (or, with `before`, before) a target line\nof the batch target's text — doc or issue. The address is\nresolved tolerantly against a fresh snapshot, so the op runs\nALONE in its batch.",
             "properties": {
               "anchor": {

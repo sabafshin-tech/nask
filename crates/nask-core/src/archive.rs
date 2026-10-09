@@ -624,6 +624,15 @@ pub enum DeltaAction {
         /// Optional reply target (the comment id, `c<N>`).
         reply_to: Option<String>,
     },
+    /// `Issue::update_comment` — replaces an existing comment's body
+    /// (id, author, and creation time preserved), appends
+    /// `comment updated: <id>` to history, bumps `updated_at`.
+    CommentUpdate {
+        /// The comment id to update (`c<N>`, or a reply `c<N>-r<N>`).
+        comment_id: String,
+        /// The replacement comment body.
+        body: String,
+    },
     /// The archived subtask toggle: flips the body marker, refreshes the
     /// structured `subtasks` state, appends the `subtask <n> done|undone`
     /// history entry, bumps `updated_at`.
@@ -665,6 +674,11 @@ impl DeltaAction {
             } => {
                 issue
                     .add_comment(body, author, at, reply_to.as_deref())
+                    .map_err(|error| ArchiveError::Issue(IssueError::Parse(error.to_string())))?;
+            }
+            Self::CommentUpdate { comment_id, body } => {
+                issue
+                    .update_comment(comment_id, body, at)
                     .map_err(|error| ArchiveError::Issue(IssueError::Parse(error.to_string())))?;
             }
             Self::SubtaskSet {
@@ -1466,6 +1480,49 @@ pub fn archive_comment_add(
             body: body.to_string(),
             author: author.to_string(),
             reply_to: reply_to.map(str::to_string),
+        },
+        &record,
+    )?;
+    append_line_impl(&locked.path, &[line])?;
+    Ok(comment)
+}
+
+/// Replace an existing comment's body on an **archived** issue by direct
+/// JSON mutation: the record's `comments` state is updated in place
+/// ([`crate::issue::Issue::update_comment`] — id, author, and creation
+/// time preserved), `comment updated: <id>` is appended to history,
+/// `updated_at` is bumped, and the corrected record is appended with a
+/// fresh canonical-line hash. No markdown round-trip. The whole
+/// read-modify-append is one per-archive-path critical section, so a
+/// concurrent process can never derive a corrected record from a stale
+/// snapshot.
+///
+/// # Errors
+///
+/// [`ArchiveError::NotFound`] when the id is not archived;
+/// [`ArchiveError::Issue`] for comment errors (unknown id, empty body,
+/// malformed section).
+pub fn archive_comment_update(
+    vault: &Vault,
+    id: &str,
+    comment_id: &str,
+    body: &str,
+    at: &str,
+) -> Result<crate::comment::DocComment, ArchiveError> {
+    let mut locked = read_archived_for(vault, id)?;
+    let Some(mut record) = locked.record.take() else {
+        return Err(ArchiveError::NotFound(id.to_string()));
+    };
+    let comment = record
+        .update_comment(comment_id, body, at)
+        .map_err(|error| ArchiveError::Issue(IssueError::Parse(error.to_string())))?;
+    let line = emitted_line_for(
+        &locked.path,
+        id,
+        at,
+        &DeltaAction::CommentUpdate {
+            comment_id: comment_id.to_string(),
+            body: body.to_string(),
         },
         &record,
     )?;
@@ -2450,6 +2507,7 @@ pub fn inspect_archived(
                 Ok(ParsedRecord::Delta(delta)) if delta.id == id => {
                     let action = match &delta.action {
                         DeltaAction::CommentAdd { .. } => "comment_add",
+                        DeltaAction::CommentUpdate { .. } => "comment_update",
                         DeltaAction::SubtaskSet { .. } => "subtask_set",
                         DeltaAction::HistoryAppend { .. } => "history_append",
                     };

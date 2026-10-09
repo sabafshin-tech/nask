@@ -408,6 +408,22 @@ expect_tool = "doc_links"
 target = "TEST-doc001"
 
 [[case]]
+id = "issue-commits-view"
+class = "probe"
+family = "links"
+verb = "list"
+# The issue-links surface routes through read(view=commits) — the
+# retired name routes via op_map (tool = read, op = commits); the wire
+# params name the folded arg keys (target/view).
+object = "commits"
+entity = "issue"
+expect_tool = "issue_links"
+
+[case.params]
+target = "TEST-iss001"
+view = "commits"
+
+[[case]]
 id = "link-add-external"
 class = "probe"
 family = "links"

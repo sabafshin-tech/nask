@@ -254,3 +254,48 @@ fn add_accepts_the_canonical_and_bare_section_shapes() {
         .expect("the bare section still writes");
     assert_eq!(comments(&change.text).expect("parses").len(), 2);
 }
+
+#[test]
+fn update_replaces_the_body_and_preserves_identity() {
+    use nask_core::comment::comment_update;
+    let body = comment_add("# Doc\n", "Original", "Alice", "2026-08-06T18:17:53Z", None)
+        .expect("first comment")
+        .text;
+    let body = comment_add(&body, "Reply", "Bob", "2026-08-06T18:18:00Z", Some("c1"))
+        .expect("reply")
+        .text;
+    let change = comment_update(&body, "c1", "Revised").expect("update");
+    assert_eq!(change.comment.id, "c1");
+    assert_eq!(change.comment.author, "Alice", "author preserved");
+    assert_eq!(
+        change.comment.at, "2026-08-06T18:17:53Z",
+        "timestamp preserved"
+    );
+    assert_eq!(change.comment.body, "Revised");
+    let parsed = comments(&change.text).expect("parses");
+    assert_eq!(parsed[0].body, "Revised");
+    assert_eq!(parsed[0].replies.len(), 1, "replies survive the rewrite");
+
+    // A reply updates by its own id.
+    let change = comment_update(&body, "c1-r1", "Revised reply").expect("reply update");
+    assert_eq!(change.comment.id, "c1-r1");
+    assert_eq!(change.comment.body, "Revised reply");
+    let parsed = comments(&change.text).expect("parses");
+    assert_eq!(parsed[0].replies[0].body, "Revised reply");
+}
+
+#[test]
+fn update_rejects_unknown_ids_and_empty_bodies() {
+    use nask_core::comment::comment_update;
+    let body = comment_add("# Doc\n", "Original", "Alice", "2026-08-06T18:17:53Z", None)
+        .expect("first comment")
+        .text;
+    assert_eq!(
+        comment_update(&body, "c9", "x"),
+        Err(CommentError::CommentNotFound("c9".to_string()))
+    );
+    assert_eq!(
+        comment_update(&body, "c1", "   "),
+        Err(CommentError::EmptyBody)
+    );
+}

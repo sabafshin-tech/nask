@@ -44,6 +44,24 @@
       ]
     }
   },
+  "comments": {
+    "cli": null,
+    "mcp": {
+      "properties": [
+        "target",
+        "op",
+        "comment_id",
+        "body",
+        "reply_to",
+        "expect_version",
+        "full_payload"
+      ],
+      "required": [
+        "target",
+        "op"
+      ]
+    }
+  },
   "config": {
     "cli": {
       "flags": [
@@ -505,35 +523,6 @@
       ],
       "required": [
         "title"
-      ]
-    }
-  },
-  "issue_links": {
-    "cli": {
-      "flags": [
-        {
-          "name": "--json",
-          "required": false
-        }
-      ],
-      "positionals": [
-        {
-          "name": "id",
-          "required": true
-        }
-      ]
-    },
-    "cli_path": [
-      "issue",
-      "links"
-    ],
-    "mcp": {
-      "properties": [
-        "id",
-        "full_payload"
-      ],
-      "required": [
-        "id"
       ]
     }
   },

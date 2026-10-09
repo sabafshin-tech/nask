@@ -1217,9 +1217,9 @@ fn collect_op_consts(value: &serde_json::Value, out: &mut Vec<String>) {
 }
 
 /// Recursive walk collecting the string values of flat enum properties
-/// named exactly `scope`, `element`, `view`, or `kind` (the routed-view
-/// discriminators; same convention: the discriminator is an enum
-/// property, not a oneOf member `op`, so the harness must extract it
+/// named exactly `scope`, `element`, `view`, `kind`, or `op` (the
+/// routed-view discriminators; same convention: the discriminator is an
+/// enum property, not a oneOf member `op`, so the harness must extract it
 /// mechanically or routed resolution cannot happen). schemars 1
 /// serializes the unit enum behind a `$ref` to a `$defs` entry whose
 /// members are `{"const": "<value>"}` records, so after
@@ -1228,7 +1228,7 @@ fn collect_op_consts(value: &serde_json::Value, out: &mut Vec<String>) {
 fn collect_flat_enums(value: &serde_json::Value, out: &mut Vec<String>) {
     match value {
         serde_json::Value::Object(map) => {
-            for key in ["scope", "element", "view", "kind"] {
+            for key in ["scope", "element", "view", "kind", "op"] {
                 if let Some(prop) = map.get(key) {
                     collect_const_strings(prop, out);
                 }

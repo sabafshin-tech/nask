@@ -282,3 +282,9 @@ op = "issue"
 [map.issue_subtask_set]
 tool = "issue_update"
 op = "subtask"
+
+# The issue-links surface folded into `read` as `view: commits`; the
+# retired name routes via (tool = read, op = commits).
+[map.issue_links]
+tool = "read"
+op = "commits"

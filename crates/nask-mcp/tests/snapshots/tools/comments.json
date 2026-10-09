@@ -1,0 +1,93 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  },
+  "description": "Read and write doc or issue comments. To read one comment by id, pass comment_id with op show: it returns that comment verbatim with its replies; do not enumerate to find one. op list enumerates the thread, op add appends a comment (reply_to nests it under one), op update replaces an existing comment body. Details: nask://guide/editing.",
+  "inputSchema": {
+    "$defs": {
+      "CommentOp": {
+        "description": "The op of a [`comments`] call: enumerate the thread, fetch one comment\nby id, append a comment, or replace an existing comment's body.",
+        "oneOf": [
+          {
+            "const": "list",
+            "description": "Enumerate the target's comment thread.",
+            "type": "string"
+          },
+          {
+            "const": "show",
+            "description": "Fetch one comment by id (a top-level comment with its reply\nsubtree, or a reply on its own).",
+            "type": "string"
+          },
+          {
+            "const": "add",
+            "description": "Append a comment (or, with `reply_to`, a reply nested under an\nexisting top-level comment).",
+            "type": "string"
+          },
+          {
+            "const": "update",
+            "description": "Replace an existing comment's body (id, author, and creation time\npreserved).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "body": {
+        "default": null,
+        "description": "The comment body (free text; may span lines) — required for add\nand update.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "comment_id": {
+        "default": null,
+        "description": "The comment id (`c1`, `c2`, ...; a reply is `c1-r1`) — required\nfor show and update; the id scheme is per-target and stable.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expect_version": {
+        "default": null,
+        "description": "Expect-version token for the target's current bytes. Optional\non `add` (without a token the write proceeds safely on its own;\na supplied token is still enforced) and required on `update` —\nan absent token where the operation requires one is the typed\n`precondition_required` outcome, never a transport error. The\nread ops (`list`/`show`) ignore it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "op": {
+        "$ref": "#/$defs/CommentOp",
+        "description": "The op to run: list, show, add, update."
+      },
+      "reply_to": {
+        "default": null,
+        "description": "Reply to an existing top-level comment id (e.g. `c1`); replies\nnest one level deep. `add` only.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "target": {
+        "description": "Doc id/stem/path under docs/, or an issue id (live or archived).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "target",
+      "op"
+    ],
+    "type": "object"
+  },
+  "name": "comments"
+}

@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, deps, subtask); items carry the indexes the write ops address; `item_id` selects one comment by id. Details: nask://reference/op.",
+  "description": "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, deps, subtask); items carry the indexes the write ops address; item_id selects one comment by id. The comment kind is the enumeration alias of the comments tool, which also writes. Details: nask://reference/op.",
   "inputSchema": {
     "$defs": {
       "ListElement": {

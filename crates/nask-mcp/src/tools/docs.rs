@@ -8,6 +8,8 @@
 //! (`nask_core::unified::read_view`); the doc listing summary renders
 //! in the `tools::listing` module behind the unified `list` tool.
 
+use std::sync::Arc;
+
 use nask_api::{DocImportFileResult, DocImportResult, DocRenameResult, DocSummary};
 use nask_core::{doc, params, unified::UnifiedEditResult, vault::Vault};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
@@ -61,7 +63,7 @@ impl NaskServer {
 
     /// Unified read of any target, switched by view.
     #[tool(
-        description = "Read any vault target by view (full, map, slice, markdown, version, meta, section, table, toc, links, integrity, neighbors, path, overview); get the token from a version-returning view. Details: nask://reference/read.",
+        description = "Read any vault target by view (full, map, slice, markdown, version, meta, section, table, toc, links, integrity, neighbors, path, overview, commits); get the token from a version-returning view. Details: nask://reference/read.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,
@@ -87,12 +89,14 @@ impl NaskServer {
         };
         // Every view resolves the target (a vault scan) and reads files;
         // the graph views additionally walk and parse the vault when
-        // cold — blocking work on the blocking pool.
+        // cold — blocking work on the blocking pool. The `commits` view
+        // reuses the server's HEAD-keyed linked-commits cache.
         let vault = self.vault.clone();
         let target = args.target;
         let view = args.view;
+        let cache = Arc::clone(&self.linked_cache);
         let result = tokio::task::spawn_blocking(move || {
-            nask_core::unified::read_view(&vault, &target, view, &options)
+            nask_core::unified::read_view_cached(&vault, &target, view, &options, Some(&cache))
                 // Read failures ride the ONE envelope shape.
                 .map_err(crate::tools::ToolError::rejection)
         })
@@ -582,8 +586,10 @@ pub struct ReadArgs {
     /// `section`/`table`/`toc`/`links`, `integrity` (the
     /// link-integrity report of a file target), `neighbors` (the typed
     /// N-hop neighborhood of any resolvable target), `path` (the
-    /// shortest typed path to `to`), or `overview` (the deterministic
-    /// whole-vault summary — the `target` param is ignored). Each view
+    /// shortest typed path to `to`), `overview` (the deterministic
+    /// whole-vault summary — the `target` param is ignored), or
+    /// `commits` (the git commits linked to an issue by commit-message
+    /// references — `target` is an issue id). Each view
     /// value's description lists the parameters it accepts; a parameter
     /// that does not apply to the chosen view is rejected loudly.
     #[serde(default)]
