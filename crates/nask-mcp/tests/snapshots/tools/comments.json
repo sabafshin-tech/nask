@@ -55,7 +55,7 @@
       },
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the target's current bytes. Optional:\nwithout a token a supplied-token-free call proceeds safely on its\nown bytes; if you supply one it is enforced, so a stale token is\nrejected loudly.",
+        "description": "Expect-version token for the target's current bytes. Optional\non `add` (without a token the write proceeds safely on its own;\na supplied token is still enforced) and required on `update` —\nan absent token where the operation requires one is the typed\n`precondition_required` outcome, never a transport error. The\nread ops (`list`/`show`) ignore it.",
         "type": [
           "string",
           "null"

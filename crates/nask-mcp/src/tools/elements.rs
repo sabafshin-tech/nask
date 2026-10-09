@@ -12,7 +12,7 @@
 //! (`nask_core::unified::list_elements`). Section and table reads are
 //! the `read` tool's `section`/`table` views.
 
-use nask_core::unified::{ListElement, list_elements};
+use nask_core::unified::{CommentOp, ListElement, list_elements};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
 
@@ -72,10 +72,16 @@ impl NaskServer {
         &self,
         Parameters(args): Parameters<CommentsArgs>,
     ) -> Result<Json<nask_core::unified::CommentsResult>, crate::tools::ToolError> {
-        // The mutating ops are read-modify-write cycles: hold the
-        // per-vault mutation lock across the whole call so a concurrent
-        // tool call cannot write a stale snapshot over this one.
-        let _guard = self.mutation_lock.lock().await;
+        // The mutating ops (`add`/`update`) are read-modify-write cycles:
+        // hold the per-vault mutation lock across the whole call so a
+        // concurrent tool call cannot write a stale snapshot over this
+        // one. The read ops (`list`/`show`) only read the resolved target
+        // and take no lock.
+        let _guard = if matches!(args.op, CommentOp::Add | CommentOp::Update) {
+            Some(self.mutation_lock.lock().await)
+        } else {
+            None
+        };
         let vault = self.vault.clone();
         let target = args.target;
         let op = args.op;
@@ -146,10 +152,77 @@ pub struct CommentsArgs {
     /// nest one level deep. `add` only.
     #[serde(default)]
     pub reply_to: Option<String>,
-    /// Expect-version token for the target's current bytes. Optional:
-    /// without a token a supplied-token-free call proceeds safely on its
-    /// own bytes; if you supply one it is enforced, so a stale token is
-    /// rejected loudly.
+    /// Expect-version token for the target's current bytes. Optional
+    /// on `add` (without a token the write proceeds safely on its own;
+    /// a supplied token is still enforced) and required on `update` —
+    /// an absent token where the operation requires one is the typed
+    /// `precondition_required` outcome, never a transport error. The
+    /// read ops (`list`/`show`) ignore it.
     #[serde(default)]
     pub expect_version: Option<String>,
+}
+
+#[cfg(test)]
+mod lock_tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths; module-level exemption per rust-guidelines §Lints"
+    )]
+    use super::*;
+    use nask_core::vault::Vault;
+    use std::time::Duration;
+
+    /// The read ops (`list`/`show`) are pure reads and must not serialise
+    /// on the per-vault mutation lock. While the lock is held, a spawned
+    /// `comments {op: list}` must still complete; only the mutating ops
+    /// (`add`/`update`) take the lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn comments_read_ops_do_not_park_on_the_mutation_lock() -> anyhow::Result<()> {
+        let root = nask_core::test_support::scratch_path(format!(
+            "nask-mcp-comments-read-lock-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let server =
+            crate::NaskServer::with_vault(Vault::init(&root, "TEST")?).expect("server with vault");
+        let doc = nask_core::doc::create_doc_with_fields(
+            &server.vault,
+            "doc",
+            "Comment host",
+            None,
+            None,
+            &[],
+        )
+        .expect("doc created");
+        let doc_id = doc.field_str("id").expect("doc id").clone();
+
+        // Hold the per-vault mutation lock for the observation window: a
+        // read op must not park on it.
+        let guard = server.mutation_lock.lock().await;
+        let server_for_read = server.clone();
+        let handle = tokio::spawn(async move {
+            server_for_read
+                .comments(Parameters(CommentsArgs {
+                    target: doc_id,
+                    op: CommentOp::List,
+                    comment_id: None,
+                    body: None,
+                    reply_to: None,
+                    expect_version: None,
+                }))
+                .await
+        });
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("comments list must not park on the mutation lock");
+        let result = outcome.expect("comments task joins");
+        assert!(
+            result.is_ok(),
+            "comments list must succeed while the mutation lock is held: {:?}",
+            result.as_ref().err()
+        );
+        drop(guard);
+        Ok(())
+    }
 }

@@ -152,8 +152,8 @@ pub struct NaskServer {
     /// serialization.
     target_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// The shared linked-commits cache (HEAD-oid-keyed, one per
-    /// server/vault). The MCP server is long-lived, so repeated
-    /// `issue_links` calls and close-time captures with an unchanged
+    /// server/vault). The MCP server is long-lived, so repeated `read`
+    /// `view: commits` calls and close-time captures with an unchanged
     /// HEAD reuse the walk — building a fresh cache per call would
     /// make the cache inert. The CLI is single-shot per invocation
     /// and uses a fresh cache by design.

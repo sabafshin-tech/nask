@@ -102,11 +102,11 @@ fn unknown_fields_are_denied_on_the_wire() {
 
 #[test]
 fn target_alias_is_accepted_on_issue_ref_params() {
-    // The 14-tool surface names the subject `target` on
-    // read/edit/list_elements but `id` on issue_links — a client
-    // pattern-matching across tools sends `target` and trips
-    // deny_unknown_fields. The id-named tools accept `target` as a
-    // serde alias (zero wire break; `id` stays canonical).
+    // The MCP surface names the subject `target` on
+    // read/edit/list_elements, while the id-named params keep `id`
+    // canonical — a client pattern-matching across tools sends `target`
+    // and trips deny_unknown_fields. The id-named tools accept `target`
+    // as a serde alias (zero wire break; `id` stays canonical).
     let aliased: IssueRefParams =
         serde_json::from_value(serde_json::json!({"target": "NASK-lrmr"}))
             .expect("target alias accepted");

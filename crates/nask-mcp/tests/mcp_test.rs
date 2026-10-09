@@ -20212,6 +20212,28 @@ async fn comments_tool_lists_shows_adds_and_updates_on_docs_and_issues() -> anyh
             .await?;
         assert!(stale.is_error.unwrap_or(false), "stale token must reject");
 
+        // The token contract is op-aware: `update` is token-mandatory,
+        // so an absent token rejects with the typed precondition class.
+        let no_token = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "update",
+                    "comment_id": "c1",
+                    "body": "no token"
+                }))),
+            )
+            .await?;
+        assert!(
+            no_token.is_error.unwrap_or(false),
+            "update without a token must reject (token-mandatory class)"
+        );
+        assert!(
+            first_text(&no_token).contains("missing version token"),
+            "the rejection names the missing token: {}",
+            first_text(&no_token)
+        );
+
         // An unknown id rejects loudly on show.
         let missing = client
             .call_tool(
@@ -20227,5 +20249,41 @@ async fn comments_tool_lists_shows_adds_and_updates_on_docs_and_issues() -> anyh
 
     teardown(server_handle, client).await;
     fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+/// The `comments` tool's `expect_version` schema must state the
+/// op-aware token contract: `update` is token-mandatory and `add` is the
+/// relaxed append class. A description that presents the token as
+/// unconditionally optional is a false contract — it would tell a client
+/// to omit the token on the one op that requires it.
+#[tokio::test]
+async fn comments_tool_expect_version_description_states_the_op_aware_contract()
+-> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("comments-desc"), "TEST")?).await;
+    let tools = client.list_all_tools().await?;
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "comments")
+        .expect("comments tool");
+    let schema = serde_json::to_value(&tool.input_schema).expect("comments input schema");
+    let description = schema["properties"]["expect_version"]["description"]
+        .as_str()
+        .expect("expect_version description");
+    let flat = description.replace('\n', " ");
+    assert!(
+        flat.contains("required on `update`"),
+        "the description must state that `update` requires the token: {description}"
+    );
+    assert!(
+        flat.contains("Optional on `add`"),
+        "the description must state the relaxed `add` class: {description}"
+    );
+    assert!(
+        !flat.contains("Optional:"),
+        "the description must not present the token as unconditionally optional: {description}"
+    );
+    teardown(server_handle, client).await;
     Ok(())
 }
