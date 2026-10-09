@@ -619,6 +619,87 @@ fn a_misplaced_close_gating_key_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A guard-shaped key at the top level (`closeGating`) is the misspelled
+/// opt-in: loud on the config surfaces and refused by the guard, so a
+/// blocked issue cannot close unguarded. The spelling rule is
+/// position-independent — the same spelling is loud inside `deps`.
+#[test]
+fn a_top_level_guard_near_miss_is_loud_and_never_falls_open() {
+    let vault = temp_vault("guard-near-miss");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    for name in [
+        "closeGating",
+        "Close_Gating",
+        "close-gating",
+        "clsoe_gating",
+        "closegatinng",
+        "closegatin",
+    ] {
+        let path = config::config_path(&vault);
+        fs::write(
+            &path,
+            format!("version: \"1\"\nprefix: NASK\n{name}: block\n"),
+        )
+        .unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let findings = config::block_key_findings(&text);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{name}: the key walk names the guard spelling: {findings:?}"
+        );
+
+        let error = vault.close_gating().unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{name}: the guard refuses: {error}"
+        );
+
+        let machine = StatusMachine::default();
+        let mut issue = ready_to_close(reread(&vault, &blocked.id));
+        let error =
+            close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            issue.status,
+            IssueStatus::InProgress,
+            "{name}: a top-level near miss never falls open"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A declared child of a namespace-closed domain out of position
+/// (`conformace: {writes: block}`) is loud by membership — the position
+/// rule generalises past the guard key once block-name similarity is gone.
+#[test]
+fn a_misplaced_strict_child_is_loud() {
+    let vault = temp_vault("strict-child");
+    let path = config::config_path(&vault);
+    fs::write(
+        &path,
+        "version: \"1\"\nprefix: NASK\nconformace:\n  writes: block\n",
+    )
+    .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let findings = config::block_key_findings(&text);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("conformance") && finding.contains("writes")),
+        "a closed-domain child out of position must be loud: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A misspelled `deps` block name (`dependencies:`) carrying the guard
 /// child is the same fail-open class: the key walk is loud and the guard
 /// refuses instead of reading the default, so a blocked issue cannot

@@ -575,12 +575,13 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
     );
 }
 
-/// The near-miss class for config block/key names: a top-level key that is
-/// a close spelling of a registered block name, a misspelled block name
-/// carrying the guard child, or a misspelled/misplaced guard key is loud;
-/// legitimate unrelated top-level keys keep the forward-compatible
-/// tolerance, and a real workspace config stays green. The boundary is
-/// the registry-derived similarity rule (see `config::block_key_findings`).
+/// The key-placement class for config block/key names: a misspelled block
+/// name carrying the guard child, a guard-shaped key, and a known block
+/// child out of position are loud; a bare misspelled block name carrying no
+/// guard child is tolerated, and a real workspace config stays green. The
+/// deciders are membership rules (see `config::block_key_findings`).
+/// Unrelated top-level keys are deliberately not asserted here — their
+/// loudness is not this rule's contract.
 #[test]
 fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
     let root = temp_vault("near-miss");
@@ -610,12 +611,13 @@ fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
     }
 
     // A bare scalar spelling of a near-miss block name (no guard child) is
-    // still reported by the name-similarity rule.
+    // tolerated: the block-name similarity rule is gone, and the
+    // load-bearing case is the one that carries the guard child.
     for block in ["debs", "dep", "deps_", "Deps", "conformence", "archiv"] {
         let findings = config::block_key_findings(&format!("{block}: 1\n"));
         assert!(
-            !findings.is_empty(),
-            "{block}: a near-miss block name must be loud"
+            findings.is_empty(),
+            "{block}: a bare near-miss block name is tolerated: {findings:?}"
         );
     }
 
@@ -625,28 +627,6 @@ fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
         typo.iter().any(|finding| finding.contains("close_gatting")),
         "a near-miss guard key must be loud: {typo:?}"
     );
-
-    // Legitimate unrelated top-level keys keep the forward-compatible
-    // tolerance — the false-positive boundary. None is a near match of a
-    // registered block name, so the walk must stay silent.
-    for candidate in [
-        "schema_version: 2\n",
-        "hooks:\n  on_close: []\n",
-        "plugins:\n  zz_name: 1\n",
-        "telemetry: off\n",
-        "sync: true\n",
-        "export: json\n",
-        "locale: en-GB\n",
-        "theme: dark\n",
-        "some_future_key: 1\n",
-        "x_extension:\n  zz_user: 1\n",
-    ] {
-        let findings = config::block_key_findings(candidate);
-        assert!(
-            findings.is_empty(),
-            "unrelated key stays green: {candidate:?} -> {findings:?}"
-        );
-    }
 
     // A real workspace config (nask-dev's `.nask/nask.yaml`, the FSM plus
     // the classification fields) stays green.
@@ -697,6 +677,119 @@ issue_fields:
         assert!(
             findings.is_empty(),
             "well-formed stays green: {accepted:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The unified near-match boundary, both directions: the guard-key
+/// spelling rule is position-independent (the top level and the in-block
+/// walk agree), the round-3 block-name spellings stay loud and refuse, and
+/// a declared child of a strict domain out of position is loud by
+/// membership. Unrelated top-level keys are deliberately not asserted —
+/// their loudness is not this rule's contract.
+#[test]
+fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
+    let root = temp_vault("near-miss-unified");
+    let vault = Vault::discover(&root).unwrap();
+
+    // FALSE NEGATIVE: a guard-key spelling that is loud as a block child
+    // must be equally loud at the top level, and the guard must refuse it
+    // in both positions.
+    for name in [
+        "closeGating",
+        "clsoe_gating",
+        "closegatinng",
+        "close_gating_",
+        "Close_Gating",
+    ] {
+        let top = config::block_key_findings(&format!("{name}: block\n"));
+        assert!(
+            top.iter().any(|finding| finding.contains("close_gating")),
+            "top-level `{name}` must be loud: {top:?}"
+        );
+        let in_block = config::block_key_findings(&format!("deps:\n  {name}: block\n"));
+        assert!(
+            in_block
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "in-block `{name}` must be loud: {in_block:?}"
+        );
+        let refused = config::deps_key_findings(&format!("{name}: block\n"));
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a top-level `{name}`: {refused:?}"
+        );
+        let validated = config::validate_text(&vault, &format!("{name}: block\n"), &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")),
+            "the candidate validator must carry top-level `{name}`: {validated:?}"
+        );
+    }
+
+    // The round-3 block-name spellings stay loud and refuse.
+    for name in [
+        "dependencies",
+        "debs",
+        "dep",
+        "deps_",
+        "Deps",
+        "deps2",
+        "depts",
+        "dependency",
+    ] {
+        let candidate = format!("{name}:\n  close_gating: block\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(!findings.is_empty(), "`{name}` must be loud: {findings:?}");
+        let refused = config::deps_key_findings(&candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse `{name}`: {refused:?}"
+        );
+    }
+
+    // A guard child nested under unknown keys stays loud at any depth.
+    let nested = config::block_key_findings("foo:\n  bar:\n    close_gating: block\n");
+    assert!(
+        nested
+            .iter()
+            .any(|finding| finding.contains("close_gating")),
+        "a nested guard child must be loud: {nested:?}"
+    );
+    let nested_refused = config::deps_key_findings("foo:\n  bar:\n    close_gating: block\n");
+    assert!(
+        nested_refused
+            .iter()
+            .any(|finding| finding.contains("close_gating")),
+        "the guard must refuse a nested guard child: {nested_refused:?}"
+    );
+
+    // The position rule generalises past the guard key: a declared child of
+    // a namespace-closed domain out of position is loud by membership.
+    let misplaced = config::block_key_findings("conformace:\n  writes: block\n");
+    assert!(
+        misplaced
+            .iter()
+            .any(|finding| finding.contains("conformance") && finding.contains("writes")),
+        "a declared child of a closed domain out of position must be loud: {misplaced:?}"
+    );
+
+    // A bare misspelled block name with no guard child stays green by
+    // contract: the load-bearing case is the one that carries the guard
+    // child. Unrelated top-level keys are deliberately not asserted here —
+    // their loudness is not this rule's contract.
+    for candidate in ["debs: 1\n", "debs:\n"] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "a bare misspelled block name is tolerated: {candidate:?} -> {findings:?}"
         );
     }
 

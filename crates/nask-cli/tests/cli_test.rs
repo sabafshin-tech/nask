@@ -5588,6 +5588,104 @@ fn close_gating_misspelled_block_name_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A guard-shaped top-level key (`closeGating`) is loud on both health
+/// surfaces and refuses the close before any write, so the spelling rule is
+/// position-independent; a declared child of a namespace-closed domain out
+/// of position (`conformace: {writes: block}`) is loud by membership.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
+    let dir = temp_dir("close-gating-top-level");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+
+    let config = dir.join(".nask").join("nask.yaml");
+    let base = fs::read_to_string(&config).unwrap();
+
+    for name in ["closeGating", "clsoe_gating", "closegatinng"] {
+        fs::write(&config, format!("{base}{name}: block\n")).unwrap();
+
+        let check = nask()
+            .current_dir(&dir)
+            .args(["config", "check"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            check.status.code(),
+            Some(1),
+            "{name}: a finding is not clean"
+        );
+        assert!(
+            String::from_utf8_lossy(&check.stdout).contains("close_gating"),
+            "{name}: config check names the guard spelling"
+        );
+
+        let doctor = nask()
+            .current_dir(&dir)
+            .args(["vault", "doctor"])
+            .output()
+            .unwrap();
+        assert_eq!(doctor.status.code(), Some(1), "{name}: doctor reports it");
+        assert!(
+            String::from_utf8_lossy(&doctor.stderr).contains("close_gating"),
+            "{name}: doctor names the guard spelling"
+        );
+
+        let before = tree_snapshot(&dir);
+        let refused = nask()
+            .current_dir(&dir)
+            .args([
+                "issue",
+                "update",
+                &blocked,
+                "--expect-version",
+                &cli_issue_version(&dir, &blocked),
+                "--close",
+                "done",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "{name}: the close refuses rather than proceeding unguarded"
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("close_gating"),
+            "{name}: the refusal names the key"
+        );
+        assert_eq!(
+            tree_snapshot(&dir),
+            before,
+            "{name}: the refusal writes nothing (before any mutation)"
+        );
+    }
+
+    fs::write(&config, format!("{base}conformace:\n  writes: block\n")).unwrap();
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "a closed-domain child out of position is a finding"
+    );
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("conformance") && stdout.contains("writes"),
+        "config check names the misplaced child: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A status write that lands on `closed` is a close entry point: the
 /// guard refuses under `block` (before any write), `--force` overrides,
 /// and `report` closes with the warning.

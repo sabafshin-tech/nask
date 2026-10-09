@@ -162,8 +162,9 @@ pub enum Commands {
         /// The hop depth (`1..=3`); `neighbors` mode only. Defaults to 1.
         #[arg(long)]
         depth: Option<usize>,
-        /// The edge filter (`all` | `wikilink` | `related` | `supersedes`);
-        /// `neighbors` and `path` modes only. Defaults to `all`.
+        /// The edge filter (`all` | `wikilink` | `related` | `supersedes` |
+        /// `blocked_by` | `blocks`); `neighbors` and `path` modes only.
+        /// Defaults to `all`.
         #[arg(long)]
         edge: Option<String>,
         /// The direction (`both` | `in` | `out`); `neighbors` mode only.

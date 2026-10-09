@@ -1243,9 +1243,9 @@ fn unknown_key_finding(path: &str) -> String {
     close_match_finding(path).unwrap_or_else(|| format!("{path}: unknown key"))
 }
 
-/// The `config get` close-match rendering of a path, when the registry
-/// offers any — the suggestion half shared by the in-block and top-level
-/// near-miss messages.
+/// The close-match rendering of a path, when the registry offers any — the
+/// message-enrichment half of the in-block unknown-key finding (similarity
+/// informs the message, never the decision).
 fn close_match_finding(path: &str) -> Option<String> {
     let matches = suggestions(path);
     if matches.is_empty() {
@@ -1261,59 +1261,20 @@ fn close_match_finding(path: &str) -> Option<String> {
 /// The guard child name the close guard reads (the only `deps` child).
 const CLOSE_GATING_KEY: &str = "close_gating";
 
-/// The similarity floor for a name-level near-match report (a probable
-/// misspelling). The registry's `suggestions` surface uses `0.6`, but it
-/// scores a full dotted path against registry keys, where a shared tail
-/// (`.close_gating`) carries the score. Scored on a bare name, short
-/// spellings make that floor too loose: `hooks` ↔ `tools` and `links` ↔
-/// `lint` both sit at `0.6` while being unrelated words. The tighter
-/// `0.7` floor admits only the single-substitution relatives that are the
-/// misspellings this rule targets (`debs` ↔ `deps`, `tool` ↔ `tools`),
-/// and stays silent for coincidental two-substitution collisions.
-///
-/// The boundary is deliberately asymmetric: the near-match report is a
-/// loud *finding*, never a rejection, so a close-but-unintended spelling
-/// costs one advisory line, while a silent near-miss would cost a
-/// fail-open guard. The one spelling name similarity cannot reach — a
-/// long block-name expansion such as `dependencies` ↔ `deps` (eight edits
-/// over twelve characters, far outside any sane floor) — is closed
-/// structurally, through the guard child it carries ([`CLOSE_GATING_KEY`]).
+/// The similarity floor for the guard-key spelling rule: a name within
+/// this distance of [`CLOSE_GATING_KEY`] is the guard key misspelled and
+/// is treated as guard-shaped. It is the one similarity decider allowed to
+/// gate placement, and only because its false-positive set is empty by
+/// construction — `close_gating` is a single long, distinctive name, so no
+/// unrelated key reaches the floor (the tolerance class is asserted against
+/// it). The asymmetry is deliberate: the guard gates a write, so a false
+/// negative (a silent fail-open) is the expensive error and a false
+/// positive (one refusal the operator resolves) is cheap.
 const NEAR_MATCH_FLOOR: f64 = 0.7;
 
-/// The registry's block names: the leading segment of every dotted key.
-fn block_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = Vec::new();
-    for entry in REGISTRY {
-        if let Some((block, _rest)) = entry.key.split_once('.')
-            && !names.contains(&block)
-        {
-            names.push(block);
-        }
-    }
-    names
-}
-
-/// The registered block name closest to an unknown top-level key, when one
-/// is a probable misspelling (see [`NEAR_MATCH_FLOOR`]).
-fn block_name_match(key: &str) -> Option<&'static str> {
-    let mut best: Option<(f64, &'static str)> = None;
-    for block in block_names() {
-        let score = normalized_levenshtein(key, block);
-        if score >= NEAR_MATCH_FLOOR && best.is_none_or(|(best_score, _)| score > best_score) {
-            best = Some((score, block));
-        }
-    }
-    best.map(|(_, block)| block)
-}
-
-/// The probable-misspelled-block finding: an unknown top-level key whose
-/// name is a close spelling of a registered block name.
-fn probable_block_misspelling(key: &str, block: &str) -> String {
-    format!("{key}: unknown top-level key (probable misspelling of the `{block}` block)")
-}
-
 /// Whether a key name is the guard key or a close spelling of it (the
-/// `close_gatting` class).
+/// `close_gatting` class) — the one decider that gates guard-key placement
+/// (see [`NEAR_MATCH_FLOOR`]).
 fn is_close_gating_name(name: &str) -> bool {
     normalized_levenshtein(name, CLOSE_GATING_KEY) >= NEAR_MATCH_FLOOR
 }
@@ -1326,13 +1287,41 @@ fn stray_guard_key_finding(path: &str) -> String {
     )
 }
 
-/// Collect the `close_gating` key (or a close spelling) found anywhere
-/// under a block the registry does not know — the misspelled-block-name
-/// spelling of the opt-in. `deps` itself is a known block, so its subtree
-/// is walked by the in-block rule and never reaches here; a name-level
-/// near-miss (`close_gatting`) is reported through the registry suggestion
-/// surface.
-fn collect_stray_guard_keys(findings: &mut Vec<KeyPlacement>, prefix: &str, mapping: &Mapping) {
+/// The "belongs to" clause naming the block(s) a misplaced child's
+/// declared home belongs to.
+fn owner_clause(owners: &[&str]) -> String {
+    let blocks = owners
+        .iter()
+        .map(|owner| format!("`{owner}`"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let plural = if owners.len() == 1 { "" } else { "s" };
+    format!("the {blocks} block{plural}")
+}
+
+/// The misplaced-child finding: a known child of a namespace-closed domain
+/// at a path that is not its declared home.
+fn misplaced_child_finding(path: &str, child: &str, owners: &[&str]) -> String {
+    format!(
+        "{path}: unknown key (the `{child}` key belongs under the {})",
+        owner_clause(owners)
+    )
+}
+
+/// Collect the out-of-position children found under a top-level key the
+/// registry does not know. Two deciders, both by membership rather than by
+/// block-name similarity: a guard-shaped name (the opt-in's misspelled
+/// block or key, closed structurally so a typo cannot fall open) and any
+/// declared child of a namespace-closed domain (the
+/// `conformace: {writes: block}` spelling that would otherwise lose its
+/// decider). `deps` itself is a known block, so its subtree is walked by
+/// the in-block rule and never reaches here.
+fn collect_stray_children(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    mapping: &Mapping,
+    owners: &BTreeMap<&'static str, Vec<&'static str>>,
+) {
     for (key, value) in mapping {
         let Some(name) = key.as_str() else {
             continue;
@@ -1343,22 +1332,24 @@ fn collect_stray_guard_keys(findings: &mut Vec<KeyPlacement>, prefix: &str, mapp
                 path: path.clone(),
                 message: stray_guard_key_finding(&path),
             });
+        } else if let Some(blocks) = owners.get(name) {
+            findings.push(KeyPlacement {
+                path: path.clone(),
+                message: misplaced_child_finding(&path, name, blocks),
+            });
         }
         if let Some(inner) = value.as_mapping() {
-            collect_stray_guard_keys(findings, &path, inner);
+            collect_stray_children(findings, &path, inner, owners);
         }
     }
 }
 
 /// The misplaced-key finding: a known block child at the top level.
 fn misplaced_key_finding(key: &str, owners: &[&str]) -> String {
-    let blocks = owners
-        .iter()
-        .map(|owner| format!("`{owner}`"))
-        .collect::<Vec<_>>()
-        .join(" / ");
-    let plural = if owners.len() == 1 { "" } else { "s" };
-    format!("{key}: unknown top-level key (it belongs to the {blocks} block{plural})")
+    format!(
+        "{key}: unknown top-level key (it belongs to the {})",
+        owner_clause(owners)
+    )
 }
 
 /// Collect the unknown keys of one block level, recursing into the child
@@ -1421,11 +1412,10 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
         };
         collect_unknown_keys(&mut findings, block, inner, node);
     }
-    // A top-level key the registry does not know (the near-miss class).
-    // (a) An exact block child name is the misplaced spelling; a name
-    // close to a block name or carrying a registry close match is a
-    // probable misspelling; a guard key under a non-`deps` block is the
-    // misspelled-block spelling that would otherwise fail open.
+    // A top-level key the registry does not know: an exact block child name
+    // is the misplaced spelling, and a guard-shaped name is the opt-in's
+    // misspelled block or key. Both are decided by membership; no
+    // block-name similarity rule runs here.
     let owners = child_owners(&namespace);
     for (key, value) in &mapping {
         let Some(key) = key.as_str() else {
@@ -1439,31 +1429,23 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
                 path: key.to_string(),
                 message: misplaced_key_finding(key, blocks),
             });
-        }
-        if let Some(block) = block_name_match(key) {
+        } else if is_close_gating_name(key) {
             findings.push(KeyPlacement {
                 path: key.to_string(),
-                message: probable_block_misspelling(key, block),
-            });
-        }
-        if let Some(message) = close_match_finding(key) {
-            findings.push(KeyPlacement {
-                path: key.to_string(),
-                message,
+                message: stray_guard_key_finding(key),
             });
         }
         if let Some(inner) = value.as_mapping() {
-            collect_stray_guard_keys(&mut findings, key, inner);
+            collect_stray_children(&mut findings, key, inner, &owners);
         }
     }
     findings
 }
 
 /// Key-placement findings: unknown keys inside a known block (recursively,
-/// where the registry closes the child namespace) and top-level keys in
-/// the near-miss class — a known block child misplaced to the top level, a
-/// name close to a block name, a registry close match, or the guard key
-/// under a block that is not `deps`.
+/// where the registry closes the child namespace), a known block child
+/// misplaced to the top level or under an unknown key, and a guard-shaped
+/// name anywhere but `deps.close_gating`.
 ///
 /// The class this eliminates is the misnamed, misplaced, or
 /// misspelled-block opt-in — `deps:` with a `close_gatting:` child, a
@@ -1472,14 +1454,18 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
 /// surface green: the value half of the registry's loud posture held, the
 /// key half did not.
 ///
-/// The boundary is stated at [`NEAR_MATCH_FLOOR`]: a name-level near-match
-/// is loud (a probable-misspelling finding), unrelated top-level keys stay
-/// tolerated, and a long block-name expansion that no name-similarity rule
-/// can reach (`dependencies` ↔ `deps`) is closed through its guard child.
-/// The walk is registry-derived (a block's known
-/// children are its registry keys' next segment), so a new block or key
-/// arrives covered; a `<...>` placeholder marks a user-named namespace and
-/// stops the walk there. Unparseable text yields no findings here.
+/// The deciders resolve to a fixed, enumerable class, never an open
+/// similarity band over unrelated names: the guard key's spelling
+/// ([`is_close_gating_name`] — the one similarity rule allowed to decide,
+/// because its false-positive set is empty by construction, see
+/// [`NEAR_MATCH_FLOOR`]) and the declared child set of a namespace-closed
+/// domain (membership). Unrelated top-level keys stay tolerated, and a
+/// misspelled block name carrying no guard child is tolerated too — the
+/// load-bearing case is the one that carries the guard child. The walk is
+/// registry-derived (a block's known children are its registry keys' next
+/// segment), so a new block or key arrives covered; a `<...>` placeholder
+/// marks a user-named namespace and stops the walk there. Unparseable text
+/// yields no findings here.
 #[must_use]
 pub fn block_key_findings(text: &str) -> Vec<String> {
     key_placements(text)

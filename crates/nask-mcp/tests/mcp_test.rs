@@ -14208,6 +14208,87 @@ async fn issue_update_close_gating_misspelled_block_name_is_loud() -> anyhow::Re
     Ok(())
 }
 
+/// A guard-shaped top-level key (`closeGating`) is loud over MCP and never
+/// falls open: `config check` reports it and the close is refused.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[tokio::test]
+async fn issue_update_close_gating_top_level_near_miss_is_loud() -> anyhow::Result<()> {
+    use std::fmt::Write as _;
+    let root = temp_vault("close-gating-top-level");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let blocked = create_issue(&client, "Blocked work", "body").await?;
+    let blocker = create_issue(&client, "Blocker", "body").await?;
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let add = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": blocked,
+                "expect_version": version,
+                "operations": [{"op": "deps_add", "target": blocker}],
+            }))),
+        )
+        .await?;
+    assert!(!add.is_error.unwrap_or(false), "{}", first_text(&add));
+    let version = mcp_issue_version(&client, &blocked).await;
+    let start = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "status": "in_progress",
+            }))),
+        )
+        .await?;
+    assert!(!start.is_error.unwrap_or(false), "{}", first_text(&start));
+
+    let nask_yaml = root.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&nask_yaml)?;
+    let _ = writeln!(text, "closeGating: block");
+    fs::write(&nask_yaml, text)?;
+
+    let check = client
+        .call_tool(
+            CallToolRequestParams::new("config").with_arguments(args(&json!({"action": "check"}))),
+        )
+        .await?;
+    let checked = first_text(&check);
+    assert!(
+        checked.contains("close_gating"),
+        "config check is loud: {checked}"
+    );
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "close": "done",
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a top-level near miss never falls open: {}",
+        first_text(&refused)
+    );
+    let text = first_text(&refused);
+    assert!(text.contains("close_gating"), "{text}");
+    let vault = Vault::discover(&root)?;
+    assert_eq!(
+        nask_core::issue::read_issue(&vault, &blocked)?.status,
+        nask_core::issue::IssueStatus::InProgress,
+        "the refusal wrote nothing"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_links_reports_forward_backlinks_orphan_dangling() -> anyhow::Result<()> {
     let (server_handle, client) =
