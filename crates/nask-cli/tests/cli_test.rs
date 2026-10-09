@@ -5182,6 +5182,10 @@ fn close_gating_block_refuses_and_force_overrides() {
         stderr.contains("cannot close") && stderr.contains(&blocker),
         "the refusal names the open blocker: {stderr}"
     );
+    assert!(
+        stderr.contains("(open)"),
+        "the refusal annotates the blocker status: {stderr}"
+    );
     assert_eq!(
         tree_snapshot(&dir),
         before,
@@ -5250,6 +5254,14 @@ fn close_gating_report_warns_and_closes() {
         stderr.contains("warning:") && stderr.contains("BLOCKED-OPEN") && stderr.contains(&blocker),
         "the warning names the open blocker: {stderr}"
     );
+    assert!(
+        stderr.contains("(open)"),
+        "the warning annotates the blocker status: {stderr}"
+    );
+    assert!(
+        stderr.contains(".archive/closed.jsonl#") && stderr.contains(&blocked),
+        "the warning points at the post-close (archive) location: {stderr}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -5290,6 +5302,85 @@ fn close_gating_defaults_off() {
     assert!(
         !stderr.contains("BLOCKED-OPEN"),
         "off never warns: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A wrong-shaped `deps:` block (the bad-indent slip parses the block to
+/// null) is loud on both config surfaces and never falls open: `config
+/// check` and `vault doctor` report it, and a close is refused instead of
+/// proceeding silently unguarded.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_bad_shape_config_is_loud_and_never_falls_open() {
+    let dir = temp_dir("close-gating-shape");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+
+    let config = dir.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("deps:\nclose_gating: block\n");
+    fs::write(&config, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "a finding is not a clean check"
+    );
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("deps") && stdout.contains("must be a mapping"),
+        "config check names the malformed block: {stdout}"
+    );
+
+    let doctor = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(1), "doctor reports the finding");
+    let findings = String::from_utf8_lossy(&doctor.stderr);
+    assert!(
+        findings.contains("deps: must be a mapping"),
+        "doctor names the malformed block: {findings}"
+    );
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "the close refuses rather than proceeding unguarded"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("deps: must be a mapping"), "{stderr}");
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "the refusal writes nothing (before any mutation)"
     );
     fs::remove_dir_all(&dir).ok();
 }

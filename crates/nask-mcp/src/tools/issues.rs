@@ -191,33 +191,26 @@ impl NaskServer {
             Err(_) => &fallback_machine,
         };
         // The dependency close guard is the ONE seam every explicit
-        // close runs through (`deps.close_gating`): a status write that
-        // lands on `closed` and the `close` arm below both evaluate it
-        // before any mutation; the report-mode warning rides the
-        // summary's bounded warnings.
+        // close runs through (`deps.close_gating`): a status write
+        // (`close_guard::set_status`, which guards a write that lands on
+        // `closed`) and the `close` arm below both evaluate it before any
+        // mutation; the report-mode warning rides the summary's bounded
+        // warnings.
         let mut close_warning = None;
         if let Some(status) = args.status.as_deref() {
             let parsed: issue::IssueStatus = status
                 .parse()
                 // ONE envelope on the issue/doc mutation family.
                 .map_err(crate::tools::ToolError::rejection)?;
-            if parsed == issue::IssueStatus::Closed {
-                close_warning = nask_core::close_guard::evaluate(
-                    &self.vault,
-                    &issue,
-                    args.force.unwrap_or(false),
-                )
-                .map_err(crate::tools::ToolError::rejection)?;
-            }
-            if status_machine.fsm {
-                issue
-                    .set_status_checked(parsed, &now, status_machine)
-                    .map_err(crate::tools::ToolError::rejection)?;
-            } else {
-                issue
-                    .set_status(parsed, &now)
-                    .map_err(crate::tools::ToolError::rejection)?;
-            }
+            close_warning = nask_core::close_guard::set_status(
+                &self.vault,
+                &mut issue,
+                parsed,
+                &now,
+                status_machine,
+                args.force.unwrap_or(false),
+            )
+            .map_err(crate::tools::ToolError::rejection)?;
         }
         // The retitle runs after the status transition so the slug
         // uniqueness scan sees the status directory the file lands in

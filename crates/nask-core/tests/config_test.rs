@@ -269,6 +269,47 @@ fn where_reports_discovery_and_env_overrides() {
     });
 }
 
+/// A known block key present as a non-mapping must be a loud validation
+/// finding for EVERY registered block key — the silent fail-open class
+/// a bad-indent block (`deps:` with an unindented `close_gating:`) would
+/// otherwise slip past `config check`.
+#[test]
+fn a_non_mapping_block_is_loud_for_every_registered_block_key() {
+    let root = temp_vault("block-shapes");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The DERIVED block-key set: every dotted registry key's first
+    // segment. The walk is registry-driven, so a new block domain cannot
+    // arrive uncovered.
+    let block_keys: BTreeSet<&str> = config::REGISTRY
+        .iter()
+        .filter_map(|entry| {
+            let mut segments = entry.key.split('.');
+            let first = segments.next()?;
+            segments.next().map(|_| first)
+        })
+        .collect();
+    assert!(
+        block_keys.contains("deps") && block_keys.contains("conformance"),
+        "the registry carries the block keys: {block_keys:?}"
+    );
+
+    for key in &block_keys {
+        let findings = config::validate_text(&vault, &format!("{key}: 5\n"), &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains(key) && finding.contains("must be a mapping")),
+            "{key}: a non-mapping block must be a loud finding: {findings:?}"
+        );
+    }
+
+    // The well-formed shapes stay clean.
+    let accepted = config::validate_text(&vault, "deps:\n  close_gating: block\n", &annotations());
+    assert!(accepted.is_empty(), "{accepted:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn check_reports_candidate_loader_findings() {
     let root = temp_vault("check");
@@ -372,6 +413,7 @@ fn candidate_validation_covers_every_loader() {
             "graph.stale_policy",
         ),
         ("deps", "deps:\n  close_gating: bogus\n", "bogus"),
+        ("block_shapes", "deps: 5\n", "deps"),
         ("projects", "projects: nope\n", "projects"),
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
         ("paths", "paths:\n  docs: .\n", "paths.docs"),

@@ -213,8 +213,14 @@ fn report_closes_with_a_warning_naming_the_open_blockers() {
         warning.message
     );
     assert!(
-        warning.path.starts_with("issues/") && warning.path.contains(&blocked.id),
-        "the warning carries the issue's path: {}",
+        warning.message.contains("(open)"),
+        "the warning annotates the blocker statuses: {}",
+        warning.message
+    );
+    assert!(
+        warning.path.starts_with("issues/.archive/closed.jsonl#")
+            && warning.path.contains(&blocked.id),
+        "the warning carries the post-close (archive) location: {}",
         warning.path
     );
     assert_eq!(issue.status, IssueStatus::Closed, "report proceeds");
@@ -240,6 +246,10 @@ fn block_refuses_before_any_mutation_and_names_the_open_blockers() {
     assert!(
         message.contains(&first.id) && message.contains(&second.id),
         "the refusal names both blockers: {message}"
+    );
+    assert!(
+        message.contains("(open)"),
+        "the refusal annotates the blocker statuses: {message}"
     );
     assert!(message.contains("cannot close"), "{message}");
     assert_eq!(issue.status, IssueStatus::InProgress, "nothing mutated");
@@ -272,7 +282,7 @@ fn evaluate_is_the_shared_decision_for_a_status_write() {
         close_guard::evaluate(&vault, &issue, true)
             .unwrap()
             .is_none(),
-        "force bypasses the guard"
+        "force overrides the block refusal"
     );
 
     publish_gating(&vault, "report");
@@ -281,12 +291,10 @@ fn evaluate_is_the_shared_decision_for_a_status_write() {
         .expect("report warns");
     assert_eq!(warning.rule, "BLOCKED-OPEN");
     assert!(warning.message.contains(&blocker.id), "{warning:?}");
-    assert!(
-        close_guard::evaluate(&vault, &issue, true)
-            .unwrap()
-            .is_none(),
-        "force suppresses the report warning"
-    );
+    let forced = close_guard::evaluate(&vault, &issue, true)
+        .unwrap()
+        .expect("force does not suppress the informational warning");
+    assert_eq!(forced.rule, "BLOCKED-OPEN");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -331,7 +339,7 @@ fn block_allows_close_when_no_open_blocker_exists() {
 }
 
 #[test]
-fn force_overrides_block_and_suppresses_the_report_warning() {
+fn force_overrides_the_block_refusal_and_report_still_warns() {
     let vault = temp_vault("force");
     let blocked = create_issue(&vault, "Blocked work");
     let blocker = create_issue(&vault, "Blocker");
@@ -345,11 +353,15 @@ fn force_overrides_block_and_suppresses_the_report_warning() {
     assert!(warning.is_none());
     assert_eq!(issue.status, IssueStatus::Closed);
 
+    // `force` answers a refusal; the `report` warning is informational,
+    // so a forced close still names what stayed open.
     publish_gating(&vault, "report");
     let mut issue = ready_to_close(reread(&vault, &blocked.id));
-    let warning =
-        close_guard::close_issue(&vault, &mut issue, "forced", NOW, &machine, true).unwrap();
-    assert!(warning.is_none(), "force bypasses the guard entirely");
+    let warning = close_guard::close_issue(&vault, &mut issue, "forced", NOW, &machine, true)
+        .unwrap()
+        .expect("report warns regardless of force");
+    assert_eq!(warning.rule, "BLOCKED-OPEN");
+    assert!(warning.message.contains(&blocker.id), "{warning:?}");
     assert_eq!(issue.status, IssueStatus::Closed);
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -491,10 +503,44 @@ fn ready_and_the_close_guard_never_disagree() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A wrong-shaped `deps` block (the bad-indent slip) must never fall
+/// open: the loader refuses it loudly and a close cannot proceed
+/// unguarded.
+#[test]
+fn a_non_mapping_deps_block_is_loud_and_never_falls_open() {
+    let vault = temp_vault("deps-shape");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    // `deps:` parses to null and `close_gating:` lands at the top level.
+    let path = config::config_path(&vault);
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("deps:\nclose_gating: block\n");
+    fs::write(&path, text).unwrap();
+
+    let error = vault.close_gating().unwrap_err();
+    assert!(error.to_string().contains("deps"), "{error}");
+
+    let machine = StatusMachine::default();
+    let mut issue = ready_to_close(reread(&vault, &blocked.id));
+    let error =
+        close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+    assert!(error.to_string().contains("deps"), "{error}");
+    assert_eq!(
+        issue.status,
+        IssueStatus::InProgress,
+        "a wrong-shaped block never falls open"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The transports own no second close path: every explicit close routes
-/// through [`close_guard::close_issue`], so a raw `Issue::close` /
-/// `close_checked` call site in transport source is a bypass by
-/// definition.
+/// through the guarded seam — the close operation through
+/// [`close_guard::close_issue`], a status write through
+/// [`close_guard::set_status`] — so a raw `Issue::close` /
+/// `close_checked` / `set_status` / `set_status_checked` call site in
+/// transport source is a bypass by definition.
 #[test]
 fn no_transport_close_path_bypasses_the_shared_seam() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -509,7 +555,11 @@ fn no_transport_close_path_bypasses_the_shared_seam() {
                 if line.trim_start().starts_with("//") {
                     continue;
                 }
-                if line.contains(".close_checked(") || line.contains(".close(") {
+                if line.contains(".close_checked(")
+                    || line.contains(".close(")
+                    || line.contains(".set_status_checked(")
+                    || line.contains(".set_status(")
+                {
                     offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
                 }
             }
@@ -517,7 +567,7 @@ fn no_transport_close_path_bypasses_the_shared_seam() {
     }
     assert!(
         offenders.is_empty(),
-        "raw close call sites outside the guarded seam: {offenders:#?}"
+        "raw close/status call sites outside the guarded seam: {offenders:#?}"
     );
 }
 

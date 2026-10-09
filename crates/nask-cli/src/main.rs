@@ -5629,21 +5629,22 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 Err(_) => &fallback_machine,
             };
             // The dependency close guard is the ONE seam every explicit
-            // close runs through (`deps.close_gating`): a `--status closed`
-            // write and the `--close` arm below both evaluate it before
-            // any mutation, and its report-mode warning prints after the
-            // write below.
+            // close runs through (`deps.close_gating`): a status write
+            // (`close_guard::set_status`, which guards a write that lands
+            // on `closed`) and the `--close` arm below both evaluate it
+            // before any mutation, and its report-mode warning prints
+            // after the write below.
             let mut close_warning = None;
             if let Some(status) = status {
                 let parsed = status.parse::<IssueStatus>()?;
-                if parsed == IssueStatus::Closed {
-                    close_warning = nask_core::close_guard::evaluate(&vault, &issue, force)?;
-                }
-                if status_machine.fsm {
-                    issue.set_status_checked(parsed, &now, status_machine)?;
-                } else {
-                    issue.set_status(parsed, &now)?;
-                }
+                close_warning = nask_core::close_guard::set_status(
+                    &vault,
+                    &mut issue,
+                    parsed,
+                    &now,
+                    status_machine,
+                    force,
+                )?;
             }
             // The retitle runs after the status transition so the slug
             // uniqueness scan sees the status directory the file lands in

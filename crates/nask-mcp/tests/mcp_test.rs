@@ -13614,6 +13614,10 @@ async fn issue_update_close_gating_block_report_and_force() -> anyhow::Result<()
         text.contains("cannot close") && text.contains(&blocker),
         "the refusal names the open blocker: {text}"
     );
+    assert!(
+        text.contains("(open)"),
+        "the refusal annotates the blocker status: {text}"
+    );
     let vault = Vault::discover(&root)?;
     let on_disk = nask_core::issue::read_issue(&vault, &blocked)?;
     assert_eq!(
@@ -13699,11 +13703,19 @@ async fn issue_update_close_gating_block_report_and_force() -> anyhow::Result<()
     assert!(
         warnings.iter().any(|warning| {
             warning["rule"] == "BLOCKED-OPEN"
-                && warning["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains(&blocker_second))
+                && warning["message"].as_str().is_some_and(|message| {
+                    message.contains(&blocker_second) && message.contains("(open)")
+                })
         }),
-        "the report warning names the open blocker: {payload}"
+        "the report warning names and annotates the open blocker: {payload}"
+    );
+    assert!(
+        warnings.iter().any(|warning| {
+            warning["path"].as_str().is_some_and(|path| {
+                path.contains(".archive/closed.jsonl#") && path.contains(&blocked_second)
+            })
+        }),
+        "the report warning points at the post-close location: {payload}"
     );
 
     teardown(server_handle, client).await;
@@ -13928,11 +13940,104 @@ async fn issue_update_close_gating_guards_status_closed() -> anyhow::Result<()> 
     assert!(
         warnings.iter().any(|warning| {
             warning["rule"] == "BLOCKED-OPEN"
-                && warning["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains(&blocker_second))
+                && warning["message"].as_str().is_some_and(|message| {
+                    message.contains(&blocker_second) && message.contains("(open)")
+                })
         }),
-        "the status write warns like the close: {payload}"
+        "the report warning names and annotates the open blocker: {payload}"
+    );
+    assert!(
+        warnings.iter().any(|warning| {
+            warning["path"].as_str().is_some_and(|path| {
+                path.contains(".archive/closed.jsonl#") && path.contains(&blocked_second)
+            })
+        }),
+        "the report warning points at the post-close location: {payload}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A wrong-shaped `deps:` block (the bad-indent slip parses the block to
+/// null) is loud on the config surface and never falls open over MCP:
+/// `config check` reports it and a close is refused instead of proceeding
+/// silently unguarded.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[tokio::test]
+async fn issue_update_close_gating_bad_shape_config_is_loud() -> anyhow::Result<()> {
+    use std::fmt::Write as _;
+    let root = temp_vault("close-gating-shape");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let blocked = create_issue(&client, "Blocked work", "body").await?;
+    let blocker = create_issue(&client, "Blocker", "body").await?;
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let add = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": blocked,
+                "expect_version": version,
+                "operations": [{"op": "deps_add", "target": blocker}],
+            }))),
+        )
+        .await?;
+    assert!(!add.is_error.unwrap_or(false), "{}", first_text(&add));
+    let version = mcp_issue_version(&client, &blocked).await;
+    let start = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "status": "in_progress",
+            }))),
+        )
+        .await?;
+    assert!(!start.is_error.unwrap_or(false), "{}", first_text(&start));
+
+    // The bad-indent slip: `deps` parses to null, `close_gating` lands at
+    // the top level — and the guard must not read the silent default.
+    let nask_yaml = root.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&nask_yaml)?;
+    let _ = writeln!(text, "deps:\nclose_gating: block");
+    fs::write(&nask_yaml, text)?;
+
+    let check = client
+        .call_tool(
+            CallToolRequestParams::new("config").with_arguments(args(&json!({"action": "check"}))),
+        )
+        .await?;
+    let checked = first_text(&check);
+    assert!(
+        checked.contains("deps") && checked.contains("must be a mapping"),
+        "config check is loud: {checked}"
+    );
+
+    let version = mcp_issue_version(&client, &blocked).await;
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": blocked,
+                "expect_version": version,
+                "close": "done",
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a wrong-shaped deps block never falls open: {}",
+        first_text(&refused)
+    );
+    let text = first_text(&refused);
+    assert!(text.contains("deps: must be a mapping"), "{text}");
+    let vault = Vault::discover(&root)?;
+    assert_eq!(
+        nask_core::issue::read_issue(&vault, &blocked)?.status,
+        nask_core::issue::IssueStatus::InProgress,
+        "the refusal wrote nothing"
     );
 
     teardown(server_handle, client).await;

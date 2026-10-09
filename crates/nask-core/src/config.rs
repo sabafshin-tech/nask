@@ -1145,6 +1145,49 @@ pub fn validate_text(vault: &Vault, text: &str, annotations: &[ToolAnnotation]) 
         .collect()
 }
 
+/// Shape findings for the known config blocks: a known block key present
+/// in `text` whose value is not a mapping.
+///
+/// The class this eliminates is the bad-indent slip — `deps:` followed by
+/// an equally indented `close_gating: block` parses the block itself to
+/// null, lands its keys at the top level, and a tolerant reader silently
+/// falls back to the defaults. The block set is derived from the registry
+/// (every dotted key's leading segment), so a new block domain arrives
+/// covered: the derived walk is the pattern boundary, where a per-key
+/// shape branch would have to be repeated for every domain and would rot
+/// as the registry grows. A block whose dedicated loader already reports
+/// its shape (`tools`, `status_oslc_state`) may report twice; the
+/// duplicate finding is the price of the derivation, and loudness is the
+/// invariant. Unparseable text yields no findings here (a broken document
+/// is the typed loaders' finding).
+#[must_use]
+pub fn block_shape_findings(text: &str) -> Vec<String> {
+    let Some(mapping) = candidate_mapping(text) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static str> = Vec::new();
+    for entry in REGISTRY {
+        let Some((first, _rest)) = entry.key.split_once('.') else {
+            continue;
+        };
+        if !keys.contains(&first) {
+            keys.push(first);
+        }
+    }
+    keys.into_iter()
+        .filter_map(|key| {
+            let value = mapping.get(Value::String(key.to_string()))?;
+            if value.is_mapping() {
+                return None;
+            }
+            Some(format!(
+                "{key}: must be a mapping, found: {}",
+                render_value(value)
+            ))
+        })
+        .collect()
+}
+
 /// One loader the candidate validator runs: a stable name (the finding
 /// prefix and the test-coverage key) plus its check.
 struct ConfigLoader {
@@ -1224,6 +1267,10 @@ const LOADERS: &[ConfigLoader] = &[
     ConfigLoader {
         name: "id_length",
         check: loader_id_length,
+    },
+    ConfigLoader {
+        name: "block_shapes",
+        check: loader_block_shapes,
     },
 ];
 
@@ -1416,6 +1463,12 @@ fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
         )],
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
+}
+
+/// The block-shape check: every known block key present but not a mapping
+/// is loud ([`block_shape_findings`]).
+fn loader_block_shapes(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    block_shape_findings(text)
 }
 
 fn loader_projects(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {

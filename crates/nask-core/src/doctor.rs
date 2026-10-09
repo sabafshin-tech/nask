@@ -307,6 +307,21 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
                 false,
             ),
         }
+        let shape_findings = crate::config::block_shape_findings(
+            &std::fs::read_to_string(crate::config::config_path(vault)).unwrap_or_default(),
+        );
+        b.push_check(
+            "block-shapes",
+            None,
+            shape_findings.is_empty(),
+            if shape_findings.is_empty() {
+                "block shapes: ok".to_string()
+            } else {
+                String::new()
+            },
+            shape_findings,
+            false,
+        );
     }
 
     if selected(DoctorArea::Workflow) {

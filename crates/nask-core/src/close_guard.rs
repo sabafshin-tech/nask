@@ -7,7 +7,8 @@
 //! before any mutation, naming the open blockers; `report` lets the
 //! close proceed with a bounded warning naming them; `off` (the
 //! default) keeps the pre-guard behaviour. `force` is the existing
-//! close-bypass axis and bypasses the guard entirely.
+//! close-bypass axis: it overrides the `block` refusal, while a
+//! `report` warning is informational and rides a forced close too.
 //!
 //! The guard answers its question through [`crate::readiness`] — the
 //! same predicate the ready listing reads — so readiness and the close
@@ -15,10 +16,9 @@
 //! status is never a close condition, and a missing, deleted, or closed
 //! blocker target never blocks. Every close entry point runs
 //! [`evaluate`] before it mutates — the close operation through
-//! [`close_issue`], and a status write that lands on `closed` through
-//! the transports' status arm.
+//! [`close_issue`], and a status write through [`set_status`].
 
-use crate::issue::{Issue, IssueError};
+use crate::issue::{Issue, IssueError, IssueStatus};
 use crate::readiness;
 use crate::vault::Vault;
 use crate::warning::{Warning, WarningSeverity};
@@ -67,7 +67,8 @@ impl CloseGating {
 /// readiness predicate), then the close runs under the vault's status
 /// machine.
 ///
-/// `force` bypasses the guard entirely.
+/// `force` overrides a `block` refusal; a `report` warning is
+/// informational and still rides a forced close.
 ///
 /// Returns the report-mode warning naming the open blockers when the
 /// close proceeded under `report` with open blockers, `None` otherwise.
@@ -96,11 +97,54 @@ pub fn close_issue(
     Ok(warning)
 }
 
+/// Set `issue`'s status through the ONE guarded seam every status write
+/// routes through: a write that lands on `closed` evaluates the
+/// dependency close guard first (over the shared readiness predicate),
+/// then the machine applies the write.
+///
+/// `force` overrides a `block` refusal; a `report` warning is
+/// informational and still rides a forced write.
+///
+/// Returns the report-mode warning naming the open blockers when the
+/// write landed on `closed` under `report` with open blockers, `None`
+/// otherwise.
+///
+/// # Errors
+///
+/// [`IssueError::OpenBlockers`] when the guard refuses the write
+/// (`deps.close_gating: block` and an open blocker exists) — the refusal
+/// runs before any mutation and names the blockers; the errors of
+/// [`crate::readiness::gather`] and of [`Issue::set_status_checked`] /
+/// [`Issue::set_status`].
+pub fn set_status(
+    vault: &Vault,
+    issue: &mut Issue,
+    status: IssueStatus,
+    now: &str,
+    machine: &StatusMachine,
+    force: bool,
+) -> Result<Option<Warning>, IssueError> {
+    let warning = if status == IssueStatus::Closed {
+        evaluate(vault, issue, force)?
+    } else {
+        None
+    };
+    if machine.fsm {
+        issue.set_status_checked(status, now, machine)?;
+    } else {
+        issue.set_status(status, now)?;
+    }
+    Ok(warning)
+}
+
 /// Evaluate the dependency close guard for one explicit close of `issue`
 /// (the `deps.close_gating` policy over the shared readiness predicate).
 /// Every close entry point — the close operation and a status write that
-/// lands on `closed` — runs this before it mutates; `force` bypasses the
-/// guard entirely.
+/// lands on `closed` — runs this before it mutates.
+///
+/// `force` answers a refusal: it overrides `block` only. A `report`
+/// warning is informational — a forced close still names what stayed
+/// open.
 ///
 /// Returns the report-mode warning naming the open blockers when the
 /// guard permits the close with blockers open, `None` otherwise.
@@ -111,18 +155,15 @@ pub fn close_issue(
 /// the errors of [`crate::readiness::gather`] and
 /// [`Vault::close_gating`].
 pub fn evaluate(vault: &Vault, issue: &Issue, force: bool) -> Result<Option<Warning>, IssueError> {
-    if force {
-        return Ok(None);
-    }
     let mode = vault.close_gating()?;
-    if mode == CloseGating::Off {
+    if mode == CloseGating::Off || (mode == CloseGating::Block && force) {
         return Ok(None);
     }
     let readiness = readiness::gather(vault)?;
     let blockers: Vec<String> = readiness
-        .open_blockers(issue)
+        .open_blockers_with_status(issue)
         .into_iter()
-        .map(str::to_string)
+        .map(|(id, status)| format!("{id} ({status})"))
         .collect();
     if blockers.is_empty() {
         return Ok(None);
@@ -136,11 +177,15 @@ pub fn evaluate(vault: &Vault, issue: &Issue, force: bool) -> Result<Option<Warn
 }
 
 /// The `report`-mode warning: the close proceeded with these open
-/// blockers.
+/// blockers. The path is the issue's POST-close location — the close
+/// compacts the live file into the closed archive, so the pre-close
+/// path would not resolve for a caller that follows it.
 fn report_warning(vault: &Vault, issue: &Issue, blockers: &[String]) -> Warning {
-    let path = crate::issue::find_issue_path(vault, &issue.id).map_or_else(
-        |_| format!("issues/{}.md", issue.id),
-        |path| crate::graph::vault_relative_path(vault, &path),
+    let archive = crate::archive::closed_archive_path_for(vault, issue.project.as_deref());
+    let path = format!(
+        "{}#{}",
+        crate::graph::vault_relative_path(vault, &archive),
+        issue.id
     );
     Warning::new(
         "BLOCKED-OPEN",
