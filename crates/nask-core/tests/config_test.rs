@@ -795,3 +795,140 @@ fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
 
     fs::remove_dir_all(&root).ok();
 }
+
+/// The guard-name rule is membership, not similarity: the guard key's exact
+/// name, or the same name after case/separator normalisation
+/// (`CLOSE_GATING`, `CLOSE-GATING`, `close_GATING`, `CLOSE_gating`,
+/// `Close_Gating`, `closegating`, `close_gating`), is guard-shaped — loud on
+/// the key walk and refused by the guard — at the top level, inside `deps`,
+/// and under a misspelled block name. The false-positive set stays empty: the
+/// curated legitimate keys and a bare misspelled block name with no guard
+/// child stay green.
+#[test]
+fn guard_name_membership_is_case_and_separator_insensitive() {
+    let root = temp_vault("guard-membership");
+    let vault = Vault::discover(&root).unwrap();
+
+    for name in [
+        "CLOSE_GATING",
+        "CLOSE-GATING",
+        "close_GATING",
+        "CLOSE_gating",
+        "Close_Gating",
+        "closegating",
+        "close_gating",
+    ] {
+        let top = config::block_key_findings(&format!("{name}: block\n"));
+        assert!(
+            top.iter().any(|finding| finding.contains("close_gating")),
+            "top-level `{name}` must be loud: {top:?}"
+        );
+        let refused = config::deps_key_findings(&format!("{name}: block\n"));
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse top-level `{name}`: {refused:?}"
+        );
+        let validated = config::validate_text(&vault, &format!("{name}: block\n"), &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")),
+            "the candidate validator must carry top-level `{name}`: {validated:?}"
+        );
+
+        // The same spelling inside `deps` is an unknown child of a closed
+        // namespace — loud and refused — except the exact guard key, which is
+        // the one valid path and stays green.
+        if name == "close_gating" {
+            let valid = config::block_key_findings("deps:\n  close_gating: block\n");
+            assert!(valid.is_empty(), "the valid path stays green: {valid:?}");
+        } else {
+            let in_block = config::block_key_findings(&format!("deps:\n  {name}: block\n"));
+            assert!(
+                in_block.iter().any(|finding| finding.contains(name)),
+                "in-block `{name}` must be loud: {in_block:?}"
+            );
+            let in_block_refused = config::deps_key_findings(&format!("deps:\n  {name}: block\n"));
+            assert!(
+                in_block_refused
+                    .iter()
+                    .any(|finding| finding.contains(name)),
+                "the guard must refuse in-block `{name}`: {in_block_refused:?}"
+            );
+        }
+
+        // A misspelled block name carrying the case/separator variant child.
+        let misspelled = config::block_key_findings(&format!("dependencies:\n  {name}: block\n"));
+        assert!(
+            misspelled
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "`dependencies: {{{name}: block}}` must be loud: {misspelled:?}"
+        );
+        let misspelled_refused =
+            config::deps_key_findings(&format!("dependencies:\n  {name}: block\n"));
+        assert!(
+            misspelled_refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse `dependencies: {{{name}: block}}`: {misspelled_refused:?}"
+        );
+    }
+
+    // The false-positive set stays empty: the curated legitimate keys and a
+    // bare misspelled block name with no guard child stay green.
+    for candidate in [
+        "auth: 1\n",
+        "versioning: 1\n",
+        "link: 1\n",
+        "index_auto: true\n",
+        "debs: 1\n",
+        "conformence: 1\n",
+        "archiv: 1\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "a legitimate/unrelated key stays green: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A guard child carried inside a sequence under an unknown key is walked the
+/// same as a mapping-borne one — mapping-in-sequence, sequence-in-sequence,
+/// and sequence-in-mapping — so it is loud on the key walk and refused by the
+/// guard.
+#[test]
+fn sequence_borne_guard_children_are_walked() {
+    let root = temp_vault("guard-sequence");
+    let _ = Vault::discover(&root).unwrap();
+
+    for candidate in [
+        "foo:\n  - close_gating: block\n",
+        "foo:\n  - - close_gating: block\n",
+        "foo:\n  - bar:\n      close_gating: block\n",
+        "foo:\n  bar:\n    - close_gating: block\n",
+        "foo:\n  - bar:\n      - close_gating: block\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "a sequence-borne guard child must be loud: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a sequence-borne guard child: {candidate:?} -> {refused:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}

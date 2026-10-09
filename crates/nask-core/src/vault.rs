@@ -340,11 +340,12 @@ impl Vault {
     /// per-call — the vault carries no cached config state. A missing
     /// key yields the default ([`crate::close_guard::CloseGating::Off`]);
     /// a malformed `deps:` block (the bad-indent slip parses the block
-    /// itself to null), an unknown key inside `deps`, the guard key (or a
-    /// close spelling of it) anywhere but `deps.close_gating` — including
-    /// under a misspelled block name such as `dependencies:` — or an
-    /// unknown `deps.close_gating` value errors loudly (a typo'd opt-in
-    /// must never silently fall back, the `conformance.writes` policy).
+    /// itself to null), an unknown key inside `deps`, a guard-shaped key (the
+    /// guard key's exact name, a case/separator variant, or a close spelling)
+    /// anywhere but `deps.close_gating` — including under a misspelled block
+    /// name such as `dependencies:` — or an unknown `deps.close_gating` value
+    /// errors loudly (a typo'd opt-in must never silently fall back, the
+    /// `conformance.writes` policy).
     ///
     /// The runtime loudness is scoped to this key because the guard gates
     /// a write: refusing beats falling open. The sibling block accessors

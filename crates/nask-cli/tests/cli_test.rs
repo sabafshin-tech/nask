@@ -5588,10 +5588,11 @@ fn close_gating_misspelled_block_name_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// A guard-shaped top-level key (`closeGating`) is loud on both health
-/// surfaces and refuses the close before any write, so the spelling rule is
-/// position-independent; a declared child of a namespace-closed domain out
-/// of position (`conformace: {writes: block}`) is loud by membership.
+/// A guard-shaped key — `closeGating`, the case/separator variants, and a
+/// sequence-borne guard child — is loud on both health surfaces and refuses
+/// the close before any write, so the spelling rule is position-independent;
+/// a declared child of a namespace-closed domain out of position
+/// (`conformace: {writes: block}`) is loud by membership.
 #[expect(
     clippy::similar_names,
     reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
@@ -5608,8 +5609,17 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
     let config = dir.join(".nask").join("nask.yaml");
     let base = fs::read_to_string(&config).unwrap();
 
-    for name in ["closeGating", "clsoe_gating", "closegatinng"] {
-        fs::write(&config, format!("{base}{name}: block\n")).unwrap();
+    for candidate in [
+        "closeGating: block\n",
+        "clsoe_gating: block\n",
+        "closegatinng: block\n",
+        "CLOSE_GATING: block\n",
+        "CLOSE-GATING: block\n",
+        "close_GATING: block\n",
+        "CLOSE_gating: block\n",
+        "foo:\n  - close_gating: block\n",
+    ] {
+        fs::write(&config, format!("{base}{candidate}")).unwrap();
 
         let check = nask()
             .current_dir(&dir)
@@ -5619,11 +5629,11 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
         assert_eq!(
             check.status.code(),
             Some(1),
-            "{name}: a finding is not clean"
+            "{candidate:?}: a finding is not clean"
         );
         assert!(
             String::from_utf8_lossy(&check.stdout).contains("close_gating"),
-            "{name}: config check names the guard spelling"
+            "{candidate:?}: config check names the guard spelling"
         );
 
         let doctor = nask()
@@ -5631,10 +5641,14 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
             .args(["vault", "doctor"])
             .output()
             .unwrap();
-        assert_eq!(doctor.status.code(), Some(1), "{name}: doctor reports it");
+        assert_eq!(
+            doctor.status.code(),
+            Some(1),
+            "{candidate:?}: doctor reports it"
+        );
         assert!(
             String::from_utf8_lossy(&doctor.stderr).contains("close_gating"),
-            "{name}: doctor names the guard spelling"
+            "{candidate:?}: doctor names the guard spelling"
         );
 
         let before = tree_snapshot(&dir);
@@ -5654,16 +5668,16 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
         assert_eq!(
             refused.status.code(),
             Some(2),
-            "{name}: the close refuses rather than proceeding unguarded"
+            "{candidate:?}: the close refuses rather than proceeding unguarded"
         );
         assert!(
             String::from_utf8_lossy(&refused.stderr).contains("close_gating"),
-            "{name}: the refusal names the key"
+            "{candidate:?}: the refusal names the key"
         );
         assert_eq!(
             tree_snapshot(&dir),
             before,
-            "{name}: the refusal writes nothing (before any mutation)"
+            "{candidate:?}: the refusal writes nothing (before any mutation)"
         );
     }
 

@@ -753,6 +753,116 @@ fn a_misspelled_block_name_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The guard-name rule is membership: a case/separator variant of the guard
+/// key (`CLOSE_GATING`, `CLOSE-GATING`, `close_GATING`, `CLOSE_gating`,
+/// `Close_Gating`) is loud on the key walk and refused by the guard, at the
+/// top level and under a misspelled block name, so a blocked issue cannot
+/// close unguarded.
+#[test]
+fn a_case_or_separator_variant_of_the_guard_key_is_loud_and_never_falls_open() {
+    let vault = temp_vault("guard-membership");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    for name in [
+        "CLOSE_GATING",
+        "CLOSE-GATING",
+        "close_GATING",
+        "CLOSE_gating",
+        "Close_Gating",
+    ] {
+        for candidate in [
+            format!("{name}: block\n"),
+            format!("dependencies:\n  {name}: block\n"),
+        ] {
+            let path = config::config_path(&vault);
+            fs::write(&path, format!("version: \"1\"\nprefix: NASK\n{candidate}")).unwrap();
+
+            let text = fs::read_to_string(&path).unwrap();
+            let findings = config::block_key_findings(&text);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains("close_gating")),
+                "{candidate:?}: the key walk names the guard spelling: {findings:?}"
+            );
+
+            let error = vault.close_gating().unwrap_err();
+            assert!(
+                error.to_string().contains("close_gating"),
+                "{candidate:?}: the guard refuses: {error}"
+            );
+
+            let machine = StatusMachine::default();
+            let mut issue = ready_to_close(reread(&vault, &blocked.id));
+            let error = close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false)
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("close_gating"),
+                "{candidate:?}: {error}"
+            );
+            assert_eq!(
+                issue.status,
+                IssueStatus::InProgress,
+                "{candidate:?}: a case variant never falls open"
+            );
+        }
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A guard child carried inside a sequence under an unknown key is the same
+/// fail-open class: the key walk is loud and the guard refuses, so a blocked
+/// issue cannot close unguarded.
+#[test]
+fn a_sequence_borne_guard_child_is_loud_and_never_falls_open() {
+    let vault = temp_vault("guard-sequence");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    for candidate in [
+        "foo:\n  - close_gating: block\n",
+        "foo:\n  - - close_gating: block\n",
+        "foo:\n  - bar:\n      close_gating: block\n",
+        "foo:\n  bar:\n    - close_gating: block\n",
+    ] {
+        let path = config::config_path(&vault);
+        fs::write(&path, format!("version: \"1\"\nprefix: NASK\n{candidate}")).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let findings = config::block_key_findings(&text);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{candidate:?}: the key walk names the sequence-borne guard child: {findings:?}"
+        );
+
+        let error = vault.close_gating().unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{candidate:?}: the guard refuses: {error}"
+        );
+
+        let machine = StatusMachine::default();
+        let mut issue = ready_to_close(reread(&vault, &blocked.id));
+        let error =
+            close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{candidate:?}: {error}"
+        );
+        assert_eq!(
+            issue.status,
+            IssueStatus::InProgress,
+            "{candidate:?}: a sequence-borne guard child never falls open"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The transports own no second close path: every explicit close routes
 /// through the guarded seam — the close operation through
 /// [`close_guard::close_issue`], a status write through

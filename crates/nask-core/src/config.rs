@@ -1261,22 +1261,39 @@ fn close_match_finding(path: &str) -> Option<String> {
 /// The guard child name the close guard reads (the only `deps` child).
 const CLOSE_GATING_KEY: &str = "close_gating";
 
-/// The similarity floor for the guard-key spelling rule: a name within
-/// this distance of [`CLOSE_GATING_KEY`] is the guard key misspelled and
-/// is treated as guard-shaped. It is the one similarity decider allowed to
-/// gate placement, and only because its false-positive set is empty by
-/// construction — `close_gating` is a single long, distinctive name, so no
-/// unrelated key reaches the floor (the tolerance class is asserted against
-/// it). The asymmetry is deliberate: the guard gates a write, so a false
-/// negative (a silent fail-open) is the expensive error and a false
+/// The similarity floor for the guard-name rule's typo net: a name within
+/// this distance of [`CLOSE_GATING_KEY`] is a close spelling of the guard key
+/// and is treated as guard-shaped. Membership — the exact name, or the same
+/// name after case/separator normalisation ([`normalise_guard_spelling`]) —
+/// is the rule; the floor only widens it to a plausible misspelling, so a
+/// typo cannot fall open. It is sound because `close_gating` is a single
+/// long, distinctive name: over the registry's key segments the only name
+/// that reaches the floor is the guard key itself, so the false-positive set
+/// is empty. The asymmetry is deliberate: the guard gates a write, so a
+/// false negative (a silent fail-open) is the expensive error and a false
 /// positive (one refusal the operator resolves) is cheap.
 const NEAR_MATCH_FLOOR: f64 = 0.7;
 
-/// Whether a key name is the guard key or a close spelling of it (the
-/// `close_gatting` class) — the one decider that gates guard-key placement
-/// (see [`NEAR_MATCH_FLOOR`]).
+/// Normalise a key spelling for the guard-name rule: case-folded and with the
+/// `-`/`_` separators removed, so `close_gating`, `CLOSE_GATING`,
+/// `close-gating`, `close-GATING`, and `closegating` all reduce to the same
+/// name. Membership — the guard key's exact name, or the same name after this
+/// normalisation — is what decides guard-shape.
+fn normalise_guard_spelling(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !matches!(ch, '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a key name is guard-shaped: the guard key's exact name, or the
+/// same name after case/separator normalisation (membership — the decider),
+/// or a close spelling of the guard key within [`NEAR_MATCH_FLOOR`] (the
+/// retained typo net, so a misspelling cannot fall open).
 fn is_close_gating_name(name: &str) -> bool {
-    normalized_levenshtein(name, CLOSE_GATING_KEY) >= NEAR_MATCH_FLOOR
+    let name = normalise_guard_spelling(name);
+    let guard = normalise_guard_spelling(CLOSE_GATING_KEY);
+    name == guard || normalized_levenshtein(&name, &guard) >= NEAR_MATCH_FLOOR
 }
 
 /// The stray-guard finding: the `close_gating` key present anywhere but the
@@ -1303,7 +1320,7 @@ fn owner_clause(owners: &[&str]) -> String {
 /// at a path that is not its declared home.
 fn misplaced_child_finding(path: &str, child: &str, owners: &[&str]) -> String {
     format!(
-        "{path}: unknown key (the `{child}` key belongs under the {})",
+        "{path}: unknown key (the `{child}` key belongs under {})",
         owner_clause(owners)
     )
 }
@@ -1316,6 +1333,13 @@ fn misplaced_child_finding(path: &str, child: &str, owners: &[&str]) -> String {
 /// `conformace: {writes: block}` spelling that would otherwise lose its
 /// decider). `deps` itself is a known block, so its subtree is walked by
 /// the in-block rule and never reaches here.
+///
+/// The walk follows a mapping's values and a sequence's items alike, so a
+/// guard child carried inside a sequence (`foo:\n  - close_gating: block`)
+/// is found at any nesting of mappings and sequences. Only this stray walk
+/// recurses sequences; the in-block walk ([`collect_unknown_keys`]) stays
+/// mapping-only, because a known block whose value is not a mapping is
+/// already loud through the shape class ([`block_shape_findings`]).
 fn collect_stray_children(
     findings: &mut Vec<KeyPlacement>,
     prefix: &str,
@@ -1338,8 +1362,24 @@ fn collect_stray_children(
                 message: misplaced_child_finding(&path, name, blocks),
             });
         }
-        if let Some(inner) = value.as_mapping() {
-            collect_stray_children(findings, &path, inner, owners);
+        collect_stray_value(findings, &path, value, owners);
+    }
+}
+
+/// Walk one value of the stray-child rule whatever its shape: a mapping
+/// recurses into its entries, a sequence into its items, and either nesting
+/// is followed to any depth. A scalar ends the walk.
+fn collect_stray_value(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    value: &Value,
+    owners: &BTreeMap<&'static str, Vec<&'static str>>,
+) {
+    if let Some(inner) = value.as_mapping() {
+        collect_stray_children(findings, prefix, inner, owners);
+    } else if let Some(items) = value.as_sequence() {
+        for item in items {
+            collect_stray_value(findings, prefix, item, owners);
         }
     }
 }
@@ -1347,7 +1387,7 @@ fn collect_stray_children(
 /// The misplaced-key finding: a known block child at the top level.
 fn misplaced_key_finding(key: &str, owners: &[&str]) -> String {
     format!(
-        "{key}: unknown top-level key (it belongs to the {})",
+        "{key}: unknown top-level key (it belongs to {})",
         owner_clause(owners)
     )
 }
@@ -1435,9 +1475,7 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
                 message: stray_guard_key_finding(key),
             });
         }
-        if let Some(inner) = value.as_mapping() {
-            collect_stray_children(&mut findings, key, inner, &owners);
-        }
+        collect_stray_value(&mut findings, key, value, &owners);
     }
     findings
 }
@@ -1455,17 +1493,18 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
 /// key half did not.
 ///
 /// The deciders resolve to a fixed, enumerable class, never an open
-/// similarity band over unrelated names: the guard key's spelling
-/// ([`is_close_gating_name`] — the one similarity rule allowed to decide,
-/// because its false-positive set is empty by construction, see
-/// [`NEAR_MATCH_FLOOR`]) and the declared child set of a namespace-closed
-/// domain (membership). Unrelated top-level keys stay tolerated, and a
-/// misspelled block name carrying no guard child is tolerated too — the
-/// load-bearing case is the one that carries the guard child. The walk is
-/// registry-derived (a block's known children are its registry keys' next
-/// segment), so a new block or key arrives covered; a `<...>` placeholder
-/// marks a user-named namespace and stops the walk there. Unparseable text
-/// yields no findings here.
+/// similarity band over unrelated names: guard-shape
+/// ([`is_close_gating_name`] — membership over the case/separator-normalised
+/// spelling, widened to a close spelling by [`NEAR_MATCH_FLOOR`], whose
+/// false-positive set is empty over the registry's key segments) and the
+/// declared child set of a namespace-closed domain (membership). Unrelated
+/// top-level keys stay tolerated, and a misspelled block name carrying no
+/// guard child is tolerated too — the load-bearing case is the one that
+/// carries the guard child. The walk is registry-derived (a block's known
+/// children are its registry keys' next segment), so a new block or key
+/// arrives covered; a `<...>` placeholder marks a user-named namespace and
+/// stops the walk there, and a guard child inside a sequence is walked by the
+/// stray rule. Unparseable text yields no findings here.
 #[must_use]
 pub fn block_key_findings(text: &str) -> Vec<String> {
     key_placements(text)
@@ -1475,10 +1514,11 @@ pub fn block_key_findings(text: &str) -> Vec<String> {
 }
 
 /// The `deps`-scoped key-placement findings: an unknown key inside the
-/// `deps` block, or the guard key (exact or a close spelling) anywhere
-/// else — the typo'd, misplaced, and misspelled-block spellings of the
-/// opt-in. [`Vault::close_gating`] refuses on a non-empty result: a wrong
-/// key must not fall open.
+/// `deps` block, or a guard-shaped key (the exact name, a case/separator
+/// variant, or a close spelling) anywhere else — the typo'd, misplaced, and
+/// misspelled-block spellings of the opt-in, mapping- or sequence-borne.
+/// [`Vault::close_gating`] refuses on a non-empty result: a wrong key must
+/// not fall open.
 #[must_use]
 pub fn deps_key_findings(text: &str) -> Vec<String> {
     key_placements(text)
