@@ -498,6 +498,10 @@ pub enum IssueError {
     /// missing `## Description`, unparseable timestamp).
     #[error("parse error: {0}")]
     Parse(String),
+    /// The vault config (`nask.yaml`) is malformed — a shape or key
+    /// problem, not a document parse failure.
+    #[error("config error: {0}")]
+    Config(String),
     /// A required frontmatter field is absent.
     #[error("missing field: {0}")]
     MissingField(&'static str),
@@ -534,6 +538,16 @@ pub enum IssueError {
     /// Close was requested while subtasks remain unchecked.
     #[error("cannot close: {0} subtask(s) unchecked (use --force to close anyway)")]
     UncheckedSubtasks(usize),
+    /// Close was requested while the issue still has open blockers
+    /// (`deps.close_gating: block`); the refusal names them.
+    #[error(
+        "cannot close: open blocker(s): {} (use --force to close anyway)",
+        blockers.join(", ")
+    )]
+    OpenBlockers {
+        /// The open blocker ids, in `blocked_by` source order.
+        blockers: Vec<String>,
+    },
     /// The whole-container `body` write was requested without the
     /// dedicated opt-in: it replaces the whole `## Description` content
     /// container and destroys every sibling section inside it, so it is
@@ -648,9 +662,9 @@ impl From<crate::ids::IdsError> for IssueError {
 impl From<VaultError> for IssueError {
     fn from(error: VaultError) -> Self {
         match error {
-            // A malformed vault config is a parse-level failure (the
-            // write path must not guess compaction behavior).
-            VaultError::Config(message) => IssueError::Parse(message),
+            // A malformed vault config is its own failure mode: a shape or
+            // key problem, not a document parse error.
+            VaultError::Config(message) => IssueError::Config(message),
             VaultError::Io(io) => IssueError::Io(io),
             other => IssueError::Io(std::io::Error::other(other.to_string())),
         }
@@ -3072,7 +3086,10 @@ impl Issue {
     /// Close the issue, gated by `machine` when it has an FSM configured
     /// (under the default rules only `integrate` and `deferred` may close).
     /// Input validation (empty reason, line breaks) wins over the state
-    /// machine, so a bad argument is reported as such.
+    /// machine, so a bad argument is reported as such. The dependency
+    /// close guard is applied by the caller seam
+    /// ([`crate::close_guard::close_issue`]) — every explicit close
+    /// routes through it.
     ///
     /// # Errors
     ///
@@ -3223,7 +3240,8 @@ impl Issue {
     /// Close the issue, recording `closed: <reason>` in the history.
     /// The reason must be a single line. Unchecked `## Subtasks` items
     /// block the close unless `force` is true (guard-rail; no auto-close
-    /// ever happens).
+    /// ever happens). The dependency close guard is applied by the caller
+    /// seam ([`crate::close_guard::close_issue`]).
     ///
     /// # Errors
     ///

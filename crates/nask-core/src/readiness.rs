@@ -56,15 +56,26 @@ impl Readiness {
     /// Every active status — `blocked` and `deferred` included — blocks.
     #[must_use]
     pub fn open_blockers<'a>(&self, issue: &'a Issue) -> Vec<&'a str> {
+        self.open_blockers_with_status(issue)
+            .into_iter()
+            .map(|(target, _)| target)
+            .collect()
+    }
+
+    /// The open blockers of `issue` paired with their effective
+    /// statuses, in `blocked_by` source order — the naming shape the
+    /// close guard renders (`<id> (<status>)`).
+    #[must_use]
+    pub fn open_blockers_with_status<'a>(&self, issue: &'a Issue) -> Vec<(&'a str, IssueStatus)> {
         issue
             .blocked_by
             .iter()
-            .filter(|target| {
+            .filter_map(|target| {
                 self.statuses
                     .get(target.as_str())
-                    .is_some_and(|status| *status != IssueStatus::Closed)
+                    .filter(|status| **status != IssueStatus::Closed)
+                    .map(|status| (target.as_str(), *status))
             })
-            .map(String::as_str)
             .collect()
     }
 

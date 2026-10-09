@@ -269,6 +269,47 @@ fn where_reports_discovery_and_env_overrides() {
     });
 }
 
+/// A known block key present as a non-mapping must be a loud validation
+/// finding for EVERY registered block key — the silent fail-open class
+/// a bad-indent block (`deps:` with an unindented `close_gating:`) would
+/// otherwise slip past `config check`.
+#[test]
+fn a_non_mapping_block_is_loud_for_every_registered_block_key() {
+    let root = temp_vault("block-shapes");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The DERIVED block-key set: every dotted registry key's first
+    // segment. The walk is registry-driven, so a new block domain cannot
+    // arrive uncovered.
+    let block_keys: BTreeSet<&str> = config::REGISTRY
+        .iter()
+        .filter_map(|entry| {
+            let mut segments = entry.key.split('.');
+            let first = segments.next()?;
+            segments.next().map(|_| first)
+        })
+        .collect();
+    assert!(
+        block_keys.contains("deps") && block_keys.contains("conformance"),
+        "the registry carries the block keys: {block_keys:?}"
+    );
+
+    for key in &block_keys {
+        let findings = config::validate_text(&vault, &format!("{key}: 5\n"), &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains(key) && finding.contains("must be a mapping")),
+            "{key}: a non-mapping block must be a loud finding: {findings:?}"
+        );
+    }
+
+    // The well-formed shapes stay clean.
+    let accepted = config::validate_text(&vault, "deps:\n  close_gating: block\n", &annotations());
+    assert!(accepted.is_empty(), "{accepted:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn check_reports_candidate_loader_findings() {
     let root = temp_vault("check");
@@ -330,6 +371,92 @@ fn check_flags_id_length_and_broken_git_links() {
     }
 }
 
+/// The unknown-key posture: inside a known block whose namespace the
+/// registry closes, an unknown child key is loud; a top-level key that
+/// matches a block child name is loud (the misplaced spelling); the
+/// open-ended namespaces (type, field, status, and toggle names) stay
+/// tolerant, and unrelated top-level keys keep the documented
+/// forward-compatible tolerance.
+#[test]
+fn unknown_and_misplaced_block_keys_are_loud() {
+    let root = temp_vault("block-keys");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The closed/open split, derived from the registry: a block whose
+    // level-2 segment carries a `<...>` placeholder has a user-named
+    // namespace and cannot reject unknown children.
+    let mut children: std::collections::BTreeMap<&str, BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for entry in config::REGISTRY {
+        let mut segments = entry.key.split('.');
+        let Some(block) = segments.next() else {
+            continue;
+        };
+        let Some(child) = segments.next() else {
+            continue;
+        };
+        if child.starts_with('<') {
+            open.insert(block);
+        } else {
+            children.entry(block).or_default().insert(child);
+        }
+    }
+    assert!(
+        open.contains("types") && open.contains("issue_fields"),
+        "the open-ended namespaces are derived: {open:?}"
+    );
+
+    for (block, known) in &children {
+        if open.contains(block) {
+            continue;
+        }
+        let candidate = format!("{block}:\n  zz_unknown_key: 1\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(
+            findings.iter().any(
+                |finding| finding.contains(&format!("{block}.zz_unknown_key"))
+                    && finding.contains("unknown key")
+            ),
+            "{block}: an unknown child key must be loud: {findings:?}"
+        );
+
+        // The candidate validator runs the same walk.
+        let validated = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")
+                    && finding.contains(&format!("{block}.zz_unknown_key"))),
+            "{block}: the loader must report the unknown child key: {validated:?}"
+        );
+
+        // Every known child name is a misplaced-key trap at the top level.
+        for child in known {
+            let findings = config::block_key_findings(&format!("{child}: 1\n"));
+            assert!(
+                findings.iter().any(|finding| {
+                    finding.contains("unknown top-level key") && finding.contains(block)
+                }),
+                "{child}: a misplaced `{block}` key must be loud: {findings:?}"
+            );
+        }
+    }
+
+    // Open-ended namespaces accept user-named children; unrelated
+    // top-level keys stay forward-compatible.
+    for block in &open {
+        let findings = config::block_key_findings(&format!("{block}:\n  zz_user_name: 1\n"));
+        assert!(findings.is_empty(), "{block}: {findings:?}");
+    }
+    assert!(config::block_key_findings("some_future_key: 1\n").is_empty());
+
+    // The well-formed shapes stay clean.
+    let accepted = config::block_key_findings("deps:\n  close_gating: block\n");
+    assert!(accepted.is_empty(), "{accepted:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// The structural gate: every loader the candidate validator runs has
 /// a bad-candidate row here, and every row is exercised. A loader added
 /// to `validate_text` without a row fails the inventory comparison —
@@ -370,6 +497,13 @@ fn candidate_validation_covers_every_loader() {
             "graph.stale_policy",
             "graph:\n  stale_policy: sometimes\n",
             "graph.stale_policy",
+        ),
+        ("deps", "deps:\n  close_gating: bogus\n", "bogus"),
+        ("block_shapes", "deps: 5\n", "deps"),
+        (
+            "block_keys",
+            "deps:\n  close_gatting: block\n",
+            "close_gatting",
         ),
         ("projects", "projects: nope\n", "projects"),
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
@@ -439,4 +573,400 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
         error.to_string().contains("conformance.writes"),
         "the refusal names the key: {error}"
     );
+}
+
+/// The key-placement class for config block/key names: a misspelled block
+/// name carrying the guard child, a guard-shaped key, and a known block
+/// child out of position are loud; a bare misspelled block name carrying no
+/// guard child is tolerated, and a real workspace config stays green. The
+/// deciders are membership rules (see `config::block_key_findings`).
+/// Unrelated top-level keys are deliberately not asserted here — their
+/// loudness is not this rule's contract.
+#[test]
+fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
+    let root = temp_vault("near-miss");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The review fixture: a misspelled `deps` block name carrying the
+    // guard child. `dependencies` sits far outside any sane
+    // name-similarity threshold (`deps` ↔ `dependencies` diverge by eight
+    // edits over twelve characters), so the guard child is what closes
+    // this spelling — exactly the fail-open the finding reproduced.
+    for block in ["dependencies", "debs", "dep", "deps_", "Deps", "dependency"] {
+        let candidate = format!("{block}:\n  close_gating: block\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{block}: a misspelled block name must be loud: {findings:?}"
+        );
+        let validated = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{block}: the candidate validator must carry it: {validated:?}"
+        );
+    }
+
+    // A bare scalar spelling of a near-miss block name (no guard child) is
+    // tolerated: the block-name similarity rule is gone, and the
+    // load-bearing case is the one that carries the guard child.
+    for block in ["debs", "dep", "deps_", "Deps", "conformence", "archiv"] {
+        let findings = config::block_key_findings(&format!("{block}: 1\n"));
+        assert!(
+            findings.is_empty(),
+            "{block}: a bare near-miss block name is tolerated: {findings:?}"
+        );
+    }
+
+    // A near-miss of the guard key name itself, at the top level.
+    let typo = config::block_key_findings("close_gatting: block\n");
+    assert!(
+        typo.iter().any(|finding| finding.contains("close_gatting")),
+        "a near-miss guard key must be loud: {typo:?}"
+    );
+
+    // A real workspace config (nask-dev's `.nask/nask.yaml`, the FSM plus
+    // the classification fields) stays green.
+    let real = "\
+version: \"1\"
+prefix: NASK
+status_fsm: true
+status_custom: review,needs_changes,fix,re_review,integrate
+status_sequence: open,in_progress,review,fix,re_review,integrate,closed
+status_exit_rules: review:fix,needs_changes,integrate,blocked,deferred
+status_oslc_state:
+  in_progress: Inprogress
+  review: Reviewed
+issue_fields:
+  severity:
+    kind: optional
+    enum_values: [Blocker, Critical, Major, Minor, SeverityUnassigned]
+";
+    let real_findings = config::block_key_findings(real);
+    assert!(
+        real_findings.is_empty(),
+        "a real config stays green: {real_findings:?}"
+    );
+
+    // The open-ended namespaces keep their tolerance: a user-named child
+    // that happens to spell the guard key (`close_gating` as a field or
+    // type name) is user data, not a misplaced opt-in.
+    for candidate in [
+        "issue_fields:\n  close_gating:\n    kind: optional\n",
+        "types:\n  close_gating:\n    leaf: true\n",
+        "doc_sections:\n  close_gating:\n    history: true\n",
+        "doc_types:\n  close_gating:\n    sections: []\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "an open namespace keeps its tolerance: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused.is_empty(),
+            "an open-namespace user name never refuses the close: {candidate:?} -> {refused:?}"
+        );
+    }
+
+    // The well-formed guard and the round-2 spellings are unchanged.
+    for accepted in [
+        "deps:\n  close_gating: block\n",
+        "deps: {}\n",
+        "types:\n  task:\n    leaf: true\n",
+    ] {
+        let findings = config::block_key_findings(accepted);
+        assert!(
+            findings.is_empty(),
+            "well-formed stays green: {accepted:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The unified near-match boundary, both directions: the guard-key
+/// spelling rule is position-independent (the top level and the in-block
+/// walk agree), the round-3 block-name spellings stay loud and refuse, and
+/// a declared child of a strict domain out of position is loud by
+/// membership. Unrelated top-level keys are deliberately not asserted —
+/// their loudness is not this rule's contract.
+#[test]
+fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
+    let root = temp_vault("near-miss-unified");
+    let vault = Vault::discover(&root).unwrap();
+
+    // FALSE NEGATIVE: a guard-key spelling that is loud as a block child
+    // must be equally loud at the top level, and the guard must refuse it
+    // in both positions.
+    for name in [
+        "closeGating",
+        "clsoe_gating",
+        "closegatinng",
+        "close_gating_",
+        "Close_Gating",
+    ] {
+        let top = config::block_key_findings(&format!("{name}: block\n"));
+        assert!(
+            top.iter().any(|finding| finding.contains("close_gating")),
+            "top-level `{name}` must be loud: {top:?}"
+        );
+        let in_block = config::block_key_findings(&format!("deps:\n  {name}: block\n"));
+        assert!(
+            in_block
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "in-block `{name}` must be loud: {in_block:?}"
+        );
+        let refused = config::deps_key_findings(&format!("{name}: block\n"));
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a top-level `{name}`: {refused:?}"
+        );
+        let validated = config::validate_text(&vault, &format!("{name}: block\n"), &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")),
+            "the candidate validator must carry top-level `{name}`: {validated:?}"
+        );
+    }
+
+    // The round-3 block-name spellings stay loud and refuse.
+    for name in [
+        "dependencies",
+        "debs",
+        "dep",
+        "deps_",
+        "Deps",
+        "deps2",
+        "depts",
+        "dependency",
+    ] {
+        let candidate = format!("{name}:\n  close_gating: block\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(!findings.is_empty(), "`{name}` must be loud: {findings:?}");
+        let refused = config::deps_key_findings(&candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse `{name}`: {refused:?}"
+        );
+    }
+
+    // A guard child nested under unknown keys stays loud at any depth.
+    let nested = config::block_key_findings("foo:\n  bar:\n    close_gating: block\n");
+    assert!(
+        nested
+            .iter()
+            .any(|finding| finding.contains("close_gating")),
+        "a nested guard child must be loud: {nested:?}"
+    );
+    let nested_refused = config::deps_key_findings("foo:\n  bar:\n    close_gating: block\n");
+    assert!(
+        nested_refused
+            .iter()
+            .any(|finding| finding.contains("close_gating")),
+        "the guard must refuse a nested guard child: {nested_refused:?}"
+    );
+
+    // The position rule generalises past the guard key: a declared child of
+    // a namespace-closed domain out of position is loud by membership.
+    let misplaced = config::block_key_findings("conformace:\n  writes: block\n");
+    assert!(
+        misplaced
+            .iter()
+            .any(|finding| finding.contains("conformance") && finding.contains("writes")),
+        "a declared child of a closed domain out of position must be loud: {misplaced:?}"
+    );
+
+    // A bare misspelled block name with no guard child stays green by
+    // contract: the load-bearing case is the one that carries the guard
+    // child. Unrelated top-level keys are deliberately not asserted here —
+    // their loudness is not this rule's contract.
+    for candidate in ["debs: 1\n", "debs:\n"] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "a bare misspelled block name is tolerated: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The guard-name rule is membership, not similarity: the guard key's exact
+/// name, or the same name after case/separator normalisation
+/// (`CLOSE_GATING`, `CLOSE-GATING`, `close_GATING`, `CLOSE_gating`,
+/// `Close_Gating`, `closegating`, `close_gating`), is guard-shaped — loud on
+/// the key walk and refused by the guard — at the top level, inside `deps`,
+/// and under a misspelled block name. The false-positive set stays empty: the
+/// curated legitimate keys and a bare misspelled block name with no guard
+/// child stay green.
+#[test]
+fn guard_name_membership_is_case_and_separator_insensitive() {
+    let root = temp_vault("guard-membership");
+    let vault = Vault::discover(&root).unwrap();
+
+    for name in [
+        "CLOSE_GATING",
+        "CLOSE-GATING",
+        "close_GATING",
+        "CLOSE_gating",
+        "Close_Gating",
+        "closegating",
+        "close_gating",
+    ] {
+        let top = config::block_key_findings(&format!("{name}: block\n"));
+        assert!(
+            top.iter().any(|finding| finding.contains("close_gating")),
+            "top-level `{name}` must be loud: {top:?}"
+        );
+        let refused = config::deps_key_findings(&format!("{name}: block\n"));
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse top-level `{name}`: {refused:?}"
+        );
+        let validated = config::validate_text(&vault, &format!("{name}: block\n"), &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")),
+            "the candidate validator must carry top-level `{name}`: {validated:?}"
+        );
+
+        // The same spelling inside `deps` is an unknown child of a closed
+        // namespace — loud and refused — except the exact guard key, which is
+        // the one valid path and stays green.
+        if name == "close_gating" {
+            let valid = config::block_key_findings("deps:\n  close_gating: block\n");
+            assert!(valid.is_empty(), "the valid path stays green: {valid:?}");
+        } else {
+            let in_block = config::block_key_findings(&format!("deps:\n  {name}: block\n"));
+            assert!(
+                in_block.iter().any(|finding| finding.contains(name)),
+                "in-block `{name}` must be loud: {in_block:?}"
+            );
+            let in_block_refused = config::deps_key_findings(&format!("deps:\n  {name}: block\n"));
+            assert!(
+                in_block_refused
+                    .iter()
+                    .any(|finding| finding.contains(name)),
+                "the guard must refuse in-block `{name}`: {in_block_refused:?}"
+            );
+        }
+
+        // A misspelled block name carrying the case/separator variant child.
+        let misspelled = config::block_key_findings(&format!("dependencies:\n  {name}: block\n"));
+        assert!(
+            misspelled
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "`dependencies: {{{name}: block}}` must be loud: {misspelled:?}"
+        );
+        let misspelled_refused =
+            config::deps_key_findings(&format!("dependencies:\n  {name}: block\n"));
+        assert!(
+            misspelled_refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse `dependencies: {{{name}: block}}`: {misspelled_refused:?}"
+        );
+    }
+
+    // The false-positive set stays empty: the curated legitimate keys and a
+    // bare misspelled block name with no guard child stay green.
+    for candidate in [
+        "auth: 1\n",
+        "versioning: 1\n",
+        "link: 1\n",
+        "index_auto: true\n",
+        "debs: 1\n",
+        "conformence: 1\n",
+        "archiv: 1\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "a legitimate/unrelated key stays green: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A guard child carried inside a sequence under an unknown key is walked the
+/// same as a mapping-borne one — mapping-in-sequence, sequence-in-sequence,
+/// and sequence-in-mapping — so it is loud on the key walk and refused by the
+/// guard.
+#[test]
+fn sequence_borne_guard_children_are_walked() {
+    let root = temp_vault("guard-sequence");
+    let _ = Vault::discover(&root).unwrap();
+
+    for candidate in [
+        "foo:\n  - close_gating: block\n",
+        "foo:\n  - - close_gating: block\n",
+        "foo:\n  - bar:\n      close_gating: block\n",
+        "foo:\n  bar:\n    - close_gating: block\n",
+        "foo:\n  - bar:\n      - close_gating: block\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "a sequence-borne guard child must be loud: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a sequence-borne guard child: {candidate:?} -> {refused:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The one guard-shape scan covers the whole document, so a guard-shaped key
+/// inside a known block whose value is not a mapping — `archive:` as a
+/// sequence, or a non-mapping `archive.retention` — is loud on the key walk
+/// and refused by the guard. These are the positions the earlier
+/// position-specific checks left loud-but-not-refused.
+#[test]
+fn guard_keys_inside_known_blocks_are_loud_and_refused() {
+    let root = temp_vault("guard-known-blocks");
+    let _ = Vault::discover(&root).unwrap();
+
+    for candidate in [
+        "archive:\n  - close_gating: block\n",
+        "archive:\n  retention:\n    - close_gating: block\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "a guard key inside a known block must be loud: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a guard key inside a known block: {candidate:?} -> {refused:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
 }

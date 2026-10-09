@@ -311,6 +311,7 @@ fn wiki_config_key_tokens_of_live_families_exist_in_the_registry() {
 const WIKI_CONFIG_FAMILIES: &[&str] = &[
     "archive",
     "conformance",
+    "deps",
     "doc_sections",
     "doc_types",
     "git_links",

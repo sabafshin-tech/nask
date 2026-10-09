@@ -5628,13 +5628,23 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 Ok(config) => config.status_machine(),
                 Err(_) => &fallback_machine,
             };
+            // The dependency close guard is the ONE seam every explicit
+            // close runs through (`deps.close_gating`): a status write
+            // (`close_guard::set_status`, which guards a write that lands
+            // on `closed`) and the `--close` arm below both evaluate it
+            // before any mutation, and its report-mode warning prints
+            // after the write below.
+            let mut close_warning = None;
             if let Some(status) = status {
                 let parsed = status.parse::<IssueStatus>()?;
-                if status_machine.fsm {
-                    issue.set_status_checked(parsed, &now, status_machine)?;
-                } else {
-                    issue.set_status(parsed, &now)?;
-                }
+                close_warning = nask_core::close_guard::set_status(
+                    &vault,
+                    &mut issue,
+                    parsed,
+                    &now,
+                    status_machine,
+                    force,
+                )?;
             }
             // The retitle runs after the status transition so the slug
             // uniqueness scan sees the status directory the file lands in
@@ -5655,12 +5665,17 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             for label in &remove_label {
                 issue.remove_label(label, &now)?;
             }
+            // The guarded close seam: evaluates the dependency guard
+            // first, then runs the close.
             if let Some(reason) = close {
-                if status_machine.fsm {
-                    issue.close_checked(&reason, &now, status_machine, force)?;
-                } else {
-                    issue.close(&reason, &now, force)?;
-                }
+                close_warning = nask_core::close_guard::close_issue(
+                    &vault,
+                    &mut issue,
+                    &reason,
+                    &now,
+                    status_machine,
+                    force,
+                )?;
                 // Static capture (locked hybrid): populate
                 // `linked_commits` from the dynamic query BEFORE the
                 // write, so the archived record carries the commits.
@@ -5684,6 +5699,12 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             // to the archive — the record is re-read, never the pre-write
             // memory).
             println!("version: {}", issue::read_issue(&vault, &id)?.version());
+            // The close guard's report-mode warning heads the warnings
+            // (the closed issue's file is compacted, so the cheap set
+            // below has nothing to read).
+            if let Some(warning) = &close_warning {
+                print_warning(warning);
+            }
             // Warnings: the opted-in body write's replacement notice
             // heads the list, then the produced artifact's cheap set
             // (stderr — the human-mode channel).

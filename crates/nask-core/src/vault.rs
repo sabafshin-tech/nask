@@ -335,6 +335,74 @@ impl Vault {
         }
     }
 
+    /// The dependency close-guard policy from `nask.yaml`
+    /// (`deps.close_gating`: `off` | `report` | `block`). Loading is
+    /// per-call — the vault carries no cached config state. A missing
+    /// key yields the default ([`crate::close_guard::CloseGating::Off`]);
+    /// a malformed `deps:` block (the bad-indent slip parses the block
+    /// itself to null), an unknown key inside `deps`, a guard-shaped key (the
+    /// guard key's exact name, a case/separator variant, or a close spelling)
+    /// anywhere but `deps.close_gating` — including under a misspelled block
+    /// name such as `dependencies:` — or an unknown `deps.close_gating` value
+    /// errors loudly (a typo'd opt-in must never silently fall back, the
+    /// `conformance.writes` policy).
+    ///
+    /// The runtime loudness is scoped to this key because the guard gates
+    /// a write: refusing beats falling open. The sibling block accessors
+    /// keep their documented tolerant contracts (a malformed value yields
+    /// their defaults), and the vault-wide report for every known block
+    /// lives on the health surfaces — `config check` and `vault doctor`
+    /// (both read [`crate::config::block_shape_findings`] and
+    /// [`crate::config::block_key_findings`]).
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Config`] when `deps` is not a mapping, when the
+    /// `deps` block carries an unknown key or the guard key sits outside
+    /// the one valid path, or when `deps.close_gating` holds an unknown or
+    /// non-string value.
+    pub fn close_gating(&self) -> Result<crate::close_guard::CloseGating, VaultError> {
+        let nask_yaml = self.root.join(".nask").join("nask.yaml");
+        let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
+        let Ok(mapping): Result<Mapping, _> = serde_yaml::from_str(&text) else {
+            return Ok(crate::close_guard::CloseGating::Off);
+        };
+        let deps_block = mapping.get(Value::String("deps".to_string()));
+        // A malformed block shape is the more fundamental refusal.
+        let block = match deps_block {
+            Some(value) => Some(
+                value
+                    .as_mapping()
+                    .ok_or_else(|| VaultError::Config("deps: must be a mapping".to_string()))?,
+            ),
+            None => None,
+        };
+        // The key half of the loud posture: a misnamed or misplaced opt-in
+        // (`deps: {close_gatting: block}`, a stray top-level
+        // `close_gating:`) must not fall open.
+        let placements = crate::config::deps_key_findings(&text);
+        if !placements.is_empty() {
+            return Err(VaultError::Config(placements.join("; ")));
+        }
+        let Some(block) = block else {
+            return Ok(crate::close_guard::CloseGating::Off);
+        };
+        match block.get(Value::String("close_gating".to_string())) {
+            None => Ok(crate::close_guard::CloseGating::Off),
+            Some(Value::String(value)) => {
+                crate::close_guard::CloseGating::parse(value).ok_or_else(|| {
+                    VaultError::Config(format!(
+                        "deps.close_gating must be `off`, `report`, or `block`, found: {value}"
+                    ))
+                })
+            }
+            Some(other) => Err(VaultError::Config(format!(
+                "deps.close_gating must be a string, found: {}",
+                serde_yaml::to_string(other).unwrap_or_default().trim()
+            ))),
+        }
+    }
+
     /// The declared user issue fields from `nask.yaml` (the
     /// `issue_fields:` block): additive over the fixed
     /// issue core — new fields only; frozen-core names and `kind: auto`

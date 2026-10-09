@@ -18,6 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod archive;
 pub mod author;
+pub mod close_guard;
 pub mod codeblock;
 pub mod comment;
 pub mod config;

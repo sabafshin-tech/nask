@@ -162,8 +162,9 @@ pub enum Commands {
         /// The hop depth (`1..=3`); `neighbors` mode only. Defaults to 1.
         #[arg(long)]
         depth: Option<usize>,
-        /// The edge filter (`all` | `wikilink` | `related` | `supersedes`);
-        /// `neighbors` and `path` modes only. Defaults to `all`.
+        /// The edge filter (`all` | `wikilink` | `related` | `supersedes` |
+        /// `blocked_by` | `blocks`); `neighbors` and `path` modes only.
+        /// Defaults to `all`.
         #[arg(long)]
         edge: Option<String>,
         /// The direction (`both` | `in` | `out`); `neighbors` mode only.
@@ -2068,8 +2069,8 @@ pub enum IssueCommands {
         /// Reopen a closed issue
         #[arg(long)]
         reopen: bool,
-        /// Bypass the close guard-rail: allow closing with unchecked
-        /// `## Subtasks` items
+        /// Bypass the close guard-rails: allow closing with unchecked
+        /// `## Subtasks` items or while an open blocker exists
         #[arg(long)]
         force: bool,
         /// Extra frontmatter field `KEY=VALUE` (repeatable; values parse

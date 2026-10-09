@@ -128,6 +128,8 @@ pub enum ConfigDomain {
     Sections,
     /// Doc-conformance severities.
     Conformance,
+    /// Dependency policy.
+    Deps,
     /// Embedded-block parser mode.
     Lint,
     /// Archive policy.
@@ -156,6 +158,7 @@ impl ConfigDomain {
             Self::Templates => "templates",
             Self::Sections => "sections",
             Self::Conformance => "conformance",
+            Self::Deps => "deps",
             Self::Lint => "lint",
             Self::Archive => "archive",
             Self::Index => "index",
@@ -347,6 +350,7 @@ const fn with_env(mut row: ConfigEntry, env: &'static str) -> ConfigEntry {
 // `ConformanceConfig::load_from_config`); all rows share the same shape.
 const SEVERITY_VALUES: &[&str] = &["error", "warn", "silent"];
 const CONFORMANCE_WRITES_VALUES: &[&str] = &["report", "block"];
+const CLOSE_GATING_VALUES: &[&str] = &["off", "report", "block"];
 const FIELD_KIND_VALUES: &[&str] = &["mandatory", "optional", "custom"];
 const FIELD_TYPE_VALUES: &[&str] = &["string", "int", "bool", "list", "map"];
 
@@ -413,6 +417,8 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("conformance.unknown_project", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Multi-board unknown project severity"),
     entry("conformance.link_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("silent"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Self-link finding severity (opt-in)"),
     entry("conformance.strict", ConfigDomain::Conformance, ConfigKind::Bool, Some("false"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Undeclared headings become findings"),
+    // ── deps ────────────────────────────────────────────────────────
+    entry("deps.close_gating", ConfigDomain::Deps, ConfigKind::Enum(CLOSE_GATING_VALUES), Some("off"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Explicit-close dependency guard: block refuses while an open blocker exists, report closes with a warning naming the blockers, off (the default) keeps the unguarded behaviour"),
     // ── lint ────────────────────────────────────────────────────────
     entry("lint.blocks", ConfigDomain::Lint, ConfigKind::Enum(&["strict", "heuristic"]), Some("heuristic"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Embedded-block parser mode"),
     // ── archive ─────────────────────────────────────────────────────
@@ -1139,6 +1145,491 @@ pub fn validate_text(vault: &Vault, text: &str, annotations: &[ToolAnnotation]) 
         .collect()
 }
 
+/// Shape findings for the known config blocks: a known block key present
+/// in `text` whose value is not a mapping.
+///
+/// The class this eliminates is the bad-indent slip — `deps:` followed by
+/// an equally indented `close_gating: block` parses the block itself to
+/// null, lands its keys at the top level, and a tolerant reader silently
+/// falls back to the defaults. The block set is derived from the registry
+/// (every dotted key's leading segment), so a new block domain arrives
+/// covered: the derived walk is the pattern boundary, where a per-key
+/// shape branch would have to be repeated for every domain and would rot
+/// as the registry grows. A block whose dedicated loader already reports
+/// its shape (`tools`, `status_oslc_state`) may report twice; the
+/// duplicate finding is the price of the derivation, and loudness is the
+/// invariant. Unparseable text yields no findings here (a broken document
+/// is the typed loaders' finding).
+#[must_use]
+pub fn block_shape_findings(text: &str) -> Vec<String> {
+    let Some(mapping) = candidate_mapping(text) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static str> = Vec::new();
+    for entry in REGISTRY {
+        let Some((first, _rest)) = entry.key.split_once('.') else {
+            continue;
+        };
+        if !keys.contains(&first) {
+            keys.push(first);
+        }
+    }
+    keys.into_iter()
+        .filter_map(|key| {
+            let value = mapping.get(Value::String(key.to_string()))?;
+            if value.is_mapping() {
+                return None;
+            }
+            Some(format!(
+                "{key}: must be a mapping, found: {}",
+                render_value(value)
+            ))
+        })
+        .collect()
+}
+
+/// One key-placement finding: the offending dotted path and its rendered
+/// message.
+struct KeyPlacement {
+    /// The offending key's path (`deps.close_gatting`, `close_gating`).
+    path: String,
+    /// The rendered finding.
+    message: String,
+}
+
+/// The registry's key tree: every registry key split into segments. A
+/// `<...>` segment marks its level open-ended (the child names are user
+/// data — type, field, status, client, and toggle names) and stops the
+/// walk there.
+#[derive(Debug, Default)]
+struct KeyNamespace {
+    /// The level accepts user-named children.
+    open: bool,
+    /// The literal child namespaces, keyed by child name.
+    children: BTreeMap<&'static str, KeyNamespace>,
+}
+
+/// Build the registry's key tree (see [`KeyNamespace`]).
+fn registry_key_namespace() -> KeyNamespace {
+    let mut root = KeyNamespace::default();
+    for entry in REGISTRY {
+        let mut node = &mut root;
+        for segment in entry.key.split('.') {
+            if segment.starts_with('<') {
+                node.open = true;
+                break;
+            }
+            node = node.children.entry(segment).or_default();
+        }
+    }
+    root
+}
+
+/// Every block child name with the blocks that declare it (the misplaced-key
+/// table).
+fn child_owners(namespace: &KeyNamespace) -> BTreeMap<&'static str, Vec<&'static str>> {
+    let mut owners: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+    for (block, node) in &namespace.children {
+        for child in node.children.keys() {
+            owners.entry(child).or_default().push(block);
+        }
+    }
+    owners
+}
+
+/// The unknown-key finding, with the registry's close matches when any
+/// exist (the `config get` suggestion surface).
+fn unknown_key_finding(path: &str) -> String {
+    close_match_finding(path).unwrap_or_else(|| format!("{path}: unknown key"))
+}
+
+/// The close-match rendering of a path, when the registry offers any — the
+/// message-enrichment half of the in-block unknown-key finding (similarity
+/// informs the message, never the decision).
+fn close_match_finding(path: &str) -> Option<String> {
+    let matches = suggestions(path);
+    if matches.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{path}: unknown key (close matches: {})",
+            matches.join(", ")
+        ))
+    }
+}
+
+/// The guard child name the close guard reads (the only `deps` child).
+const CLOSE_GATING_KEY: &str = "close_gating";
+
+/// The similarity floor for the guard-name rule's typo net: a name within
+/// this distance of [`CLOSE_GATING_KEY`] is a close spelling of the guard key
+/// and is treated as guard-shaped. Membership — the exact name, or the same
+/// name after case/separator normalisation ([`normalise_guard_spelling`]) —
+/// is the rule; the floor only widens it to a plausible misspelling, so a
+/// typo cannot fall open.
+///
+/// The exception is scoped and deliberate. Similarity never decides whether a
+/// key is reported — a key is reported iff it is unknown (membership) — but it
+/// is retained for exactly one decision, whether the close guard refuses, and
+/// only over the single closed name `close_gating`. It is sound because
+/// `close_gating` is one long, distinctive compound: over the registry's key
+/// segments the only name that reaches the floor is the guard key itself, so
+/// the false-positive set is empty (the next-highest segment sits below 0.5).
+/// A floor over many short block names cannot be sound — `debs`↔`deps` (must
+/// be loud) and `link`↔`lint` (must be tolerated) both score 0.75 — which is
+/// why no such floor survives. The asymmetry is deliberate: the guard gates a
+/// write, so a false negative (a silent fail-open) is the expensive error and
+/// a false positive (one refusal the operator resolves) is cheap.
+const NEAR_MATCH_FLOOR: f64 = 0.7;
+
+/// Normalise a key spelling for the guard-name rule: case-folded and with the
+/// `-`/`_` separators removed, so `close_gating`, `CLOSE_GATING`,
+/// `close-gating`, `close-GATING`, and `closegating` all reduce to the same
+/// name. Membership — the guard key's exact name, or the same name after this
+/// normalisation — is what decides guard-shape.
+fn normalise_guard_spelling(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !matches!(ch, '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a key name is guard-shaped: the guard key's exact name, or the
+/// same name after case/separator normalisation (membership — the decider),
+/// or a close spelling of the guard key within [`NEAR_MATCH_FLOOR`] (the
+/// retained typo net, so a misspelling cannot fall open).
+fn is_close_gating_name(name: &str) -> bool {
+    let name = normalise_guard_spelling(name);
+    let guard = normalise_guard_spelling(CLOSE_GATING_KEY);
+    name == guard || normalized_levenshtein(&name, &guard) >= NEAR_MATCH_FLOOR
+}
+
+/// The stray-guard finding: the `close_gating` key present anywhere but the
+/// one valid path (`deps.close_gating`).
+fn stray_guard_key_finding(path: &str) -> String {
+    format!(
+        "{path}: unknown key (the `{CLOSE_GATING_KEY}` guard key belongs under the `deps` block)"
+    )
+}
+
+/// The "belongs to" clause naming the block(s) a misplaced child's
+/// declared home belongs to.
+fn owner_clause(owners: &[&str]) -> String {
+    let blocks = owners
+        .iter()
+        .map(|owner| format!("`{owner}`"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let plural = if owners.len() == 1 { "" } else { "s" };
+    format!("the {blocks} block{plural}")
+}
+
+/// The misplaced-child finding: a known child of a namespace-closed domain
+/// at a path that is not its declared home.
+fn misplaced_child_finding(path: &str, child: &str, owners: &[&str]) -> String {
+    format!(
+        "{path}: unknown key (the `{child}` key belongs under {})",
+        owner_clause(owners)
+    )
+}
+
+/// Collect the out-of-position children found under a top-level key the
+/// registry does not know: any declared child of a namespace-closed domain
+/// (the `conformace: {writes: block}` spelling that would otherwise lose its
+/// decider). The decider is membership — the registry's declared child set —
+/// never block-name similarity. `deps` itself is a known block, so its
+/// subtree is walked by the in-block rule and never reaches here; guard-shaped
+/// names are the whole-document guard scan's business ([`guard_scan_mapping`]).
+///
+/// The walk follows a mapping's values and a sequence's items alike, so a
+/// misplaced child carried inside a sequence is found at any nesting of
+/// mappings and sequences. Only this stray walk recurses sequences; the
+/// in-block walk ([`collect_unknown_keys`]) stays mapping-only, because a
+/// known block whose value is not a mapping is already loud through the shape
+/// class ([`block_shape_findings`]).
+fn collect_stray_children(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    mapping: &Mapping,
+    owners: &BTreeMap<&'static str, Vec<&'static str>>,
+) {
+    for (key, value) in mapping {
+        let Some(name) = key.as_str() else {
+            continue;
+        };
+        let path = format!("{prefix}.{name}");
+        if let Some(blocks) = owners.get(name) {
+            findings.push(KeyPlacement {
+                path: path.clone(),
+                message: misplaced_child_finding(&path, name, blocks),
+            });
+        }
+        collect_stray_value(findings, &path, value, owners);
+    }
+}
+
+/// Walk one value of the stray-child rule whatever its shape: a mapping
+/// recurses into its entries, a sequence into its items, and either nesting
+/// is followed to any depth. A scalar ends the walk.
+fn collect_stray_value(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    value: &Value,
+    owners: &BTreeMap<&'static str, Vec<&'static str>>,
+) {
+    if let Some(inner) = value.as_mapping() {
+        collect_stray_children(findings, prefix, inner, owners);
+    } else if let Some(items) = value.as_sequence() {
+        for item in items {
+            collect_stray_value(findings, prefix, item, owners);
+        }
+    }
+}
+
+/// The misplaced-key finding: a known block child at the top level.
+fn misplaced_key_finding(key: &str, owners: &[&str]) -> String {
+    format!(
+        "{key}: unknown top-level key (it belongs to {})",
+        owner_clause(owners)
+    )
+}
+
+/// Collect the unknown keys of one block level, recursing into the child
+/// namespaces the registry closes. A guard-shaped name is left to the
+/// whole-document guard scan ([`guard_scan_mapping`]), so the guard's refusal
+/// never rests on this walk.
+fn collect_unknown_keys(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    mapping: &Mapping,
+    node: &KeyNamespace,
+) {
+    if !node.open {
+        for (key, _value) in mapping {
+            let Some(name) = key.as_str() else {
+                continue;
+            };
+            if node.children.contains_key(name) || is_close_gating_name(name) {
+                continue;
+            }
+            let path = format!("{prefix}.{name}");
+            findings.push(KeyPlacement {
+                path: path.clone(),
+                message: unknown_key_finding(&path),
+            });
+        }
+    }
+    for (name, child) in &node.children {
+        if child.children.is_empty() && !child.open {
+            continue;
+        }
+        let Some(value) = mapping.get(Value::String((*name).to_string())) else {
+            continue;
+        };
+        let Some(inner) = value.as_mapping() else {
+            continue;
+        };
+        collect_unknown_keys(findings, &format!("{prefix}.{name}"), inner, child);
+    }
+}
+
+/// The one valid path for the guard key: the close guard reads
+/// `deps.close_gating` and nothing else, so every guard-shaped name but this
+/// exact path is a finding.
+const GUARD_KEY_PATH: &str = "deps.close_gating";
+
+/// The one guard-shape scan: a guard-shaped key ([`is_close_gating_name`])
+/// anywhere in the document but the one valid path (`deps.close_gating`) is a
+/// finding, whatever its position or value shape. The scan descends mappings
+/// and sequences alike to any depth, so a guard key inside a known block whose
+/// value is not a mapping (`archive:` as a sequence, a non-mapping
+/// `archive.retention`) is found by the same rule as a stray top-level one —
+/// loud and refused cannot diverge by position.
+///
+/// It does not descend into the registry's open-ended namespaces (`types`,
+/// `issue_fields`, `doc_types`, `doc_sections`, `status_oslc_state`,
+/// `tools.clients.<id>`): their child names are user data, so a user field,
+/// type, or toggle named `close_gating` stays tolerated.
+fn guard_scan_mapping(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    mapping: &Mapping,
+    node: Option<&KeyNamespace>,
+) {
+    if node.is_some_and(|node| node.open) {
+        return;
+    }
+    for (key, value) in mapping {
+        let Some(name) = key.as_str() else {
+            continue;
+        };
+        let path = if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        if path != GUARD_KEY_PATH && is_close_gating_name(name) {
+            findings.push(KeyPlacement {
+                path: path.clone(),
+                message: stray_guard_key_finding(&path),
+            });
+        }
+        guard_scan_value(
+            findings,
+            &path,
+            value,
+            node.and_then(|node| node.children.get(name)),
+        );
+    }
+}
+
+/// Walk one value of the guard scan whatever its shape: a mapping is scanned
+/// by [`guard_scan_mapping`], a sequence's items are walked in place (the
+/// sequence adds no path segment), and either nesting is followed to any
+/// depth. A scalar ends the walk.
+fn guard_scan_value(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    value: &Value,
+    node: Option<&KeyNamespace>,
+) {
+    if let Some(inner) = value.as_mapping() {
+        guard_scan_mapping(findings, prefix, inner, node);
+    } else if let Some(items) = value.as_sequence() {
+        for item in items {
+            guard_scan_value(findings, prefix, item, node);
+        }
+    }
+}
+
+/// The registry-derived key walk behind [`block_key_findings`] and
+/// [`deps_key_findings`]: the unknown-key and misplaced-child placements plus
+/// the one whole-document guard-shape scan ([`guard_scan_mapping`]). A path the
+/// unknown-key walk already reported is not repeated by the guard scan, so
+/// each offending key yields one finding.
+fn key_placements(text: &str) -> Vec<KeyPlacement> {
+    let Some(mapping) = candidate_mapping(text) else {
+        return Vec::new();
+    };
+    let namespace = registry_key_namespace();
+    let mut findings = unknown_and_misplaced_placements(&mapping, &namespace);
+    let seen: BTreeSet<String> = findings
+        .iter()
+        .map(|finding| finding.path.clone())
+        .collect();
+    let mut guard = Vec::new();
+    guard_scan_mapping(&mut guard, "", &mapping, Some(&namespace));
+    findings.extend(
+        guard
+            .into_iter()
+            .filter(|finding| !seen.contains(finding.path.as_str())),
+    );
+    findings
+}
+
+/// The unknown-key and misplaced-child placements: unknown keys inside a known
+/// block (recursively, where the registry closes the child namespace), a known
+/// block child misplaced to the top level, and a known block child under an
+/// unknown top-level key. Guard-shaped names are the guard scan's business
+/// ([`guard_scan_mapping`]), not this walk's.
+fn unknown_and_misplaced_placements(
+    mapping: &Mapping,
+    namespace: &KeyNamespace,
+) -> Vec<KeyPlacement> {
+    let mut findings = Vec::new();
+    // Unknown keys inside a known block, recursing where the registry
+    // closes the child namespace.
+    for (block, node) in &namespace.children {
+        if node.children.is_empty() && !node.open {
+            continue;
+        }
+        let Some(value) = mapping.get(Value::String((*block).to_string())) else {
+            continue;
+        };
+        let Some(inner) = value.as_mapping() else {
+            // The shape class owns non-mapping blocks.
+            continue;
+        };
+        collect_unknown_keys(&mut findings, block, inner, node);
+    }
+    // A top-level key the registry does not know: an exact block child name
+    // is the misplaced spelling. The decider is membership; no block-name
+    // similarity rule runs here.
+    let owners = child_owners(namespace);
+    for (key, value) in mapping {
+        let Some(key) = key.as_str() else {
+            continue;
+        };
+        if namespace.children.contains_key(key) {
+            continue;
+        }
+        if let Some(blocks) = owners.get(key) {
+            findings.push(KeyPlacement {
+                path: key.to_string(),
+                message: misplaced_key_finding(key, blocks),
+            });
+        }
+        collect_stray_value(&mut findings, key, value, &owners);
+    }
+    findings
+}
+
+/// Key-placement findings: unknown keys inside a known block (recursively,
+/// where the registry closes the child namespace), a known block child
+/// misplaced to the top level or under an unknown key, and a guard-shaped key
+/// anywhere in the document but the one valid path `deps.close_gating`.
+///
+/// The class this eliminates is the misnamed, misplaced, or misspelled-block
+/// opt-in — `deps:` with a `close_gatting:` child, a stray top-level
+/// `close_gating:`, or `dependencies:` carrying the guard child — which leaves
+/// `deps.close_gating` at its default with every surface green: the value half
+/// of the registry's loud posture held, the key half did not.
+///
+/// Similarity never decides whether a key is reported: a key is reported iff it
+/// is unknown (membership — the declared child set of a namespace-closed
+/// domain, or the guard-shape scan). Similarity is retained for exactly one
+/// decision — whether the close guard refuses — and that exception is scoped to
+/// the single closed name `close_gating`, whose false-positive set is empty
+/// over the registry ([`is_close_gating_name`], [`NEAR_MATCH_FLOOR`]). Unrelated
+/// top-level keys stay tolerated, and a misspelled block name carrying no guard
+/// child is tolerated too — the load-bearing case is the one that carries the
+/// guard child. The walk is registry-derived (a block's known children are its
+/// registry keys' next segment), so a new block or key arrives covered; a
+/// `<...>` placeholder marks a user-named namespace and stops the walk there,
+/// and the guard scan covers a guard key at any position and depth. Unparseable
+/// text yields no findings here.
+#[must_use]
+pub fn block_key_findings(text: &str) -> Vec<String> {
+    key_placements(text)
+        .into_iter()
+        .map(|finding| finding.message)
+        .collect()
+}
+
+/// The `deps`-scoped key-placement findings: an unknown key inside the
+/// `deps` block, or a guard-shaped key (the exact name, a case/separator
+/// variant, or a close spelling) anywhere else — the typo'd, misplaced, and
+/// misspelled-block spellings of the opt-in, whatever their position or value
+/// shape. The guard-shaped half comes from the one whole-document guard scan
+/// ([`guard_scan_mapping`]), so a guard key is loud and refused in the same
+/// places. [`Vault::close_gating`] refuses on a non-empty result: a wrong key
+/// must not fall open.
+#[must_use]
+pub fn deps_key_findings(text: &str) -> Vec<String> {
+    key_placements(text)
+        .into_iter()
+        .filter(|finding| {
+            finding.path.starts_with("deps.")
+                || finding
+                    .path
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(is_close_gating_name)
+        })
+        .map(|finding| finding.message)
+        .collect()
+}
+
 /// One loader the candidate validator runs: a stable name (the finding
 /// prefix and the test-coverage key) plus its check.
 struct ConfigLoader {
@@ -1196,6 +1687,10 @@ const LOADERS: &[ConfigLoader] = &[
         check: loader_graph_stale_policy,
     },
     ConfigLoader {
+        name: "deps",
+        check: loader_deps,
+    },
+    ConfigLoader {
         name: "projects",
         check: loader_projects,
     },
@@ -1214,6 +1709,14 @@ const LOADERS: &[ConfigLoader] = &[
     ConfigLoader {
         name: "id_length",
         check: loader_id_length,
+    },
+    ConfigLoader {
+        name: "block_shapes",
+        check: loader_block_shapes,
+    },
+    ConfigLoader {
+        name: "block_keys",
+        check: loader_block_keys,
     },
 ];
 
@@ -1385,6 +1888,39 @@ fn loader_graph_stale_policy(
             .unwrap_or_default(),
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
+}
+
+/// The `deps:` check: the close-gating enum must be one of its values
+/// (the runtime loader refuses an unknown one).
+fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(value) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("deps".to_string()))
+            .and_then(Value::as_mapping)
+            .and_then(|block| block.get(Value::String("close_gating".to_string())))
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    match value.as_str() {
+        Some(mode) if crate::close_guard::CloseGating::parse(mode).is_some() => Vec::new(),
+        Some(mode) => vec![format!(
+            "must be `off`, `report`, or `block`, found: {mode}"
+        )],
+        None => vec![format!("must be a string, found: {}", render_value(&value))],
+    }
+}
+
+/// The block-shape check: every known block key present but not a mapping
+/// is loud ([`block_shape_findings`]).
+fn loader_block_shapes(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    block_shape_findings(text)
+}
+
+/// The key-placement check: unknown keys inside known blocks and misplaced
+/// top-level block keys are loud ([`block_key_findings`]).
+fn loader_block_keys(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    block_key_findings(text)
 }
 
 fn loader_projects(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {

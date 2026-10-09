@@ -166,6 +166,22 @@
       },
       "additionalProperties": true
     },
+    "deps": {
+      "type": "object",
+      "description": "Dependency policy: how explicit closes treat open `blocked_by` blockers. Unknown keys are tolerated (the loader reads only `close_gating`).",
+      "properties": {
+        "close_gating": {
+          "type": "string",
+          "enum": [
+            "off",
+            "report",
+            "block"
+          ],
+          "default": "off",
+          "description": "Explicit-close dependency guard: block refuses while an open blocker exists, report closes with a warning naming the blockers, off (the default) keeps the unguarded behaviour."
+        }
+      }
+    },
     "doc_sections": {
       "type": "object",
       "description": "Which auto sections a doc type gets — history, comments, related, toc, numbering. `default` applies to every type not listed; a per-type block overrides individual sections. Unknown section keys are rejected; unknown type names are accepted (validated against the doc schema at use time).",

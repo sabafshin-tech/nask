@@ -1350,7 +1350,8 @@ pub struct ReadViewOptions {
     /// The hop depth (`1..=3`); `neighbors` only. Defaults to 1.
     pub depth: Option<usize>,
     /// The edge filter name (`all` | `wikilink` | `related` |
-    /// `supersedes`); `neighbors` and `path` only. Defaults to `all`.
+    /// `supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`
+    /// only. Defaults to `all`.
     pub edge: Option<String>,
     /// The direction (`both` | `in` | `out`); `neighbors` only.
     /// Defaults to `both`.
