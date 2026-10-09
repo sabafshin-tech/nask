@@ -6970,10 +6970,11 @@ async fn issue_update_rejects_line_break_labels_without_writing() -> anyhow::Res
 }
 
 #[tokio::test]
-async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> {
+async fn read_commits_view_returns_commits_and_truncated_flag() -> anyhow::Result<()> {
     // A real git repo at the vault root (gix's own init API, no git
-    // CLI): two newest commits reference TEST-zz99, an older one is
-    // past the max_commits cap.
+    // CLI): the issue is created first (the view resolves its target),
+    // then two newest commits reference it and an older one is past the
+    // max_commits cap.
     let root = nask_core::test_support::scratch_path(format!(
         "nask-mcp-issue-links-{}",
         std::process::id()
@@ -7003,9 +7004,6 @@ async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> 
         };
         id.expect("commit").detach().to_string()
     };
-    commit(&repo, "chore: scaffolding");
-    commit(&repo, "feat: TEST-zz99 add parser");
-    commit(&repo, "fix: TEST-zz99 null handling");
 
     let vault = Vault::init(&root, "TEST")?;
     let mut yaml = fs::read_to_string(root.join(".nask").join("nask.yaml")).unwrap();
@@ -7013,18 +7011,33 @@ async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> 
     fs::write(root.join(".nask").join("nask.yaml"), yaml).unwrap();
 
     let (server_handle, client) = spawn_server(vault).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Linked commits"}))),
+        )
+        .await?;
+    let id = created.structured_content.expect("issue")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    commit(&repo, "chore: scaffolding");
+    commit(&repo, &format!("feat: {id} add parser"));
+    commit(&repo, &format!("fix: {id} null handling"));
+
     let result = client
         .call_tool(
-            CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-                "id": "TEST-zz99"
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": id,
+                "view": "commits"
             }))),
         )
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let info = result
         .structured_content
-        .expect("issue_links structured content");
-    assert_eq!(info["id"], "TEST-zz99");
+        .expect("commits view structured content");
+    assert_eq!(info["id"], id);
     assert_eq!(
         info["truncated"], true,
         "walk past max_commits must set the truncated flag: {info}"
@@ -7033,7 +7046,7 @@ async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> 
     assert!(
         info["commits"][0]["subject"]
             .as_str()
-            .is_some_and(|s| s.contains("TEST-zz99")),
+            .is_some_and(|s| s.contains(&id)),
         "commits: {info}"
     );
 
@@ -7043,7 +7056,7 @@ async fn issue_links_returns_commits_and_truncated_flag() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
-async fn issue_links_finds_lowercase_reference_by_canonical_id() -> anyhow::Result<()> {
+async fn read_commits_view_finds_lowercase_reference_by_canonical_id() -> anyhow::Result<()> {
     // Case-insensitive key matching (locked decision): a commit
     // referencing the issue in all-lowercase must be found by the
     // canonical-id query through the MCP surface.
@@ -7098,15 +7111,16 @@ async fn issue_links_finds_lowercase_reference_by_canonical_id() -> anyhow::Resu
 
     let result = client
         .call_tool(
-            CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-                "id": id
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": id,
+                "view": "commits"
             }))),
         )
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let info = result
         .structured_content
-        .expect("issue_links structured content");
+        .expect("commits view structured content");
     assert_eq!(info["id"], id);
     assert_eq!(
         info["commits"].as_array().map(Vec::len),
@@ -7126,7 +7140,7 @@ async fn issue_links_finds_lowercase_reference_by_canonical_id() -> anyhow::Resu
 }
 
 #[tokio::test]
-async fn issue_links_shared_cache_refreshes_on_head_change() -> anyhow::Result<()> {
+async fn read_commits_view_shared_cache_refreshes_on_head_change() -> anyhow::Result<()> {
     // The server holds one shared HEAD-oid-keyed cache: repeat queries
     // with an unchanged HEAD return the cached walk, and a new commit
     // (HEAD moves) is visible on the next call without a server
@@ -7182,16 +7196,18 @@ async fn issue_links_shared_cache_refreshes_on_head_change() -> anyhow::Result<(
     // return the same cached result.
     let first = client
         .call_tool(
-            CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-                "id": id
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": id,
+                "view": "commits"
             }))),
         )
         .await?;
     assert!(!first.is_error.unwrap_or(false), "{}", first_text(&first));
     let again = client
         .call_tool(
-            CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-                "id": id
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": id,
+                "view": "commits"
             }))),
         )
         .await?;
@@ -7208,8 +7224,9 @@ async fn issue_links_shared_cache_refreshes_on_head_change() -> anyhow::Result<(
     commit(&repo, &format!("fix: {id} second"));
     let after = client
         .call_tool(
-            CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-                "id": id
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": id,
+                "view": "commits"
             }))),
         )
         .await?;
@@ -17445,12 +17462,13 @@ async fn mutation_family_failures_emit_one_envelope() -> anyhow::Result<()> {
         .expect("error text is the envelope JSON");
     assert_eq!(envelope["applied"], json!(false));
 
-    // (6) issue_links rejection: unknown issue.
+    // (6) commits-view rejection: unknown issue.
     let links = bounded_call(
-        "mutation_family_failures_emit_one_envelope/issue_links",
+        "mutation_family_failures_emit_one_envelope/read-commits",
         &client,
-        CallToolRequestParams::new("issue_links").with_arguments(args(&json!({
-            "id": "NASK-zzzzzz"
+        CallToolRequestParams::new("read").with_arguments(args(&json!({
+            "target": "NASK-zzzzzz",
+            "view": "commits"
         }))),
     )
     .await?;
@@ -20061,5 +20079,153 @@ async fn dotdot_vault_root_serves_delete() -> anyhow::Result<()> {
     }
 
     teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn comments_tool_lists_shows_adds_and_updates_on_docs_and_issues() -> anyhow::Result<()> {
+    let root = temp_vault("comments-tool");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    // A doc and an issue to thread comments on.
+    let doc = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create")
+                .with_arguments(args(&json!({"doc_type": "doc", "title": "Comment host"}))),
+        )
+        .await?;
+    let doc_id = doc.structured_content.expect("doc")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+    let issue = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Comment host"}))),
+        )
+        .await?;
+    let issue_id = issue.structured_content.expect("issue")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+
+    for target in [&doc_id, &issue_id] {
+        // Empty thread first.
+        let listed = client
+            .call_tool(
+                CallToolRequestParams::new("comments")
+                    .with_arguments(args(&json!({"target": target, "op": "list"}))),
+            )
+            .await?;
+        assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
+        let info = listed.structured_content.expect("list payload");
+        assert_eq!(info["op"], "list");
+        assert_eq!(info["comments"].as_array().map(Vec::len), Some(0));
+
+        // Add two comments; the second replies to the first.
+        let added = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "add",
+                    "body": "First"
+                }))),
+            )
+            .await?;
+        assert!(!added.is_error.unwrap_or(false), "{}", first_text(&added));
+        let info = added.structured_content.expect("add payload");
+        assert_eq!(info["op"], "add");
+        assert_eq!(info["comment"]["id"], "c1");
+        assert_eq!(info["changed"], true);
+        let replied = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "add",
+                    "body": "Reply",
+                    "reply_to": "c1"
+                }))),
+            )
+            .await?;
+        assert!(
+            !replied.is_error.unwrap_or(false),
+            "{}",
+            first_text(&replied)
+        );
+        let replied_info = replied.structured_content.expect("reply payload");
+        assert_eq!(replied_info["comment"]["id"], "c1-r1");
+        let version = replied_info["version"]
+            .as_str()
+            .expect("post-add token")
+            .to_string();
+
+        // The read-one path: show by id returns the comment verbatim.
+        let shown = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "show",
+                    "comment_id": "c1-r1"
+                }))),
+            )
+            .await?;
+        assert!(!shown.is_error.unwrap_or(false), "{}", first_text(&shown));
+        let info = shown.structured_content.expect("show payload");
+        assert_eq!(info["comments"].as_array().map(Vec::len), Some(1));
+        assert_eq!(info["comment"]["body"], "Reply");
+
+        // Update replaces the body and preserves the identity.
+        let updated = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "update",
+                    "comment_id": "c1",
+                    "body": "Revised",
+                    "expect_version": version
+                }))),
+            )
+            .await?;
+        assert!(
+            !updated.is_error.unwrap_or(false),
+            "{}",
+            first_text(&updated)
+        );
+        let info = updated.structured_content.expect("update payload");
+        assert_eq!(info["op"], "update");
+        assert_eq!(info["comment"]["id"], "c1");
+        assert_eq!(info["comment"]["body"], "Revised");
+        assert_eq!(info["comments"].as_array().map(Vec::len), Some(1));
+
+        // A stale token rejects loudly.
+        let stale = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "update",
+                    "comment_id": "c1",
+                    "body": "nope",
+                    "expect_version": "sha256:0000"
+                }))),
+            )
+            .await?;
+        assert!(stale.is_error.unwrap_or(false), "stale token must reject");
+
+        // An unknown id rejects loudly on show.
+        let missing = client
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": target,
+                    "op": "show",
+                    "comment_id": "c9"
+                }))),
+            )
+            .await?;
+        assert!(missing.is_error.unwrap_or(false), "unknown id must reject");
+    }
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
     Ok(())
 }

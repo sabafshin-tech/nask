@@ -197,6 +197,10 @@ pub const MCP_POLICY: &[PolicyRow] = &[
     // read-back token), so the restore exemption applies rather than the
     // bulk class.
     row("archive_hydrate", PolicyClass::Exempt(Exemption::Restore)),
+    // The ONE comments surface: `list`/`show` read, `add` is the relaxed
+    // append class, `update` replaces existing content (mandatory) — the
+    // class depends on the op payload.
+    row("comments", PolicyClass::ModeDependent),
     row("config", PolicyClass::ReadOnly),
     row("config_set", PolicyClass::Mandatory),
     row("delete", PolicyClass::Mandatory),
@@ -212,7 +216,6 @@ pub const MCP_POLICY: &[PolicyRow] = &[
     // records (the token-free bulk class).
     row("issue_archive", PolicyClass::Exempt(Exemption::Bulk)),
     row("issue_create", PolicyClass::Exempt(Exemption::Create)),
-    row("issue_links", PolicyClass::ReadOnly),
     row("issue_update", PolicyClass::Mandatory),
     row("list", PolicyClass::ReadOnly),
     row("list_elements", PolicyClass::ReadOnly),
@@ -417,6 +420,9 @@ pub const EDIT_OP_POLICY: &[PolicyRow] = &[
     row("deps_add", PolicyClass::Mandatory),
     row("deps_remove", PolicyClass::Mandatory),
     row("comment_add", PolicyClass::OptionalHonoured),
+    // `comment_update` replaces an existing comment's body — the
+    // whole-object/write class (mandatory).
+    row("comment_update", PolicyClass::Mandatory),
     // `line_insert`: an anchored insert is relaxed, the line-number form
     // is a coordinate splice (mode-dependent). `line_replace` /
     // `line_remove` stay mandatory.

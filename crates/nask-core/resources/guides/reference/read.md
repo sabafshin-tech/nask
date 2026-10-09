@@ -24,11 +24,13 @@ surgery, and tokens](nask://guide/editing).
 | `neighbors` | the typed N-hop neighborhood, depth-, edge-, and direction-filtered | `depth`, `edge`, `direction` |
 | `path` | the shortest typed path to another target | `to` (required), `edge` |
 | `overview` | the whole-vault summary: counts, archive/orphan/dangling totals, clusters, link-integrity summary | none |
+| `commits` | the git commits linked to an issue by commit-message references, newest first, with the walk's truncation flag | none |
 
 `full` and `slice` lead with the canonical section map unless
 `map_free` drops it for a smaller payload. The doc-scoped views
 (`section`, `table`, `toc`, `links`) reject non-doc targets loudly,
 naming the working alternatives; `meta` serves docs and live issues.
+`commits` is issue-scoped: the target is an issue id, live or archived.
 
 ## Parameters
 
@@ -94,7 +96,7 @@ Every version-returning view serves the target's current version token:
 `full`, `map`, `slice`, `markdown`, `meta`, `section`, `table`, `toc`,
 `links`, and
 `integrity` — plus the `version` view, which serves the token alone.
-`neighbors` and `path` serve no version, and the
+`neighbors`, `path`, and `commits` serve no version, and the
 `overview` payload's `version` is a graph fingerprint, not the target's
 content version. Take the token for the next write from a
 version-returning view (or from a mutation's own result).

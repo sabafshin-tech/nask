@@ -12,11 +12,10 @@
 //! true.
 
 use nask_api::{
-    ArchiveHydrateResult, IssueArchiveResult, IssueLinksResult, IssueSummary, RollupProgress,
-    SubtaskRollup,
+    ArchiveHydrateResult, IssueArchiveResult, IssueSummary, RollupProgress, SubtaskRollup,
 };
 use nask_core::{
-    archive, author, hierarchy, issue, issue::Priority, params, subtask, template, vault::Vault,
+    archive, author, hierarchy, issue, issue::Priority, subtask, template, vault::Vault,
     workflow::StatusMachine,
 };
 use rmcp::{
@@ -458,52 +457,6 @@ impl NaskServer {
         .map_err(|join| crate::tools::blocking_join_error("archive hydrate", &join))?
         .map_err(crate::tools::ToolError::rejection)?;
         Ok(Json(ArchiveHydrateResult::from_report(&report)))
-    }
-
-    /// List git commits linked to an issue via commit-message
-    /// references — resolved directly from the repository's history; no
-    /// external git tooling required.
-    #[tool(
-        description = "List the git commits linked to an issue by commit-message references, resolved from the repository history. Details: nask://guide/links.",
-        annotations(
-            read_only_hint = true,
-            idempotent_hint = false,
-            destructive_hint = false,
-            open_world_hint = true
-        )
-    )]
-    async fn issue_links(
-        &self,
-        Parameters(args): Parameters<params::IssueRefParams>,
-    ) -> Result<Json<IssueLinksResult>, crate::tools::ToolError> {
-        // Config comes from `nask.yaml` (custom prefixes take effect).
-        // The gix walk is synchronous and can be slow on large repos:
-        // run it on the blocking pool (not the async runtime) and route
-        // it through the server's shared cache, so a second query with
-        // an unchanged HEAD reuses the walk.
-        let vault = self.vault.clone();
-        let cache = Arc::clone(&self.linked_cache);
-        let id = args.id.clone();
-        let (commits, truncated) = tokio::task::spawn_blocking(move || {
-            nask_core::git_links::capture_linked_commits_cached(&vault, &id, &cache)
-        })
-        .await
-        // A JoinError (task panic/cancel) is an
-        // infrastructure failure — the protocol channel, not the
-        // envelope; the readable message survives the reframe.
-        .map_err(|join| {
-            crate::tools::ToolError::Protocol(McpError::internal_error(
-                format!("git links task failed: {join}"),
-                None,
-            ))
-        })?
-        .map_err(crate::tools::ToolError::rejection)?;
-
-        Ok(Json(IssueLinksResult {
-            id: args.id.clone(),
-            commits,
-            truncated,
-        }))
     }
 }
 

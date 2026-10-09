@@ -127,6 +127,12 @@ pub enum ElementOp {
     /// comments. The issue side funnels through the same core function,
     /// so validation matches the doc side exactly.
     CommentAdd(CommentAddOp),
+    /// Replace an existing comment's body on the batch target's managed
+    /// `## Comments` — a doc body section OR an issue's struct-threaded
+    /// comments (live or archived). The comment's id, author, and
+    /// creation time are preserved; an issue records the edit in its
+    /// history.
+    CommentUpdate(CommentUpdateOp),
     /// Insert line(s) after (or, with `before`, before) a target line
     /// of the batch target's text — doc or issue. The address is
     /// resolved tolerantly against a fresh snapshot, so the op runs
@@ -579,6 +585,17 @@ pub struct CommentAddOp {
     pub reply_to: Option<String>,
 }
 
+/// Payload of [`ElementOp::CommentUpdate`]: replaces the body of an
+/// existing comment identified by its id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentUpdateOp {
+    /// The comment id to update (`c1`, `c2`, ...; a reply is `c1-r1`).
+    pub comment_id: String,
+    /// The replacement comment body (free text; may span lines).
+    pub body: String,
+}
+
 /// Payload of [`ElementOp::LineInsert`]: mirrors `nask doc line insert`.
 /// The single definition BOTH frontends desugar
 /// through — the wire shape of the `edit` tool's `line_insert` op and
@@ -706,6 +723,7 @@ impl ElementOp {
             Self::DepsAdd(_) => "deps_add",
             Self::DepsRemove(_) => "deps_remove",
             Self::CommentAdd(_) => "comment_add",
+            Self::CommentUpdate(_) => "comment_update",
             Self::LineInsert(_) => "line_insert",
             Self::LineReplace(_) => "line_replace",
             Self::LineRemove(_) => "line_remove",
@@ -726,6 +744,7 @@ impl ElementOp {
             | Self::SectionMove(_)
             | Self::CodeblockEdit(_)
             | Self::DetailsEdit(_)
+            | Self::CommentUpdate(_)
             | Self::LineReplace(_) => EditKind::Update,
             Self::LinkAdd(_)
             | Self::WikilinkAdd(_)
@@ -837,6 +856,7 @@ impl ElementOp {
                         | Self::DepsAdd(_)
                         | Self::DepsRemove(_)
                         | Self::CommentAdd(_)
+                        | Self::CommentUpdate(_)
                         | Self::LineInsert(_)
                         | Self::LineReplace(_)
                         | Self::LineRemove(_)
@@ -871,6 +891,7 @@ impl ElementOp {
                         | Self::DepsAdd(_)
                         | Self::DepsRemove(_)
                         | Self::CommentAdd(_)
+                        | Self::CommentUpdate(_)
                         | Self::LineInsert(_)
                         | Self::LineReplace(_)
                         | Self::LineRemove(_)
@@ -1173,6 +1194,11 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
         }
         CommentError::NestedReply(_) => {
             "replies nest one level deep — reply to the top-level parent instead".to_string()
+        }
+        CommentError::CommentNotFound(_) => {
+            "list the comment thread to see the valid ids, then update an \
+             existing one"
+                .to_string()
         }
     }
 }
@@ -2246,6 +2272,56 @@ impl ElementOp {
                     history_action: None,
                 })
             }
+            Self::CommentUpdate(op) => {
+                // Issue comments are struct-threaded; this arm is the
+                // doc-side body transform (the issue seam applies the op
+                // through `Issue::update_comment`).
+                if ctx.entity != crate::target::TargetKind::ImportedDoc {
+                    return fail(
+                        "comment_update on an issue is applied through the issue struct \
+                         (Issue::update_comment), not the body-text pipeline"
+                            .to_string(),
+                        "route the batch at the issue target; the issue seam applies \
+                         comment ops directly"
+                            .to_string(),
+                    );
+                }
+                // The `## Comments` section is config-gated
+                // (doc_sections:).
+                ensure_doc_section_enabled(vault, text, crate::doc_sections::Section::Comments)?;
+                let mut document = crate::parse::Document::parse(text).map_err(|error| {
+                    ElementOpError::Failed {
+                        reason: error.to_string(),
+                        suggestion: "re-read the doc before editing".to_string(),
+                    }
+                })?;
+                let change = crate::comment::comment_update(
+                    &document.body,
+                    &op.comment_id,
+                    &op.body,
+                )
+                .map_err(|error| ElementOpError::Failed {
+                    reason: error.to_string(),
+                    suggestion: comment_suggestion(&error),
+                })?;
+                let changed = change.text != document.body;
+                document.body = change.text;
+                let out = document.to_markdown();
+                // The porcelain phrase: the entity id prefixes the line
+                // when the seam carries one (byte-stable CLI shape);
+                // bare in constructor-level diagnostics.
+                let phrase = ctx.self_id.map_or_else(
+                    || format!("comment {} updated", change.comment.id),
+                    |id| format!("{id} comment {} updated", change.comment.id),
+                );
+                Ok(PreparedElementOp {
+                    changed,
+                    text: out,
+                    details: vec![phrase],
+                    keys: Vec::new(),
+                    history_action: None,
+                })
+            }
         }
     }
 }
@@ -2596,8 +2672,8 @@ mod tests {
         let members = schema["oneOf"].as_array().expect("oneOf at top level");
         assert_eq!(
             members.len(),
-            33,
-            "thirty-three fold variants: the dependency pair adds deps_add/deps_remove"
+            34,
+            "thirty-four fold variants: the comment pair adds comment_add/comment_update"
         );
         for member in members {
             let tag = &member["properties"]["op"]["const"];

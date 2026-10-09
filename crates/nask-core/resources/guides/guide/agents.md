@@ -16,8 +16,8 @@ server's capabilities through the discovery handshake.
 ## Tools, resources, prompts
 
 - **Tools** are the actions: `read`, `edit`, `doc_*`, `issue_*`,
-  `search`, `list`, `list_elements`, `delete`, `restore`, `validate`,
-  `vault_info`, and the rest of the registry.
+  `search`, `list`, `list_elements`, `comments`, `delete`, `restore`,
+  `validate`, `vault_info`, and the rest of the registry.
 - **Resources** are read-only context by URI: the guide and reference
   pages, the effective schema (`nask://schema`), and rendered templates
   (`nask://template/{name}`). `resource_get` fetches any served resource
@@ -42,11 +42,12 @@ Every tool call returns its full result as structured content
 result over 2 KiB ships a compact summary in the text `content` field
 instead of a second copy of the serialized JSON — the summary names
 where the payload lives, its byte size, its version token when it
-carries one, and its top-level keys. Pass `full_payload: true` on the
-call to receive the full serialized JSON in `content` as well,
-regardless of size; `structuredContent` always carries the complete
-result. CLI output is never summarised: `--json` always prints the full
-serialized result.
+carries one, and its top-level keys, and it names the recoveries: pass
+`full_payload: true` on the call for the full serialized JSON in
+`content` as well, or narrow the request (a read line range or section,
+or a single comment by id). `structuredContent` always carries the
+complete result. CLI output is never summarised: `--json` always prints
+the full serialized result.
 
 ## Gating and configuration
 

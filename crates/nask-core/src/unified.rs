@@ -22,7 +22,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::edit_batch::{
@@ -1296,6 +1296,12 @@ pub enum ReadView {
     /// `target` is ignored and every per-doc parameter is rejected
     /// loudly. Accepted parameters: none.
     Overview,
+    /// The git commits linked to an issue by commit-message references,
+    /// resolved from the repository history (the target is an issue id;
+    /// the payload carries the same id, commit list, and `truncated`
+    /// flag the issue-links porcelain serves). Accepted parameters:
+    /// none.
+    Commits,
 }
 
 impl ReadView {
@@ -1317,6 +1323,7 @@ impl ReadView {
             Self::Neighbors => "neighbors",
             Self::Path => "path",
             Self::Overview => "overview",
+            Self::Commits => "commits",
         }
     }
 }
@@ -1412,6 +1419,8 @@ pub enum ReadViewResult {
     Path(PathViewResult),
     /// The deterministic whole-vault overview.
     Overview(crate::graph::VaultOverview),
+    /// The git commits linked to an issue by commit-message references.
+    Commits(ReadCommitsResult),
     /// The repeated-read stub of an unchanged body.
     FileUnchanged(FileUnchangedStub),
 }
@@ -1506,6 +1515,21 @@ pub struct ReadVersionResult {
     /// the same token a version-returning view serves and the write
     /// boundary compare-and-swaps.
     pub version: String,
+}
+
+/// Result of the `commits` view: the queried issue id, the commits whose
+/// messages reference it (newest first), and the walk's truncation flag —
+/// the same payload the issue-links porcelain serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct ReadCommitsResult {
+    /// The queried issue id.
+    pub id: String,
+    /// Commits whose messages reference this issue, newest first.
+    pub commits: Vec<crate::git_links::LinkedCommit>,
+    /// True when the commit walk stopped at the configured
+    /// `git_links.max_commits` bound before exhausting history —
+    /// `commits` may be incomplete.
+    pub truncated: bool,
 }
 
 /// Result of the `meta` view: the target's metadata, its frontmatter
@@ -1733,6 +1757,10 @@ pub enum ReadViewError {
     /// The wikilink graph could not be built (links view).
     #[error(transparent)]
     Graph(#[from] crate::graph::GraphError),
+    /// The `commits` view's git walk failed (no repository, no HEAD, a
+    /// malformed `git_links:` block).
+    #[error(transparent)]
+    GitLinks(#[from] crate::git_links::GitLinksError),
     /// A view-specific parameter misuse: a param outside its view, a
     /// bad data-row range, or a doc-scoped view aimed at a non-doc
     /// target. Always loud, never a silent ignore.
@@ -1759,22 +1787,42 @@ pub enum ReadViewError {
 /// [`ReadViewError::Doc`] / [`ReadViewError::Parse`] /
 /// [`ReadViewError::Graph`] for doc-view failures;
 /// [`ReadViewError::Issue`] for a live-issue `meta` read failure;
+/// [`ReadViewError::GitLinks`] for a `commits` view git-walk failure;
 /// [`ReadViewError::Invalid`] for per-view parameter misuse (including
 /// doc-scoped views aimed at issue/archived/plain targets).
 ///
 /// The version-returning views (`full`, `map`, `slice`, `meta`, the
 /// four doc-scoped views, `integrity`, and the `file_unchanged` stub)
 /// serve the target's current token; the graph-traversal views
-/// (`neighbors`, `path`) serve none, and the `overview` payload's
-/// `version` is a graph fingerprint rather than the target's content
-/// version.
+/// (`neighbors`, `path`) and the `commits` view serve none, and the
+/// `overview` payload's `version` is a graph fingerprint rather than the
+/// target's content version.
 pub fn read_view(
     vault: &crate::vault::Vault,
     reference: &str,
     view: ReadView,
     options: &ReadViewOptions,
 ) -> Result<ReadViewResult, ReadViewError> {
-    read_view_inner(vault, reference, view, options)
+    read_view_inner(vault, reference, view, options, None)
+}
+
+/// [`read_view`] through a caller-supplied linked-commits cache — the
+/// long-lived MCP server path, where the `commits` view reuses the
+/// server's HEAD-keyed walk instead of building a fresh one per call.
+/// Every other view ignores the cache; the CLI (single-shot per
+/// invocation) uses [`read_view`] and its fresh-cache contract.
+///
+/// # Errors
+///
+/// The [`read_view`] errors, plus the `commits` view's git-walk errors.
+pub fn read_view_cached(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    view: ReadView,
+    options: &ReadViewOptions,
+    linked_cache: Option<&crate::git_links::LinkedCommitsCache>,
+) -> Result<ReadViewResult, ReadViewError> {
+    read_view_inner(vault, reference, view, options, linked_cache)
 }
 
 #[expect(
@@ -1786,6 +1834,7 @@ fn read_view_inner(
     reference: &str,
     view: ReadView,
     options: &ReadViewOptions,
+    linked_cache: Option<&crate::git_links::LinkedCommitsCache>,
 ) -> Result<ReadViewResult, ReadViewError> {
     // The map-first family needs no kind gate: the numbered read serves
     // every target kind, unchanged.
@@ -1953,6 +2002,18 @@ fn read_view_inner(
             .map(ReadViewResult::Overview)
             .map_err(ReadViewError::from);
     }
+    // The commits view is ISSUE-scoped (its own kind gate inside the
+    // resolver), so it lands before the doc-only gate below.
+    if view == ReadView::Commits {
+        ensure_absent(view, options.range.is_none(), "`range`")?;
+        ensure_absent(view, !options.all, "`all`")?;
+        ensure_absent(view, options.section.is_empty(), "`section`")?;
+        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_traversal_absent(view, options)?;
+        ensure_absent(view, !options.refresh, "`refresh`")?;
+        ensure_absent(view, !options.map_free, "`map_free`")?;
+        return commits_view(vault, reference, linked_cache).map(ReadViewResult::Commits);
+    }
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
     let meta_on_issue = view == ReadView::Meta && kind == TargetKind::LiveIssue;
@@ -1971,7 +2032,8 @@ fn read_view_inner(
         | ReadView::Integrity
         | ReadView::Neighbors
         | ReadView::Path
-        | ReadView::Overview => {
+        | ReadView::Overview
+        | ReadView::Commits => {
             unreachable!("handled before the doc-only kind gate")
         }
         ReadView::Meta => {
@@ -2054,6 +2116,42 @@ fn ensure_absent(view: ReadView, absent: bool, param: &str) -> Result<(), ReadVi
 /// target kind: names the view's target scope and the working
 /// alternatives, so the gate teaches the way through instead of ending
 /// the conversation.
+/// The `commits` view: the git commits linked to an issue by
+/// commit-message references — the same resolver, cache, and truncation
+/// flag the issue-links porcelain serves. The reference resolves first,
+/// so an unknown reference rejects with the shared resolve error and the
+/// payload carries the canonical issue id.
+fn commits_view(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    cache: Option<&crate::git_links::LinkedCommitsCache>,
+) -> Result<ReadCommitsResult, ReadViewError> {
+    let target = crate::target::resolve(vault, reference)?;
+    if !matches!(
+        target.kind(),
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue
+    ) {
+        let kind = target.kind();
+        return Err(ReadViewError::Invalid {
+            view: ReadView::Commits,
+            message: format!(
+                "the commits view reads an issue's linked git commits; `{reference}` resolves \
+                 to {kind:?} — pass an issue id"
+            ),
+        });
+    }
+    let id = target.identifier().unwrap_or(reference).to_string();
+    let (commits, truncated) = match cache {
+        Some(cache) => crate::git_links::capture_linked_commits_cached(vault, &id, cache)?,
+        None => crate::git_links::capture_linked_commits(vault, &id)?,
+    };
+    Ok(ReadCommitsResult {
+        id,
+        commits,
+        truncated,
+    })
+}
+
 fn doc_scope_rejection(view: ReadView, kind: TargetKind) -> String {
     let scope = if view == ReadView::Meta {
         "the meta view serves doc and live issue targets"
@@ -3573,6 +3671,40 @@ fn edit_elements_issue(
                                 body: inner.body.clone(),
                                 author: author.to_string(),
                                 reply_to: inner.reply_to.clone(),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        chain_failed = true;
+                        verdicts.push(OpVerdict::fail(
+                            index,
+                            op.edit_kind(),
+                            error.to_string(),
+                            crate::element_ops::comment_suggestion(&error),
+                        ));
+                    }
+                }
+            }
+            ElementOp::CommentUpdate(inner) => {
+                // Struct-threaded like the add: the id lookup and the
+                // body replacement stay in `comment::comment_update`
+                // (via `Issue::update_comment`), so validation matches
+                // the doc side exactly.
+                match issue.update_comment(&inner.comment_id, &inner.body, &at) {
+                    Ok(comment) => {
+                        slots[index] = Some(ElementOpReport {
+                            op: op.tag().to_string(),
+                            changed: true,
+                            details: vec![format!("{} comment {} updated", issue.id, comment.id)],
+                            keys: Vec::new(),
+                            from: None,
+                            to: None,
+                        });
+                        verdicts.push(OpVerdict::pass(index, op.edit_kind()));
+                        if archived {
+                            applied_deltas.push(crate::archive::DeltaAction::CommentUpdate {
+                                comment_id: inner.comment_id.clone(),
+                                body: inner.body.clone(),
                             });
                         }
                     }
@@ -5212,6 +5344,224 @@ pub fn list_elements(
         result.items = select_comment_item(result.items, item_id, reference)?;
     }
     Ok(result)
+}
+
+/// The op of a [`comments`] call: enumerate the thread, fetch one comment
+/// by id, append a comment, or replace an existing comment's body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentOp {
+    /// Enumerate the target's comment thread.
+    List,
+    /// Fetch one comment by id (a top-level comment with its reply
+    /// subtree, or a reply on its own).
+    Show,
+    /// Append a comment (or, with `reply_to`, a reply nested under an
+    /// existing top-level comment).
+    Add,
+    /// Replace an existing comment's body (id, author, and creation time
+    /// preserved).
+    Update,
+}
+
+impl CommentOp {
+    /// The stable lowercase wire tag of this op.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Show => "show",
+            Self::Add => "add",
+            Self::Update => "update",
+        }
+    }
+}
+
+/// Result of a [`comments`] call: the target identity, the op that ran,
+/// the current version token, the thread (or the single selected comment
+/// for `show`), and — for the mutating ops — the affected comment.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct CommentsResult {
+    /// The target's id (frontmatter/issue id).
+    pub id: String,
+    /// The resolved target kind.
+    pub target: TargetKind,
+    /// The op that ran.
+    pub op: CommentOp,
+    /// The version token of the state after the call (the token a
+    /// subsequent mutation binds with).
+    pub version: String,
+    /// The thread in document order (`list`), or the single selected
+    /// comment (`show`).
+    pub comments: Vec<crate::comment::DocComment>,
+    /// The affected comment for `add` / `update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<crate::comment::DocComment>,
+    /// Whether a mutating op changed the target.
+    pub changed: bool,
+}
+
+/// Errors from a [`comments`] call.
+#[derive(Debug, Error)]
+pub enum CommentsError {
+    /// The target/listing read failed (resolution, unsupported target,
+    /// unknown selected id).
+    #[error(transparent)]
+    List(#[from] ListElementsError),
+    /// The mutating op's versioned write failed.
+    #[error(transparent)]
+    Edit(#[from] UnifiedEditError),
+    /// A required argument for the chosen op is missing.
+    #[error("comments op `{op}`: {message}")]
+    Missing {
+        /// The op that was named.
+        op: &'static str,
+        /// What is missing and what to pass.
+        message: String,
+    },
+}
+
+/// The ONE comments surface for docs and issues: enumerate the thread,
+/// fetch one comment by id, append a comment, or replace an existing
+/// comment's body. Enumeration and get-by-id read the resolved entity's
+/// comment list; the mutating ops route through the shared element-op
+/// seam (the same versioned write, author chain, and entity routing the
+/// `edit` tool uses).
+///
+/// # Errors
+///
+/// [`CommentsError::List`] for target/listing failures (including an
+/// unknown selected id); [`CommentsError::Edit`] for a rejected or stale
+/// mutation; [`CommentsError::Missing`] when `add`/`update` lack their
+/// required arguments.
+pub fn comments(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    op: CommentOp,
+    comment_id: Option<&str>,
+    body: Option<&str>,
+    reply_to: Option<&str>,
+    expect_version: Option<&str>,
+) -> Result<CommentsResult, CommentsError> {
+    let read_thread = |item_id: Option<&str>| -> Result<CommentsResult, CommentsError> {
+        let listing = list_elements(vault, reference, ListElement::Comment, &[], item_id)?;
+        let comments: Vec<crate::comment::DocComment> = listing
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                ElementItem::Comment(comment) => Some(comment),
+                _ => None,
+            })
+            .collect();
+        Ok(CommentsResult {
+            id: listing.id,
+            target: listing.target,
+            op,
+            version: listing.version,
+            comments,
+            comment: None,
+            changed: false,
+        })
+    };
+    match op {
+        CommentOp::List => read_thread(None),
+        CommentOp::Show => {
+            let Some(comment_id) = comment_id else {
+                return Err(CommentsError::Missing {
+                    op: op.wire_name(),
+                    message: "pass `comment_id` naming the comment to fetch".to_string(),
+                });
+            };
+            let mut result = read_thread(Some(comment_id))?;
+            result.comment = result.comments.first().cloned();
+            Ok(result)
+        }
+        CommentOp::Add => {
+            let Some(body) = body else {
+                return Err(CommentsError::Missing {
+                    op: op.wire_name(),
+                    message: "pass `body` with the comment text".to_string(),
+                });
+            };
+            let before = comment_ids(&read_thread(None)?.comments);
+            let op_arg = ElementOp::CommentAdd(crate::element_ops::CommentAddOp {
+                body: body.to_string(),
+                reply_to: reply_to.map(str::to_string),
+            });
+            let outcome = edit_elements(
+                vault,
+                reference,
+                expect_version.unwrap_or(""),
+                std::slice::from_ref(&op_arg),
+                false,
+                false,
+            )?;
+            let mut result = read_thread(None)?;
+            result.comment = find_by_id(&result.comments, |id| !before.iter().any(|b| b == id));
+            result.version = outcome.result.version;
+            result.changed = outcome.result.changed;
+            Ok(result)
+        }
+        CommentOp::Update => {
+            let Some(comment_id) = comment_id else {
+                return Err(CommentsError::Missing {
+                    op: op.wire_name(),
+                    message: "pass `comment_id` naming the comment to update".to_string(),
+                });
+            };
+            let Some(body) = body else {
+                return Err(CommentsError::Missing {
+                    op: op.wire_name(),
+                    message: "pass `body` with the replacement text".to_string(),
+                });
+            };
+            let op_arg = ElementOp::CommentUpdate(crate::element_ops::CommentUpdateOp {
+                comment_id: comment_id.to_string(),
+                body: body.to_string(),
+            });
+            let outcome = edit_elements(
+                vault,
+                reference,
+                expect_version.unwrap_or(""),
+                std::slice::from_ref(&op_arg),
+                false,
+                false,
+            )?;
+            let mut result = read_thread(None)?;
+            result.comment = find_by_id(&result.comments, |id| id == comment_id);
+            result.version = outcome.result.version;
+            result.changed = outcome.result.changed;
+            Ok(result)
+        }
+    }
+}
+
+/// Every comment id in a thread, top-level entries and replies.
+fn comment_ids(comments: &[crate::comment::DocComment]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for comment in comments {
+        ids.push(comment.id.clone());
+        for reply in &comment.replies {
+            ids.push(reply.id.clone());
+        }
+    }
+    ids
+}
+
+/// The comment (top-level or reply) whose id satisfies `matches`.
+fn find_by_id(
+    comments: &[crate::comment::DocComment],
+    matches: impl Fn(&str) -> bool,
+) -> Option<crate::comment::DocComment> {
+    for comment in comments {
+        if matches(&comment.id) {
+            return Some(comment.clone());
+        }
+        if let Some(reply) = comment.replies.iter().find(|reply| matches(&reply.id)) {
+            return Some(reply.clone());
+        }
+    }
+    None
 }
 
 /// Apply the `item_id` selector to an assembled comment listing: the

@@ -391,7 +391,10 @@ fn root_help_parity_claim_states_the_direction_that_holds() {
         nask_api::parity::PARITY.len() + nask_api::parity::CLI_ONLY.len(),
         "the CLI leaf count must equal PARITY + CLI_ONLY"
     );
-    assert_eq!(nask_api::parity::MCP_ONLY, ["list", "list_elements"]);
+    assert_eq!(
+        nask_api::parity::MCP_ONLY,
+        ["comments", "list", "list_elements"]
+    );
 }
 
 /// The first page (`nask --help`) carries user-facing verbs only. The

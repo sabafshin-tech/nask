@@ -122,8 +122,9 @@ fn render_summary(payload: &serde_json::Value, bytes: usize) -> String {
     summary.insert(
         "hint".to_string(),
         serde_json::Value::String(format!(
-            "call again with `{FULL_PAYLOAD_ARG}: true` to receive the full serialized JSON in \
-             `content`"
+            "call again with {FULL_PAYLOAD_ARG}: true to receive the full serialized JSON in \
+             content, or narrow the request — read a line range or section instead of the \
+             whole target, or read a single comment by id — to get a smaller payload"
         )),
     );
     serde_json::Value::Object(summary).to_string()

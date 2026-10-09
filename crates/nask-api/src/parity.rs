@@ -57,7 +57,6 @@ pub const PARITY: &[(&[&str], &str)] = &[
     (&["vault", "archive", "hydrate"], "archive_hydrate"),
     (&["search"], "search"),
     (&["issue", "update"], "issue_update"),
-    (&["issue", "links"], "issue_links"),
     // The aggregate validity gate.
     (&["vault", "validate"], "validate"),
     // The doctor repair catalogue's CLI face; the tool is coupled to
@@ -98,6 +97,13 @@ pub const CLI_ONLY: &[&[&str]] = &[
     // `issue read` is the issue-scoped CLI alias of the unified `read`
     // tool — the same resolution path as `nask read <issue-id>`.
     &["issue", "read"],
+    /* `issue links` is the CLI porcelain for the `read` tool's
+    `commits` view — the commits whose messages reference an issue,
+    resolved from the repository history. The human-facing verb stays a
+    CLI-only leaf over the same resolver, cache, and truncation flag;
+    the wire face is `read` with `view: commits` (the same fold shape as
+    `vault overview` → `read` `view: overview`). */
+    &["issue", "links"],
     /* `vault overview` is the CLI face of the `read` tool's `overview`
     view — the deterministic whole-vault summary, exposed through the
     `read` tool's view enum exactly like `doc read` and `issue read`
@@ -280,4 +286,11 @@ pub const CLI_ONLY: &[&[&str]] = &[
 /// `kind: ready` arm is the derived ready listing — the same predicate
 /// and semantics as the CLI `nask issue ready` leaf, each side covered
 /// by its own behavioural test.
-pub const MCP_ONLY: &[&str] = &["list", "list_elements"];
+///
+/// `comments` is the same fold shape over the CLI comment porcelain
+/// (`doc comment list|show|add`, `issue comment list|show|add`, all
+/// `CLI_ONLY` above): ONE comment-centric tool for docs and issues,
+/// op-discriminated on the wire (`list`/`show`/`add`/`update`). The
+/// `update` op is wire-only — the CLI comment porcelain stays
+/// list/show/add over the same core seam.
+pub const MCP_ONLY: &[&str] = &["comments", "list", "list_elements"];

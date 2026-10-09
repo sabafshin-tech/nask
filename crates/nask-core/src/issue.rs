@@ -3356,6 +3356,36 @@ impl Issue {
         Ok(change.comment)
     }
 
+    /// Replace the body of an existing comment (top-level or, by its own
+    /// id, a reply) in the issue's `## Comments` section, reusing the
+    /// doc-comment machinery ([`crate::comment::comment_update`] — the
+    /// comment's id, author, and creation time are preserved). Records
+    /// `comment updated: <id>` in the history and bumps `updated_at`.
+    ///
+    /// # Errors
+    ///
+    /// The [`crate::comment::CommentError`]s of `comment_update`
+    /// (`EmptyBody`, `Malformed`, `CommentNotFound`).
+    pub fn update_comment(
+        &mut self,
+        comment_id: &str,
+        body: &str,
+        at: &str,
+    ) -> Result<crate::comment::DocComment, crate::comment::CommentError> {
+        let section = if self.comments.is_empty() {
+            String::from("## Comments\n")
+        } else {
+            format!(
+                "## Comments\n\n{}",
+                crate::comment::render_block(&self.comments)
+            )
+        };
+        let change = crate::comment::comment_update(&section, comment_id, body)?;
+        self.comments = crate::comment::comments(&change.text)?;
+        self.record_change(at, &format!("comment updated: {}", change.comment.id));
+        Ok(change.comment)
+    }
+
     /// Apply a mutation: bump `updated_at` and append a history entry.
     /// Shared with [`crate::subtask`] so subtask toggles record through
     /// the same pipeline. An identical last entry — the same-second

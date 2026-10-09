@@ -67,9 +67,11 @@ issue: the walk reads the repository's history and caches per HEAD. The
 capture runs on issue close (best-effort, silent when there is no
 repository or no matching commits) and stores the commits in the
 issue's `linked_commits` frontmatter; they ride the archive record and
-survive reopen. `issue_links` lists the commits whose messages
-reference the issue, newest first, with a truncation flag when the walk
-cap is hit.
+survive reopen. Read the commits with `read` and `view: commits`
+(the target is an issue id): the payload lists the commits whose
+messages reference the issue, newest first, with a truncation flag when
+the walk cap is hit. The CLI keeps `nask issue links` as the
+human-facing porcelain over the same resolver and cache.
 
 ## See also
 

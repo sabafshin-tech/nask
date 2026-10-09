@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "Read any vault target by view (full, map, slice, markdown, version, meta, section, table, toc, links, integrity, neighbors, path, overview); get the token from a version-returning view. Details: nask://reference/read.",
+  "description": "Read any vault target by view (full, map, slice, markdown, version, meta, section, table, toc, links, integrity, neighbors, path, overview, commits); get the token from a version-returning view. Details: nask://reference/read.",
   "inputSchema": {
     "$defs": {
       "ReadView": {
@@ -79,6 +79,11 @@
           {
             "const": "overview",
             "description": "The deterministic whole-vault overview: doc-type and issue-status\ncounts, archive/orphan/dangling totals with capped previews, top\nlinked clusters, and the link-integrity summary. Whole-vault —\n`target` is ignored and every per-doc parameter is rejected\nloudly. Accepted parameters: none.",
+            "type": "string"
+          },
+          {
+            "const": "commits",
+            "description": "The git commits linked to an issue by commit-message references,\nresolved from the repository history (the target is an issue id;\nthe payload carries the same id, commit list, and `truncated`\nflag the issue-links porcelain serves). Accepted parameters:\nnone.",
             "type": "string"
           }
         ]
@@ -200,7 +205,7 @@
       "view": {
         "$ref": "#/$defs/ReadView",
         "default": "full",
-        "description": "Which view to render: `full` (the default — the numbered read of\nany target, leading with the canonical section map), `map` (the\nsection map only — bounded structure, no body), `slice` (the map\nplus one targeted slice by `section` or `range`), `meta` (doc and\nlive-issue metadata), the doc-scoped views\n`section`/`table`/`toc`/`links`, `integrity` (the\nlink-integrity report of a file target), `neighbors` (the typed\nN-hop neighborhood of any resolvable target), `path` (the\nshortest typed path to `to`), or `overview` (the deterministic\nwhole-vault summary — the `target` param is ignored). Each view\nvalue's description lists the parameters it accepts; a parameter\nthat does not apply to the chosen view is rejected loudly."
+        "description": "Which view to render: `full` (the default — the numbered read of\nany target, leading with the canonical section map), `map` (the\nsection map only — bounded structure, no body), `slice` (the map\nplus one targeted slice by `section` or `range`), `meta` (doc and\nlive-issue metadata), the doc-scoped views\n`section`/`table`/`toc`/`links`, `integrity` (the\nlink-integrity report of a file target), `neighbors` (the typed\nN-hop neighborhood of any resolvable target), `path` (the\nshortest typed path to `to`), `overview` (the deterministic\nwhole-vault summary — the `target` param is ignored), or\n`commits` (the git commits linked to an issue by commit-message\nreferences — `target` is an issue id). Each view\nvalue's description lists the parameters it accepts; a parameter\nthat does not apply to the chosen view is rejected loudly."
       }
     },
     "required": [

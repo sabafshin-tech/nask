@@ -68,18 +68,21 @@ pub enum CommentError {
     /// Replies nest one level deep; replying to a reply is rejected.
     #[error("cannot reply to a reply ({0}); replies nest one level deep")]
     NestedReply(String),
+    /// `comment_id` named no comment in the thread.
+    #[error("comment id `{0}` not found on this target")]
+    CommentNotFound(String),
     /// The comment body was empty after trimming.
     #[error("comment body must not be empty after trimming")]
     EmptyBody,
 }
 
-/// The result of a [`comment_add`].
+/// The result of a [`comment_add`] or [`comment_update`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentChange {
     /// The new body text, with the `## Comments` section added or
     /// updated in place.
     pub text: String,
-    /// The comment that was added (with its assigned id).
+    /// The comment that was added or updated (with its assigned id).
     pub comment: DocComment,
 }
 
@@ -185,6 +188,63 @@ pub fn comment_add(
     };
 
     let block = render_block(&existing);
+    let text = splice_comments(body, &block)?;
+    Ok(CommentChange { text, comment })
+}
+
+/// Replace the body of an existing comment in a doc body, returning the
+/// new body and the updated comment. The comment's id, author, and
+/// creation time are preserved — only `body` changes (the format carries
+/// no edited-at field; an issue records the edit in its history).
+///
+/// # Errors
+///
+/// - [`CommentError::EmptyBody`] when `comment_body` is empty or
+///   whitespace.
+/// - [`CommentError::Malformed`] when the existing section does not parse
+///   as a comment list.
+/// - [`CommentError::CommentNotFound`] when `comment_id` matches no
+///   top-level comment or reply.
+pub fn comment_update(
+    body: &str,
+    comment_id: &str,
+    comment_body: &str,
+) -> Result<CommentChange, CommentError> {
+    if comment_body.trim().is_empty() {
+        return Err(CommentError::EmptyBody);
+    }
+    let mut existing = comments(body)?;
+    let Some(comment) = update_in_place(&mut existing, comment_id, comment_body.trim()) else {
+        return Err(CommentError::CommentNotFound(comment_id.to_string()));
+    };
+    let block = render_block(&existing);
+    let text = splice_comments(body, &block)?;
+    Ok(CommentChange { text, comment })
+}
+
+/// Replace the body of the comment carrying `comment_id`, searching
+/// top-level entries and their replies; `None` when no id matches.
+fn update_in_place(
+    comments: &mut [DocComment],
+    comment_id: &str,
+    body: &str,
+) -> Option<DocComment> {
+    for comment in comments.iter_mut() {
+        if comment.id == comment_id {
+            comment.body = body.to_string();
+            return Some(comment.clone());
+        }
+        if let Some(reply) = update_in_place(&mut comment.replies, comment_id, body) {
+            return Some(reply);
+        }
+    }
+    None
+}
+
+/// Splice the canonical `## Comments` block into `body`: replace the
+/// existing section in place (refusing unmodelled content), or append a
+/// fresh section at the end.
+fn splice_comments(body: &str, block: &str) -> Result<String, CommentError> {
     let mut text = String::new();
     if let Some((start, end)) = comments_section(body) {
         // The splice replaces the whole section, so content the reader does
@@ -205,7 +265,7 @@ pub fn comment_add(
         }
         let _ = write!(text, "## Comments\n\n{block}");
     }
-    Ok(CommentChange { text, comment })
+    Ok(text)
 }
 
 /// The refusal for content in an existing `## Comments` section that the

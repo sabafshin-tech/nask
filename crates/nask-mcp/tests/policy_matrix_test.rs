@@ -396,6 +396,7 @@ fn minimal_payload(tag: &str) -> Value {
         "item_add" => serde_json::json!({"item": "i", "path": []}),
         "callout_add" => serde_json::json!({"kind": "NOTE", "text": "t", "path": []}),
         "comment_add" => serde_json::json!({"body": "b"}),
+        "comment_update" => serde_json::json!({"comment_id": "c1", "body": "b"}),
         "line_replace" => content_payload,
         other => panic!("no minimal payload for element op {other}"),
     };
