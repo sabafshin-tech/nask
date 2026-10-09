@@ -574,3 +574,131 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
         "the refusal names the key: {error}"
     );
 }
+
+/// The near-miss class for config block/key names: a top-level key that is
+/// a close spelling of a registered block name, a misspelled block name
+/// carrying the guard child, or a misspelled/misplaced guard key is loud;
+/// legitimate unrelated top-level keys keep the forward-compatible
+/// tolerance, and a real workspace config stays green. The boundary is
+/// the registry-derived similarity rule (see `config::block_key_findings`).
+#[test]
+fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
+    let root = temp_vault("near-miss");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The review fixture: a misspelled `deps` block name carrying the
+    // guard child. `dependencies` sits far outside any sane
+    // name-similarity threshold (`deps` ↔ `dependencies` diverge by eight
+    // edits over twelve characters), so the guard child is what closes
+    // this spelling — exactly the fail-open the finding reproduced.
+    for block in ["dependencies", "debs", "dep", "deps_", "Deps", "dependency"] {
+        let candidate = format!("{block}:\n  close_gating: block\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{block}: a misspelled block name must be loud: {findings:?}"
+        );
+        let validated = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{block}: the candidate validator must carry it: {validated:?}"
+        );
+    }
+
+    // A bare scalar spelling of a near-miss block name (no guard child) is
+    // still reported by the name-similarity rule.
+    for block in ["debs", "dep", "deps_", "Deps", "conformence", "archiv"] {
+        let findings = config::block_key_findings(&format!("{block}: 1\n"));
+        assert!(
+            !findings.is_empty(),
+            "{block}: a near-miss block name must be loud"
+        );
+    }
+
+    // A near-miss of the guard key name itself, at the top level.
+    let typo = config::block_key_findings("close_gatting: block\n");
+    assert!(
+        typo.iter().any(|finding| finding.contains("close_gatting")),
+        "a near-miss guard key must be loud: {typo:?}"
+    );
+
+    // Legitimate unrelated top-level keys keep the forward-compatible
+    // tolerance — the false-positive boundary. None is a near match of a
+    // registered block name, so the walk must stay silent.
+    for candidate in [
+        "schema_version: 2\n",
+        "hooks:\n  on_close: []\n",
+        "plugins:\n  zz_name: 1\n",
+        "telemetry: off\n",
+        "sync: true\n",
+        "export: json\n",
+        "locale: en-GB\n",
+        "theme: dark\n",
+        "some_future_key: 1\n",
+        "x_extension:\n  zz_user: 1\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "unrelated key stays green: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    // A real workspace config (nask-dev's `.nask/nask.yaml`, the FSM plus
+    // the classification fields) stays green.
+    let real = "\
+version: \"1\"
+prefix: NASK
+status_fsm: true
+status_custom: review,needs_changes,fix,re_review,integrate
+status_sequence: open,in_progress,review,fix,re_review,integrate,closed
+status_exit_rules: review:fix,needs_changes,integrate,blocked,deferred
+status_oslc_state:
+  in_progress: Inprogress
+  review: Reviewed
+issue_fields:
+  severity:
+    kind: optional
+    enum_values: [Blocker, Critical, Major, Minor, SeverityUnassigned]
+";
+    let real_findings = config::block_key_findings(real);
+    assert!(
+        real_findings.is_empty(),
+        "a real config stays green: {real_findings:?}"
+    );
+
+    // The open-ended namespaces keep their tolerance: a user-named child
+    // that happens to spell the guard key (`close_gating` as a field or
+    // type name) is user data, not a misplaced opt-in.
+    for candidate in [
+        "issue_fields:\n  close_gating:\n    kind: optional\n",
+        "types:\n  close_gating:\n    leaf: true\n",
+        "doc_sections:\n  close_gating:\n    history: true\n",
+        "doc_types:\n  close_gating:\n    sections: []\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "an open namespace keeps its tolerance: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    // The well-formed guard and the round-2 spellings are unchanged.
+    for accepted in [
+        "deps:\n  close_gating: block\n",
+        "deps: {}\n",
+        "types:\n  task:\n    leaf: true\n",
+    ] {
+        let findings = config::block_key_findings(accepted);
+        assert!(
+            findings.is_empty(),
+            "well-formed stays green: {accepted:?} -> {findings:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}

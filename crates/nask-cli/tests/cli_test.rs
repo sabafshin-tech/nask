@@ -5509,6 +5509,85 @@ fn close_gating_misnamed_and_misplaced_keys_are_loud_and_never_fall_open() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A misspelled `deps` block name carrying the guard child (`dependencies:`)
+/// is the near-miss spelling of the same silent fail-open class: `config
+/// check` and `vault doctor` are loud, and the close is refused before any
+/// write.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_misspelled_block_name_is_loud_and_never_falls_open() {
+    let dir = temp_dir("close-gating-block-name");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+
+    let config = dir.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("dependencies:\n  close_gating: block\n");
+    fs::write(&config, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "a misspelled block name is not a clean check"
+    );
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("close_gating"),
+        "config check names the stray guard key: {stdout}"
+    );
+
+    let doctor = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(1), "doctor reports the finding");
+    let findings = String::from_utf8_lossy(&doctor.stderr);
+    assert!(
+        findings.contains("close_gating"),
+        "doctor names the stray guard key: {findings}"
+    );
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "the close refuses rather than proceeding unguarded"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("close_gating"), "{stderr}");
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "the refusal writes nothing (before any mutation)"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A status write that lands on `closed` is a close entry point: the
 /// guard refuses under `block` (before any write), `--force` overrides,
 /// and `report` closes with the warning.

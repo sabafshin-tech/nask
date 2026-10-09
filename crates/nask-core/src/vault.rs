@@ -340,10 +340,11 @@ impl Vault {
     /// per-call — the vault carries no cached config state. A missing
     /// key yields the default ([`crate::close_guard::CloseGating::Off`]);
     /// a malformed `deps:` block (the bad-indent slip parses the block
-    /// itself to null), an unknown key inside `deps`, a `close_gating` key
-    /// outside it, or an unknown `deps.close_gating` value errors loudly
-    /// (a typo'd opt-in must never silently fall back, the
-    /// `conformance.writes` policy).
+    /// itself to null), an unknown key inside `deps`, the guard key (or a
+    /// close spelling of it) anywhere but `deps.close_gating` — including
+    /// under a misspelled block name such as `dependencies:` — or an
+    /// unknown `deps.close_gating` value errors loudly (a typo'd opt-in
+    /// must never silently fall back, the `conformance.writes` policy).
     ///
     /// The runtime loudness is scoped to this key because the guard gates
     /// a write: refusing beats falling open. The sibling block accessors
@@ -356,8 +357,8 @@ impl Vault {
     /// # Errors
     ///
     /// [`VaultError::Config`] when `deps` is not a mapping, when the
-    /// `deps` block carries an unknown key or a `close_gating` key sits
-    /// outside it, or when `deps.close_gating` holds an unknown or
+    /// `deps` block carries an unknown key or the guard key sits outside
+    /// the one valid path, or when `deps.close_gating` holds an unknown or
     /// non-string value.
     pub fn close_gating(&self) -> Result<crate::close_guard::CloseGating, VaultError> {
         let nask_yaml = self.root.join(".nask").join("nask.yaml");

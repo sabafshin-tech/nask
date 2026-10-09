@@ -619,6 +619,59 @@ fn a_misplaced_close_gating_key_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A misspelled `deps` block name (`dependencies:`) carrying the guard
+/// child is the same fail-open class: the key walk is loud and the guard
+/// refuses instead of reading the default, so a blocked issue cannot
+/// close unguarded.
+#[test]
+fn a_misspelled_block_name_is_loud_and_never_falls_open() {
+    let vault = temp_vault("deps-block-typo");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    // Every near-miss spelling of the block name: `dependencies` is the
+    // finding's fixture; the rest are the one-edit relatives.
+    for block in ["dependencies", "debs", "dep", "deps_", "Deps"] {
+        let path = config::config_path(&vault);
+        fs::write(
+            &path,
+            format!("version: \"1\"\nprefix: NASK\n{block}:\n  close_gating: block\n"),
+        )
+        .unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let findings = config::block_key_findings(&text);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{block}: the key walk names the stray guard child: {findings:?}"
+        );
+
+        let error = vault.close_gating().unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{block}: the guard refuses: {error}"
+        );
+
+        let machine = StatusMachine::default();
+        let mut issue = ready_to_close(reread(&vault, &blocked.id));
+        let error =
+            close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{block}: {error}"
+        );
+        assert_eq!(
+            issue.status,
+            IssueStatus::InProgress,
+            "{block}: a misspelled block never falls open"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The transports own no second close path: every explicit close routes
 /// through the guarded seam — the close operation through
 /// [`close_guard::close_issue`], a status write through
