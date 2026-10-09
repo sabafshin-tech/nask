@@ -665,6 +665,11 @@ issue_fields:
             findings.is_empty(),
             "an open namespace keeps its tolerance: {candidate:?} -> {findings:?}"
         );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused.is_empty(),
+            "an open-namespace user name never refuses the close: {candidate:?} -> {refused:?}"
+        );
     }
 
     // The well-formed guard and the round-2 spellings are unchanged.
@@ -927,6 +932,39 @@ fn sequence_borne_guard_children_are_walked() {
                 .iter()
                 .any(|finding| finding.contains("close_gating")),
             "the guard must refuse a sequence-borne guard child: {candidate:?} -> {refused:?}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The one guard-shape scan covers the whole document, so a guard-shaped key
+/// inside a known block whose value is not a mapping — `archive:` as a
+/// sequence, or a non-mapping `archive.retention` — is loud on the key walk
+/// and refused by the guard. These are the positions the earlier
+/// position-specific checks left loud-but-not-refused.
+#[test]
+fn guard_keys_inside_known_blocks_are_loud_and_refused() {
+    let root = temp_vault("guard-known-blocks");
+    let _ = Vault::discover(&root).unwrap();
+
+    for candidate in [
+        "archive:\n  - close_gating: block\n",
+        "archive:\n  retention:\n    - close_gating: block\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "a guard key inside a known block must be loud: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "the guard must refuse a guard key inside a known block: {candidate:?} -> {refused:?}"
         );
     }
 

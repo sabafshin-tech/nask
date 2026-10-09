@@ -5618,6 +5618,8 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
         "close_GATING: block\n",
         "CLOSE_gating: block\n",
         "foo:\n  - close_gating: block\n",
+        "archive:\n  - close_gating: block\n",
+        "archive:\n  retention:\n    - close_gating: block\n",
     ] {
         fs::write(&config, format!("{base}{candidate}")).unwrap();
 

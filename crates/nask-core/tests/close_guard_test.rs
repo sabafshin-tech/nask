@@ -863,6 +863,56 @@ fn a_sequence_borne_guard_child_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A guard-shaped key inside a known block whose value is not a mapping
+/// (`archive:` as a sequence, or a non-mapping `archive.retention`) is the
+/// same fail-open class: the whole-document guard scan is loud and the guard
+/// refuses, so loud and refused cannot diverge by position.
+#[test]
+fn a_guard_key_inside_a_known_block_is_loud_and_never_falls_open() {
+    let vault = temp_vault("guard-known-block");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+
+    for candidate in [
+        "archive:\n  - close_gating: block\n",
+        "archive:\n  retention:\n    - close_gating: block\n",
+    ] {
+        let path = config::config_path(&vault);
+        fs::write(&path, format!("version: \"1\"\nprefix: NASK\n{candidate}")).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let findings = config::block_key_findings(&text);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("close_gating")),
+            "{candidate:?}: the key walk names the guard key: {findings:?}"
+        );
+
+        let error = vault.close_gating().unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{candidate:?}: the guard refuses: {error}"
+        );
+
+        let machine = StatusMachine::default();
+        let mut issue = ready_to_close(reread(&vault, &blocked.id));
+        let error =
+            close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+        assert!(
+            error.to_string().contains("close_gating"),
+            "{candidate:?}: {error}"
+        );
+        assert_eq!(
+            issue.status,
+            IssueStatus::InProgress,
+            "{candidate:?}: a guard key inside a known block never falls open"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The transports own no second close path: every explicit close routes
 /// through the guarded seam — the close operation through
 /// [`close_guard::close_issue`], a status write through

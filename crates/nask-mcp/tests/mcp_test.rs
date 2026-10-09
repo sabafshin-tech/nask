@@ -14255,6 +14255,8 @@ async fn issue_update_close_gating_top_level_near_miss_is_loud() -> anyhow::Resu
         "close_GATING: block\n",
         "CLOSE_gating: block\n",
         "foo:\n  - close_gating: block\n",
+        "archive:\n  - close_gating: block\n",
+        "archive:\n  retention:\n    - close_gating: block\n",
     ] {
         fs::write(&nask_yaml, format!("{base}{candidate}"))?;
 
