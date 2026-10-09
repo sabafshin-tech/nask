@@ -5376,12 +5376,136 @@ fn close_gating_bad_shape_config_is_loud_and_never_falls_open() {
         "the close refuses rather than proceeding unguarded"
     );
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("deps: must be a mapping"), "{stderr}");
+    assert!(
+        stderr.contains("config error: deps: must be a mapping"),
+        "a shape refusal is a config error, not a parse error: {stderr}"
+    );
     assert_eq!(
         tree_snapshot(&dir),
         before,
         "the refusal writes nothing (before any mutation)"
     );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A misnamed key inside a well-shaped `deps` block, and a stray top-level
+/// `close_gating`, are the unknown-key and misplaced spellings of the same
+/// silent fail-open class: both are loud on the config surfaces and the
+/// close is refused.
+#[expect(
+    clippy::similar_names,
+    reason = "the dependency domain's natural pair — a blocked issue and its blocker — reads clearer than artificial variants"
+)]
+#[test]
+fn close_gating_misnamed_and_misplaced_keys_are_loud_and_never_fall_open() {
+    let dir = temp_dir("close-gating-keys");
+    init_ok(&dir);
+    let blocked = create_issue(&dir, "Blocked work");
+    let blocker = create_issue(&dir, "Blocker");
+    add_blocker_edge(&dir, &blocked, &blocker);
+    step_status(&dir, &blocked, "in_progress");
+
+    let config = dir.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("deps:\n  close_gatting: block\n");
+    fs::write(&config, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "a finding is not a clean check"
+    );
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("close_gatting"),
+        "config check names the typo: {stdout}"
+    );
+
+    let doctor = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(1), "doctor reports the finding");
+    let findings = String::from_utf8_lossy(&doctor.stderr);
+    assert!(
+        findings.contains("close_gatting"),
+        "doctor names the typo: {findings}"
+    );
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "the close refuses rather than proceeding unguarded"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("close_gatting"), "{stderr}");
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "the refusal writes nothing (before any mutation)"
+    );
+
+    // The misindent spelling: `deps` stays a mapping and the opt-in lands
+    // at the top level.
+    let text = fs::read_to_string(&config).unwrap();
+    let stripped: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with("deps:") && !line.contains("close_gat"))
+        .collect();
+    let mut text = stripped.join("\n");
+    text.push_str("\ndeps:\n  other: 1\nclose_gating: block\n");
+    fs::write(&config, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("unknown top-level key"),
+        "config check names the stray: {stdout}"
+    );
+
+    let before = tree_snapshot(&dir);
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            &blocked,
+            "--expect-version",
+            &cli_issue_version(&dir, &blocked),
+            "--close",
+            "done",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("close_gating"), "{stderr}");
+    assert_eq!(tree_snapshot(&dir), before, "the refusal writes nothing");
     fs::remove_dir_all(&dir).ok();
 }
 

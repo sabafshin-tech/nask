@@ -535,12 +535,96 @@ fn a_non_mapping_deps_block_is_loud_and_never_falls_open() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// Append raw lines to the vault config (the fixture spelling under test).
+fn append_config(vault: &Vault, text: &str) {
+    let path = config::config_path(vault);
+    let mut current = fs::read_to_string(&path).unwrap();
+    if !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(text);
+    fs::write(&path, current).unwrap();
+}
+
+/// A misnamed key inside a well-shaped `deps` block (`close_gatting`) is
+/// the unknown-key spelling of the same fail-open class: loud on the
+/// config surfaces, and the guard refuses instead of reading the default.
+#[test]
+fn a_misnamed_deps_key_is_loud_and_never_falls_open() {
+    let vault = temp_vault("deps-typo");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+    append_config(&vault, "deps:\n  close_gatting: block\n");
+
+    let text = fs::read_to_string(config::config_path(&vault)).unwrap();
+    let findings = config::block_key_findings(&text);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("close_gatting")),
+        "the key walk names the typo: {findings:?}"
+    );
+
+    let error = vault.close_gating().unwrap_err();
+    assert!(error.to_string().contains("close_gatting"), "{error}");
+
+    let machine = StatusMachine::default();
+    let mut issue = ready_to_close(reread(&vault, &blocked.id));
+    let error =
+        close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+    assert!(error.to_string().contains("close_gatting"), "{error}");
+    assert_eq!(
+        issue.status,
+        IssueStatus::InProgress,
+        "a misnamed opt-in never falls open"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A stray top-level `close_gating` key (the misindent slip, `deps` still a
+/// mapping) is the misplaced spelling of the same class: loud, and the
+/// guard refuses.
+#[test]
+fn a_misplaced_close_gating_key_is_loud_and_never_falls_open() {
+    let vault = temp_vault("deps-stray");
+    let blocked = create_issue(&vault, "Blocked work");
+    let blocker = create_issue(&vault, "Blocker");
+    add_blocker(&vault, &blocked, &blocker);
+    append_config(&vault, "deps:\n  other: 1\nclose_gating: block\n");
+
+    let text = fs::read_to_string(config::config_path(&vault)).unwrap();
+    let findings = config::block_key_findings(&text);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("close_gating")
+                && finding.contains("unknown top-level key")),
+        "the key walk names the stray: {findings:?}"
+    );
+
+    let error = vault.close_gating().unwrap_err();
+    assert!(error.to_string().contains("close_gating"), "{error}");
+
+    let machine = StatusMachine::default();
+    let mut issue = ready_to_close(reread(&vault, &blocked.id));
+    let error =
+        close_guard::close_issue(&vault, &mut issue, "done", NOW, &machine, false).unwrap_err();
+    assert!(error.to_string().contains("close_gating"), "{error}");
+    assert_eq!(
+        issue.status,
+        IssueStatus::InProgress,
+        "a misplaced opt-in never falls open"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The transports own no second close path: every explicit close routes
 /// through the guarded seam — the close operation through
 /// [`close_guard::close_issue`], a status write through
 /// [`close_guard::set_status`] — so a raw `Issue::close` /
 /// `close_checked` / `set_status` / `set_status_checked` call site in
-/// transport source is a bypass by definition.
+/// transport source, in method or UFCS form, is a bypass by definition.
 #[test]
 fn no_transport_close_path_bypasses_the_shared_seam() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -559,6 +643,10 @@ fn no_transport_close_path_bypasses_the_shared_seam() {
                     || line.contains(".close(")
                     || line.contains(".set_status_checked(")
                     || line.contains(".set_status(")
+                    || line.contains("Issue::close_checked(")
+                    || line.contains("Issue::close(")
+                    || line.contains("Issue::set_status_checked(")
+                    || line.contains("Issue::set_status(")
                 {
                     offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
                 }

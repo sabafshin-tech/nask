@@ -498,6 +498,10 @@ pub enum IssueError {
     /// missing `## Description`, unparseable timestamp).
     #[error("parse error: {0}")]
     Parse(String),
+    /// The vault config (`nask.yaml`) is malformed — a shape or key
+    /// problem, not a document parse failure.
+    #[error("config error: {0}")]
+    Config(String),
     /// A required frontmatter field is absent.
     #[error("missing field: {0}")]
     MissingField(&'static str),
@@ -658,9 +662,9 @@ impl From<crate::ids::IdsError> for IssueError {
 impl From<VaultError> for IssueError {
     fn from(error: VaultError) -> Self {
         match error {
-            // A malformed vault config is a parse-level failure (the
-            // write path must not guess compaction behavior).
-            VaultError::Config(message) => IssueError::Parse(message),
+            // A malformed vault config is its own failure mode: a shape or
+            // key problem, not a document parse error.
+            VaultError::Config(message) => IssueError::Config(message),
             VaultError::Io(io) => IssueError::Io(io),
             other => IssueError::Io(std::io::Error::other(other.to_string())),
         }

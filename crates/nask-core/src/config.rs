@@ -1188,6 +1188,198 @@ pub fn block_shape_findings(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// One key-placement finding: the offending dotted path and its rendered
+/// message.
+struct KeyPlacement {
+    /// The offending key's path (`deps.close_gatting`, `close_gating`).
+    path: String,
+    /// The rendered finding.
+    message: String,
+}
+
+/// The registry's key tree: every registry key split into segments. A
+/// `<...>` segment marks its level open-ended (the child names are user
+/// data — type, field, status, client, and toggle names) and stops the
+/// walk there.
+#[derive(Debug, Default)]
+struct KeyNamespace {
+    /// The level accepts user-named children.
+    open: bool,
+    /// The literal child namespaces, keyed by child name.
+    children: BTreeMap<&'static str, KeyNamespace>,
+}
+
+/// Build the registry's key tree (see [`KeyNamespace`]).
+fn registry_key_namespace() -> KeyNamespace {
+    let mut root = KeyNamespace::default();
+    for entry in REGISTRY {
+        let mut node = &mut root;
+        for segment in entry.key.split('.') {
+            if segment.starts_with('<') {
+                node.open = true;
+                break;
+            }
+            node = node.children.entry(segment).or_default();
+        }
+    }
+    root
+}
+
+/// Every block child name with the blocks that declare it (the misplaced-key
+/// table).
+fn child_owners(namespace: &KeyNamespace) -> BTreeMap<&'static str, Vec<&'static str>> {
+    let mut owners: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+    for (block, node) in &namespace.children {
+        for child in node.children.keys() {
+            owners.entry(child).or_default().push(block);
+        }
+    }
+    owners
+}
+
+/// The unknown-key finding, with the registry's close matches when any
+/// exist (the `config get` suggestion surface).
+fn unknown_key_finding(path: &str) -> String {
+    let matches = suggestions(path);
+    if matches.is_empty() {
+        format!("{path}: unknown key")
+    } else {
+        format!(
+            "{path}: unknown key (close matches: {})",
+            matches.join(", ")
+        )
+    }
+}
+
+/// The misplaced-key finding: a known block child at the top level.
+fn misplaced_key_finding(key: &str, owners: &[&str]) -> String {
+    let blocks = owners
+        .iter()
+        .map(|owner| format!("`{owner}`"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let plural = if owners.len() == 1 { "" } else { "s" };
+    format!("{key}: unknown top-level key (it belongs to the {blocks} block{plural})")
+}
+
+/// Collect the unknown keys of one block level, recursing into the child
+/// namespaces the registry closes.
+fn collect_unknown_keys(
+    findings: &mut Vec<KeyPlacement>,
+    prefix: &str,
+    mapping: &Mapping,
+    node: &KeyNamespace,
+) {
+    if !node.open {
+        for (key, _value) in mapping {
+            let Some(name) = key.as_str() else {
+                continue;
+            };
+            if node.children.contains_key(name) {
+                continue;
+            }
+            let path = format!("{prefix}.{name}");
+            findings.push(KeyPlacement {
+                path: path.clone(),
+                message: unknown_key_finding(&path),
+            });
+        }
+    }
+    for (name, child) in &node.children {
+        if child.children.is_empty() && !child.open {
+            continue;
+        }
+        let Some(value) = mapping.get(Value::String((*name).to_string())) else {
+            continue;
+        };
+        let Some(inner) = value.as_mapping() else {
+            continue;
+        };
+        collect_unknown_keys(findings, &format!("{prefix}.{name}"), inner, child);
+    }
+}
+
+/// The registry-derived key walk behind [`block_key_findings`] and
+/// [`deps_key_findings`].
+fn key_placements(text: &str) -> Vec<KeyPlacement> {
+    let Some(mapping) = candidate_mapping(text) else {
+        return Vec::new();
+    };
+    let namespace = registry_key_namespace();
+    let mut findings = Vec::new();
+    // Unknown keys inside a known block, recursing where the registry
+    // closes the child namespace.
+    for (block, node) in &namespace.children {
+        if node.children.is_empty() && !node.open {
+            continue;
+        }
+        let Some(value) = mapping.get(Value::String((*block).to_string())) else {
+            continue;
+        };
+        let Some(inner) = value.as_mapping() else {
+            // The shape class owns non-mapping blocks.
+            continue;
+        };
+        collect_unknown_keys(&mut findings, block, inner, node);
+    }
+    // A top-level key that is a known block child (the misplaced spelling).
+    // Unrelated top-level keys stay tolerated — `config list` renders them
+    // as unrecognized, the forward-compatible posture.
+    let owners = child_owners(&namespace);
+    for (key, _value) in &mapping {
+        let Some(key) = key.as_str() else {
+            continue;
+        };
+        if namespace.children.contains_key(key) {
+            continue;
+        }
+        let Some(blocks) = owners.get(key) else {
+            continue;
+        };
+        findings.push(KeyPlacement {
+            path: key.to_string(),
+            message: misplaced_key_finding(key, blocks),
+        });
+    }
+    findings
+}
+
+/// Key-placement findings: unknown keys inside a known block (recursively,
+/// where the registry closes the child namespace) and misplaced top-level
+/// block keys.
+///
+/// The class this eliminates is the misnamed or misplaced opt-in —
+/// `deps:` with a `close_gatting:` child, or a `close_gating:` key at the
+/// top level — which leaves `deps.close_gating` at its default with every
+/// surface green: the value half of the registry's loud posture held, the
+/// key half did not. The walk is registry-derived (a block's known
+/// children are its registry keys' next segment), so a new block or key
+/// arrives covered; a `<...>` placeholder marks a user-named namespace and
+/// stops the walk there. Unparseable text yields no findings here.
+#[must_use]
+pub fn block_key_findings(text: &str) -> Vec<String> {
+    key_placements(text)
+        .into_iter()
+        .map(|finding| finding.message)
+        .collect()
+}
+
+/// The `deps`-scoped key-placement findings: an unknown key inside the
+/// `deps` block, or a `close_gating` key anywhere else — the typo'd and
+/// misplaced spellings of the opt-in. [`Vault::close_gating`] refuses on a
+/// non-empty result: a wrong key must not fall open.
+#[must_use]
+pub fn deps_key_findings(text: &str) -> Vec<String> {
+    key_placements(text)
+        .into_iter()
+        .filter(|finding| {
+            finding.path.starts_with("deps.")
+                || finding.path.rsplit('.').next() == Some("close_gating")
+        })
+        .map(|finding| finding.message)
+        .collect()
+}
+
 /// One loader the candidate validator runs: a stable name (the finding
 /// prefix and the test-coverage key) plus its check.
 struct ConfigLoader {
@@ -1271,6 +1463,10 @@ const LOADERS: &[ConfigLoader] = &[
     ConfigLoader {
         name: "block_shapes",
         check: loader_block_shapes,
+    },
+    ConfigLoader {
+        name: "block_keys",
+        check: loader_block_keys,
     },
 ];
 
@@ -1469,6 +1665,12 @@ fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
 /// is loud ([`block_shape_findings`]).
 fn loader_block_shapes(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
     block_shape_findings(text)
+}
+
+/// The key-placement check: unknown keys inside known blocks and misplaced
+/// top-level block keys are loud ([`block_key_findings`]).
+fn loader_block_keys(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    block_key_findings(text)
 }
 
 fn loader_projects(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {

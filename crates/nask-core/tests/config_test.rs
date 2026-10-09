@@ -371,6 +371,92 @@ fn check_flags_id_length_and_broken_git_links() {
     }
 }
 
+/// The unknown-key posture: inside a known block whose namespace the
+/// registry closes, an unknown child key is loud; a top-level key that
+/// matches a block child name is loud (the misplaced spelling); the
+/// open-ended namespaces (type, field, status, and toggle names) stay
+/// tolerant, and unrelated top-level keys keep the documented
+/// forward-compatible tolerance.
+#[test]
+fn unknown_and_misplaced_block_keys_are_loud() {
+    let root = temp_vault("block-keys");
+    let vault = Vault::discover(&root).unwrap();
+
+    // The closed/open split, derived from the registry: a block whose
+    // level-2 segment carries a `<...>` placeholder has a user-named
+    // namespace and cannot reject unknown children.
+    let mut children: std::collections::BTreeMap<&str, BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for entry in config::REGISTRY {
+        let mut segments = entry.key.split('.');
+        let Some(block) = segments.next() else {
+            continue;
+        };
+        let Some(child) = segments.next() else {
+            continue;
+        };
+        if child.starts_with('<') {
+            open.insert(block);
+        } else {
+            children.entry(block).or_default().insert(child);
+        }
+    }
+    assert!(
+        open.contains("types") && open.contains("issue_fields"),
+        "the open-ended namespaces are derived: {open:?}"
+    );
+
+    for (block, known) in &children {
+        if open.contains(block) {
+            continue;
+        }
+        let candidate = format!("{block}:\n  zz_unknown_key: 1\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(
+            findings.iter().any(
+                |finding| finding.contains(&format!("{block}.zz_unknown_key"))
+                    && finding.contains("unknown key")
+            ),
+            "{block}: an unknown child key must be loud: {findings:?}"
+        );
+
+        // The candidate validator runs the same walk.
+        let validated = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ")
+                    && finding.contains(&format!("{block}.zz_unknown_key"))),
+            "{block}: the loader must report the unknown child key: {validated:?}"
+        );
+
+        // Every known child name is a misplaced-key trap at the top level.
+        for child in known {
+            let findings = config::block_key_findings(&format!("{child}: 1\n"));
+            assert!(
+                findings.iter().any(|finding| {
+                    finding.contains("unknown top-level key") && finding.contains(block)
+                }),
+                "{child}: a misplaced `{block}` key must be loud: {findings:?}"
+            );
+        }
+    }
+
+    // Open-ended namespaces accept user-named children; unrelated
+    // top-level keys stay forward-compatible.
+    for block in &open {
+        let findings = config::block_key_findings(&format!("{block}:\n  zz_user_name: 1\n"));
+        assert!(findings.is_empty(), "{block}: {findings:?}");
+    }
+    assert!(config::block_key_findings("some_future_key: 1\n").is_empty());
+
+    // The well-formed shapes stay clean.
+    let accepted = config::block_key_findings("deps:\n  close_gating: block\n");
+    assert!(accepted.is_empty(), "{accepted:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 /// The structural gate: every loader the candidate validator runs has
 /// a bad-candidate row here, and every row is exercised. A loader added
 /// to `validate_text` without a row fails the inventory comparison —
@@ -414,6 +500,11 @@ fn candidate_validation_covers_every_loader() {
         ),
         ("deps", "deps:\n  close_gating: bogus\n", "bogus"),
         ("block_shapes", "deps: 5\n", "deps"),
+        (
+            "block_keys",
+            "deps:\n  close_gatting: block\n",
+            "close_gatting",
+        ),
         ("projects", "projects: nope\n", "projects"),
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
         ("paths", "paths:\n  docs: .\n", "paths.docs"),
