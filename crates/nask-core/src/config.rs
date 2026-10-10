@@ -2117,7 +2117,18 @@ pub fn reference_page() -> String {
         "Every key `nask.yaml` can carry, generated from the same registry that drives\n\
          `nask config list`. **Set** is the\n\
          writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),\n\
-         `file` (file authoring only), `read-only` (init-owned), or `rejected`.\n\n",
+         `file` (file authoring only), `read-only` (init-owned), or `rejected`.\n\
+         An unknown key is rejected: the top level and every closed block\n\
+         (`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,\n\
+         `git_links`, `graph`) accept only the keys listed here. The\n\
+         open-ended namespaces (`types`, `issue_fields`, `doc_types`,\n\
+         `doc_sections`, `status_oslc_state`, `tools.clients`) keep a tolerant\n\
+         child level — the child name is the user's to choose, except in\n\
+         `status_oslc_state`, which is keyed by the core status names — with\n\
+         their entry shapes closed, except a `tools.clients.<id>` entry, whose\n\
+         shape is not yet closed. A config written for a newer nask fails\n\
+         loudly; the `version:` marker is the intended compatibility mechanism\n\
+         for a real format change.\n\n",
     );
     for (domain, entries) in registry_by_domain() {
         let _ = writeln!(out, "## {domain}\n");

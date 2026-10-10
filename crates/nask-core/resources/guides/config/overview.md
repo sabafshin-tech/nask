@@ -17,11 +17,28 @@ Precedence, per key: environment > file > default. The
 [Environment overrides](nask://config/environment) page carries the variable
 inventory, the exact semantics, and the shell forms.
 
+Unknown keys are strict by default. An unknown top-level key is loud:
+`nask config check` and `nask vault doctor` report it, and a
+`config set`/`unset` candidate carrying one is refused, so a misspelled
+block name or a stray key cannot leave a setting silently unapplied. The
+same holds inside a closed block (`paths`, `archive`, `conformance`,
+`deps`, `index`, `lint`, `tools`, `git_links`, `graph`). The open-ended
+namespaces are the exception: in `types`, `issue_fields`, `doc_types`,
+`doc_sections`, and `tools.clients` the child *name* is yours to choose —
+a type, field, toggle, or client — so it stays tolerated, and the entry
+*shape* underneath is closed. `status_oslc_state` is keyed by the core
+status names, not by a name you choose. One entry shape is not closed
+yet: a `tools.clients.<id>` block tolerates an unknown sub-key today, so
+a typo inside a client block is still silent. There is no escape hatch
+for a tolerated top-level key: a config written for a newer nask fails
+loudly, and the `version:` marker is the intended mechanism for a real
+format change.
+
 ## Inspecting the surface
 
 | Command | What it answers |
 | --- | --- |
-| `nask config list` | Every known key with its resolved value and source (`default`/`file`/`env`), plus unknown top-level keys as `unrecognized`. |
+| `nask config list` | Every known key with its resolved value and source (`default`/`file`/`env`), plus unknown top-level keys as an informational `unrecognized` row — `nask config check` reports the same key as a finding. |
 | `nask config get <KEY>` | One key: value, raw YAML, default, source, type, strictness, and set-ability verdict. |
 | `nask config effective` | What nask actually enforces: the resolved status machine, archive policy, gating set, index/graph policy, and the effective schema type lists. |
 | `nask config where` | Discovery facts: vault root, config path, and the env overrides in effect. |
@@ -52,9 +69,9 @@ Write-safety properties, in order:
 
 1. **Validate the result, not the value.** Cross-key invariants — a
    `status_*` key without `status_fsm`, a machine without a sequence, an
-   archive status outside the machine, an unknown tool name — are caught
-   before anything is written. A rejected write leaves zero bytes
-   changed.
+   archive status outside the machine, an unknown tool name, an unknown
+   top-level key — are caught before anything is written. A rejected
+   write leaves zero bytes changed.
 2. **Lossless patch.** Only the edited region is rewritten; comments,
    key order, and style elsewhere are preserved byte-for-byte. One
    corner: when an `--add` to a block sequence would fuse a comment
