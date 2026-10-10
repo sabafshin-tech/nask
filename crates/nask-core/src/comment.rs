@@ -14,13 +14,13 @@
 //!
 //! ### comment-c1
 //!
-//! Name <name@example.com>, 2026-08-06T18:17:53Z
+//! Alice <alice@example.com>, 2026-08-06T18:17:53Z
 //!
 //! First body line.
 //!
 //! #### comment-c1-r1
 //!
-//! Other <other@example.com>, 2026-08-06T18:18:00Z
+//! Bob <bob@example.com>, 2026-08-06T18:18:00Z
 //!
 //! Reply body.
 //! ````
