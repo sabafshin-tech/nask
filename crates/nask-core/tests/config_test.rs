@@ -799,6 +799,11 @@ fn candidate_validation_covers_every_loader() {
             "graph.stale_policy",
         ),
         ("deps", "deps:\n  close_gating: bogus\n", "bogus"),
+        (
+            "conformance",
+            "conformance:\n  sections: loud\n",
+            "conformance.sections",
+        ),
         ("block_shapes", "deps: 5\n", "deps"),
         (
             "block_keys",
@@ -873,6 +878,72 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
         error.to_string().contains("conformance.writes"),
         "the refusal names the key: {error}"
     );
+}
+
+/// The `conformance:` values the editor schema constrains are loud on the
+/// checker too: an unparseable severity, an unknown `writes` policy, and
+/// a non-boolean `strict` all fail `config check` instead of falling back
+/// to the defaults, so the checker and the schema agree. The runtime
+/// readers stay tolerant — the checker is where the typo becomes visible.
+#[test]
+fn conformance_values_are_loud_on_the_checker() {
+    let root = temp_vault("conformance-values");
+    let vault = Vault::discover(&root).unwrap();
+
+    for (candidate, needle) in [
+        (
+            "conformance:\n  blocked_cycle: loud\n",
+            "conformance.blocked_cycle",
+        ),
+        ("conformance:\n  sections: loud\n", "conformance.sections"),
+        ("conformance:\n  writes: nope\n", "conformance.writes"),
+        ("conformance:\n  strict: maybe\n", "conformance.strict"),
+        ("conformance:\n  reltarget: 3\n", "conformance.reltarget"),
+    ] {
+        let findings = config::validate_text(&vault, candidate, &annotations());
+        assert!(
+            findings.iter().any(|finding| finding.contains(needle)),
+            "{candidate:?} must be loud: {findings:?}"
+        );
+    }
+
+    // `config check` reads the file, so the same two values reject there.
+    for (name, block, needle) in [
+        (
+            "blocked-cycle",
+            "conformance:\n  blocked_cycle: loud\n",
+            "conformance.blocked_cycle",
+        ),
+        (
+            "writes",
+            "conformance:\n  writes: nope\n",
+            "conformance.writes",
+        ),
+    ] {
+        let dir = temp_vault(&format!("conformance-check-{name}"));
+        append_config(&dir, block);
+        let check = config::check(&Vault::discover(&dir).unwrap(), &annotations()).unwrap();
+        assert!(
+            check
+                .findings
+                .iter()
+                .any(|finding| finding.contains(needle)),
+            "{block:?} must reject on `config check`: {:?}",
+            check.findings
+        );
+    }
+
+    // The valid spellings stay green, the legacy `warning` alias included.
+    for candidate in [
+        "conformance:\n  blocked_cycle: warn\n  writes: block\n  strict: true\n",
+        "conformance:\n  sections: warning\n",
+    ] {
+        let findings = config::validate_text(&vault, candidate, &annotations());
+        assert!(
+            findings.is_empty(),
+            "{candidate:?} must stay green: {findings:?}"
+        );
+    }
 }
 
 /// The key-placement class for config block/key names: a misspelled block

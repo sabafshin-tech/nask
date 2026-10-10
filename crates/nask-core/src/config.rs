@@ -1755,6 +1755,10 @@ const LOADERS: &[ConfigLoader] = &[
         check: loader_deps,
     },
     ConfigLoader {
+        name: "conformance",
+        check: loader_conformance,
+    },
+    ConfigLoader {
         name: "projects",
         check: loader_projects,
     },
@@ -1973,6 +1977,68 @@ fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
         )],
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
+}
+
+/// The `conformance:` value check: a severity key must hold a spelling
+/// the severity parser accepts, `writes` one of its two policies, and
+/// `strict` a boolean. The runtime readers default an unparseable value
+/// silently (a severity to its per-rule default, `writes` to `report`,
+/// `strict` to `false`), so this loader is where a typo becomes loud —
+/// the editor schema already rejects it, and the checker must agree.
+///
+/// The key set is derived from the registry (every `conformance.` row's
+/// declared kind), so a conformance key added later arrives covered; the
+/// severity rows are decided by their parser rather than by the row's
+/// listed values, because the parser also accepts the legacy `warning`
+/// alias the row does not list.
+fn loader_conformance(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let Some(block) = candidate_mapping(text).and_then(|mapping| {
+        mapping
+            .get(Value::String("conformance".to_string()))
+            .and_then(Value::as_mapping)
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    for entry in REGISTRY {
+        let Some(key) = entry.key.strip_prefix("conformance.") else {
+            continue;
+        };
+        let Some(value) = block.get(Value::String(key.to_string())) else {
+            continue;
+        };
+        let path = format!("conformance.{key}");
+        match entry.kind {
+            ConfigKind::Enum(values) if values == SEVERITY_VALUES => match value.as_str() {
+                Some(found) if crate::conformance::RuleSeverity::parse(found).is_some() => {}
+                Some(found) => findings.push(format!(
+                    "{path}: must be a severity (error, warn, warning, or silent), found: {found}"
+                )),
+                None => findings.push(format!(
+                    "{path}: must be a string, found: {}",
+                    render_value(value)
+                )),
+            },
+            ConfigKind::Enum(values) => match value.as_str() {
+                Some(found) if values.contains(&found) => {}
+                Some(found) => findings.push(format!(
+                    "{path}: must be one of {}, found: {found}",
+                    values.join(" / ")
+                )),
+                None => findings.push(format!(
+                    "{path}: must be a string, found: {}",
+                    render_value(value)
+                )),
+            },
+            ConfigKind::Bool if !value.is_bool() => findings.push(format!(
+                "{path}: must be a boolean, found: {}",
+                render_value(value)
+            )),
+            _ => {}
+        }
+    }
+    findings
 }
 
 /// The block-shape check: every known block key present but not a mapping
