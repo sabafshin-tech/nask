@@ -408,6 +408,17 @@ fn comments_section(body: &str) -> Option<CommentsSection> {
     })
 }
 
+/// The half-open byte range of the managed `## Comments` section in
+/// `body`: the heading line start through the section terminator (its line
+/// exclusive), or the body end. `None` when the body carries no managed
+/// section. The span covers the whole section — element headings,
+/// attribution lines, and verbatim bodies — so consumers that must not
+/// write into a thread (the codeblock guard today; lint and link scoping
+/// later) share one computation.
+pub(crate) fn comments_span(body: &str) -> Option<(usize, usize)> {
+    comments_section(body).map(|section| (section.heading_start, section.end))
+}
+
 /// Whether a heading title names a managed section (the section
 /// terminators, matched trimmed and case-insensitively).
 fn managed_title(title: &str) -> bool {

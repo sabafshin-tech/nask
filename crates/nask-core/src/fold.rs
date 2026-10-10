@@ -268,11 +268,12 @@ pub const fn section_heading(section: ManagedSection) -> &'static str {
 
 /// Count the entries of a managed section's raw content.
 ///
-/// History bullets are `- ` lines. The comment thread is the
-/// fenced-YAML block parsed by [`crate::comment::comments`] (falling
-/// back to a top-level-yaml-entry count when the block is malformed —
-/// the count shown is best-effort; the lint owns malformed blocks).
-/// Related entries are `- ` lines; subtasks are `- [ ]`/`- [x]` lines.
+/// History bullets are `- ` lines. The comment thread is the canonical
+/// element sequence (or the legacy fenced YAML list) parsed by
+/// [`crate::comment::comments`], falling back to a top-level-yaml-entry
+/// count when the section is malformed — the count shown is best-effort;
+/// the lint owns malformed sections. Related entries are `- ` lines;
+/// subtasks are `- [ ]`/`- [x]` lines.
 #[must_use]
 pub fn count_entries(section: ManagedSection, content: &str) -> usize {
     match section {
@@ -286,9 +287,10 @@ pub fn count_entries(section: ManagedSection, content: &str) -> usize {
             if trimmed.is_empty() {
                 return 0;
             }
-            // `comments` expects a body carrying the section heading;
-            // the raw slice starts after it.
-            let section_body = format!("## Comments\n\n{after_heading}");
+            // `comments` expects a body carrying the section heading; the
+            // raw slice starts after it, so the synthetic heading supplies
+            // the one blank line the canonical content begins with.
+            let section_body = format!("## Comments\n{after_heading}");
             crate::comment::comments(&section_body).map_or_else(
                 |_| {
                     // Best-effort: count top-level `- id:` entries.
