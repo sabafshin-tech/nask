@@ -1193,8 +1193,45 @@ pub fn block_shape_findings(text: &str) -> Vec<String> {
 struct KeyPlacement {
     /// The offending key's path (`deps.close_gatting`, `close_gating`).
     path: String,
+    /// Where the key sits (see [`KeyOrigin`]).
+    origin: KeyOrigin,
     /// The rendered finding.
     message: String,
+}
+
+/// Where an offending key sits in the document. A single literal key at the
+/// document root may itself contain dots (YAML permits it), so its path
+/// cannot be told from a nested one by string shape alone — the origin is
+/// what keeps a `deps.whatever` literal distinct from a real child of the
+/// `deps` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyOrigin {
+    /// A single literal key of the document root.
+    Literal,
+    /// A path assembled by descending into block subtrees.
+    Nested,
+}
+
+impl KeyPlacement {
+    /// Whether the placement refuses the close. The guard reads exactly one
+    /// path (`deps.close_gating`), so three things refuse: a nested path
+    /// under `deps`, a guard-shaped key name at any depth, and the guard path
+    /// spelled as one literal top-level key. A literal that merely looks like
+    /// a `deps` child (`deps.whatever`) does not — loudness and refusal stay
+    /// anchored to the guard, never to "the config fails validation".
+    fn refuses_the_close(&self) -> bool {
+        match self.origin {
+            KeyOrigin::Literal => self.path == GUARD_KEY_PATH || is_close_gating_name(&self.path),
+            KeyOrigin::Nested => {
+                self.path.starts_with("deps.")
+                    || self
+                        .path
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(is_close_gating_name)
+            }
+        }
+    }
 }
 
 /// The registry's key tree: every registry key split into segments. A
@@ -1275,11 +1312,13 @@ const CLOSE_GATING_KEY: &str = "close_gating";
 /// `close_gating` is one long, distinctive compound: over the registry's key
 /// segments the only name that reaches the floor is the guard key itself, so
 /// the false-positive set is empty (the next-highest segment sits below 0.5).
-/// A floor over many short block names cannot be sound — `debs`↔`deps` (must
-/// be loud) and `link`↔`lint` (must be tolerated) both score 0.75 — which is
-/// why no such floor survives. The asymmetry is deliberate: the guard gates a
-/// write, so a false negative (a silent fail-open) is the expensive error and
-/// a false positive (one refusal the operator resolves) is cheap.
+/// A floor over many short block names cannot be sound — `debs`↔`deps` and
+/// `link`↔`lint` each score 0.75, yet in each pair one name is a registry name
+/// and the other is not, so similarity cannot separate a typo from a known key
+/// — which is why no such floor survives: membership decides. The asymmetry is
+/// deliberate: the guard gates a write, so a false negative (a silent
+/// fail-open) is the expensive error and a false positive (one refusal the
+/// operator resolves) is cheap.
 const NEAR_MATCH_FLOOR: f64 = 0.7;
 
 /// Normalise a key spelling for the guard-name rule: case-folded and with the
@@ -1361,6 +1400,7 @@ fn collect_stray_children(
         if let Some(blocks) = owners.get(name) {
             findings.push(KeyPlacement {
                 path: path.clone(),
+                origin: KeyOrigin::Nested,
                 message: misplaced_child_finding(&path, name, blocks),
             });
         }
@@ -1415,6 +1455,7 @@ fn collect_unknown_keys(
             let path = format!("{prefix}.{name}");
             findings.push(KeyPlacement {
                 path: path.clone(),
+                origin: KeyOrigin::Nested,
                 message: unknown_key_finding(&path),
             });
         }
@@ -1468,9 +1509,15 @@ fn guard_scan_mapping(
         } else {
             format!("{prefix}.{name}")
         };
+        let origin = if prefix.is_empty() {
+            KeyOrigin::Literal
+        } else {
+            KeyOrigin::Nested
+        };
         if path != GUARD_KEY_PATH && is_close_gating_name(name) {
             findings.push(KeyPlacement {
                 path: path.clone(),
+                origin,
                 message: stray_guard_key_finding(&path),
             });
         }
@@ -1527,11 +1574,12 @@ fn key_placements(text: &str) -> Vec<KeyPlacement> {
     findings
 }
 
-/// The unknown-key and misplaced-child placements: unknown keys inside a known
-/// block (recursively, where the registry closes the child namespace), a known
-/// block child misplaced to the top level, and a known block child under an
-/// unknown top-level key. Guard-shaped names are the guard scan's business
-/// ([`guard_scan_mapping`]), not this walk's.
+/// The unknown-key and misplaced-child placements: an unknown top-level key
+/// (string or not — a non-string key is unknown by construction), unknown keys
+/// inside a known block (recursively, where the registry closes the child
+/// namespace), a known block child misplaced to the top level, and a known
+/// block child under an unknown top-level key. Guard-shaped names are the guard
+/// scan's business ([`guard_scan_mapping`]), not this walk's.
 fn unknown_and_misplaced_placements(
     mapping: &Mapping,
     namespace: &KeyNamespace,
@@ -1552,32 +1600,50 @@ fn unknown_and_misplaced_placements(
         };
         collect_unknown_keys(&mut findings, block, inner, node);
     }
-    // A top-level key the registry does not know: an exact block child name
-    // is the misplaced spelling. The decider is membership; no block-name
-    // similarity rule runs here.
+    // A top-level key the registry does not know is loud: the decider is
+    // membership in the registry's top-level names, never a similarity
+    // heuristic. A known block child at the top level names its declared
+    // home; a guard-shaped name is left to the whole-document guard scan,
+    // whose finding names the one valid path. A non-string key is unknown by
+    // construction — the registry names are strings — so it is reported with
+    // its rendered value rather than skipped.
     let owners = child_owners(namespace);
     for (key, value) in mapping {
-        let Some(key) = key.as_str() else {
+        let Some(name) = key.as_str() else {
+            let rendered = render_value(key);
+            findings.push(KeyPlacement {
+                path: rendered.clone(),
+                origin: KeyOrigin::Literal,
+                message: format!("{rendered}: unknown key"),
+            });
             continue;
         };
-        if namespace.children.contains_key(key) {
+        if namespace.children.contains_key(name) {
             continue;
         }
-        if let Some(blocks) = owners.get(key) {
+        if let Some(blocks) = owners.get(name) {
             findings.push(KeyPlacement {
-                path: key.to_string(),
-                message: misplaced_key_finding(key, blocks),
+                path: name.to_string(),
+                origin: KeyOrigin::Literal,
+                message: misplaced_key_finding(name, blocks),
+            });
+        } else if !is_close_gating_name(name) {
+            findings.push(KeyPlacement {
+                path: name.to_string(),
+                origin: KeyOrigin::Literal,
+                message: unknown_key_finding(name),
             });
         }
-        collect_stray_value(&mut findings, key, value, &owners);
+        collect_stray_value(&mut findings, name, value, &owners);
     }
     findings
 }
 
-/// Key-placement findings: unknown keys inside a known block (recursively,
-/// where the registry closes the child namespace), a known block child
-/// misplaced to the top level or under an unknown key, and a guard-shaped key
-/// anywhere in the document but the one valid path `deps.close_gating`.
+/// Key-placement findings: an unknown top-level key, unknown keys inside a
+/// known block (recursively, where the registry closes the child namespace), a
+/// known block child misplaced to the top level or under an unknown key, and a
+/// guard-shaped key anywhere in the document but the one valid path
+/// `deps.close_gating`.
 ///
 /// The class this eliminates is the misnamed, misplaced, or misspelled-block
 /// opt-in — `deps:` with a `close_gatting:` child, a stray top-level
@@ -1586,18 +1652,18 @@ fn unknown_and_misplaced_placements(
 /// of the registry's loud posture held, the key half did not.
 ///
 /// Similarity never decides whether a key is reported: a key is reported iff it
-/// is unknown (membership — the declared child set of a namespace-closed
-/// domain, or the guard-shape scan). Similarity is retained for exactly one
-/// decision — whether the close guard refuses — and that exception is scoped to
-/// the single closed name `close_gating`, whose false-positive set is empty
-/// over the registry (the close-spelling matcher and its near-match floor). Unrelated
-/// top-level keys stay tolerated, and a misspelled block name carrying no guard
-/// child is tolerated too — the load-bearing case is the one that carries the
-/// guard child. The walk is registry-derived (a block's known children are its
-/// registry keys' next segment), so a new block or key arrives covered; a
-/// `<...>` placeholder marks a user-named namespace and stops the walk there,
-/// and the guard scan covers a guard key at any position and depth. Unparseable
-/// text yields no findings here.
+/// is unknown (membership — the registry's top-level names, the declared child
+/// set of a namespace-closed domain, or the guard-shape scan). An unknown
+/// top-level key is therefore loud — a non-string key included, rendered with
+/// its value — and there is no forward-compatibility tolerance, while a `<...>`
+/// placeholder marks a user-named namespace and keeps its child names tolerant.
+/// Similarity is retained for exactly one decision — whether the close guard
+/// refuses — and that exception is scoped to the single closed name
+/// `close_gating`, whose false-positive set is empty over the registry (the
+/// close-spelling matcher and its near-match floor). The walk is registry-derived
+/// (a block's known children are its registry keys' next segment), so a new
+/// block or key arrives covered; the guard scan covers a guard key at any
+/// position and depth. Unparseable text yields no findings here.
 #[must_use]
 pub fn block_key_findings(text: &str) -> Vec<String> {
     key_placements(text)
@@ -1614,18 +1680,16 @@ pub fn block_key_findings(text: &str) -> Vec<String> {
 /// (the whole-document guard scan), so a guard key is loud and refused in the same
 /// places. [`Vault::close_gating`] refuses on a non-empty result: a wrong key
 /// must not fall open.
+///
+/// The refusal is anchored to the guard's placement, not to the key walk's
+/// loudness: a non-guard unknown top-level key is loud on the config surfaces
+/// but does not refuse the close, even when its literal name is dotted
+/// (`deps.whatever`) and so looks like a `deps` child.
 #[must_use]
 pub fn deps_key_findings(text: &str) -> Vec<String> {
     key_placements(text)
         .into_iter()
-        .filter(|finding| {
-            finding.path.starts_with("deps.")
-                || finding
-                    .path
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(is_close_gating_name)
-        })
+        .filter(KeyPlacement::refuses_the_close)
         .map(|finding| finding.message)
         .collect()
 }
