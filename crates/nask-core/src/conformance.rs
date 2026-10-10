@@ -98,7 +98,10 @@ impl RuleSeverity {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    /// Parse the severity spelling: `error`, `warn` (or its legacy
+    /// `warning` alias), or `silent`; `None` for anything else.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "error" => Some(Self::Error),
             "warn" | "warning" => Some(Self::Warn),

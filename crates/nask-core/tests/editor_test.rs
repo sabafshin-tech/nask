@@ -196,12 +196,11 @@ fn schema_is_draft7_and_covers_the_config_surface() {
         assert!(properties.contains_key(*key), "missing property {key:?}");
     }
 
-    // Top-level unknown keys are tolerated by every loader (each block
-    // parser reads its own key and ignores the rest) — the schema must
-    // not reject configs nask accepts.
+    // An unknown top-level key is loud on the runtime surfaces (the
+    // registry-derived key walk reports it), so the schema rejects it.
     assert_eq!(
-        schema["additionalProperties"], true,
-        "top-level unknown keys are ignored by nask's loaders"
+        schema["additionalProperties"], false,
+        "an unknown top-level key is loud; the editor must not accept one"
     );
 
     // Enum values mirror the parsers exactly.
@@ -247,11 +246,27 @@ fn schema_is_draft7_and_covers_the_config_surface() {
          stay permitted)"
     );
 
-    // additionalProperties is false exactly where the parser rejects
-    // unknown keys: archive, doc_sections toggles, types entries, and
-    // doc_type manifests (deny_unknown_fields) — and true elsewhere.
+    // additionalProperties is false at the top level and in every
+    // namespace-closed block, so the editor flags what `config check`
+    // rejects; the open-ended namespaces stay typed at their child level.
+    for block in [
+        "paths",
+        "archive",
+        "conformance",
+        "deps",
+        "index",
+        "lint",
+        "tools",
+        "git_links",
+        "graph",
+    ] {
+        assert_eq!(
+            schema["properties"][block]["additionalProperties"], false,
+            "{block} is namespace-closed; the key walk flags an unknown child"
+        );
+    }
     assert_eq!(
-        schema["properties"]["archive"]["additionalProperties"],
+        schema["properties"]["archive"]["properties"]["retention"]["additionalProperties"],
         false
     );
     assert_eq!(
@@ -267,14 +282,8 @@ fn schema_is_draft7_and_covers_the_config_surface() {
         false
     );
     assert_eq!(
-        schema["properties"]["conformance"]["additionalProperties"],
-        true
-    );
-    assert_eq!(schema["properties"]["index"]["additionalProperties"], true);
-    assert_eq!(schema["properties"]["tools"]["additionalProperties"], true);
-    assert_eq!(
-        schema["properties"]["git_links"]["additionalProperties"],
-        true
+        schema["definitions"]["issue-field-spec"]["additionalProperties"],
+        false
     );
 }
 
@@ -394,21 +403,30 @@ fn registry_coverage_is_schema_representable() {
 
 #[test]
 fn additional_properties_false_sites_are_the_strict_blocks() {
-    // The claim in `editor.rs` — "additionalProperties is false exactly
-    // where the parser rejects unknown keys" — pinned as an inventory:
-    // each site is the strict counterpart of a Fatal registry region.
-    // Tightening or loosening a site without the registry following is
-    // a deliberate change, not a silent drift.
+    // The claim in `editor.rs` — the schema is strict at the top level
+    // and in every namespace-closed block — pinned as an inventory:
+    // each site is the schema counterpart of a level the runtime key
+    // walk closes. Tightening or loosening a site without the walk
+    // following is a deliberate change, not a silent drift.
     let schema = nask_yaml_json_schema();
     let sites = strict_sites(&schema);
     let expected: std::collections::BTreeSet<String> = [
+        "",
         "archive",
         "archive.retention",
+        "conformance",
+        "deps",
         "doc_sections.*",
         "doc_sections.default",
         "doc_types.*",
         "doc_types.*.fields.*",
+        "git_links",
+        "graph",
+        "index",
         "issue_fields.*",
+        "lint",
+        "paths",
+        "tools",
         "types.*",
     ]
     .into_iter()
@@ -418,28 +436,23 @@ fn additional_properties_false_sites_are_the_strict_blocks() {
         sites, expected,
         "additionalProperties:false sites drifted from the strict-block inventory"
     );
-    // Cross-check: every strict region has at least one Fatal registry
-    // row behind it (the loader really rejects unknown keys there).
-    for (site, prefix) in [
-        ("archive", "archive."),
-        ("archive.retention", "archive.retention."),
-        ("doc_sections.*", "doc_sections."),
-        ("doc_sections.default", "doc_sections."),
-        ("doc_types.*", "doc_types."),
-        ("doc_types.*.fields.*", "doc_types."),
-        ("issue_fields.*", "issue_fields."),
-        ("types.*", "types."),
+    // Every namespace-closed block is one the runtime key walk flags an
+    // unknown child in, and every open-ended namespace keeps a tolerant
+    // child level; `config_test.rs` cross-checks the two sides.
+    for block in [
+        "paths",
+        "archive",
+        "conformance",
+        "deps",
+        "index",
+        "lint",
+        "tools",
+        "git_links",
+        "graph",
     ] {
         assert!(
-            sites.contains(site),
-            "expected strict site {site:?} missing"
-        );
-        assert!(
-            nask_core::config::REGISTRY.iter().any(|entry| {
-                entry.key.starts_with(prefix)
-                    && entry.strictness == nask_core::config::ConfigStrictness::Fatal
-            }),
-            "strict site {site:?} has no Fatal registry rows under {prefix:?}"
+            sites.contains(block),
+            "the key walk closes {block:?} but the schema tolerates it"
         );
     }
 }
@@ -774,8 +787,13 @@ fn emitted_schema_rejects_what_the_parsers_reject() {
         ("conformance:\n  sections: loud\n", "loud"),
         ("tools:\n  preset: everything\n", "everything"),
         ("archive:\n  archive_statuses: [nope]\n", "nope"),
-        // additionalProperties false where the parser rejects unknown
-        // keys: archive, doc_sections toggles, types entries, manifests.
+        // additionalProperties false at the top level and where the key
+        // walk or a parser rejects unknown keys: the closed blocks,
+        // doc_sections toggles, types entries, manifests.
+        ("unknown_top_key: 1\n", "unknown_top_key"),
+        ("paths:\n  unknown_key: 1\n", "unknown_key"),
+        ("graph:\n  unknown_key: 1\n", "unknown_key"),
+        ("deps:\n  unknown_key: 1\n", "unknown_key"),
         ("archive:\n  unknown_key: 1\n", "unknown_key"),
         ("doc_sections:\n  adr:\n    nope: true\n", "nope"),
         ("types:\n  task:\n    bogus: 1\n", "bogus"),
@@ -807,9 +825,7 @@ fn emitted_schema_rejects_what_the_parsers_reject() {
 /// runtime config loaders accept — the archive keys
 /// (`compact_dirty_ratio`, `retention.{max_lines,max_age_days}`) and the
 /// `graph.stale_policy` tri-state — and must reject exactly where the
-/// loaders reject (archive/retention deny unknown keys; the graph block
-/// reads only `stale_policy` and tolerates siblings, so it must NOT
-/// advertise `additionalProperties: false`).
+/// runtime rejects (archive/retention and graph deny unknown children).
 #[test]
 fn archive_and_graph_keys_are_schema_representable() {
     let schema = nask_yaml_json_schema();
@@ -828,11 +844,11 @@ fn archive_and_graph_keys_are_schema_representable() {
         serde_json::json!(["rebuild", "notify", "off"]),
         "StalePolicy::parse accepts rebuild|notify|off"
     );
-    // The graph loader ignores unknown sibling keys — a schema that
-    // rejected them would reject configs nask accepts.
-    assert!(
-        schema["properties"]["graph"]["additionalProperties"] != false,
-        "graph unknown keys are tolerated by the loader"
+    // The key walk flags an unknown child of `graph`, so the schema
+    // rejects one too.
+    assert_eq!(
+        schema["properties"]["graph"]["additionalProperties"], false,
+        "the key walk flags an unknown graph child"
     );
 
     // The reproduction block (runtime-accepted) validates.

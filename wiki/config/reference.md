@@ -4,6 +4,17 @@ Every key `nask.yaml` can carry, generated from the same registry that drives
 `nask config list`. **Set** is the
 writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),
 `file` (file authoring only), `read-only` (init-owned), or `rejected`.
+An unknown key is rejected: the top level and every closed block
+(`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,
+`git_links`, `graph`) accept only the keys listed here. The
+open-ended namespaces (`types`, `issue_fields`, `doc_types`,
+`doc_sections`, `status_oslc_state`, `tools.clients`) keep a tolerant
+child level — the child name is the user's to choose, except in
+`status_oslc_state`, which is keyed by the core status names — with
+their entry shapes closed, except a `tools.clients.<id>` entry, whose
+shape is open: an unknown sub-key is tolerated there. A config written
+for a newer nask fails loudly; the `version:` marker is the intended
+compatibility mechanism for a real format change.
 
 ## archive
 

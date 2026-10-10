@@ -15,11 +15,11 @@
 //!   (a field-spec minus `kind: auto`), so any override
 //!   the parser accepts also validates. `--print` needs no vault.
 //! - Key/shape/enum coverage mirrors the parse code; every block's
-//!   comment names its parse site. `additionalProperties` is `false`
-//!   exactly where the parser rejects unknown keys (archive,
-//!   `doc_sections` toggles, `types` entries, doc-type manifests) and
-//!   `true` where unknown keys are ignored — a schema that rejects
-//!   configs nask accepts would be a bug.
+//!   comment names its parse site. `additionalProperties` is `false` at
+//!   the top level and in every namespace-closed block, because the
+//!   parser and the registry-derived key walk reject an unknown key
+//!   there; only the open-ended namespaces keep a tolerant child level.
+//!   A schema that rejects configs nask accepts would be a bug.
 //! - `--install` writes `.nask/nask-schema.json` (generated,
 //!   overwritten) and merges `.vscode/settings.json`, preserving every
 //!   other key and `yaml.schemas` mapping; a malformed settings file
@@ -128,11 +128,11 @@ const NASK_YAML_GLOB: &str = ".nask/nask.yaml";
 ///   bounds).
 ///
 /// Static: takes no vault, no config — it describes the config surface,
-/// not any vault's state. `additionalProperties` is `false` exactly
-/// where the parser rejects unknown keys (archive, `doc_sections`
-/// toggles, `types` entries, doc-type manifests) and `true` where
-/// unknown keys are ignored — a schema that rejects configs nask
-/// accepts would be a bug.
+/// not any vault's state. `additionalProperties` is `false` at the top
+/// level and in every namespace-closed block, so the editor flags what
+/// `nask config check` rejects; only the open-ended namespaces keep a
+/// tolerant child level — a schema that rejects configs nask accepts
+/// would be a bug.
 ///
 /// # Panics
 ///
