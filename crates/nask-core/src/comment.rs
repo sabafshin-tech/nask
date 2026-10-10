@@ -1,34 +1,59 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: MIT
 
-//! Doc comments: threaded, append-only.
+//! Doc comments: threaded, append-only, stored as markdown.
 //!
-//! Comments live in a `## Comments` section of a doc body, as a fenced
-//! YAML block:
+//! Comments live in a `## Comments` section of a doc body. Each element
+//! is an id-bearing heading — `### comment-<id>` for a top-level comment,
+//! `#### comment-<id>` for a reply — followed by a visible attribution
+//! line (`<author>, <at>`: the full identity and the full RFC3339
+//! timestamp) and a verbatim markdown body:
 //!
 //! ````text
 //! ## Comments
 //!
-//! ```yaml
-//! - id: "c1"
-//!   author: "Name"
-//!   at: "RFC3339"
-//!   body: "..."
-//!   replies:
-//!     - id: "c1-r1"
-//!       author: "Name"
-//!       at: "..."
-//!       body: "..."
-//! ```
+//! ### comment-c1
+//!
+//! Name <name@example.com>, 2026-08-06T18:17:53Z
+//!
+//! First body line.
+//!
+//! #### comment-c1-r1
+//!
+//! Other <other@example.com>, 2026-08-06T18:18:00Z
+//!
+//! Reply body.
 //! ````
 //!
-//! v1 is append-only through the tool: [`comment_add`] appends a
+//! The heading text and the attribution line are canonical data, parsed
+//! and validated: a hand edit to either is a data edit — whitespace-only
+//! differences normalise on the next write, and a malformed record is
+//! rejected naming its line and id. The reply tree is derived from the
+//! heading level and the `<parent-id>-r<N>` id shape, never stored.
+//! Bodies are verbatim: a fence, a heading line, HTML, or the text
+//! `## Comments` inside a body is inert content, never structure. The
+//! section ends at the next level-2 heading titled `History`, `Comments`,
+//! `Related`, or `Subtasks`, or at the end of the body — never at an
+//! arbitrary heading line.
+//!
+//! The parser accepts the canonical form plus four tolerated drifts:
+//! whitespace-only attribution differences, an empty section (zero
+//! entries), an empty body on read, and a legacy managed `<details>`
+//! wrapper around the section. Nothing else is accepted; every rejection
+//! names the offending line and id. Every write path rejects an empty
+//! body, an element-heading-pattern line, and a level-2 managed-section
+//! heading inside a new body.
+//!
+//! The thread is append-only through the tool: [`comment_add`] appends a
 //! top-level comment (ids `c1`, `c2`, ...) or a reply nested under one
-//! (ids `<parent>-r1`, `<parent>-r2`, ...), one level deep. All string
-//! fields are emitted double-quoted so every value round-trips exactly
-//! (no YAML type coercion). A section that is not a parseable comment
-//! list is reported loudly ([`CommentError::Malformed`]), never silently
-//! overwritten; the lint `COMMENTS` rule flags the same condition.
+//! (ids `<parent>-r1`, `<parent>-r2`, ...), one level deep.
+//!
+//! # Legacy fenced-YAML read tolerance
+//!
+//! Until the one-time vault rewrite lands, comment-carrying files still
+//! carry the retired fenced YAML list; the reader decodes it so the vault
+//! keeps parsing, and every write re-emits the canonical section above.
+//! The tolerance is read-only and is removed with the rewrite.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -49,7 +74,7 @@ pub struct DocComment {
     pub at: String,
     /// The comment text (may span lines).
     pub body: String,
-    /// Nested replies (one level deep in v1).
+    /// Nested replies (one level deep).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<DocComment>,
 }
@@ -58,8 +83,7 @@ pub struct DocComment {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CommentError {
     /// The `## Comments` section is present but its content is not the
-    /// canonical fenced YAML block, or the block does not parse into a
-    /// comment list.
+    /// canonical element sequence (or the legacy fenced YAML list).
     #[error("malformed comments section: {0}")]
     Malformed(String),
     /// `--reply-to` named a comment that does not exist.
@@ -88,34 +112,46 @@ pub struct CommentChange {
 
 /// Parse the comments of a doc body. `Ok(vec![])` when the body has no
 /// `## Comments` section or the section is empty. A section whose content
-/// is not a parseable fenced YAML comment list is
-/// [`CommentError::Malformed`].
+/// is not a canonical element sequence (or the legacy fenced YAML list)
+/// is [`CommentError::Malformed`], naming the offending line and id.
 ///
 /// # Errors
 ///
 /// [`CommentError::Malformed`] when the `## Comments` section exists but
-/// its content is not a parseable fenced YAML comment list.
+/// its content does not parse.
 pub fn comments(body: &str) -> Result<Vec<DocComment>, CommentError> {
-    let Some((start, end)) = comments_section(body) else {
+    let Some(section) = comments_section(body) else {
         return Ok(Vec::new());
     };
-    // The section range includes the heading line; the content is what
-    // follows it.
-    let section = &body[start..end];
-    let content = match section.find('\n') {
-        Some(nl) => &section[nl + 1..],
-        None => "",
+    let content = normalise_newlines(&body[section.content_start..section.end]);
+    let content = if wrapped_in_managed_comments_fold(body, section.heading_start) {
+        strip_wrapper_residue(&content)
+    } else {
+        content
     };
+    let base_line = line_of(body, section.content_start);
     if content.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let Some((fence_start, fence_end)) = yaml_fence(content) else {
-        return Err(CommentError::Malformed(
-            "## Comments has no fenced yaml block".to_string(),
-        ));
-    };
-    serde_yaml::from_str(&content[fence_start..fence_end])
-        .map_err(|error| CommentError::Malformed(error.to_string()))
+    let mut first = 0;
+    for (index, line) in content.split('\n').enumerate() {
+        if !line.trim().is_empty() {
+            first = index;
+            break;
+        }
+    }
+    let first_line = content.split('\n').nth(first).unwrap_or("");
+    if element_heading(first_line).is_some() {
+        return parse_elements(&content, base_line, section.end < body.len());
+    }
+    if yaml_fence(&content).is_some() {
+        return decode_legacy(&content);
+    }
+    Err(CommentError::Malformed(format!(
+        "line {}: the section content is neither a canonical element sequence nor the \
+         fenced comment list",
+        base_line + first
+    )))
 }
 
 /// Append a comment to a doc body, returning the new body and the added
@@ -125,14 +161,17 @@ pub fn comments(body: &str) -> Result<Vec<DocComment>, CommentError> {
 /// whitespace only); internal newlines are preserved.
 ///
 /// A missing `## Comments` section is created at the end of the body; an
-/// existing section is replaced in place with the canonical block.
+/// existing section is replaced in place with the canonical section.
 ///
 /// # Errors
 ///
 /// - [`CommentError::EmptyBody`] when `comment_body` is empty or
 ///   whitespace.
-/// - [`CommentError::Malformed`] when the existing section does not parse
-///   as a comment list.
+/// - [`CommentError::Malformed`] when the existing section does not parse,
+///   when the body carries comment structure (an element-heading line or a
+///   level-2 `History` / `Comments` / `Related` / `Subtasks` heading), when
+///   `author` is empty or spans lines, when `at` is not RFC3339, or when
+///   the existing section carries content the reader does not consume.
 /// - [`CommentError::ReplyNotFound`] when `reply_to` matches nothing.
 /// - [`CommentError::NestedReply`] when `reply_to` names a nested reply.
 pub fn comment_add(
@@ -142,9 +181,9 @@ pub fn comment_add(
     at: &str,
     reply_to: Option<&str>,
 ) -> Result<CommentChange, CommentError> {
-    if comment_body.trim().is_empty() {
-        return Err(CommentError::EmptyBody);
-    }
+    let comment_body = validated_body(comment_body)?;
+    let author = validated_author(author)?;
+    validated_timestamp(at)?;
     let mut existing = comments(body)?;
     let comment = if let Some(parent_id) = reply_to {
         let all_ids: BTreeSet<String> = existing
@@ -163,8 +202,8 @@ pub fn comment_add(
         let comment = DocComment {
             id,
             author: author.to_string(),
-            at: at.to_string(),
-            body: comment_body.trim().to_string(),
+            at: at.trim().to_string(),
+            body: comment_body.to_string(),
             replies: Vec::new(),
         };
         parent.replies.push(comment.clone());
@@ -179,8 +218,8 @@ pub fn comment_add(
         let comment = DocComment {
             id,
             author: author.to_string(),
-            at: at.to_string(),
-            body: comment_body.trim().to_string(),
+            at: at.trim().to_string(),
+            body: comment_body.to_string(),
             replies: Vec::new(),
         };
         existing.push(comment.clone());
@@ -201,8 +240,10 @@ pub fn comment_add(
 ///
 /// - [`CommentError::EmptyBody`] when `comment_body` is empty or
 ///   whitespace.
-/// - [`CommentError::Malformed`] when the existing section does not parse
-///   as a comment list.
+/// - [`CommentError::Malformed`] when the existing section does not parse,
+///   when the body carries comment structure (an element-heading line or a
+///   level-2 `History` / `Comments` / `Related` / `Subtasks` heading), or
+///   when the existing section carries content the reader does not consume.
 /// - [`CommentError::CommentNotFound`] when `comment_id` matches no
 ///   top-level comment or reply.
 pub fn comment_update(
@@ -210,16 +251,68 @@ pub fn comment_update(
     comment_id: &str,
     comment_body: &str,
 ) -> Result<CommentChange, CommentError> {
-    if comment_body.trim().is_empty() {
-        return Err(CommentError::EmptyBody);
-    }
+    let comment_body = validated_body(comment_body)?;
     let mut existing = comments(body)?;
-    let Some(comment) = update_in_place(&mut existing, comment_id, comment_body.trim()) else {
+    let Some(comment) = update_in_place(&mut existing, comment_id, comment_body) else {
         return Err(CommentError::CommentNotFound(comment_id.to_string()));
     };
     let block = render_block(&existing);
     let text = splice_comments(body, &block)?;
     Ok(CommentChange { text, comment })
+}
+
+/// The new body of a comment write: trimmed, non-empty, and free of
+/// comment structure — an element-heading-pattern line or a level-2
+/// managed-section heading would terminate or split the section on the
+/// next read, so both are rejected loudly.
+fn validated_body(comment_body: &str) -> Result<&str, CommentError> {
+    let body = comment_body.trim();
+    if body.is_empty() {
+        return Err(CommentError::EmptyBody);
+    }
+    for (index, line) in body.split('\n').enumerate() {
+        let line = line.trim_end();
+        if element_heading(line).is_some() {
+            return Err(CommentError::Malformed(format!(
+                "comment body line {}: `{line}` is an element heading, not body content",
+                index + 1
+            )));
+        }
+    }
+    for heading in parse::flat_headings(body) {
+        if heading.level == 2 && managed_title(heading.title.trim()) {
+            return Err(CommentError::Malformed(format!(
+                "comment body line {}: `## {}` is a managed-section heading, not body content",
+                line_of(body, heading.start),
+                heading.title.trim()
+            )));
+        }
+    }
+    Ok(body)
+}
+
+/// The author of a comment write: a non-empty single line. A multiline or
+/// empty identity cannot render a parseable attribution line.
+fn validated_author(author: &str) -> Result<&str, CommentError> {
+    let author = author.trim();
+    if author.is_empty() || author.contains(['\n', '\r']) {
+        return Err(CommentError::Malformed(format!(
+            "the comment author must be one non-empty line: `{author}`"
+        )));
+    }
+    Ok(author)
+}
+
+/// The timestamp of a comment write: the attribution line carries a full
+/// RFC3339 timestamp, so anything else would emit a section that cannot
+/// be parsed back.
+fn validated_timestamp(at: &str) -> Result<(), CommentError> {
+    if chrono::DateTime::parse_from_rfc3339(at.trim()).is_err() {
+        return Err(CommentError::Malformed(format!(
+            "the comment timestamp must be RFC3339: `{at}`"
+        )));
+    }
+    Ok(())
 }
 
 /// Replace the body of the comment carrying `comment_id`, searching
@@ -239,98 +332,6 @@ fn update_in_place(
         }
     }
     None
-}
-
-/// Splice the canonical `## Comments` block into `body`: replace the
-/// existing section in place (refusing unmodelled content), or append a
-/// fresh section at the end.
-fn splice_comments(body: &str, block: &str) -> Result<String, CommentError> {
-    let mut text = String::new();
-    if let Some((start, end)) = comments_section(body) {
-        // The splice replaces the whole section, so content the reader does
-        // not consume must be refused first — never dropped in silence.
-        check_section(body, (start, end))?;
-        text.push_str(&body[..start]);
-        let _ = write!(text, "## Comments\n\n{block}");
-        if !body[end..].is_empty() {
-            // Restore the blank line before whatever follows the
-            // section (usually the next heading).
-            text.push('\n');
-            text.push_str(&body[end..]);
-        }
-    } else {
-        if !body.trim().is_empty() {
-            text.push_str(body.trim_end());
-            text.push_str("\n\n");
-        }
-        let _ = write!(text, "## Comments\n\n{block}");
-    }
-    Ok(text)
-}
-
-/// The refusal for content in an existing `## Comments` section that the
-/// reader does not consume: the add replaces the whole section with the
-/// canonical block, so anything else would be dropped in silence.
-/// The section admits one fenced YAML block, blank lines,
-/// and the managed fold's own structural wrapper lines — never strays.
-fn unmodelled_section() -> CommentError {
-    CommentError::Malformed(
-        "'## Comments' accepts only its fenced yaml block; move other content out of the section"
-            .to_string(),
-    )
-}
-
-/// Refuse content in the existing `## Comments` section that the reader
-/// does not consume — the splice in [`comment_add`] replaces the whole
-/// section, so any other line would vanish on the write.
-fn check_section(body: &str, section: (usize, usize)) -> Result<(), CommentError> {
-    let slice = &body[section.0..section.1];
-    let content = slice.split_once('\n').map_or("", |(_, content)| content);
-    // A section without the reader's fenced block is refused by the reader
-    // itself (`Malformed`, naming the missing block) — defer to it.
-    if yaml_fence(content).is_none() {
-        return Ok(());
-    }
-    let allowed = crate::fold::managed_wrapper_ranges(body, section, None);
-    let mut fence: Option<&str> = None;
-    let mut seen_fence = false;
-    let mut offset = 0usize;
-    for (index, raw) in slice.split('\n').enumerate() {
-        let line_start = section.0 + offset;
-        offset += raw.len() + 1;
-        if index == 0 {
-            continue; // the heading line itself
-        }
-        let line = raw.trim_end();
-        if let Some(marker) = fence {
-            if line.starts_with(marker) {
-                fence = None;
-            }
-            continue;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        if crate::fold::is_folded_wrapper(line) {
-            if crate::fold::wrapper_allowed(&allowed, line_start, raw.len()) {
-                continue;
-            }
-            return Err(unmodelled_section());
-        }
-        match ["```", "~~~"]
-            .into_iter()
-            .find(|marker| line.starts_with(marker))
-        {
-            Some(marker)
-                if !seen_fence && line[marker.len()..].trim_start().starts_with("yaml") =>
-            {
-                fence = Some(marker);
-                seen_fence = true;
-            }
-            _ => return Err(unmodelled_section()),
-        }
-    }
-    Ok(())
 }
 
 /// Every id in a comment subtree, including replies.
@@ -363,13 +364,381 @@ fn next_id(taken: &BTreeSet<String>, prefix: &str) -> String {
     unreachable!("comment id space is unbounded")
 }
 
-/// The byte range of the `## Comments` section (any level-2+ heading
-/// titled exactly `Comments`), from the heading through the start of the
-/// next same-or-higher-level heading.
-fn comments_section(body: &str) -> Option<(usize, usize)> {
-    parse::flat_headings(body).into_iter().find_map(|heading| {
-        (heading.level >= 2 && heading.title == "Comments").then_some((heading.start, heading.end))
+// ---------------------------------------------------------------------------
+// Section location
+// ---------------------------------------------------------------------------
+
+/// The managed `## Comments` section of a body: the heading line, the
+/// content that follows it, and the section end (the terminator heading's
+/// start, or the body end).
+struct CommentsSection {
+    /// Byte offset of the `## Comments` heading line start.
+    heading_start: usize,
+    /// Byte offset just past the heading line (the content start).
+    content_start: usize,
+    /// Byte offset of the section end: the first level-2 heading titled
+    /// `History`, `Comments`, `Related`, or `Subtasks` after the heading,
+    /// or the body end.
+    end: usize,
+}
+
+/// The managed section heading is the level-2 heading titled `Comments`
+/// (trimmed, case-insensitive); deeper headings titled `Comments` are
+/// user content.
+fn comments_section(body: &str) -> Option<CommentsSection> {
+    let headings = parse::flat_headings(body);
+    let heading = headings.iter().find(|heading| {
+        heading.level == 2 && heading.title.trim().eq_ignore_ascii_case("Comments")
+    })?;
+    let content_start = body[heading.start..]
+        .find('\n')
+        .map_or(body.len(), |offset| heading.start + offset + 1);
+    let end = headings
+        .iter()
+        .find(|candidate| {
+            candidate.start > heading.start
+                && candidate.level == 2
+                && managed_title(candidate.title.trim())
+        })
+        .map_or(body.len(), |candidate| candidate.start);
+    Some(CommentsSection {
+        heading_start: heading.start,
+        content_start,
+        end,
     })
+}
+
+/// Whether a heading title names a managed section (the section
+/// terminators, matched trimmed and case-insensitively).
+fn managed_title(title: &str) -> bool {
+    ["History", "Comments", "Related", "Subtasks"]
+        .iter()
+        .any(|managed| title.eq_ignore_ascii_case(managed))
+}
+
+/// Whether the `## Comments` heading sits inside a managed `<details>`
+/// block, so a trailing `</details>` in the content is the wrapper's
+/// closer rather than body bytes.
+fn wrapped_in_managed_comments_fold(body: &str, heading_start: usize) -> bool {
+    crate::details::details_blocks(body)
+        .blocks
+        .iter()
+        .any(|block| {
+            crate::fold::managed_section_from_summary(&block.summary)
+                == Some(crate::target::ManagedSection::Comments)
+                && block.start <= heading_start
+                && heading_start < block.end
+        })
+}
+
+/// Drop a trailing managed-wrapper closer line — the fragment of a
+/// legacy folded wrapper left when the caller did not unfold the body
+/// first. The line immediately before it (the wrapper's structural blank)
+/// goes with it.
+fn strip_wrapper_residue(content: &str) -> String {
+    let scan = crate::details::details_blocks(content);
+    if scan.stray_closes.is_empty() {
+        return content.to_string();
+    }
+    let ranges = crate::line_edit::byte_ranges(content);
+    let Some(last) = ranges
+        .iter()
+        .rposition(|(start, end)| !content[*start..*end].trim().is_empty())
+    else {
+        return content.to_string();
+    };
+    if !scan.stray_closes.contains(&(last + 1)) {
+        return content.to_string();
+    }
+    let mut keep = last;
+    if last > 0
+        && content[ranges[last - 1].0..ranges[last - 1].1]
+            .trim()
+            .is_empty()
+    {
+        keep = last - 1;
+    }
+    let mut out = String::with_capacity(content.len());
+    for (start, end) in ranges.iter().take(keep) {
+        out.push_str(&content[*start..*end]);
+    }
+    out
+}
+
+/// Normalise CRLF and lone CR line endings to LF (body bytes are stored
+/// LF-only; the parser accepts both document conventions).
+fn normalise_newlines(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// The 1-based line number of `offset` in `text`.
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset].bytes().filter(|byte| *byte == b'\n').count() + 1
+}
+
+// ---------------------------------------------------------------------------
+// Element parsing
+// ---------------------------------------------------------------------------
+
+/// An element heading line: `### comment-<id>` (top level) or
+/// `#### comment-<id>` (reply), column 0, no trailing text. Returns the
+/// level and the id.
+fn element_heading(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim_end();
+    let (level, rest) = line
+        .strip_prefix("### ")
+        .map(|rest| (3, rest))
+        .or_else(|| line.strip_prefix("#### ").map(|rest| (4, rest)))?;
+    let id = rest.strip_prefix("comment-")?;
+    (!id.is_empty()).then_some((level, id))
+}
+
+/// One parsed element region, in document order.
+struct ElementRegion {
+    level: usize,
+    id: String,
+    author: String,
+    at: String,
+    body: String,
+    line: usize,
+}
+
+/// Parse the canonical element sequence. `base_line` is the 1-based line
+/// number of the content's first line, so rejections name the input's
+/// lines; `terminated` says a section terminator (rather than the body
+/// end) cuts the content, so the last body's separator blank is consumed.
+fn parse_elements(
+    content: &str,
+    base_line: usize,
+    terminated: bool,
+) -> Result<Vec<DocComment>, CommentError> {
+    build_tree(scan_regions(content, base_line, terminated)?)
+}
+
+/// Scan the element regions of the canonical sequence, in document order.
+fn scan_regions(
+    content: &str,
+    base_line: usize,
+    terminated: bool,
+) -> Result<Vec<ElementRegion>, CommentError> {
+    // The content is LF-only. The line after a final LF is the terminator
+    // artefact, not a line.
+    let mut lines: Vec<&str> = content.split('\n').collect();
+    if content.ends_with('\n') {
+        lines.pop();
+    }
+    let line_no = |index: usize| base_line + index;
+
+    if lines.first().is_none_or(|line| !line.trim().is_empty()) {
+        return Err(CommentError::Malformed(format!(
+            "line {}: expected exactly one blank line after the `## Comments` heading",
+            line_no(0)
+        )));
+    }
+    if lines
+        .get(1)
+        .and_then(|line| element_heading(line))
+        .is_none()
+    {
+        return Err(CommentError::Malformed(format!(
+            "line {}: expected an element heading (`### comment-<id>`) after the blank line",
+            line_no(1)
+        )));
+    }
+
+    let mut regions = Vec::new();
+    let mut index = 1;
+    while index < lines.len() {
+        let Some((level, id)) = element_heading(lines[index]) else {
+            break;
+        };
+        let id = id.to_string();
+        let heading_line = line_no(index);
+        // Exactly one blank line, then the attribution line.
+        if lines
+            .get(index + 1)
+            .is_none_or(|line| !line.trim().is_empty())
+        {
+            return Err(CommentError::Malformed(format!(
+                "line {}: element heading `comment-{id}` must be followed by exactly one blank line",
+                line_no(index + 1)
+            )));
+        }
+        let attribution_index = index + 2;
+        let Some(attribution) = lines.get(attribution_index) else {
+            return Err(CommentError::Malformed(format!(
+                "line {}: element `comment-{id}` has no attribution line (`<author>, <timestamp>`)",
+                line_no(attribution_index)
+            )));
+        };
+        let Some((author, at)) = parse_attribution(attribution) else {
+            return Err(CommentError::Malformed(format!(
+                "line {}: element `comment-{id}` attribution line is not \
+                 `<author>, <RFC3339 timestamp>`: `{}`",
+                line_no(attribution_index),
+                attribution.trim()
+            )));
+        };
+        // Exactly one blank line, then the body.
+        let body_start = attribution_index + 1;
+        if lines
+            .get(body_start)
+            .is_none_or(|line| !line.trim().is_empty())
+        {
+            return Err(CommentError::Malformed(format!(
+                "line {}: element `comment-{id}` attribution line must be followed by exactly \
+                 one blank line",
+                line_no(body_start)
+            )));
+        }
+        let next = (body_start + 1..lines.len()).find(|&i| element_heading(lines[i]).is_some());
+        let body = if let Some(next) = next {
+            let next_id = element_heading(lines[next]).map_or("", |(_, id)| id);
+            consume_separator(
+                &lines[body_start + 1..next],
+                &id,
+                line_no(next - 1),
+                Some(next_id),
+            )?
+        } else if terminated {
+            consume_separator(
+                &lines[body_start + 1..],
+                &id,
+                line_no(lines.len() - 1),
+                None,
+            )?
+        } else {
+            lines[body_start + 1..].join("\n")
+        };
+        regions.push(ElementRegion {
+            level,
+            id,
+            author,
+            at,
+            body,
+            line: heading_line,
+        });
+        index = next.unwrap_or(lines.len());
+    }
+    Ok(regions)
+}
+
+/// The body of one region. When an element heading or the section
+/// terminator follows, the last line must be the separator blank, which
+/// is consumed; at the body end the final LF is already the artefact
+/// dropped by the scanner.
+fn consume_separator(
+    region: &[&str],
+    id: &str,
+    at_line: usize,
+    next: Option<&str>,
+) -> Result<String, CommentError> {
+    match region.last() {
+        None => Ok(String::new()),
+        Some(last) if last.trim().is_empty() => Ok(region[..region.len() - 1].join("\n")),
+        Some(_) => Err(CommentError::Malformed(match next {
+            Some(next_id) => format!(
+                "line {at_line}: a blank line must separate the body of `comment-{id}` \
+                 from the next element `comment-{next_id}`"
+            ),
+            None => format!(
+                "line {at_line}: a blank line must separate the body of `comment-{id}` \
+                 from the section terminator"
+            ),
+        })),
+    }
+}
+
+/// Build the reply tree from the ordered regions: a level-3 heading is a
+/// top-level comment, a level-4 heading a reply that must attach to the
+/// nearest preceding top-level comment (`<parent-id>-r<N>`). Duplicate
+/// ids and unplaceable replies are rejected.
+fn build_tree(regions: Vec<ElementRegion>) -> Result<Vec<DocComment>, CommentError> {
+    let mut comments: Vec<DocComment> = Vec::new();
+    let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for region in regions {
+        if let Some(first) = seen.get(&region.id) {
+            return Err(CommentError::Malformed(format!(
+                "line {}: duplicate element id `{}` (already defined at line {first})",
+                region.line, region.id
+            )));
+        }
+        seen.insert(region.id.clone(), region.line);
+        let comment = DocComment {
+            id: region.id,
+            author: region.author,
+            at: region.at,
+            body: region.body,
+            replies: Vec::new(),
+        };
+        if region.level == 3 {
+            comments.push(comment);
+            continue;
+        }
+        let Some(parent) = comments.last_mut() else {
+            return Err(CommentError::Malformed(format!(
+                "line {}: reply `comment-{}` appears before any top-level comment",
+                region.line, comment.id
+            )));
+        };
+        let expected = format!("{}-r", parent.id);
+        let Some(suffix) = comment.id.strip_prefix(&expected) else {
+            return Err(CommentError::Malformed(format!(
+                "line {}: reply `comment-{}` does not attach to the preceding \
+                 top-level comment `{}` (expected an id of the form `{expected}<N>`)",
+                region.line, comment.id, parent.id
+            )));
+        };
+        if !reply_number(suffix) {
+            return Err(CommentError::Malformed(format!(
+                "line {}: reply `comment-{}` must end with `-r<N>`, \
+                 `N` a positive decimal integer",
+                region.line, comment.id
+            )));
+        }
+        parent.replies.push(comment);
+    }
+    Ok(comments)
+}
+
+/// A reply suffix: a positive decimal integer without leading zeros.
+fn reply_number(suffix: &str) -> bool {
+    suffix
+        .strip_prefix(|ch: char| ch.is_ascii_digit() && ch != '0')
+        .is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Parse the attribution line: `<author>, <at>` — the timestamp is
+/// anchored at the end of the line, so the final comma is the delimiter
+/// and its suffix (trimmed) must be a valid RFC3339 timestamp; the author
+/// is the prefix before it, trimmed and non-empty. Trailing content after
+/// the timestamp is malformed, never silently discarded.
+fn parse_attribution(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    let comma = line.rfind(',')?;
+    let at = line[comma + 1..].trim_start();
+    if chrono::DateTime::parse_from_rfc3339(at).is_err() {
+        return None;
+    }
+    let author = line[..comma].trim();
+    if author.is_empty() {
+        return None;
+    }
+    Some((author.to_string(), at.to_string()))
+}
+
+/// Decode the retired fenced YAML comment list.
+fn decode_legacy(content: &str) -> Result<Vec<DocComment>, CommentError> {
+    let Some((fence_start, fence_end)) = yaml_fence(content) else {
+        return Err(CommentError::Malformed(
+            "## Comments has no fenced yaml block".to_string(),
+        ));
+    };
+    serde_yaml::from_str(&content[fence_start..fence_end])
+        .map_err(|error| CommentError::Malformed(error.to_string()))
 }
 
 /// The byte range of the first fenced block with a `yaml` info string
@@ -428,48 +797,164 @@ pub(crate) fn yaml_fence(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// The canonical fenced YAML block for a comment list.
+// ---------------------------------------------------------------------------
+// Canonical rendering
+// ---------------------------------------------------------------------------
+
+/// The canonical section content for a comment list: each element's
+/// heading, attribution line, and verbatim body, with one blank line
+/// between elements. Top-level comments are emitted in ascending
+/// allocation order (`c<N>`); replies follow their parent in reply order.
 ///
 /// Crate-visible so issue rendering ([`crate::issue::render_issue`])
 /// emits the same canonical block for the `## Comments` section of an
 /// issue document.
 pub(crate) fn render_block(comments: &[DocComment]) -> String {
-    let mut out = String::from("```yaml\n");
-    for comment in comments {
-        render_comment(comment, 0, &mut out);
-    }
-    out.push_str("```\n");
-    out
-}
-
-/// Render one comment (or reply) at an indentation depth.
-fn render_comment(comment: &DocComment, indent: usize, out: &mut String) {
-    let pad = " ".repeat(indent);
-    let _ = writeln!(out, "{pad}- id: \"{}\"", escape(&comment.id));
-    let _ = writeln!(out, "{pad}  author: \"{}\"", escape(&comment.author));
-    let _ = writeln!(out, "{pad}  at: \"{}\"", escape(&comment.at));
-    let _ = writeln!(out, "{pad}  body: \"{}\"", escape(&comment.body));
-    if !comment.replies.is_empty() {
-        let _ = writeln!(out, "{pad}  replies:");
+    let mut ordered: Vec<&DocComment> = comments.iter().collect();
+    ordered.sort_by_key(|comment| {
+        comment
+            .id
+            .strip_prefix('c')
+            .and_then(|suffix| suffix.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    });
+    let mut elements: Vec<(usize, &DocComment)> = Vec::new();
+    for comment in ordered {
+        elements.push((3, comment));
         for reply in &comment.replies {
-            render_comment(reply, indent + 4, out);
+            elements.push((4, reply));
         }
     }
-}
-
-/// Escape a value for a double-quoted YAML string: backslash, quote, and
-/// the control escapes `serde_yaml` reads back.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
+    let mut out = String::new();
+    for (index, (level, comment)) in elements.iter().enumerate() {
+        render_element(*level, comment, &mut out);
+        if index + 1 < elements.len() && !comment.body.is_empty() {
+            out.push('\n');
         }
     }
     out
+}
+
+/// Render one element: heading, attribution line, body.
+fn render_element(level: usize, comment: &DocComment, out: &mut String) {
+    let _ = write!(out, "{} comment-{}\n\n", "#".repeat(level), comment.id);
+    let _ = write!(out, "{}, {}\n\n", comment.author.trim(), comment.at.trim());
+    out.push_str(&comment.body);
+    out.push('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Splice the canonical `## Comments` section into `body`: replace the
+/// existing section in place (refusing unmodelled content), or append a
+/// fresh section at the end. A section inside a managed `<details>` block
+/// is replaced together with its wrapper. The emitted section adopts the
+/// document's line ending, so a CRLF document stays CRLF.
+fn splice_comments(body: &str, block: &str) -> Result<String, CommentError> {
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let section = format!(
+        "## Comments{eol}{eol}{}",
+        block.replace("\r\n", "\n").replace('\n', eol)
+    );
+    let mut text = String::new();
+    if let Some(section_range) = comments_section(body) {
+        // The splice replaces the whole section, so content the reader does
+        // not consume must be refused first — never dropped in silence.
+        check_section(body, (section_range.heading_start, section_range.end))?;
+        let (start, end) = crate::fold::widen_to_folded_block(
+            body,
+            section_range.heading_start,
+            section_range.end,
+        );
+        text.push_str(&body[..start]);
+        text.push_str(&section);
+        let suffix = &body[end..];
+        if !suffix.is_empty() && !suffix.starts_with('\n') {
+            text.push_str(eol);
+        }
+        text.push_str(suffix);
+    } else {
+        if !body.trim().is_empty() {
+            text.push_str(body.trim_end());
+            text.push_str(eol);
+            text.push_str(eol);
+        }
+        text.push_str(&section);
+    }
+    Ok(text)
+}
+
+/// The refusal for content in an existing `## Comments` section that the
+/// reader does not consume: the add replaces the whole section with the
+/// canonical block, so anything else would be dropped in silence.
+/// The legacy section admits one fenced YAML block, blank lines,
+/// and the managed fold's own structural wrapper lines — never strays.
+fn unmodelled_section() -> CommentError {
+    CommentError::Malformed(
+        "'## Comments' accepts only its fenced yaml block; move other content out of the section"
+            .to_string(),
+    )
+}
+
+/// Refuse content in the existing `## Comments` section that the reader
+/// does not consume — the splice in [`comment_add`] replaces the whole
+/// section, so any other line would vanish on the write. Canonical
+/// sections are fully modelled by the parser, so this guards the legacy
+/// fenced-YAML shape only.
+fn check_section(body: &str, section: (usize, usize)) -> Result<(), CommentError> {
+    let slice = &body[section.0..section.1];
+    let content = slice.split_once('\n').map_or("", |(_, content)| content);
+    // A canonical section is fully modelled: a `yaml` fence inside a body
+    // is content, and the parser has already judged the structure.
+    let first_non_blank = content.split('\n').find(|line| !line.trim().is_empty());
+    if first_non_blank.and_then(element_heading).is_some() {
+        return Ok(());
+    }
+    // A section without the reader's fenced block is refused by the reader
+    // itself (`Malformed`, naming the missing block) — defer to it.
+    if yaml_fence(content).is_none() {
+        return Ok(());
+    }
+    let allowed = crate::fold::managed_wrapper_ranges(body, section, None);
+    let mut fence: Option<&str> = None;
+    let mut seen_fence = false;
+    let mut offset = 0usize;
+    for (index, raw) in slice.split('\n').enumerate() {
+        let line_start = section.0 + offset;
+        offset += raw.len() + 1;
+        if index == 0 {
+            continue; // the heading line itself
+        }
+        let line = raw.trim_end();
+        if let Some(marker) = fence {
+            if line.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if crate::fold::is_folded_wrapper(line) {
+            if crate::fold::wrapper_allowed(&allowed, line_start, raw.len()) {
+                continue;
+            }
+            return Err(unmodelled_section());
+        }
+        match ["```", "~~~"]
+            .into_iter()
+            .find(|marker| line.starts_with(marker))
+        {
+            Some(marker)
+                if !seen_fence && line[marker.len()..].trim_start().starts_with("yaml") =>
+            {
+                fence = Some(marker);
+                seen_fence = true;
+            }
+            _ => return Err(unmodelled_section()),
+        }
+    }
+    Ok(())
 }
