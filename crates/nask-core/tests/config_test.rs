@@ -702,6 +702,61 @@ fn unknown_and_misplaced_block_keys_are_loud() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// The editor schema's unknown-key posture agrees with the runtime walk:
+/// an unknown top-level key is rejected, every namespace-closed block the
+/// walk flags an unknown child in is closed in the schema, and every
+/// open-ended namespace keeps a tolerant child level. The closed/open
+/// split is derived from the registry, so a new block arrives covered and
+/// a schema regeneration cannot silently re-tolerate the top level.
+#[test]
+fn editor_schema_unknown_key_posture_matches_the_walk() {
+    let schema = nask_core::editor::nask_yaml_json_schema();
+    assert_eq!(
+        schema["additionalProperties"],
+        serde_json::json!(false),
+        "an unknown top-level key is loud; the editor schema must reject one"
+    );
+
+    // The closed/open split, derived exactly as the key-walk test above
+    // derives it: a block whose level-2 segment carries a `<...>`
+    // placeholder has a user-named namespace and cannot reject unknown
+    // children; every other block with a declared child is closed.
+    let mut children: BTreeSet<&str> = BTreeSet::new();
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for entry in config::REGISTRY {
+        let mut segments = entry.key.split('.');
+        let Some(block) = segments.next() else {
+            continue;
+        };
+        let Some(child) = segments.next() else {
+            continue;
+        };
+        if child.starts_with('<') {
+            open.insert(block);
+        } else {
+            children.insert(block);
+        }
+    }
+    assert!(
+        open.contains("types") && open.contains("issue_fields"),
+        "the open-ended namespaces are derived: {open:?}"
+    );
+
+    for block in children.difference(&open) {
+        assert_eq!(
+            schema["properties"][block]["additionalProperties"],
+            serde_json::json!(false),
+            "{block} is namespace-closed; the editor schema must reject an unknown child"
+        );
+    }
+    for block in &open {
+        assert!(
+            schema["properties"][block]["additionalProperties"].is_object(),
+            "{block} is an open namespace: its child level stays typed, not closed"
+        );
+    }
+}
+
 /// The structural gate: every loader the candidate validator runs has
 /// a bad-candidate row here, and every row is exercised. A loader added
 /// to `validate_text` without a row fails the inventory comparison —
