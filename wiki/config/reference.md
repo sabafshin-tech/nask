@@ -12,9 +12,9 @@ open-ended namespaces (`types`, `issue_fields`, `doc_types`,
 child level — the child name is the user's to choose, except in
 `status_oslc_state`, which is keyed by the core status names — with
 their entry shapes closed, except a `tools.clients.<id>` entry, whose
-shape is not yet closed. A config written for a newer nask fails
-loudly; the `version:` marker is the intended compatibility mechanism
-for a real format change.
+shape is open: an unknown sub-key is tolerated there. A config written
+for a newer nask fails loudly; the `version:` marker is the intended
+compatibility mechanism for a real format change.
 
 ## archive
 

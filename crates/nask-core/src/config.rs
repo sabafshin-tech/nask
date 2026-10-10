@@ -2192,9 +2192,9 @@ pub fn reference_page() -> String {
          child level — the child name is the user's to choose, except in\n\
          `status_oslc_state`, which is keyed by the core status names — with\n\
          their entry shapes closed, except a `tools.clients.<id>` entry, whose\n\
-         shape is not yet closed. A config written for a newer nask fails\n\
-         loudly; the `version:` marker is the intended compatibility mechanism\n\
-         for a real format change.\n\n",
+         shape is open: an unknown sub-key is tolerated there. A config written\n\
+         for a newer nask fails loudly; the `version:` marker is the intended\n\
+         compatibility mechanism for a real format change.\n\n",
     );
     for (domain, entries) in registry_by_domain() {
         let _ = writeln!(out, "## {domain}\n");
