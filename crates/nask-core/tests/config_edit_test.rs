@@ -541,7 +541,7 @@ fn list_add_candidate_is_value_verified() {
     let root = temp_vault("add-verified");
     append_config(
         &root,
-        "disabled_templates:\n  - decision-log\n# trailing comment\nother: 1\n",
+        "disabled_templates:\n  - decision-log\n# trailing comment\nauthor: alice\n",
     );
     let vault = Vault::discover(&root).unwrap();
     config_edit::apply(
@@ -565,5 +565,8 @@ fn list_add_candidate_is_value_verified() {
         !rendered.contains('#'),
         "no comment text in the item: {rendered}"
     );
-    assert!(after.contains("other: 1"), "unrelated keys stay: {after}");
+    assert!(
+        after.contains("author: alice"),
+        "unrelated keys stay: {after}"
+    );
 }

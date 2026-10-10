@@ -336,10 +336,246 @@ fn check_reports_candidate_loader_findings() {
         "missing sequence must be a finding: {findings:?}"
     );
 
-    // A candidate that only adds an unknown top-level key stays accepted
-    // (loaders ignore unknown keys; they surface as unrecognized).
+    // A candidate that adds an unknown top-level key is refused: the
+    // strict-by-default posture makes every top-level typo loud.
     let findings = config::validate_text(&vault, "some_future_key: 1\n", &annotations());
-    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.starts_with("block_keys: ")
+                && finding.contains("some_future_key")),
+        "an unknown top-level key must be a finding: {findings:?}"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+
+/// Strict-by-default for unknown top-level keys: a top-level key the
+/// registry does not know is loud on every surface that reads the key
+/// walk — a `block_keys` finding on the candidate validator (the shared
+/// seam `config check`, `vault doctor`, and `config set`/`unset` all
+/// read), and the `config set` candidate refusal itself. The open-ended
+/// namespaces keep their user-named children tolerant; the closed blocks
+/// keep their entry-shape closure.
+#[test]
+fn unknown_top_level_key_is_loud_on_every_surface() {
+    let root = temp_vault("strict-top-level");
+    let vault = Vault::discover(&root).unwrap();
+
+    // A stray scalar, a misspelled block name with no guard child, and a
+    // misspelled key are all loud by membership — no similarity heuristic
+    // decides the loud/quiet boundary.
+    for key in [
+        "telemetry",
+        "archve",
+        "conformence",
+        "index_auto",
+        "some_future_key",
+    ] {
+        let candidate = format!("{key}: 1\n");
+        let findings = config::block_key_findings(&candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.starts_with(key) && finding.contains("unknown key")),
+            "{key}: an unknown top-level key must be loud: {findings:?}"
+        );
+        let validated = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ") && finding.contains(key)),
+            "{key}: the candidate validator must carry it: {validated:?}"
+        );
+    }
+
+    // The loudness is the whole change: a non-guard unknown key is not
+    // guard-shaped, so it never refuses the close (the guard's refusal
+    // rule is unchanged).
+    for key in ["telemetry", "archve", "some_future_key"] {
+        let refused = config::deps_key_findings(&format!("{key}: 1\n"));
+        assert!(
+            refused.is_empty(),
+            "{key}: a non-guard unknown key must not refuse the close: {refused:?}"
+        );
+    }
+
+    // The same rule reads the current file: `config check` is loud.
+    append_config(&root, "telemetry: 1\n");
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(
+        check
+            .findings
+            .iter()
+            .any(|finding| finding.contains("telemetry")),
+        "config check must flag an unknown top-level key: {:?}",
+        check.findings
+    );
+
+    // `config set` refuses a candidate carrying the unknown key: the write
+    // pipeline validates the patched result through the shared seam.
+    let refused = nask_core::config_edit::apply(
+        &vault,
+        nask_core::config_edit::ConfigOp::Set,
+        "author",
+        Some("alice"),
+        &config::version_token(&fs::read_to_string(root.join(".nask/nask.yaml")).unwrap()),
+        false,
+        &annotations(),
+    );
+    match refused {
+        Err(ConfigError::ValidationFailed { findings }) => assert!(
+            findings.iter().any(|finding| finding.contains("telemetry")),
+            "the set refusal names the unknown key: {findings:?}"
+        ),
+        other => panic!("a candidate carrying an unknown top-level key must be refused: {other:?}"),
+    }
+
+    // The open-ended namespaces keep their user-named children tolerant.
+    for candidate in [
+        "types:\n  my_type:\n    leaf: true\n",
+        "issue_fields:\n  my_field:\n    kind: optional\n",
+        "doc_types:\n  my_type:\n    sections: []\n",
+        "doc_sections:\n  my_type:\n    history: true\n",
+        "status_oslc_state:\n  in_progress: Inprogress\n",
+        "tools:\n  clients:\n    my_client:\n      preset: safe\n",
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings.is_empty(),
+            "an open namespace keeps its user-named children: {candidate:?} -> {findings:?}"
+        );
+    }
+
+    // The closed blocks keep their entry-shape closure: an unknown child
+    // stays loud.
+    let closed = config::block_key_findings("deps:\n  zz_unknown: block\n");
+    assert!(
+        closed
+            .iter()
+            .any(|finding| finding.contains("deps.zz_unknown")),
+        "an unknown child of a closed block stays loud: {closed:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The close refusal stays anchored to the guard, not to "the config fails
+/// validation": a non-guard unknown top-level key is loud but never refuses
+/// the close, whether its literal YAML name is plain or dotted. The guard
+/// path spelled as one literal top-level key, and a guard-shaped name, stay
+/// loud and refuse.
+#[test]
+fn top_level_loudness_does_not_refuse_a_non_guard_close() {
+    // Loud but not refused: a plain typo, a dotted literal that would
+    // otherwise masquerade as a `deps` child, a dotted literal whose last
+    // segment spells the guard key, and a dotted literal that looks like a
+    // misplaced child.
+    for key in [
+        "telemetry",
+        "deps.whatever",
+        "aaaaaa.close_gating",
+        "conformance.zz_unknown",
+    ] {
+        let candidate = format!("{key}: 1\n");
+        let loud = config::block_key_findings(&candidate);
+        assert!(
+            loud.iter()
+                .any(|finding| finding.starts_with(key) && finding.contains("unknown key")),
+            "{key}: an unknown top-level key must be loud: {loud:?}"
+        );
+        let refused = config::deps_key_findings(&candidate);
+        assert!(
+            refused.is_empty(),
+            "{key}: a non-guard unknown key must not refuse the close: {refused:?}"
+        );
+    }
+
+    // Loud and refused: the guard path as one literal top-level key, and a
+    // guard-shaped name.
+    for key in [
+        "deps.close_gating",
+        "close_gating",
+        "clsoe_gating",
+        "closeGating",
+    ] {
+        let candidate = format!("{key}: block\n");
+        let loud = config::block_key_findings(&candidate);
+        assert!(!loud.is_empty(), "{key}: must be loud: {loud:?}");
+        let refused = config::deps_key_findings(&candidate);
+        assert!(
+            !refused.is_empty(),
+            "{key}: must refuse the close: {refused:?}"
+        );
+    }
+
+    // The block's own fail-closed rule is unchanged: a real unknown child
+    // of the `deps` block still refuses.
+    let refused = config::deps_key_findings("deps:\n  zz_unknown: 1\n");
+    assert!(
+        !refused.is_empty(),
+        "an unknown child of the deps block still refuses: {refused:?}"
+    );
+}
+
+/// A non-string top-level key is an unknown top-level key like any other:
+/// loud on the key walk, the candidate validator, `config check`, and the
+/// `config set` refusal.
+#[test]
+fn non_string_top_level_keys_are_loud() {
+    let root = temp_vault("non-string-keys");
+    let vault = Vault::discover(&root).unwrap();
+
+    for (candidate, rendered) in [
+        ("123: 1\n", "123"),
+        ("true: 1\n", "true"),
+        ("null: 1\n", "null"),
+        ("[a, b]: 1\n", "[a, b]"),
+    ] {
+        let findings = config::block_key_findings(candidate);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.starts_with(rendered) && finding.contains("unknown key")),
+            "{candidate:?}: a non-string top-level key must be loud: {findings:?}"
+        );
+        let validated = config::validate_text(&vault, candidate, &annotations());
+        assert!(
+            validated
+                .iter()
+                .any(|finding| finding.starts_with("block_keys: ") && finding.contains(rendered)),
+            "{candidate:?}: the candidate validator must carry it: {validated:?}"
+        );
+    }
+
+    // The same rule reads the current file: `config check` is loud.
+    append_config(&root, "123: 1\n");
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(
+        check.findings.iter().any(|finding| finding.contains("123")),
+        "config check must flag a non-string top-level key: {:?}",
+        check.findings
+    );
+
+    // `config set` refuses a candidate carrying it.
+    let refused = nask_core::config_edit::apply(
+        &vault,
+        nask_core::config_edit::ConfigOp::Set,
+        "author",
+        Some("alice"),
+        &config::version_token(&fs::read_to_string(root.join(".nask/nask.yaml")).unwrap()),
+        false,
+        &annotations(),
+    );
+    match refused {
+        Err(ConfigError::ValidationFailed { findings }) => assert!(
+            findings.iter().any(|finding| finding.contains("123")),
+            "the set refusal names the non-string key: {findings:?}"
+        ),
+        other => panic!("a non-string top-level key must refuse the set: {other:?}"),
+    }
+
+    fs::remove_dir_all(&root).ok();
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -372,11 +608,11 @@ fn check_flags_id_length_and_broken_git_links() {
 }
 
 /// The unknown-key posture: inside a known block whose namespace the
-/// registry closes, an unknown child key is loud; a top-level key that
-/// matches a block child name is loud (the misplaced spelling); the
-/// open-ended namespaces (type, field, status, and toggle names) stay
-/// tolerant, and unrelated top-level keys keep the documented
-/// forward-compatible tolerance.
+/// registry closes, an unknown child key is loud; an unknown top-level key
+/// is loud, whether it is a stray scalar or a known block child at the
+/// wrong level (the misplaced spelling); the open-ended namespaces (type,
+/// field, status, and toggle names) keep their user-named children
+/// tolerant.
 #[test]
 fn unknown_and_misplaced_block_keys_are_loud() {
     let root = temp_vault("block-keys");
@@ -432,24 +668,33 @@ fn unknown_and_misplaced_block_keys_are_loud() {
         );
 
         // Every known child name is a misplaced-key trap at the top level.
+        // A guard-shaped child is loud through the guard scan's message; the
+        // other children through the misplaced-key message.
         for child in known {
             let findings = config::block_key_findings(&format!("{child}: 1\n"));
             assert!(
                 findings.iter().any(|finding| {
-                    finding.contains("unknown top-level key") && finding.contains(block)
+                    finding.starts_with(child)
+                        && finding.contains("unknown")
+                        && finding.contains(block)
                 }),
                 "{child}: a misplaced `{block}` key must be loud: {findings:?}"
             );
         }
     }
 
-    // Open-ended namespaces accept user-named children; unrelated
-    // top-level keys stay forward-compatible.
+    // Open-ended namespaces accept user-named children; an unknown
+    // top-level key is loud.
     for block in &open {
         let findings = config::block_key_findings(&format!("{block}:\n  zz_user_name: 1\n"));
         assert!(findings.is_empty(), "{block}: {findings:?}");
     }
-    assert!(config::block_key_findings("some_future_key: 1\n").is_empty());
+    assert!(
+        config::block_key_findings("some_future_key: 1\n")
+            .iter()
+            .any(|finding| finding.contains("some_future_key") && finding.contains("unknown key")),
+        "an unknown top-level key must be loud"
+    );
 
     // The well-formed shapes stay clean.
     let accepted = config::block_key_findings("deps:\n  close_gating: block\n");
@@ -576,14 +821,12 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
 }
 
 /// The key-placement class for config block/key names: a misspelled block
-/// name carrying the guard child, a guard-shaped key, and a known block
-/// child out of position are loud; a bare misspelled block name carrying no
-/// guard child is tolerated, and a real workspace config stays green. The
-/// deciders are membership rules (see `config::block_key_findings`).
-/// Unrelated top-level keys are deliberately not asserted here — their
-/// loudness is not this rule's contract.
+/// name carrying the guard child, a guard-shaped key, a known block child
+/// out of position, and a bare misspelled block name are all loud, while a
+/// real workspace config stays green. The decider is membership — an
+/// unknown top-level key is loud (see `config::block_key_findings`).
 #[test]
-fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
+fn near_miss_block_names_and_unrelated_top_level_keys_are_loud() {
     let root = temp_vault("near-miss");
     let vault = Vault::discover(&root).unwrap();
 
@@ -611,13 +854,15 @@ fn near_miss_block_keys_are_loud_and_unrelated_keys_stay_green() {
     }
 
     // A bare scalar spelling of a near-miss block name (no guard child) is
-    // tolerated: the block-name similarity rule is gone, and the
-    // load-bearing case is the one that carries the guard child.
+    // loud: the loud/quiet boundary is membership, so the typo is reported
+    // whether or not it carries the guard child.
     for block in ["debs", "dep", "deps_", "Deps", "conformence", "archiv"] {
         let findings = config::block_key_findings(&format!("{block}: 1\n"));
         assert!(
-            findings.is_empty(),
-            "{block}: a bare near-miss block name is tolerated: {findings:?}"
+            findings
+                .iter()
+                .any(|finding| finding.starts_with(block) && finding.contains("unknown key")),
+            "{block}: a bare near-miss block name is loud: {findings:?}"
         );
     }
 
@@ -690,12 +935,11 @@ issue_fields:
 
 /// The unified near-match boundary, both directions: the guard-key
 /// spelling rule is position-independent (the top level and the in-block
-/// walk agree), the round-3 block-name spellings stay loud and refuse, and
-/// a declared child of a strict domain out of position is loud by
-/// membership. Unrelated top-level keys are deliberately not asserted —
-/// their loudness is not this rule's contract.
+/// walk agree), the round-3 block-name spellings stay loud and refuse, a
+/// declared child of a strict domain out of position is loud by
+/// membership, and a bare misspelled block name is loud too.
 #[test]
-fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
+fn guard_near_miss_is_position_independent_and_unrelated_keys_are_loud() {
     let root = temp_vault("near-miss-unified");
     let vault = Vault::discover(&root).unwrap();
 
@@ -786,15 +1030,16 @@ fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
         "a declared child of a closed domain out of position must be loud: {misplaced:?}"
     );
 
-    // A bare misspelled block name with no guard child stays green by
-    // contract: the load-bearing case is the one that carries the guard
-    // child. Unrelated top-level keys are deliberately not asserted here —
-    // their loudness is not this rule's contract.
+    // A bare misspelled block name with no guard child is loud: the
+    // loud/quiet boundary is membership, so it does not depend on the
+    // guard child.
     for candidate in ["debs: 1\n", "debs:\n"] {
         let findings = config::block_key_findings(candidate);
         assert!(
-            findings.is_empty(),
-            "a bare misspelled block name is tolerated: {candidate:?} -> {findings:?}"
+            findings
+                .iter()
+                .any(|finding| finding.starts_with("debs") && finding.contains("unknown key")),
+            "a bare misspelled block name is loud: {candidate:?} -> {findings:?}"
         );
     }
 
@@ -806,9 +1051,9 @@ fn guard_near_miss_is_position_independent_and_scalar_relatives_stay_green() {
 /// (`CLOSE_GATING`, `CLOSE-GATING`, `close_GATING`, `CLOSE_gating`,
 /// `Close_Gating`, `closegating`, `close_gating`), is guard-shaped — loud on
 /// the key walk and refused by the guard — at the top level, inside `deps`,
-/// and under a misspelled block name. The false-positive set stays empty: the
-/// curated legitimate keys and a bare misspelled block name with no guard
-/// child stay green.
+/// and under a misspelled block name. The guard-shape false-positive set stays
+/// empty: the curated legitimate keys and a bare misspelled block name are
+/// loud on the key walk but never refused by the guard.
 #[test]
 fn guard_name_membership_is_case_and_separator_insensitive() {
     let root = temp_vault("guard-membership");
@@ -882,8 +1127,9 @@ fn guard_name_membership_is_case_and_separator_insensitive() {
         );
     }
 
-    // The false-positive set stays empty: the curated legitimate keys and a
-    // bare misspelled block name with no guard child stay green.
+    // The guard-shape false-positive set stays empty: the curated legitimate
+    // keys and a bare misspelled block name are loud as unknown top-level
+    // keys, but never guard-shaped, so they never refuse the close.
     for candidate in [
         "auth: 1\n",
         "versioning: 1\n",
@@ -895,8 +1141,15 @@ fn guard_name_membership_is_case_and_separator_insensitive() {
     ] {
         let findings = config::block_key_findings(candidate);
         assert!(
-            findings.is_empty(),
-            "a legitimate/unrelated key stays green: {candidate:?} -> {findings:?}"
+            findings
+                .iter()
+                .any(|finding| finding.contains("unknown key")),
+            "an unrelated top-level key is loud: {candidate:?} -> {findings:?}"
+        );
+        let refused = config::deps_key_findings(candidate);
+        assert!(
+            refused.is_empty(),
+            "an unrelated key is never guard-shaped: {candidate:?} -> {refused:?}"
         );
     }
 
