@@ -546,6 +546,13 @@ pub fn section_add(
             (body.len(), last_level)
         }
         SectionPosition::After => {
+            // The span door fires before resolution: a path naming or
+            // continuing into the managed `## Comments` span — the span
+            // heading itself and nonexistent element ids included — is
+            // refused here, never through the resolver's
+            // `section not found` enumeration (which would even advertise
+            // span-interior headings as addressable).
+            reject_span_target(body, path, op)?;
             let section = require_section(body, path)?;
             // Inserting after the canonical tail section
             // itself (`## History` / `## Comments`) is rejected loudly —
@@ -565,7 +572,6 @@ pub fn section_add(
                     ),
                 });
             }
-            reject_span_target(body, path, op)?;
             (section.end, section.level.saturating_add(1))
         }
     };
@@ -663,6 +669,12 @@ pub fn section_move(
     to_path: &[&str],
 ) -> Result<String, ParseError> {
     let op = "section_move";
+    // The span door fires before resolution (both endpoints): a path
+    // naming or continuing into the managed `## Comments` span refuses
+    // here, never through the resolver's `section not found`
+    // enumeration.
+    reject_span_target(body, from_path, op)?;
+    reject_span_target(body, to_path, op)?;
     let from = require_section(body, from_path)?;
     let to = require_section(body, to_path)?;
     if from.start == to.start {
@@ -682,8 +694,6 @@ pub fn section_move(
             ),
         });
     }
-    reject_span_target(body, from_path, op)?;
-    reject_span_target(body, to_path, op)?;
     if let Some(title) = managed_tail_title(&to, to_path) {
         return Err(ParseError::EditFailed {
             op,
@@ -776,6 +786,11 @@ fn separate_section(out: &mut String) {
 /// [`ParseError::EditFailed`] when `path` names the canonical tail.
 pub fn section_delete(body: &str, path: &[&str]) -> Result<String, ParseError> {
     let op = "section_delete";
+    // The span door fires before resolution: a path naming or continuing
+    // into the managed `## Comments` span — the span heading itself and
+    // nonexistent element ids included — refuses here, never through the
+    // resolver's `section not found` enumeration.
+    reject_span_target(body, path, op)?;
     let section = require_section(body, path)?;
     // Deleting the canonical tail sections silently
     // destroys the history log / comment thread — the writer re-creates
@@ -793,7 +808,6 @@ pub fn section_delete(body: &str, path: &[&str]) -> Result<String, ParseError> {
             ),
         });
     }
-    reject_span_target(body, path, op)?;
     let mut out = String::with_capacity(body.len());
     out.push_str(&body[..section.start]);
     splice_line(&mut out, &body[section.end..]);

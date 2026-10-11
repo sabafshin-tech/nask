@@ -1079,6 +1079,20 @@ fn the_comments_span_mask_keeps_line_numbers_outside_it() {
     assert_eq!(md009.line, 3, "{findings:?}");
 }
 
+#[test]
+fn a_toc_link_to_the_comments_span_still_resolves() {
+    // The auto-TOC emits `- [Comments](#comments)` — the span heading is
+    // a served structural leaf — so the mask must not un-declare it, or
+    // MD051 reports the canonical tool-written shape as dirty.
+    let rules = MarkdownRules::default();
+    let doc = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Table of Contents\n\n- [Summary](#summary)\n- [Comments](#comments)\n\n## Summary\n\nsummary\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nbody\n\n</details>\n";
+    let findings = lint_markdown(doc, &rules);
+    assert!(
+        findings.iter().all(|f| f.rule != "MD051"),
+        "the `#comments` anchor must resolve under the mask: {findings:?}"
+    );
+}
+
 // --- canonical output must stay clean under the whole new set ----------
 
 #[test]
