@@ -35,9 +35,13 @@ pub(crate) fn check_produced_text(
     if before == after {
         return Ok(());
     }
-    // 1. No new open fence at the end of the text.
+    // 1. No new open fence at the end of the text. An open fence whose
+    //    opener lies inside the `## Comments` span is legal comment
+    //    content — any fence marker is legal in a body, paired or
+    //    unpaired — so it is not structural divergence.
     if open_fence_at_eof(before).is_none()
         && let Some((marker, length)) = open_fence_at_eof(after)
+        && !open_fence_start(after).is_some_and(|opener| inside_comments_span(after, opener))
     {
         return Err(format!(
             "the transform diverged from its input: the produced text ends inside an open \
@@ -175,6 +179,22 @@ fn open_fence_at_eof(text: &str) -> Option<(char, usize)> {
         }
     }
     open
+}
+
+/// The byte offset of the opener line of the fence that never closes at
+/// the end of `text`, when one exists (the last fenced range reaching the
+/// end of the text).
+fn open_fence_start(text: &str) -> Option<usize> {
+    fenced_ranges(text)
+        .last()
+        .filter(|range| range.end == text.len())
+        .map(|range| range.start)
+}
+
+/// Whether `offset` lies inside the target's managed `## Comments` span —
+/// the section whose verbatim bodies may legally carry any fence marker.
+fn inside_comments_span(text: &str, offset: usize) -> bool {
+    crate::comment::comments_span(text).is_some_and(|(start, end)| offset >= start && offset < end)
 }
 
 /// The leading fence run of a line: `(marker, run length)` when the line

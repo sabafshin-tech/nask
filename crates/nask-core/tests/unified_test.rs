@@ -29,8 +29,8 @@ use std::path::PathBuf;
 
 use nask_core::target::TargetKind;
 use nask_core::unified::{
-    self, LineEditOp, ReadView, ReadViewOptions, ReadViewResult, UnifiedEditError, UnifiedEditOp,
-    UnifiedReadOptions,
+    self, CommentOp, LineEditOp, ReadView, ReadViewOptions, ReadViewResult, UnifiedEditError,
+    UnifiedEditOp, UnifiedReadOptions,
 };
 use nask_core::vault::Vault;
 
@@ -3578,7 +3578,9 @@ fn edit_elements_related_add_names_configured_trash_archive() {
 // damage (stray `</details>` closers) as an error.
 // ---------------------------------------------------------------------------
 
-use nask_core::element_ops::{CommentAddOp, RelatedAddOp, SectionAddOp, SectionDeleteOp};
+use nask_core::element_ops::{
+    CommentAddOp, CommentUpdateOp, RelatedAddOp, SectionAddOp, SectionDeleteOp,
+};
 use nask_core::target::ManagedSection;
 
 /// The finding's precondition: a doc whose managed `### Related` was
@@ -4012,6 +4014,555 @@ fn comment_reply_is_validated_after_managed_tail_canonicalization() {
     assert_eq!(text.matches("<details>").count(), 2, "{text}");
     assert_eq!(text.matches("</details>").count(), 2, "{text}");
     assert!(text.contains("c1-r1"), "reply persisted: {text}");
+}
+
+#[test]
+fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
+    // A level-1/2 heading line in a comment body is legal content: the fold
+    // must wrap the whole section (never truncate at the body heading), the
+    // summary count must agree, and a second add must not duplicate it.
+    let vault = temp_vault("comment-heading-body");
+    write_doc(&vault, "headings", &doc_text());
+    let version = read_doc_version(&vault, "headings");
+    let added = unified::edit_elements(
+        &vault,
+        "headings",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "intro\n\n## Body heading\n\noutro".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("heading lines are legal body content");
+    assert!(added.result.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
+    assert!(text.contains("Comments (1 entry)"), "{text}");
+    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    assert_eq!(
+        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
+        "{listed:?}"
+    );
+    let second = unified::edit_elements(
+        &vault,
+        "headings",
+        &listed.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "second".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("second add");
+    assert!(second.result.changed);
+    let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
+    assert_eq!(text.matches("## Body heading").count(), 1, "{text}");
+    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 2, "{listed:?}");
+    assert_eq!(
+        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
+        "{listed:?}"
+    );
+    assert_eq!(listed.comments[1].body, "second", "{listed:?}");
+}
+
+#[test]
+fn comment_add_with_an_unpaired_fence_body_lands_and_reads_back() {
+    // A fence marker is legal body content, paired or unpaired; the parser
+    // is not fence-based. The write must land and the body read back
+    // verbatim.
+    let vault = temp_vault("comment-unpaired-fence");
+    write_doc(&vault, "unpaired", &doc_text());
+    let version = read_doc_version(&vault, "unpaired");
+    let body = "text line\n\n```\nunclosed fence content\nmore content";
+    let added = unified::edit_elements(
+        &vault,
+        "unpaired",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: body.into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("an unpaired fence in a comment body must not be refused");
+    assert!(added.result.changed);
+    let listed = unified::comments(&vault, "unpaired", CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+}
+
+#[test]
+fn an_identical_crlf_comment_update_is_a_byte_stable_no_op() {
+    // The accepted CRLF document class: a no-op read/write round-trip is
+    // byte-identical — no history entry, no `updated` bump, no version
+    // churn.
+    let vault = temp_vault("comment-crlf-noop");
+    write_doc(&vault, "crlf", &doc_text());
+    let version = read_doc_version(&vault, "crlf");
+    let added = unified::edit_elements(
+        &vault,
+        "crlf",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "First question".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("first comment");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("crlf.md");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    fs::write(&path, &text).unwrap();
+
+    let version = read_doc_version(&vault, "crlf");
+    let first = unified::edit_elements(
+        &vault,
+        "crlf",
+        &version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: "First question".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("identical update");
+    assert!(
+        !first.result.changed,
+        "an identical update is a no-op: {first:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text,
+        "byte-identical after the no-op"
+    );
+    let second = unified::edit_elements(
+        &vault,
+        "crlf",
+        &first.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: "First question".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("second identical update");
+    assert!(!second.result.changed);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text,
+        "still byte-identical"
+    );
+}
+
+#[test]
+fn codeblock_add_on_a_doc_cannot_enter_the_comments_span() {
+    let vault = temp_vault("codeblock-span-guard");
+    write_doc(&vault, "guard", &doc_text());
+    let version = read_doc_version(&vault, "guard");
+    let added = unified::edit_elements(
+        &vault,
+        "guard",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("guard.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let error = unified::edit_elements(
+        &vault,
+        "guard",
+        &added.result.version,
+        &[ElementOp::CodeblockAdd(CodeblockAddOp {
+            index: None,
+            lang: Some("text".into()),
+            content: "plain content".into(),
+            path: Vec::new(),
+        })],
+        false,
+        false,
+    )
+    .expect_err("appending into the comments span is refused");
+    assert!(error.to_string().contains("## Comments"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a rejected batch writes zero bytes"
+    );
+}
+
+#[test]
+fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
+    let vault = temp_vault("codeblock-issue-tail");
+    let issue = create_issue(&vault, "codeblock issue");
+    let version = read_doc_version(&vault, &issue.id);
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    let outcome = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &added.result.version,
+        &[ElementOp::CodeblockAdd(CodeblockAddOp {
+            index: None,
+            lang: Some("text".into()),
+            content: "plain content".into(),
+            path: Vec::new(),
+        })],
+        false,
+        false,
+    )
+    .expect("an issue append stays legal");
+    assert!(outcome.result.changed);
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+    let text = fs::read_to_string(&read.path).unwrap();
+    let block = text.find("plain content").expect("block persisted");
+    let comments = text.find("## Comments").expect("comments tail");
+    assert!(
+        block < comments,
+        "the block lands before the managed tail: {text}"
+    );
+    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    assert_eq!(listed.comments[0].body, "hello", "{listed:?}");
+}
+
+#[test]
+fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
+    use nask_core::element_ops::{CalloutAddOp, ItemAddOp};
+
+    let vault = temp_vault("span-target-refusals");
+    write_doc(&vault, "span", &doc_text());
+    let version = read_doc_version(&vault, "span");
+    let added = unified::edit_elements(
+        &vault,
+        "span",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("span.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    // `item add` targeting an element inside the span: a loud refusal,
+    // never a slice panic and never a clamp into the surrounding section.
+    let err = unified::edit_elements(
+        &vault,
+        "span",
+        &added.result.version,
+        &[ElementOp::ItemAdd(ItemAddOp {
+            item: "PROBE".into(),
+            bullet: None,
+            path: vec!["Comments".into(), "comment-c1".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("a span-internal item add is refused");
+    assert!(
+        err.to_string().contains("cannot write into the managed"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused batch writes zero bytes"
+    );
+
+    // `callout add` targeting the same path: refused, not silently
+    // relocated with a success message naming the requested section.
+    let err = unified::edit_elements(
+        &vault,
+        "span",
+        &added.result.version,
+        &[ElementOp::CalloutAdd(CalloutAddOp {
+            kind: "NOTE".into(),
+            text: "PROBE".into(),
+            path: vec!["Comments".into(), "comment-c1".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("a span-internal callout add is refused");
+    assert!(
+        err.to_string().contains("cannot write into the managed"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused batch writes zero bytes"
+    );
+
+    // A path naming the span heading and continuing into a nonexistent
+    // element id is refused with the same door, not `section not found`.
+    let err = unified::edit_elements(
+        &vault,
+        "span",
+        &added.result.version,
+        &[ElementOp::ItemAdd(ItemAddOp {
+            item: "PROBE".into(),
+            bullet: None,
+            path: vec!["Comments".into(), "comment-nope".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("a span path with a nonexistent id is refused");
+    assert!(
+        err.to_string().contains("cannot write into the managed"),
+        "{err}"
+    );
+
+    // A content section stays writable — the guard does not over-block.
+    let ok = unified::edit_elements(
+        &vault,
+        "span",
+        &added.result.version,
+        &[ElementOp::ItemAdd(ItemAddOp {
+            item: "item".into(),
+            bullet: None,
+            path: vec!["Details".into()],
+        })],
+        false,
+        false,
+    )
+    .expect("a content section target still applies");
+    assert!(ok.result.changed);
+
+    // The refusal is a write door, not a lock-out: the read face still
+    // resolves the span element.
+    let text = fs::read_to_string(&path).unwrap();
+    let body = nask_core::parse::Document::parse(&text).unwrap().body;
+    let served = nask_core::edit_ops::section_read(&body, &["Comments", "comment-c1"])
+        .expect("the read face serves the span element");
+    assert!(served.contains("hello"), "{served}");
+}
+
+#[test]
+fn comment_add_after_post_wrapper_prose_leaves_it_once() {
+    // Content appended after the folded wrapper (a tolerated hand edit) is
+    // absorbed into the last body — never duplicated into the newly added
+    // comment, and the wrapper's own `</details>` never reaches a body.
+    let vault = temp_vault("comment-post-wrapper-prose");
+    write_doc(&vault, "residue", &doc_text());
+    let version = read_doc_version(&vault, "residue");
+    let added = unified::edit_elements(
+        &vault,
+        "residue",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "AAA".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("first comment");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("residue.md");
+    let with_prose = format!("{}\nPROSE-TAIL\n", fs::read_to_string(&path).unwrap());
+    fs::write(&path, &with_prose).unwrap();
+
+    let version = read_doc_version(&vault, "residue");
+    let second = unified::edit_elements(
+        &vault,
+        "residue",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "BBB".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("add after the post-wrapper prose");
+    assert!(second.result.changed);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.matches("PROSE-TAIL").count(),
+        1,
+        "the prose appears exactly once: {text}"
+    );
+    assert_eq!(
+        text.matches("</details>").count(),
+        2,
+        "the wrapper's own closer is not absorbed: {text}"
+    );
+    let listed = unified::comments(&vault, "residue", CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 2, "{listed:?}");
+    assert_eq!(listed.comments[0].body, "AAA\n\nPROSE-TAIL", "{listed:?}");
+    assert_eq!(listed.comments[1].body, "BBB", "{listed:?}");
+}
+
+#[test]
+fn issue_comment_add_with_a_heading_body_round_trips() {
+    // The issue path shares the fold: a level-2 heading line in a legal
+    // comment body must not truncate the wrapper, and the managed tail
+    // validation must not refuse the write.
+    let vault = temp_vault("issue-heading-body");
+    let issue = create_issue(&vault, "heading body issue");
+    let version = read_doc_version(&vault, &issue.id);
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "intro\n\n## Routing\n\noutro".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("a heading line in an issue comment body is legal");
+    assert!(added.result.changed);
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+    let text = fs::read_to_string(&read.path).unwrap();
+    assert!(text.contains("Comments (1 entry)"), "{text}");
+    assert_eq!(text.matches("## Routing").count(), 1, "{text}");
+    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
+        .expect("list");
+    assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    assert_eq!(
+        listed.comments[0].body, "intro\n\n## Routing\n\noutro",
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
+    // A literal `</details>` line is legal verbatim body content. The fold
+    // leaves the section bare when it cannot wrap it, and the write gate
+    // must not treat the body's own line as introduced fold damage.
+    let vault = temp_vault("comment-details-body");
+    write_doc(&vault, "details-body", &doc_text());
+    let version = read_doc_version(&vault, "details-body");
+    let body = "before\n\n</details>\n\nafter";
+    let added = unified::edit_elements(
+        &vault,
+        "details-body",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: body.into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("a literal details line in a comment body must not be refused");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("details-body.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.matches("</details>").count(),
+        2,
+        "the History wrapper's closer plus the body's own line: {text}"
+    );
+    assert!(
+        !nask_core::fold::folded_managed_sections(&text)
+            .iter()
+            .any(|folded| folded.section == nask_core::target::ManagedSection::Comments),
+        "the Comments section stays bare: {text}"
+    );
+    let listed = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("list");
+    assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+
+    // A second write keeps the line exactly once.
+    let second = unified::edit_elements(
+        &vault,
+        "details-body",
+        &listed.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "second".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("the section stays writable");
+    assert!(second.result.changed);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.matches("</details>").count(),
+        2,
+        "still the History closer plus one body line: {text}"
+    );
+    let listed = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("list");
+    assert_eq!(listed.comments.len(), 2, "{listed:?}");
+    assert_eq!(listed.comments[0].body, body, "{listed:?}");
 }
 
 // ---------------------------------------------------------------------------
