@@ -715,7 +715,7 @@ fn mask_comments_span(text: &str) -> Option<String> {
 }
 
 /// Run the markdown rules over a document's text, with the comments
-/// span's content masked first (see [`mask_comments_span`]): the span is a
+/// span's content masked first (see `mask_comments_span`): the span is a
 /// tool-owned comment thread, never markdown structure, and line numbers
 /// elsewhere do not move under the mask.
 #[must_use]

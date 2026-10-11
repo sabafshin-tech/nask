@@ -242,7 +242,7 @@ fn section_content_end(
 /// This is the scoping authority for structure consumers (the section map,
 /// the TOC, the lint section rules): the span is a tool-owned thread, not
 /// document structure, and its extent is the shared
-/// [`crate::comment::comments_span`]. The guard seams that must SEE the
+/// `comment::comments_span`. The guard seams that must SEE the
 /// span (`comment.rs`, the codeblock guard, protected ranges) keep the raw
 /// tree.
 #[must_use]
