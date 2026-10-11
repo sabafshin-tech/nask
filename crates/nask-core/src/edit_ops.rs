@@ -324,6 +324,72 @@ fn tail_clamped_end(body: &str, end: usize) -> usize {
         .map_or(end, |tail| end.min(tail.start))
 }
 
+/// The refusal for a mutating op whose target path lies inside the managed
+/// `## Comments` span: the span is a tool-owned comment thread with its own
+/// element model, and a generic section write must neither join nor split
+/// it.
+fn span_door_refusal(op: &'static str, path: &[&str]) -> ParseError {
+    ParseError::EditFailed {
+        op,
+        message: format!(
+            "cannot write into the managed `## Comments` span: {path:?} is inside it.\n\
+             The span is a tool-owned comment thread — element ids, attribution lines, \
+             reply tree, verbatim bodies — and is not part of the document section model; \
+             comment content is written through the `comments` tool alone: op `update` \
+             replaces a comment body (fetch it first with op `show`)."
+        ),
+    }
+}
+
+/// Refuse a mutating typed op whose target path resolves into the managed
+/// `## Comments` span. Fires for any path that names the span heading and
+/// continues — a nonexistent element id included — and for any path whose
+/// resolved section starts inside the span. Reads keep their own path and
+/// stay served; only the mutating seam is guarded. The clamp
+/// [`tail_clamped_end`] is for content sections whose range includes the
+/// tail children, never for a target inside the tail.
+fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(), ParseError> {
+    let Some((span_start, span_end)) = crate::comment::comments_span(body) else {
+        return Ok(());
+    };
+    let continues_into_span = path.iter().enumerate().any(|(index, segment)| {
+        index + 1 < path.len()
+            && segment.eq_ignore_ascii_case("Comments")
+            && locate(body, &path[..=index]).is_some_and(|range| range.start == span_start)
+    });
+    if continues_into_span {
+        return Err(span_door_refusal(op, path));
+    }
+    let resolves_inside =
+        locate(body, path).is_some_and(|range| range.start >= span_start && range.start < span_end);
+    if resolves_inside {
+        return Err(span_door_refusal(op, path));
+    }
+    Ok(())
+}
+
+/// [`tail_clamped_end`] with a loud refusal when the clamp would invert the
+/// section range: the target lies after the managed History/Comments tail,
+/// and a silent clamp would relocate the write into an unrelated place.
+fn tail_clamped_end_checked(
+    body: &str,
+    section: &SectionRange,
+    path: &[&str],
+    op: &'static str,
+) -> Result<usize, ParseError> {
+    let end = tail_clamped_end(body, section.end);
+    if end < section.start {
+        return Err(ParseError::EditFailed {
+            op,
+            message: format!(
+                "cannot write to section {path:?}: it lies after the managed \
+                 History/Comments tail, which must stay the last section"
+            ),
+        });
+    }
+    Ok(end)
+}
+
 /// Insert a pre-rendered block at the end of the section named by
 /// `section_path`: the section range is resolved with
 /// [`require_section`], the insertion point is clamped against the
@@ -343,8 +409,9 @@ pub(crate) fn insert_block_into_section(
     section_path: &[&str],
     block: &str,
 ) -> Result<(String, usize), ParseError> {
+    reject_span_target(body, section_path, "insert_block_into_section")?;
     let section = require_section(body, section_path)?;
-    let at = tail_clamped_end(body, section.end);
+    let at = tail_clamped_end_checked(body, &section, section_path, "insert_block_into_section")?;
     let text = insert_block(body, at, block, true);
     let text = validate_output("insert_block_into_section", text)?;
     Ok((text, at))
@@ -443,6 +510,7 @@ pub fn section_add(
                     ),
                 });
             }
+            reject_span_target(body, path, op)?;
             (section.end, section.level.saturating_add(1))
         }
     };
@@ -559,6 +627,8 @@ pub fn section_move(
             ),
         });
     }
+    reject_span_target(body, from_path, op)?;
+    reject_span_target(body, to_path, op)?;
     if let Some(title) = managed_tail_title(&to, to_path) {
         return Err(ParseError::EditFailed {
             op,
@@ -668,6 +738,7 @@ pub fn section_delete(body: &str, path: &[&str]) -> Result<String, ParseError> {
             ),
         });
     }
+    reject_span_target(body, path, op)?;
     let mut out = String::with_capacity(body.len());
     out.push_str(&body[..section.start]);
     splice_line(&mut out, &body[section.end..]);
@@ -1010,6 +1081,7 @@ pub fn table_insert_row(
     row: &[&str],
 ) -> Result<String, ParseError> {
     let op = "table_insert_row";
+    reject_span_target(body, section_path, op)?;
     let table = require_table(body, section_path)?;
     let ncols = table.header.len();
     if row.len() != ncols {
@@ -1055,6 +1127,7 @@ pub fn table_insert_column(
     values: &[&str],
 ) -> Result<String, ParseError> {
     let op = "table_insert_column";
+    reject_span_target(body, section_path, op)?;
     let table = require_table(body, section_path)?;
     let header = header.trim();
     if table.header.iter().any(|cell| cell == header) {
@@ -1162,6 +1235,7 @@ pub fn list_item_add(
     bullet: &str,
 ) -> Result<String, ParseError> {
     let op = "list_item_add";
+    reject_span_target(body, section_path, op)?;
     let section = require_section(body, section_path)?;
     let item = item.trim();
     if item.is_empty() {
@@ -1190,7 +1264,7 @@ pub fn list_item_add(
     // tail children: clamp it so the last-list scan and the
     // insert never target the tail — the new item lands in the section's
     // own content, before the tail.
-    let section_end = tail_clamped_end(body, section.end);
+    let section_end = tail_clamped_end_checked(body, &section, section_path, op)?;
     let output = match last_list_line_end(body, section.start, section_end) {
         Some(at) => {
             // The item appends to the list run it lands on — UNLESS the
@@ -1233,6 +1307,7 @@ pub fn callout_add(
     text: &str,
 ) -> Result<String, ParseError> {
     let op = "callout_add";
+    reject_span_target(body, section_path, op)?;
     let section = require_section(body, section_path)?;
     let kind = kind.trim().to_uppercase();
     if !CALLOUT_KINDS.contains(&kind.as_str()) {
@@ -1253,7 +1328,12 @@ pub fn callout_add(
     }
     validate_output(
         op,
-        insert_block(body, tail_clamped_end(body, section.end), &block, true),
+        insert_block(
+            body,
+            tail_clamped_end_checked(body, &section, section_path, op)?,
+            &block,
+            true,
+        ),
     )
 }
 
@@ -1279,6 +1359,7 @@ pub fn code_block_add(
     code: &str,
 ) -> Result<String, ParseError> {
     let op = "code_block_add";
+    reject_span_target(body, section_path, op)?;
     let section = require_section(body, section_path)?;
     let language = language.trim();
     if language.is_empty() {
@@ -1307,7 +1388,12 @@ pub fn code_block_add(
     let block = format!("{fence}{language}\n{code}{fence}\n");
     validate_output(
         op,
-        insert_block(body, tail_clamped_end(body, section.end), &block, true),
+        insert_block(
+            body,
+            tail_clamped_end_checked(body, &section, section_path, op)?,
+            &block,
+            true,
+        ),
     )
 }
 
@@ -1394,6 +1480,7 @@ pub fn wikilink_add(
     targets: &LinkTargets,
 ) -> Result<String, ParseError> {
     let op = "wikilink_add";
+    reject_span_target(body, section_path, op)?;
     let section = require_section(body, section_path)?;
     let (target, alias) = validate_wikilink_args(op, target, alias)?;
     validate_wikilink_target(op, target, self_target, targets)?;
@@ -1403,7 +1490,12 @@ pub fn wikilink_add(
     };
     validate_output(
         op,
-        insert_block(body, tail_clamped_end(body, section.end), &line, true),
+        insert_block(
+            body,
+            tail_clamped_end_checked(body, &section, section_path, op)?,
+            &line,
+            true,
+        ),
     )
 }
 
@@ -1875,13 +1967,19 @@ pub fn link_add(
     targets: &LinkTargets,
 ) -> Result<String, ParseError> {
     let op = "link_add";
+    reject_span_target(body, section_path, op)?;
     let section = require_section(body, section_path)?;
     validate_markdown_link(op, label, uri, self_target, targets)?;
     let uri = crate::link_form::emit(self_target, uri);
     let line = format!("[{label}]({uri})\n");
     validate_output(
         op,
-        insert_block(body, tail_clamped_end(body, section.end), &line, true),
+        insert_block(
+            body,
+            tail_clamped_end_checked(body, &section, section_path, op)?,
+            &line,
+            true,
+        ),
     )
 }
 
@@ -1909,6 +2007,7 @@ pub fn link_edit(
     targets: &LinkTargets,
 ) -> Result<String, ParseError> {
     let op = "link_edit";
+    reject_span_target(body, section_path, op)?;
     let links = links_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -1958,6 +2057,7 @@ pub fn link_edit(
 ///   output would not re-parse.
 pub fn link_remove(body: &str, section_path: &[&str], index: usize) -> Result<String, ParseError> {
     let op = "link_remove";
+    reject_span_target(body, section_path, op)?;
     let links = links_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -2336,6 +2436,7 @@ pub fn wikilink_edit(
     targets: &LinkTargets,
 ) -> Result<String, ParseError> {
     let op = "wikilink_edit";
+    reject_span_target(body, section_path, op)?;
     let links = wikilinks_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -2429,6 +2530,7 @@ pub fn wikilink_remove(
     index: usize,
 ) -> Result<String, ParseError> {
     let op = "wikilink_remove";
+    reject_span_target(body, section_path, op)?;
     let links = wikilinks_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
