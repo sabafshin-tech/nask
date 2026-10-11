@@ -28,8 +28,8 @@
 )]
 
 use nask_core::codeblock::{
-    CODEBLOCK_LANGS, CodeBlockChange, CodeBlockError, codeblock_add, codeblock_edit,
-    codeblock_remove, codeblocks, is_valid_lang, suggest_lang,
+    CODEBLOCK_LANGS, CodeBlockChange, CodeBlockError, codeblock_add, codeblock_add_to_section,
+    codeblock_edit, codeblock_remove, codeblocks, is_valid_lang, suggest_lang,
 };
 use nask_core::parse::Document;
 use proptest::prelude::*;
@@ -197,28 +197,21 @@ fn append_then_edit_flow_lands_past_a_terminated_comments_span() {
 }
 
 #[test]
-fn append_past_an_unterminated_comments_span_is_comment_content() {
-    // Without a managed terminator the span runs to EOF, so a block
-    // appended after it is absorbed by the last body and is protected like
-    // any other fence inside the span.
-    let added = codeblock_add(
+fn append_into_an_unterminated_comments_span_is_refused() {
+    // Without a managed terminator the span runs to EOF, so the append
+    // insertion point lies inside it: the block would be absorbed by the
+    // last body. The add is refused like an in-span edit/remove.
+    let err = codeblock_add(
         COMMENTS_ONLY_WITH_BODY_FENCE,
         None,
         Some("bash"),
         "echo hi\n",
     )
-    .expect("append to a commented doc succeeds");
-    let blocks = codeblocks(&added.text);
-    assert_eq!(
-        blocks.len(),
-        2,
-        "the body fence plus the appended bash block"
+    .expect_err("appending into an unterminated span is refused");
+    assert!(
+        matches!(err, CodeBlockError::ProtectedCommentsAdd),
+        "{err:?}"
     );
-
-    codeblock_edit(&added.text, 2, Some("bash"), Some("echo changed\n"))
-        .expect_err("a block appended past an unterminated span is comment content");
-    codeblock_remove(&added.text, 2)
-        .expect_err("a block appended past an unterminated span is comment content");
 }
 
 #[test]
@@ -269,6 +262,48 @@ fn codeblock_ops_protect_every_fence_inside_the_comments_span() {
     .expect_err("a yaml fence inside the span is protected");
     codeblock_remove(COMMENTS_ONLY_WITH_BODY_FENCE, 1)
         .expect_err("a yaml fence inside the span is protected");
+}
+
+#[test]
+fn codeblock_add_refuses_an_index_anchor_inside_the_comments_span() {
+    let blocks = codeblocks(COMMENTS_ONLY_WITH_BODY_FENCE);
+    assert_eq!(blocks.len(), 1);
+    let err = codeblock_add(
+        COMMENTS_ONLY_WITH_BODY_FENCE,
+        Some(1),
+        Some("text"),
+        "plain content",
+    )
+    .expect_err("a before-anchor inside the comments span is refused");
+    assert!(
+        matches!(err, CodeBlockError::ProtectedCommentsAdd),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn codeblock_add_to_section_refuses_the_comments_section() {
+    let err = codeblock_add_to_section(
+        COMMENTS_ONLY_WITH_BODY_FENCE,
+        &["Comments"],
+        Some("text"),
+        "plain content",
+    )
+    .expect_err("targeting the comments section is refused");
+    assert!(
+        matches!(err, CodeBlockError::ProtectedCommentsAdd),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn codeblock_add_after_the_comments_terminator_still_lands() {
+    // A document whose comments span ends at a terminator: the append
+    // insertion point lies past the span, so the guard must not over-reach.
+    let with_terminator = "## Notes\n\n```rust\nfn main() {}\n```\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nhello\n\n## History\n\n- 2026-08-06T18:17:53Z created\n";
+    let change = codeblock_add(with_terminator, None, Some("text"), "plain content")
+        .expect("appending after the terminator is outside the span");
+    assert!(change.text.contains("plain content"), "{:?}", change.text);
 }
 
 // ---------------------------------------------------------------------------

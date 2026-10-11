@@ -259,6 +259,15 @@ pub enum CodeBlockError {
         /// The 1-based block index the caller addressed.
         index: usize,
     },
+    /// An add would land inside the `## Comments` span: appending at the
+    /// document end of a section that reaches EOF, anchoring before a
+    /// block inside the span, or targeting the managed section itself
+    /// would join (or split) the comment thread.
+    #[error(
+        "cannot add a code block into the `## Comments` section, which holds the comment \
+         thread (comments are tool-managed; use `doc comment add` to post)"
+    )]
+    ProtectedCommentsAdd,
     /// The section path did not resolve to a section (a
     /// section-targeted add).
     #[error("section not found: {0}")]
@@ -387,6 +396,7 @@ pub fn codeblock_add(
         Some(n) => return Err(CodeBlockError::IndexOutOfRange { index: n, count }),
         None => (doc.len(), count + 1),
     };
+    reject_comments_insert(doc, at)?;
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
     // A before-insertion targets the block at `at` (its fence byte offset).
@@ -461,6 +471,17 @@ pub fn codeblock_add_to_section(
 ) -> Result<CodeBlockChange, CodeBlockError> {
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
+    // A path that resolves into the `## Comments` span targets the comment
+    // thread: the add is refused like an in-span edit/remove, rather than
+    // silently redirected away by the tail clamp.
+    if let (Some((start, end)), Some((span_start, span_end))) = (
+        crate::parse::section_by_path(doc, section_path),
+        crate::comment::comments_span(doc),
+    ) && start < span_end
+        && end > span_start
+    {
+        return Err(CodeBlockError::ProtectedCommentsAdd);
+    }
     if let Some((line, column)) = fence_closing_line(content, '`', 3, "", &[]) {
         return Err(CodeBlockError::ClosingFenceInContent { line, column });
     }
@@ -698,6 +719,23 @@ fn reject_comments_block(
         .is_some_and(|block| block.start >= span_start && block.start < span_end);
     if inside {
         return Err(CodeBlockError::ProtectedComments { index });
+    }
+    Ok(())
+}
+
+/// Reject an add whose insertion point `at` lands inside the `## Comments`
+/// span. The span is half-open, but a point at its end appends into the
+/// section when the section reaches EOF (no terminator follows): the new
+/// block would join the last comment's body, and a line-based element scan
+/// then reads any `### comment-<id>` line in it as a new element. The whole
+/// span is protected for inserts, not just existing fence ranges.
+fn reject_comments_insert(doc: &str, at: usize) -> Result<(), CodeBlockError> {
+    let Some((span_start, span_end)) = crate::comment::comments_span(doc) else {
+        return Ok(());
+    };
+    let inside = at >= span_start && (at < span_end || span_end == doc.len());
+    if inside {
+        return Err(CodeBlockError::ProtectedCommentsAdd);
     }
     Ok(())
 }

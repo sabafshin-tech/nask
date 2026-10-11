@@ -1011,6 +1011,12 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
              operation instead"
                 .to_string()
         }
+        CodeBlockError::ProtectedCommentsAdd => {
+            "post to the comment thread through the dedicated `doc comment add` \
+             operation instead, or add the block to a section outside the comments \
+             span"
+                .to_string()
+        }
         CodeBlockError::SectionNotFound(_) => {
             "name a root-anchored section path that exists in the doc (the section \
              must be addressable by heading title)"
