@@ -218,7 +218,7 @@ pub const MCP_POLICY: &[PolicyRow] = &[
     row("issue_create", PolicyClass::Exempt(Exemption::Create)),
     row("issue_update", PolicyClass::Mandatory),
     row("list", PolicyClass::ReadOnly),
-    row("list_elements", PolicyClass::ReadOnly),
+    row("elements", PolicyClass::ReadOnly),
     row("read", PolicyClass::ReadOnly),
     // Derived-state maintenance only (the token-free bulk class).
     row("reindex", PolicyClass::Exempt(Exemption::Bulk)),

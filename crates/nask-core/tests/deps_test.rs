@@ -23,7 +23,7 @@ use nask_core::element_ops::{CommentAddOp, DepsAddOp, DepsRemoveOp, ElementOp};
 use nask_core::issue::{self, IssueStatus};
 use nask_core::links::{self, LinksError};
 use nask_core::unified::{
-    ListElement, ReadView, ReadViewOptions, edit_elements, list_elements, read_view,
+    ElementView, ReadView, ReadViewOptions, ReadViewResult, edit_elements, read_view,
 };
 use nask_core::vault::Vault;
 use std::fs;
@@ -414,7 +414,7 @@ fn deps_element_op_rejects_doc_targets_loudly() {
 }
 
 #[test]
-fn list_elements_serves_the_deps_kind_for_issues() {
+fn deps_view_retired_and_read_serves_the_edge_frontmatter() {
     let vault = temp_vault("listing");
     let blocked = create_issue(&vault, "Blocked work");
     let blocker = create_issue(&vault, "Blocker");
@@ -426,23 +426,55 @@ fn list_elements_serves_the_deps_kind_for_issues() {
     )
     .unwrap();
 
-    let out = list_elements(&vault, &blocked.id, ListElement::Deps, &[], None).unwrap();
-    assert_eq!(out.element, ListElement::Deps);
-    assert_eq!(out.blocked_by, vec![blocker.id.clone()]);
-    assert!(out.blocks.is_empty());
-    let out = list_elements(&vault, &blocker.id, ListElement::Deps, &[], None).unwrap();
-    assert_eq!(out.blocks, vec![blocked.id]);
+    // The retired `deps` view rejects loudly naming the read tool.
+    let error = serde_json::from_value::<ElementView>(serde_json::json!("deps")).unwrap_err();
+    assert!(
+        error.to_string().contains("read"),
+        "the retired deps view names the read tool: {error}"
+    );
 
-    // A doc target rejects loudly: dependency edges are issue-to-issue.
+    // The edge values are served by `read view=meta` on the live issue:
+    // the blocked_by field carries the blocker id.
+    let out = read_view(
+        &vault,
+        &blocked.id,
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .unwrap();
+    let ReadViewResult::Meta(meta) = &out else {
+        panic!("expected the meta arm: {out:?}");
+    };
+    let blocked_by = meta
+        .fields
+        .iter()
+        .find(|field| field.key == "blocked_by")
+        .expect("the meta inventory carries the blocked_by field");
+    assert!(
+        blocked_by.value.contains(&blocker.id),
+        "the blocked_by value names the blocker: {blocked_by:?}"
+    );
+
+    // A doc target has no dependency element: the issue-to-issue scope
+    // stays stated by the deps_add rejection (the edge write gate).
     let doc_id = doc::create_doc_with(&vault, "doc", "A doc", None::<&str>, None::<&str>)
         .unwrap()
         .field_str("id")
         .expect("doc id");
-    let error = list_elements(&vault, &doc_id, ListElement::Deps, &[], None).unwrap_err();
-    let message = error.to_string();
+    let error = edit_elements(
+        &vault,
+        &doc_id,
+        &nask_core::doc::read_doc(&vault, &doc_id).unwrap().version(),
+        &[ElementOp::DepsAdd(DepsAddOp {
+            target: blocker.id,
+        })],
+        false,
+        false,
+    )
+    .unwrap_err();
     assert!(
-        message.contains("deps") && message.contains("issue"),
-        "the rejection names the element and the issue-only scope: {message}"
+        error.to_string().contains("deps_add") && error.to_string().contains("doc"),
+        "the rejection names the op and the entity limit: {error}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

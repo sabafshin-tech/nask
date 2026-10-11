@@ -223,7 +223,7 @@ pub struct DocRefParams {
 pub struct IssueRefParams {
     /// Issue id.
     //
-    // `target` alias — read/edit/list_elements name the
+    // `target` alias — read/edit/elements name the
     // subject `target`; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,
@@ -432,7 +432,7 @@ pub struct IssueCommentAddParams {
 }
 
 /// CLI parameters of `nask doc comment show` (read-only; the MCP face is
-/// `list_elements` with `item_id`).
+/// `comments` with `op: show` and `comment_id`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct DocCommentShowParams {
@@ -445,7 +445,7 @@ pub struct DocCommentShowParams {
 }
 
 /// CLI parameters of `nask issue comment show` (read-only; the MCP face
-/// is `list_elements` with `item_id`).
+/// is `comments` with `op: show` and `comment_id`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct IssueCommentShowParams {

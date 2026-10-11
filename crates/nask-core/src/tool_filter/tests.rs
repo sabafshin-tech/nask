@@ -337,7 +337,7 @@ fn retired_routes_cover_the_frontmatter_quartet() {
 #[test]
 fn retired_routes_cover_the_link_sextet() {
     // The link/wikilink mutation family folds into `edit`; the read
-    // lists fold into `list_elements`.
+    // lists fold into `elements`.
     for name in [
         "doc_link_add",
         "doc_link_edit",
@@ -354,19 +354,19 @@ fn retired_routes_cover_the_link_sextet() {
     }
     assert_eq!(
         retired_tool_route("doc_link_list"),
-        Some("list_elements"),
-        "the link read folds into list_elements"
+        Some("elements"),
+        "the link read folds into elements"
     );
     assert_eq!(
         retired_tool_route("doc_wikilink_list"),
-        Some("list_elements"),
-        "the wikilink read folds into list_elements"
+        Some("elements"),
+        "the wikilink read folds into elements"
     );
 }
 
 #[test]
 fn retired_routes_cover_the_element_list_family() {
-    // The 11 element LIST reads fold into the ONE `list_elements` tool;
+    // The 11 element LIST reads fold into the ONE `elements` tool;
     // the element value is the route discriminator. The section/table
     // reads stay separate.
     for name in [
@@ -384,8 +384,8 @@ fn retired_routes_cover_the_element_list_family() {
     ] {
         assert_eq!(
             retired_tool_route(name),
-            Some("list_elements"),
-            "{name} folded into list_elements"
+            Some("elements"),
+            "{name} folded into elements"
         );
     }
 }
@@ -394,7 +394,7 @@ fn retired_routes_cover_the_element_list_family() {
 fn retired_routes_cover_the_block_family() {
     // The block-elements mutation family (sections, tables, items,
     // callouts, code blocks, details) folds into `edit`; the
-    // codeblock/details list reads fold into `list_elements`; the
+    // codeblock/details list reads fold into `elements`; the
     // section/table reads fold into `read`'s view enum (covered by the
     // read-family test below).
     for name in [
@@ -432,7 +432,7 @@ fn retired_routes_cover_the_block_family() {
 fn retired_routes_cover_the_relationships_family() {
     // The relationships mutation family folds into `edit` on BOTH
     // entities; the related/supersedes/comment list reads fold into
-    // `list_elements`.
+    // `elements`.
     for name in [
         "doc_related_add",
         "doc_related_remove",
@@ -671,7 +671,7 @@ fn normalize_substitutes_every_relationships_family_name() {
 #[test]
 fn normalize_substitutes_every_element_list_name() {
     // Doctor --fix normalization covers all eleven list-family names,
-    // routing to `list_elements`.
+    // routing to `elements`.
     let names = [
         "doc_codeblock_list",
         "doc_details_list",
@@ -692,8 +692,8 @@ fn normalize_substitutes_every_element_list_name() {
     let (normalized, notes) = normalize_gating_config(config);
     assert_eq!(
         normalized.deny,
-        Some(vec!["list_elements".to_string(); names.len()]),
-        "every list-family name substitutes to list_elements"
+        Some(vec!["elements".to_string(); names.len()]),
+        "every list-family name substitutes to elements"
     );
     assert_eq!(notes.len(), names.len(), "one note per name: {notes:?}");
 }

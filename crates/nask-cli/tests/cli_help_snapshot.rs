@@ -366,7 +366,7 @@ fn readme_quick_start_documents_the_single_binary() {
 /// The root help's parity claim must state the direction that holds.
 /// Parity is 23 MCP tools / 21 exact pairs / 105 CLI leaves
 /// (`parity.rs` is the single source: `PARITY` = 21, `MCP_ONLY` =
-/// [`list`, `list_elements`], the rest CLI-only porcelain/host leaves) —
+/// [`list`, `elements`], the rest CLI-only porcelain/host leaves) —
 /// "Every command has a matching MCP tool" overstates the pair mapping.
 #[test]
 fn root_help_parity_claim_states_the_direction_that_holds() {
@@ -391,10 +391,7 @@ fn root_help_parity_claim_states_the_direction_that_holds() {
         nask_api::parity::PARITY.len() + nask_api::parity::CLI_ONLY.len(),
         "the CLI leaf count must equal PARITY + CLI_ONLY"
     );
-    assert_eq!(
-        nask_api::parity::MCP_ONLY,
-        ["comments", "list", "list_elements"]
-    );
+    assert_eq!(nask_api::parity::MCP_ONLY, ["comments", "list", "elements"]);
 }
 
 /// The first page (`nask --help`) carries user-facing verbs only. The

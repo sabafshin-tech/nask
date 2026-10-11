@@ -1,0 +1,101 @@
+{
+  "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Read one view of a doc or issue's elements: map lists the supported views; codeblock, details, link, wikilink, related, and subtask list items with the write-op indexes. Details: nask://reference/op.",
+  "inputSchema": {
+    "$defs": {
+      "ElementView": {
+        "description": "The view of an [`elements`] call: the `map` kind catalogue plus the\nsix element kinds a target's body carries — code blocks, details\nblocks, links, wikilinks, related entries, and subtasks. The wire\nvalues are stable lowercase tags — renames are breaking changes.\n\nFrontmatter is deliberately NOT an element kind: frontmatter reads\nabsorb into the `read` tool's `meta` view, and the `supersedes` and\ndependency edges are read there (the edge lists) or through the\n`read` tool's graph views (typed edges).",
+        "oneOf": [
+          {
+            "const": "map",
+            "description": "The target-scoped kind catalogue: the element kinds the resolved\ntarget serves, each with its section scoping. Whole-entity,\nwindowless, and tiny.",
+            "type": "string"
+          },
+          {
+            "const": "codeblock",
+            "description": "Fenced code blocks (docs only).",
+            "type": "string"
+          },
+          {
+            "const": "details",
+            "description": "Top-level `<details>` blocks (docs only).",
+            "type": "string"
+          },
+          {
+            "const": "link",
+            "description": "Markdown links of one section (docs only; section-scoped).",
+            "type": "string"
+          },
+          {
+            "const": "wikilink",
+            "description": "Wikilinks of one section (docs only; section-scoped).",
+            "type": "string"
+          },
+          {
+            "const": "related",
+            "description": "`## Related` entries (docs AND issues).",
+            "type": "string"
+          },
+          {
+            "const": "subtask",
+            "description": "The `## Subtasks` checklist (issues only).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "full_payload": {
+        "default": false,
+        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "type": "boolean"
+      },
+      "limit": {
+        "default": 20,
+        "description": "Maximum items returned (default 20; 0 is rejected)",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "offset": {
+        "default": null,
+        "description": "Skip this many items before applying `limit` (default 0)",
+        "format": "uint",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "section": {
+        "default": [],
+        "description": "Root-anchored heading path of the target section (link/wikilink\nviews only).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target": {
+        "description": "Doc id/stem/path under docs/, or an issue id (live or archived).",
+        "type": "string"
+      },
+      "view": {
+        "$ref": "#/$defs/ElementView",
+        "description": "The view to serve: the `map` kind catalogue or one element kind."
+      }
+    },
+    "required": [
+      "target",
+      "view"
+    ],
+    "type": "object"
+  },
+  "name": "elements"
+}

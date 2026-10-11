@@ -47,7 +47,7 @@ pub const TOOL_ANNOTATIONS: &[(&str, bool)] = &[
     ("issue_create", false),
     ("issue_update", false),
     ("list", false),
-    ("list_elements", false),
+    ("elements", false),
     ("read", false),
     // Non-destructive: derived state only.
     ("reindex", false),

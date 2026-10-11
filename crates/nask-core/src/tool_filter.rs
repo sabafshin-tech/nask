@@ -386,19 +386,19 @@ pub const RETIRED_TOOL_ROUTES: &[(&str, &str)] = &[
     ("doc_query", "search"),
     ("issue_query", "search"),
     // The 11 element LIST reads map to the ONE
-    // `list_elements(target, element, section?)` tool; the element value
+    // `elements(target, view, section?)` tool; the view value
     // is the route discriminator. The CLI list verbs stay live porcelain.
-    ("doc_codeblock_list", "list_elements"),
-    ("doc_details_list", "list_elements"),
-    ("doc_link_list", "list_elements"),
-    ("doc_wikilink_list", "list_elements"),
-    ("doc_related_list", "list_elements"),
-    ("issue_related_list", "list_elements"),
-    ("doc_supersedes_list", "list_elements"),
-    ("issue_supersedes_list", "list_elements"),
-    ("doc_comment_list", "list_elements"),
-    ("issue_comment_list", "list_elements"),
-    ("issue_subtask_list", "list_elements"),
+    ("doc_codeblock_list", "elements"),
+    ("doc_details_list", "elements"),
+    ("doc_link_list", "elements"),
+    ("doc_wikilink_list", "elements"),
+    ("doc_related_list", "elements"),
+    ("issue_related_list", "elements"),
+    ("doc_supersedes_list", "elements"),
+    ("issue_supersedes_list", "elements"),
+    ("doc_comment_list", "elements"),
+    ("issue_comment_list", "elements"),
+    ("issue_subtask_list", "elements"),
     // The doc_read family maps to the `read` tool's `view` enum —
     // doc_read → full, doc_toc → toc, doc_section_read → section,
     // doc_table_rows → table, doc_links → links, and doc_category_get

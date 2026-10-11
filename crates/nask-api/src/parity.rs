@@ -273,7 +273,7 @@ pub const CLI_ONLY: &[&[&str]] = &[
 
 /// MCP tools without a CLI leaf (protocol-level conveniences).
 ///
-/// `list_elements`: its MCP-side ONE tool covers the CLI-side ELEVEN
+/// `elements`: its MCP-side ONE tool covers the CLI-side ELEVEN
 /// porcelain verbs (the list family folded above into `CLI_ONLY`), so
 /// there is no single CLI leaf to map it to — the human-first CLI keeps
 /// its per-element verb grammar over the same core scanners. `list` is
@@ -293,4 +293,4 @@ pub const CLI_ONLY: &[&[&str]] = &[
 /// op-discriminated on the wire (`list`/`show`/`add`/`update`). The
 /// `update` op is wire-only — the CLI comment porcelain stays
 /// list/show/add over the same core seam.
-pub const MCP_ONLY: &[&str] = &["comments", "list", "list_elements"];
+pub const MCP_ONLY: &[&str] = &["comments", "list", "elements"];

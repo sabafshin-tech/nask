@@ -1134,7 +1134,7 @@ fn findings_digest(
 /// typed element-op tags (`properties.op.const` inside the serialized
 /// oneOf members) PLUS the flat enum values of the routed views:
 /// `properties.scope.enum` on the flat `search` schema,
-/// `properties.element` on the flat `list_elements` schema,
+/// `properties.view` on the flat `elements` schema,
 /// `properties.view` on the flat `read` schema, and
 /// `properties.kind` on the flat `list` schema; resolution across
 /// (tool, discriminator) must be UNIQUE.

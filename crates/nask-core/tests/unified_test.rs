@@ -1878,7 +1878,7 @@ fn element_edit_on_a_predirty_doc_with_consistent_marker_succeeds() {
 
 // EVERY element-op failure suggestion is transport-neutral — the CLI
 // porcelain verbs never leak into a wire-facing suggestion. Listed reads
-// are named by their `element:` vocabulary (list_elements) or the read
+// are named by their `view:` vocabulary (elements) or the read
 // views.
 
 #[test]
@@ -1906,7 +1906,7 @@ fn codeblock_and_details_index_suggestions_are_transport_neutral() {
         panic!("expected a rejection, got {error}");
     };
     let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
-    assert!(suggestion.contains("element: codeblock"), "{suggestion}");
+    assert!(suggestion.contains("view: codeblock"), "{suggestion}");
     assert!(
         !suggestion.contains("nask doc"),
         "CLI verbs must not leak: {suggestion}"
@@ -1931,7 +1931,7 @@ fn codeblock_and_details_index_suggestions_are_transport_neutral() {
         panic!("expected a rejection, got {error}");
     };
     let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
-    assert!(suggestion.contains("element: details"), "{suggestion}");
+    assert!(suggestion.contains("view: details"), "{suggestion}");
     assert!(!suggestion.contains("nask doc"), "{suggestion}");
 }
 
@@ -1941,8 +1941,8 @@ fn link_and_relations_suggestions_are_transport_neutral() {
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
 
-    // Link-edit index failure: the LINK_FALLBACK names the element:
-    // link / element: wikilink listings, never CLI verbs.
+    // Link-edit index failure: the LINK_FALLBACK names the view:
+    // link / view: wikilink listings, never CLI verbs.
     let error = unified::edit_elements(
         &vault,
         "example",
@@ -1963,7 +1963,8 @@ fn link_and_relations_suggestions_are_transport_neutral() {
         panic!("expected a rejection, got {error}");
     };
     let suggestion = rejection.ops[0].suggestion.as_deref().expect("suggestion");
-    assert!(suggestion.contains("element:"), "{suggestion}");
+    assert!(suggestion.contains("view: link"), "{suggestion}");
+    assert!(suggestion.contains("view: wikilink"), "{suggestion}");
     assert!(!suggestion.contains("nask doc"), "{suggestion}");
 }
 
@@ -4069,6 +4070,134 @@ fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
         "{listed:?}"
     );
     assert_eq!(listed.comments[1].body, "second", "{listed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// comments {op: show} — the single-comment read path (the equivalence
+// the retired element selector provided)
+// ---------------------------------------------------------------------------
+
+/// A doc with a threaded comment: `c1` with a reply, and `c2`.
+fn doc_with_thread() -> String {
+    "---\nid: NASK-tttt00\ntype: doc\ntitle: Thread\ncreated: now\nupdated: now\n---\n\n# Thread\n\n## Comments\n\n```yaml\n- id: c1\n  author: alice\n  at: \"2026-08-20T10:00:00Z\"\n  body: Top note.\n  replies:\n    - id: c1-r1\n      author: bob\n      at: \"2026-08-20T11:00:00Z\"\n      body: First reply.\n- id: c2\n  author: dave\n  at: \"2026-08-20T13:00:00Z\"\n  body: Second top.\n```\n".to_string()
+}
+
+#[test]
+fn comment_show_selects_a_top_level_comment_with_its_reply_subtree() {
+    let vault = temp_vault("show-top");
+    write_doc(&vault, "thread", &doc_with_thread());
+    let shown = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+    )
+    .expect("show selects one comment");
+    assert_eq!(shown.comments.len(), 1, "one selected comment: {shown:?}");
+    assert_eq!(shown.comments[0].id, "c1");
+    assert_eq!(shown.comments[0].body, "Top note.");
+    assert_eq!(shown.comments[0].replies.len(), 1, "{shown:?}");
+    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
+    // The single-comment arm mirrors the selection for direct consumers.
+    assert_eq!(
+        shown.comment.as_ref().map(|entry| entry.id.as_str()),
+        Some("c1")
+    );
+    assert!(shown.version.starts_with("sha256:"));
+    assert_eq!(shown.id, "NASK-tttt00");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn comment_show_selects_a_reply_by_its_own_id_with_empty_replies() {
+    let vault = temp_vault("show-reply");
+    write_doc(&vault, "thread", &doc_with_thread());
+    let shown = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c1-r1"),
+        None,
+        None,
+        None,
+    )
+    .expect("a reply selects by its own id");
+    assert_eq!(shown.comments.len(), 1, "{shown:?}");
+    assert_eq!(shown.comments[0].id, "c1-r1");
+    assert_eq!(shown.comments[0].body, "First reply.");
+    assert!(shown.comments[0].replies.is_empty(), "{shown:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn comment_show_unknown_id_rejects_loudly_naming_target_id_and_count() {
+    let vault = temp_vault("show-missing");
+    write_doc(&vault, "thread", &doc_with_thread());
+    let error = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c9"),
+        None,
+        None,
+        None,
+    )
+    .expect_err("an unknown comment id must reject loudly");
+    let message = error.to_string();
+    assert!(message.contains("c9"), "names the id: {message}");
+    assert!(message.contains("thread"), "names the target: {message}");
+    assert!(
+        message.contains("3 comment(s)"),
+        "names the thread count: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn comment_show_selects_live_and_archived_issue_comments() {
+    let vault = temp_vault("show-issue");
+    let mut issue = create_issue(&vault, "Threaded");
+    issue
+        .add_comment("Top.", "alice", "2026-08-20T10:00:00Z", None)
+        .expect("add top");
+    issue
+        .add_comment("Reply.", "bob", "2026-08-20T11:00:00Z", Some("c1"))
+        .expect("add reply");
+    nask_core::issue::write_issue(&vault, &issue).expect("write issue");
+
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+    )
+    .expect("live show");
+    assert_eq!(shown.comments[0].id, "c1");
+    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
+    assert_eq!(shown.target, TargetKind::LiveIssue);
+
+    // The archived record selects the same way.
+    let id = archive_an_issue(&vault, &issue.id);
+    let shown = unified::comments(
+        &vault,
+        &id,
+        CommentOp::Show,
+        Some("c1-r1"),
+        None,
+        None,
+        None,
+    )
+    .expect("archived show");
+    assert_eq!(shown.comments[0].id, "c1-r1");
+    assert_eq!(shown.comments[0].body, "Reply.");
+    assert_eq!(shown.target, TargetKind::ArchivedIssue);
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]

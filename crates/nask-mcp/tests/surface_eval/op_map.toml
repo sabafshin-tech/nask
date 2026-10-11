@@ -183,53 +183,53 @@ op = "docs"
 tool = "search"
 op = "issues"
 
-# The 11 element list reads route through the ONE `list_elements` tool
-# via the `element` enum param. The element value IS the route
+# The 11 element list reads route through the ONE `elements` tool
+# via the `view` enum param. The view value IS the route
 # discriminator; the entity-specific names collapse onto it
 # (related/supersedes/comment serve BOTH entities — the entity rides
 # the `target` arg, resolved by the target resolver).
 [map.doc_codeblock_list]
-tool = "list_elements"
+tool = "elements"
 op = "codeblock"
 
 [map.doc_details_list]
-tool = "list_elements"
+tool = "elements"
 op = "details"
 
 [map.doc_link_list]
-tool = "list_elements"
+tool = "elements"
 op = "link"
 
 [map.doc_wikilink_list]
-tool = "list_elements"
+tool = "elements"
 op = "wikilink"
 
 [map.doc_related_list]
-tool = "list_elements"
+tool = "elements"
 op = "related"
 
 [map.issue_related_list]
-tool = "list_elements"
+tool = "elements"
 op = "related"
 
 [map.doc_supersedes_list]
-tool = "list_elements"
+tool = "elements"
 op = "supersedes"
 
 [map.issue_supersedes_list]
-tool = "list_elements"
+tool = "elements"
 op = "supersedes"
 
 [map.doc_comment_list]
-tool = "list_elements"
+tool = "elements"
 op = "comment"
 
 [map.issue_comment_list]
-tool = "list_elements"
+tool = "elements"
 op = "comment"
 
 [map.issue_subtask_list]
-tool = "list_elements"
+tool = "elements"
 op = "subtask"
 
 # The doc_read family routes through the ONE `read` tool via the `view`

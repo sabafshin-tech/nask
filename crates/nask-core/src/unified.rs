@@ -5001,29 +5001,22 @@ pub fn kind_of(vault: &crate::vault::Vault, reference: &str) -> Result<TargetKin
 // Unified element listing
 // ---------------------------------------------------------------------------
 
-/// The element kind a [`list_elements`] call lists: comments, code
-/// blocks, details blocks, links, wikilinks, related entries,
-/// supersedes edges, dependency edges, and subtasks. The wire values
-/// are stable lowercase tags — renames are breaking changes.
+/// The view of an [`elements`] call: the `map` kind catalogue plus the
+/// six element kinds a target's body carries — code blocks, details
+/// blocks, links, wikilinks, related entries, and subtasks. The wire
+/// values are stable lowercase tags — renames are breaking changes.
 ///
 /// Frontmatter is deliberately NOT an element kind: frontmatter reads
-/// absorb into the `read` tool's `meta` view, and the supersedes and
-/// dependency edges are listed here as kinds of their own.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
+/// absorb into the `read` tool's `meta` view, and the `supersedes` and
+/// dependency edges are read there (the edge lists) or through the
+/// `read` tool's graph views (typed edges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum ListElement {
-    /// Threaded `## Comments` entries (docs AND issues).
-    Comment,
+pub enum ElementView {
+    /// The target-scoped kind catalogue: the element kinds the resolved
+    /// target serves, each with its section scoping. Whole-entity,
+    /// windowless, and tiny.
+    Map,
     /// Fenced code blocks (docs only).
     Codeblock,
     /// Top-level `<details>` blocks (docs only).
@@ -5034,57 +5027,97 @@ pub enum ListElement {
     Wikilink,
     /// `## Related` entries (docs AND issues).
     Related,
-    /// The `supersedes` / `superseded_by` frontmatter edge lists
-    /// (docs AND issues; the lists ride the envelope, `items` stays
-    /// empty).
-    Supersedes,
-    /// The `blocked_by` / `blocks` frontmatter edge lists (issues only;
-    /// the lists ride the envelope, `items` stays empty).
-    Deps,
     /// The `## Subtasks` checklist (issues only).
     Subtask,
 }
 
-impl ListElement {
-    /// The stable lowercase wire tag of this element.
+impl ElementView {
+    /// The stable lowercase wire tag of this view.
     #[must_use]
-    pub const fn tag(self) -> &'static str {
+    pub const fn wire_name(self) -> &'static str {
         match self {
-            Self::Comment => "comment",
+            Self::Map => "map",
             Self::Codeblock => "codeblock",
             Self::Details => "details",
             Self::Link => "link",
             Self::Wikilink => "wikilink",
             Self::Related => "related",
-            Self::Supersedes => "supersedes",
-            Self::Deps => "deps",
             Self::Subtask => "subtask",
         }
     }
 
-    /// Whether the retired surface served this element on the resolved
-    /// entity (the `edit` seam's `supports()` convention, read side).
-    /// Docs serve every kind except subtask and deps; issues (live or
-    /// archived) serve comment, related, supersedes, deps, and subtask;
-    /// plain Markdown is never an element-listing target.
+    /// Whether the resolved target kind serves this view (the `edit`
+    /// seam's `supports()` convention, read side). Docs serve the five
+    /// doc-legal kinds and the `map` catalogue; issues (live or
+    /// archived) serve `related`, `subtask`, and `map`; plain Markdown
+    /// serves nothing.
     #[must_use]
     pub const fn supports(self, kind: TargetKind) -> bool {
         match kind {
-            TargetKind::ImportedDoc => !matches!(self, Self::Subtask | Self::Deps),
-            TargetKind::LiveIssue | TargetKind::ArchivedIssue => matches!(
+            TargetKind::ImportedDoc => matches!(
                 self,
-                Self::Comment | Self::Related | Self::Supersedes | Self::Deps | Self::Subtask
+                Self::Map
+                    | Self::Codeblock
+                    | Self::Details
+                    | Self::Link
+                    | Self::Wikilink
+                    | Self::Related
             ),
+            TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
+                matches!(self, Self::Map | Self::Related | Self::Subtask)
+            }
             TargetKind::PlainMarkdown => false,
         }
     }
 
-    /// Whether this element's retired tool scanned the whole entity
-    /// (`true`) or a named section (`false` — the link/wikilink pair,
-    /// the only retired list tools with section scoping).
+    /// Whether this view scans the whole entity (`true`) or a named
+    /// section (`false` — the link/wikilink pair, the only
+    /// section-scoped views).
     #[must_use]
     pub const fn whole_entity(self) -> bool {
         !matches!(self, Self::Link | Self::Wikilink)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ElementView {
+    /// The view set is flat and closed; the retired values and unknown
+    /// values reject with the successor that owns the capability, never
+    /// a bare unknown-variant list.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "map" => Ok(Self::Map),
+            "codeblock" => Ok(Self::Codeblock),
+            "details" => Ok(Self::Details),
+            "link" => Ok(Self::Link),
+            "wikilink" => Ok(Self::Wikilink),
+            "related" => Ok(Self::Related),
+            "subtask" => Ok(Self::Subtask),
+            "comment" => Err(serde::de::Error::custom(
+                "the element view `comment` retired — comments are served by the `comments` \
+                 tool (`comments {op: list|show}`); the element views are map, codeblock, \
+                 details, link, wikilink, related, subtask",
+            )),
+            "supersedes" => Err(serde::de::Error::custom(
+                "the element view `supersedes` retired — supersede edges are served by the \
+                 `read` tool (`read view=meta` for the frontmatter inventory; \
+                 `read view=neighbors` or `read view=path` for typed edges); the element \
+                 views are map, codeblock, details, link, wikilink, related, subtask",
+            )),
+            "deps" => Err(serde::de::Error::custom(
+                "the element view `deps` retired — dependency edges are served by the `read` \
+                 tool (`read view=meta` for the frontmatter inventory; `read view=neighbors` \
+                 or `read view=path` for typed edges); the element views are map, codeblock, \
+                 details, link, wikilink, related, subtask",
+            )),
+            other => Err(serde::de::Error::custom(format!(
+                "unknown element view `{other}`; the element views are map, codeblock, \
+                 details, link, wikilink, related, subtask"
+            ))),
+        }
     }
 }
 
@@ -5093,8 +5126,6 @@ impl ListElement {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "element", rename_all = "lowercase")]
 pub enum ElementItem {
-    /// A threaded comment (doc or issue).
-    Comment(crate::comment::DocComment),
     /// A fenced code block (doc).
     Codeblock {
         /// 1-based index in document order (fenced blocks only).
@@ -5186,117 +5217,134 @@ pub enum ElementItem {
     },
 }
 
-/// The result of [`list_elements`]: one envelope for every element kind,
-/// carrying the entity identity, the version token, and the per-element
-/// items. The details-only `stray_closes` and the supersedes-only edge
-/// lists ride the envelope (serialized only when non-empty) so a
-/// response never carries dead fields.
+/// The view-switched result of an [`elements`] call: one enum so the ONE
+/// `elements` tool returns ONE typed surface. Internally tagged — every
+/// payload carries its `"view"` discriminator on the wire, the
+/// [`ReadViewResult`] convention.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
-pub struct ListElementsResult {
+#[serde(tag = "view", rename_all = "lowercase")]
+pub enum ElementsResult {
+    /// The target-scoped kind catalogue (no window, no items).
+    Map(ElementsMapResult),
+    /// The doc's fenced code blocks.
+    Codeblock(ElementsListing),
+    /// The doc's top-level `<details>` blocks.
+    Details(ElementsListing),
+    /// The links of one named section.
+    Link(ElementsListing),
+    /// The wikilinks of one named section.
+    Wikilink(ElementsListing),
+    /// The `## Related` entries (docs AND issues).
+    Related(ElementsListing),
+    /// The `## Subtasks` checklist (issues only).
+    Subtask(ElementsListing),
+}
+
+/// Result of the `map` view: the element kinds the resolved target
+/// serves, each with its section scoping — generated from
+/// [`ElementView::supports`], one source of truth.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct ElementsMapResult {
     /// The doc/issue id.
     pub id: String,
     /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
     /// `ArchivedIssue` — the `read` tool's convention).
     pub target: TargetKind,
-    /// The element kind listed (echo).
-    pub element: ListElement,
     /// SHA-256 version token of the entity's current bytes — the
     /// read-side token belongs on every listing, so an agent can thread
     /// it into a subsequent mutating call without a second read.
     pub version: String,
-    /// The listed elements, per kind (empty for `supersedes` — its edge
-    /// lists ride the envelope).
+    /// The supported element kinds, in catalogue order.
+    pub supported: Vec<ElementSupport>,
+}
+
+/// One `map` catalogue entry: an element kind and whether it reads a
+/// named section.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct ElementSupport {
+    /// The element kind.
+    pub view: ElementView,
+    /// Whether the kind reads one named section (the link/wikilink
+    /// pair).
+    pub section_scoped: bool,
+}
+
+/// Result of one item view: the entity identity, the version token, the
+/// applied `limit`/`offset` window beside the pre-window `total`, and
+/// the listed items. The details-only `stray_closes` rides the envelope
+/// (serialized only when non-empty) so a response never carries dead
+/// fields.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct ElementsListing {
+    /// The doc/issue id.
+    pub id: String,
+    /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
+    /// `ArchivedIssue` — the `read` tool's convention).
+    pub target: TargetKind,
+    /// SHA-256 version token of the entity's current bytes — the
+    /// read-side token belongs on every listing, so an agent can thread
+    /// it into a subsequent mutating call without a second read.
+    pub version: String,
+    /// The applied window: at most `limit` items after skipping
+    /// `offset`.
+    pub limit: usize,
+    /// The number of leading items the window skipped.
+    pub offset: usize,
+    /// The item count before the window.
+    pub total: usize,
+    /// The listed elements, per kind.
     pub items: Vec<ElementItem>,
     /// `details` only: 1-based lines of stray `</details>` tags (no
     /// matching open).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stray_closes: Vec<usize>,
-    /// `supersedes` only: the entity's `supersedes` frontmatter list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub supersedes: Vec<String>,
-    /// `supersedes` only: the entity's `superseded_by` frontmatter list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub superseded_by: Vec<String>,
-    /// `deps` only: the issue's `blocked_by` frontmatter list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blocked_by: Vec<String>,
-    /// `deps` only: the issue's `blocks` frontmatter list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blocks: Vec<String>,
 }
 
-/// Errors from [`list_elements`]. Unsupported element×entity
+/// Errors from [`elements`]. Unsupported view×entity
 /// combinations reject LOUDLY per request (the `edit` seam's
 /// `supports()` convention): a typo must never silently empty-list.
 #[derive(Debug, Error)]
-pub enum ListElementsError {
+pub enum ElementsError {
     /// The target reference could not be resolved.
     #[error(transparent)]
     Resolve(#[from] TargetError),
-    /// Plain Markdown is not an element-listing target (element lists
-    /// apply to nask docs and issues only).
+    /// Plain Markdown is not an element target (element views apply to
+    /// nask docs and issues only).
     #[error("element lists apply to nask docs and issues; {0} is plain Markdown")]
     PlainMarkdown(String),
-    /// A doc-side element was requested at an issue target.
+    /// A doc-side kind was requested at an issue target.
     #[error(
         "{element} lists apply to nask docs; issue bodies have no {element} element — \
-         issue-side elements are comment, related, supersedes, deps, subtask"
+         issue-side elements are related and subtask"
     )]
     DocOnlyElement {
-        /// The requested element's tag.
+        /// The requested view's wire tag.
         element: &'static str,
     },
-    /// The issue-side subtask element was requested at a doc target.
+    /// The issue-side subtask kind was requested at a doc target.
     #[error(
         "subtask lists apply to issues; doc bodies have no subtask element — \
          a doc has no managed `## Subtasks` checklist"
     )]
     SubtaskOnDoc,
-    /// The issue-side deps element was requested at a doc target.
-    #[error(
-        "deps lists apply to issues; dependency edges (blocked_by/blocks) are \
-         issue-to-issue — a doc has no dependency element"
-    )]
-    DepsOnDoc,
-    /// A non-empty `section` was passed for a whole-entity element.
+    /// A non-empty `section` was passed for a whole-entity view.
     #[error(
         "section scoping applies to the link and wikilink element lists; \
          {element} lists cover the whole entity — omit section"
     )]
     SectionUnsupported {
-        /// The requested element's tag.
+        /// The requested view's wire tag.
         element: &'static str,
     },
-    /// `item_id` addresses id-bearing listings only (the comment element).
-    #[error(
-        "item_id selects a comment by its id; {element} lists are not id-addressed — \
-         omit item_id"
-    )]
-    ItemIdUnsupported {
-        /// The requested element's tag.
-        element: &'static str,
-    },
-    /// The `item_id` selector named no comment in the thread.
-    #[error("comment id `{id}` not found on {target} — the thread has {count} comment(s): {known}")]
-    CommentNotFound {
-        /// The caller-facing target reference.
-        target: String,
-        /// The selected comment id.
-        id: String,
-        /// The thread's comment count (top-level entries plus replies).
-        count: usize,
-        /// The known comment ids, in thread order (comma-separated).
-        known: String,
-    },
+    /// The window's `limit` was zero (the shared paginate seam).
+    #[error(transparent)]
+    Paginate(#[from] PaginateError),
     /// The doc entity could not be read.
     #[error(transparent)]
     Doc(#[from] crate::doc::DocError),
     /// The issue entity could not be read.
     #[error(transparent)]
     Issue(#[from] crate::issue::IssueError),
-    /// The `## Comments` section is present but malformed.
-    #[error(transparent)]
-    Comment(#[from] crate::comment::CommentError),
     /// The link/wikilink section path matched nothing (the retired
     /// tools' loud `SectionNotFound` — an empty section path is the
     /// same error, never a silent whole-doc scan).
@@ -5304,88 +5352,155 @@ pub enum ListElementsError {
     Parse(#[from] crate::parse::ParseError),
 }
 
-/// List one element kind of any doc/issue target.
+/// Serve one view of a doc/issue target's elements.
 ///
 /// The entity comes from the resolved target: docs run the doc scanners,
 /// issues (live or archived) run the issue scanners. Unsupported
-/// element×entity combinations reject loudly ([`ListElementsError`]); the
-/// scanners are the existing per-element seams, so semantics are
+/// view×entity combinations reject loudly ([`ElementsError`]); the
+/// scanners are the existing per-view seams, so semantics are
 /// field-for-field faithful.
+///
+/// `map` is the target-scoped kind catalogue, generated from
+/// [`ElementView::supports`] — the same gate this seam applies.
 ///
 /// Section scoping exists only for the link/wikilink pair, which passes
 /// `section` straight to [`crate::edit_ops::link_list`] /
 /// [`crate::edit_ops::wikilink_list`] (an empty section path is their
-/// loud `SectionNotFound`, preserved); every other element covers the
+/// loud `SectionNotFound`, preserved); every other view covers the
 /// whole entity and rejects a non-empty section.
 ///
-/// `item_id` selects one comment by its id: a top-level comment with its
-/// reply subtree, or a reply by its own id (replies nest one level deep,
-/// so a selected reply carries none). The selector applies to the
-/// `comment` element only and addresses the parsed comment list — ids
-/// are stable across the stored comment format. An unknown id is a loud
-/// [`ListElementsError::CommentNotFound`] naming the target, the id, and
-/// the thread's comment count.
+/// The `limit`/`offset` window rides the shared [`paginate`] seam
+/// (`limit: 0` is the loud [`PaginateError::LimitZero`]); the result
+/// echoes the applied window beside the pre-window `total`.
 ///
 /// # Errors
 ///
-/// [`ListElementsError::Resolve`] / [`ListElementsError::PlainMarkdown`]
-/// / [`ListElementsError::DocOnlyElement`] /
-/// [`ListElementsError::SubtaskOnDoc`] /
-/// [`ListElementsError::SectionUnsupported`] /
-/// [`ListElementsError::ItemIdUnsupported`] for target and combination
-/// rejections; [`ListElementsError::CommentNotFound`] for an unknown
-/// selected id; [`ListElementsError::Doc`] / [`ListElementsError::Issue`]
-/// / [`ListElementsError::Comment`] / [`ListElementsError::Parse`] for
-/// entity reads and section scans.
-pub fn list_elements(
+/// [`ElementsError::Resolve`] / [`ElementsError::PlainMarkdown`] /
+/// [`ElementsError::DocOnlyElement`] / [`ElementsError::SubtaskOnDoc`] /
+/// [`ElementsError::SectionUnsupported`] for target and combination
+/// rejections; [`ElementsError::Paginate`] for `limit: 0`;
+/// [`ElementsError::Doc`] / [`ElementsError::Issue`] /
+/// [`ElementsError::Parse`] for entity reads and section scans.
+pub fn elements(
     vault: &crate::vault::Vault,
     reference: &str,
-    element: ListElement,
+    view: ElementView,
     section: &[&str],
-    item_id: Option<&str>,
-) -> Result<ListElementsResult, ListElementsError> {
+    limit: usize,
+    offset: usize,
+) -> Result<ElementsResult, ElementsError> {
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
     if kind == TargetKind::PlainMarkdown {
-        return Err(ListElementsError::PlainMarkdown(reference.to_string()));
+        return Err(ElementsError::PlainMarkdown(reference.to_string()));
     }
-    if !element.supports(kind) {
-        return Err(match element {
-            ListElement::Subtask => ListElementsError::SubtaskOnDoc,
-            ListElement::Deps => ListElementsError::DepsOnDoc,
-            other => ListElementsError::DocOnlyElement {
-                element: other.tag(),
+    if !view.supports(kind) {
+        return Err(match view {
+            ElementView::Subtask => ElementsError::SubtaskOnDoc,
+            other => ElementsError::DocOnlyElement {
+                element: other.wire_name(),
             },
         });
     }
-    if element.whole_entity() && !section.is_empty() {
-        return Err(ListElementsError::SectionUnsupported {
-            element: element.tag(),
+    if view.whole_entity() && !section.is_empty() {
+        return Err(ElementsError::SectionUnsupported {
+            element: view.wire_name(),
         });
     }
-    if item_id.is_some() && element != ListElement::Comment {
-        return Err(ListElementsError::ItemIdUnsupported {
-            element: element.tag(),
-        });
-    }
-    let mut result = match kind {
+    match kind {
         TargetKind::ImportedDoc => {
             let doc = crate::doc::read_doc(vault, reference)?;
             let id = doc.field_str("id").unwrap_or_else(|| reference.to_string());
             let version = doc.version();
-            assemble_doc_listing(&doc, id, element, section, &doc.doc.body, version)?
+            if view == ElementView::Map {
+                return Ok(ElementsResult::Map(catalogue(id, kind, version)));
+            }
+            let listing = ElementsListing {
+                id,
+                target: kind,
+                version,
+                limit,
+                offset,
+                total: 0,
+                items: Vec::new(),
+                stray_closes: Vec::new(),
+            };
+            let listing = assemble_doc_listing(&doc, view, section, &doc.doc.body, listing)?;
+            finish_window(view, listing)
         }
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
             let id = target.identifier().unwrap_or(reference).to_string();
             let issue = crate::issue::read_issue(vault, reference)?;
-            assemble_issue_listing(issue, id, kind, element)
+            let version = issue.version();
+            if view == ElementView::Map {
+                return Ok(ElementsResult::Map(catalogue(id, kind, version)));
+            }
+            let listing = ElementsListing {
+                id,
+                target: kind,
+                version,
+                limit,
+                offset,
+                total: 0,
+                items: Vec::new(),
+                stray_closes: Vec::new(),
+            };
+            let listing = assemble_issue_listing(&issue, view, listing);
+            finish_window(view, listing)
         }
         TargetKind::PlainMarkdown => unreachable!("rejected above"),
-    };
-    if let Some(item_id) = item_id {
-        result.items = select_comment_item(result.items, item_id, reference)?;
     }
-    Ok(result)
+}
+
+/// The target-scoped kind catalogue: every element kind the target kind
+/// serves, each with its section scoping — generated from
+/// [`ElementView::supports`], never a duplicated support literal.
+fn catalogue(id: String, target: TargetKind, version: String) -> ElementsMapResult {
+    let supported = [
+        ElementView::Codeblock,
+        ElementView::Details,
+        ElementView::Link,
+        ElementView::Wikilink,
+        ElementView::Related,
+        ElementView::Subtask,
+    ]
+    .into_iter()
+    .filter(|view| view.supports(target))
+    .map(|view| ElementSupport {
+        view,
+        section_scoped: !view.whole_entity(),
+    })
+    .collect();
+    ElementsMapResult {
+        id,
+        target,
+        version,
+        supported,
+    }
+}
+
+/// Apply the window to an assembled listing: `total` reports the
+/// pre-window count, the items are the `offset`-skipped `limit`-capped
+/// page, and the view names the result arm.
+fn finish_window(
+    view: ElementView,
+    mut listing: ElementsListing,
+) -> Result<ElementsResult, ElementsError> {
+    listing.total = listing.items.len();
+    listing.items = paginate(
+        std::mem::take(&mut listing.items),
+        Some(listing.limit),
+        listing.offset,
+    )?;
+    Ok(match view {
+        ElementView::Codeblock => ElementsResult::Codeblock(listing),
+        ElementView::Details => ElementsResult::Details(listing),
+        ElementView::Link => ElementsResult::Link(listing),
+        ElementView::Wikilink => ElementsResult::Wikilink(listing),
+        ElementView::Related => ElementsResult::Related(listing),
+        ElementView::Subtask => ElementsResult::Subtask(listing),
+        ElementView::Map => unreachable!("the catalogue carries no window"),
+    })
 }
 
 /// The op of a [`comments`] call: enumerate the thread, fetch one comment
@@ -5446,10 +5561,34 @@ pub struct CommentsResult {
 /// Errors from a [`comments`] call.
 #[derive(Debug, Error)]
 pub enum CommentsError {
-    /// The target/listing read failed (resolution, unsupported target,
-    /// unknown selected id).
+    /// The target reference could not be resolved.
     #[error(transparent)]
-    List(#[from] ListElementsError),
+    Resolve(#[from] TargetError),
+    /// Plain Markdown carries no comment thread (comments apply to
+    /// nask docs and issues only).
+    #[error("comments apply to nask docs and issues; {0} is plain Markdown")]
+    PlainMarkdown(String),
+    /// The doc entity could not be read.
+    #[error(transparent)]
+    Doc(#[from] crate::doc::DocError),
+    /// The issue entity could not be read.
+    #[error(transparent)]
+    Issue(#[from] crate::issue::IssueError),
+    /// The `## Comments` section is present but malformed.
+    #[error(transparent)]
+    Comment(#[from] crate::comment::CommentError),
+    /// The selected comment id named no comment in the thread.
+    #[error("comment id `{id}` not found on {target} — the thread has {count} comment(s): {known}")]
+    CommentNotFound {
+        /// The caller-facing target reference.
+        target: String,
+        /// The selected comment id.
+        id: String,
+        /// The thread's comment count (top-level entries plus replies).
+        count: usize,
+        /// The known comment ids, in thread order (comma-separated).
+        known: String,
+    },
     /// The mutating op's versioned write failed.
     #[error(transparent)]
     Edit(#[from] UnifiedEditError),
@@ -5470,12 +5609,23 @@ pub enum CommentsError {
 /// seam (the same versioned write, author chain, and entity routing the
 /// `edit` tool uses).
 ///
+/// `show` selects one comment by its id: a top-level comment with its
+/// reply subtree, or a reply by its own id (replies nest one level
+/// deep, so a selected reply carries none). The selector addresses the
+/// parsed comment list — ids are stable across the stored comment
+/// format. An unknown id is a loud
+/// [`CommentsError::CommentNotFound`] naming the target, the id, and
+/// the thread's comment count.
+///
 /// # Errors
 ///
-/// [`CommentsError::List`] for target/listing failures (including an
-/// unknown selected id); [`CommentsError::Edit`] for a rejected or stale
-/// mutation; [`CommentsError::Missing`] when `add`/`update` lack their
-/// required arguments.
+/// [`CommentsError::Resolve`] / [`CommentsError::PlainMarkdown`] for
+/// target rejection; [`CommentsError::CommentNotFound`] for an unknown
+/// selected id; [`CommentsError::Doc`] / [`CommentsError::Issue`] /
+/// [`CommentsError::Comment`] for entity reads and thread parses;
+/// [`CommentsError::Edit`] for a rejected or stale mutation;
+/// [`CommentsError::Missing`] when `add`/`update` lack their required
+/// arguments.
 pub fn comments(
     vault: &crate::vault::Vault,
     reference: &str,
@@ -5485,26 +5635,7 @@ pub fn comments(
     reply_to: Option<&str>,
     expect_version: Option<&str>,
 ) -> Result<CommentsResult, CommentsError> {
-    let read_thread = |item_id: Option<&str>| -> Result<CommentsResult, CommentsError> {
-        let listing = list_elements(vault, reference, ListElement::Comment, &[], item_id)?;
-        let comments: Vec<crate::comment::DocComment> = listing
-            .items
-            .into_iter()
-            .filter_map(|item| match item {
-                ElementItem::Comment(comment) => Some(comment),
-                _ => None,
-            })
-            .collect();
-        Ok(CommentsResult {
-            id: listing.id,
-            target: listing.target,
-            op,
-            version: listing.version,
-            comments,
-            comment: None,
-            changed: false,
-        })
-    };
+    let read_thread = |selected: Option<&str>| read_comment_thread(vault, reference, op, selected);
     match op {
         CommentOp::List => read_thread(None),
         CommentOp::Show => {
@@ -5578,6 +5709,52 @@ pub fn comments(
     }
 }
 
+/// Read the resolved target's comment thread (optionally narrowed to one
+/// selected comment id) and assemble the [`CommentsResult`] for `op`.
+///
+/// One disk read per call: docs scan their body's managed `## Comments`
+/// section, issues (live or archived) carry the materialized thread.
+fn read_comment_thread(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    op: CommentOp,
+    selected: Option<&str>,
+) -> Result<CommentsResult, CommentsError> {
+    let target = crate::target::resolve(vault, reference)?;
+    let kind = target.kind();
+    if kind == TargetKind::PlainMarkdown {
+        return Err(CommentsError::PlainMarkdown(reference.to_string()));
+    }
+    let (id, version, comments) = match kind {
+        TargetKind::ImportedDoc => {
+            let doc = crate::doc::read_doc(vault, reference)?;
+            let id = doc.field_str("id").unwrap_or_else(|| reference.to_string());
+            let version = doc.version();
+            let comments = crate::comment::comments(&doc.doc.body)?;
+            (id, version, comments)
+        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
+            let id = target.identifier().unwrap_or(reference).to_string();
+            let issue = crate::issue::read_issue(vault, reference)?;
+            (id, issue.version(), issue.comments)
+        }
+        TargetKind::PlainMarkdown => unreachable!("rejected above"),
+    };
+    let comments = match selected {
+        Some(selected) => select_comment(&comments, selected, reference)?,
+        None => comments,
+    };
+    Ok(CommentsResult {
+        id,
+        target: kind,
+        op,
+        version,
+        comments,
+        comment: None,
+        changed: false,
+    })
+}
+
 /// Every comment id in a thread, top-level entries and replies.
 fn comment_ids(comments: &[crate::comment::DocComment]) -> Vec<String> {
     let mut ids = Vec::new();
@@ -5606,31 +5783,24 @@ fn find_by_id(
     None
 }
 
-/// Apply the `item_id` selector to an assembled comment listing: the
-/// matching top-level comment (with its reply subtree) or reply is kept
-/// as the single item; an unknown id rejects loudly with the target, the
-/// id, and the thread's comment count (top-level entries plus replies),
-/// so the caller can correct the id without a second listing.
-fn select_comment_item(
-    items: Vec<ElementItem>,
-    item_id: &str,
+/// Apply the `show` selection to a parsed thread: the matching
+/// top-level comment (with its reply subtree) or reply is kept as the
+/// single entry; an unknown id rejects loudly with the target, the id,
+/// and the thread's comment count (top-level entries plus replies), so
+/// the caller can correct the id without a second read.
+fn select_comment(
+    comments: &[crate::comment::DocComment],
+    comment_id: &str,
     reference: &str,
-) -> Result<Vec<ElementItem>, ListElementsError> {
-    let comments: Vec<crate::comment::DocComment> = items
-        .into_iter()
-        .filter_map(|item| match item {
-            ElementItem::Comment(comment) => Some(comment),
-            _ => None,
-        })
-        .collect();
-    if let Some(comment) = comments.iter().find(|comment| comment.id == item_id) {
-        return Ok(vec![ElementItem::Comment(comment.clone())]);
+) -> Result<Vec<crate::comment::DocComment>, CommentsError> {
+    if let Some(comment) = comments.iter().find(|comment| comment.id == comment_id) {
+        return Ok(vec![comment.clone()]);
     }
     if let Some(reply) = comments
         .iter()
-        .find_map(|comment| comment.replies.iter().find(|reply| reply.id == item_id))
+        .find_map(|comment| comment.replies.iter().find(|reply| reply.id == comment_id))
     {
-        return Ok(vec![ElementItem::Comment(reply.clone())]);
+        return Ok(vec![reply.clone()]);
     }
     let known: Vec<&str> = comments
         .iter()
@@ -5639,9 +5809,9 @@ fn select_comment_item(
                 .chain(comment.replies.iter().map(|reply| reply.id.as_str()))
         })
         .collect();
-    Err(ListElementsError::CommentNotFound {
+    Err(CommentsError::CommentNotFound {
         target: reference.to_string(),
-        id: item_id.to_string(),
+        id: comment_id.to_string(),
         count: known.len(),
         known: known.join(", "),
     })
@@ -5654,32 +5824,19 @@ fn select_comment_item(
 /// [`crate::doc::Doc::doc`] `to_markdown()` — the FULL document text —
 /// matching the retired `doc_codeblock_list`/`doc_details_list` handlers,
 /// the unchanged CLI porcelain, and the `edit` seam's coordinate space
-/// (file-relative line/offset values). The link/wikilink/comment/related
-/// arms scan `body` — also the retired handlers' text — so their values
-/// are body-relative, as they always were.
+/// (file-relative line/offset values). The link/wikilink/related arms
+/// scan `body` — also the retired handlers' text — so their values are
+/// body-relative, as they always were.
 fn assemble_doc_listing(
     doc: &crate::doc::Doc,
-    id: String,
-    element: ListElement,
+    view: ElementView,
     section: &[&str],
     body: &str,
-    version: String,
-) -> Result<ListElementsResult, ListElementsError> {
-    let mut result = ListElementsResult {
-        id,
-        target: TargetKind::ImportedDoc,
-        element,
-        version,
-        items: Vec::new(),
-        stray_closes: Vec::new(),
-        supersedes: Vec::new(),
-        superseded_by: Vec::new(),
-        blocked_by: Vec::new(),
-        blocks: Vec::new(),
-    };
-    match element {
-        ListElement::Codeblock => {
-            result.items = crate::codeblock::codeblocks(&doc.doc.to_markdown())
+    mut listing: ElementsListing,
+) -> Result<ElementsListing, ElementsError> {
+    match view {
+        ElementView::Codeblock => {
+            listing.items = crate::codeblock::codeblocks(&doc.doc.to_markdown())
                 .into_iter()
                 .map(|block| ElementItem::Codeblock {
                     index: block.index,
@@ -5693,10 +5850,10 @@ fn assemble_doc_listing(
                 })
                 .collect();
         }
-        ListElement::Details => {
+        ElementView::Details => {
             let scan = crate::details::details_blocks(&doc.doc.to_markdown());
-            result.stray_closes = scan.stray_closes;
-            result.items = scan
+            listing.stray_closes = scan.stray_closes;
+            listing.items = scan
                 .blocks
                 .into_iter()
                 .map(|block| ElementItem::Details {
@@ -5713,8 +5870,8 @@ fn assemble_doc_listing(
                 })
                 .collect();
         }
-        ListElement::Link => {
-            result.items = crate::edit_ops::link_list(body, section)?
+        ElementView::Link => {
+            listing.items = crate::edit_ops::link_list(body, section)?
                 .into_iter()
                 .map(|link| ElementItem::Link {
                     index: link.index,
@@ -5723,8 +5880,8 @@ fn assemble_doc_listing(
                 })
                 .collect();
         }
-        ListElement::Wikilink => {
-            result.items = crate::edit_ops::wikilink_list(body, section)?
+        ElementView::Wikilink => {
+            listing.items = crate::edit_ops::wikilink_list(body, section)?
                 .into_iter()
                 .map(|link| ElementItem::Wikilink {
                     index: link.index,
@@ -5733,14 +5890,8 @@ fn assemble_doc_listing(
                 })
                 .collect();
         }
-        ListElement::Comment => {
-            result.items = crate::comment::comments(body)?
-                .into_iter()
-                .map(ElementItem::Comment)
-                .collect();
-        }
-        ListElement::Related => {
-            result.items = crate::edit_ops::related_list(body)
+        ElementView::Related => {
+            listing.items = crate::edit_ops::related_list(body)
                 .into_iter()
                 .map(|entry| ElementItem::Related {
                     index: entry.index,
@@ -5753,49 +5904,25 @@ fn assemble_doc_listing(
                 })
                 .collect();
         }
-        ListElement::Supersedes => {
-            result.supersedes = crate::links::doc_string_list(doc, "supersedes");
-            result.superseded_by = crate::links::doc_string_list(doc, "superseded_by");
-        }
-        ListElement::Deps | ListElement::Subtask => {
+        ElementView::Map | ElementView::Subtask => {
             unreachable!("rejected by supports() for docs")
         }
     }
-    Ok(result)
+    Ok(listing)
 }
 
-/// Run the issue-side scanner for the element and assemble the envelope
-/// (live and archived issues share one path — `issue::read_issue`
-/// already materialized the record; issue-side elements are all
-/// whole-entity, the section gate rejects them before this runs).
+/// Run the issue-side scanner for the view and fill the listing (live
+/// and archived issues share one path — `issue::read_issue` already
+/// materialized the record; issue-side views are all whole-entity, the
+/// section gate rejects them before this runs).
 fn assemble_issue_listing(
-    issue: crate::issue::Issue,
-    id: String,
-    kind: TargetKind,
-    element: ListElement,
-) -> ListElementsResult {
-    let mut result = ListElementsResult {
-        id,
-        target: kind,
-        element,
-        version: issue.version(),
-        items: Vec::new(),
-        stray_closes: Vec::new(),
-        supersedes: Vec::new(),
-        superseded_by: Vec::new(),
-        blocked_by: Vec::new(),
-        blocks: Vec::new(),
-    };
-    match element {
-        ListElement::Comment => {
-            result.items = issue
-                .comments
-                .into_iter()
-                .map(ElementItem::Comment)
-                .collect();
-        }
-        ListElement::Subtask => {
-            result.items = crate::subtask::subtasks(&issue.body)
+    issue: &crate::issue::Issue,
+    view: ElementView,
+    mut listing: ElementsListing,
+) -> ElementsListing {
+    match view {
+        ElementView::Subtask => {
+            listing.items = crate::subtask::subtasks(&issue.body)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|item| ElementItem::Subtask {
@@ -5805,8 +5932,8 @@ fn assemble_issue_listing(
                 })
                 .collect();
         }
-        ListElement::Related => {
-            result.items = crate::edit_ops::related_list(&issue.body)
+        ElementView::Related => {
+            listing.items = crate::edit_ops::related_list(&issue.body)
                 .into_iter()
                 .map(|entry| ElementItem::Related {
                     index: entry.index,
@@ -5819,20 +5946,13 @@ fn assemble_issue_listing(
                 })
                 .collect();
         }
-        ListElement::Supersedes => {
-            result.supersedes = issue.supersedes;
-            result.superseded_by = issue.superseded_by;
-        }
-        ListElement::Deps => {
-            result.blocked_by = issue.blocked_by;
-            result.blocks = issue.blocks;
-        }
-        ListElement::Codeblock
-        | ListElement::Details
-        | ListElement::Link
-        | ListElement::Wikilink => unreachable!("rejected by supports() for issues"),
+        ElementView::Map
+        | ElementView::Codeblock
+        | ElementView::Details
+        | ElementView::Link
+        | ElementView::Wikilink => unreachable!("rejected by supports() for issues"),
     }
-    result
+    listing
 }
 
 // ---------------------------------------------------------------------------

@@ -2441,8 +2441,9 @@ enum CommentFamily {
 }
 
 /// `doc comment show` / `issue comment show`: print one comment by its
-/// id through the shared `list_elements` selector (a top-level comment
-/// prints threaded with its reply subtree; a reply prints on its own).
+/// id through the shared `comments` seam (`op: show` — a top-level
+/// comment prints threaded with its reply subtree; a reply prints on its
+/// own).
 fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     let kind = nask_core::target::resolve(&vault, id)?.kind();
@@ -2462,20 +2463,17 @@ fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow
              use `doc comment show` for docs"
         ),
     }
-    let listing = nask_core::unified::list_elements(
+    let result = nask_core::unified::comments(
         &vault,
         id,
-        nask_core::unified::ListElement::Comment,
-        &[],
+        nask_core::unified::CommentOp::Show,
         Some(comment_id),
+        None,
+        None,
+        None,
     )?;
-    let comment = listing
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            nask_core::unified::ElementItem::Comment(comment) => Some(comment),
-            _ => None,
-        })
+    let comment = result
+        .comment
         .context("the selected comment is missing from the listing")?;
     print_comment_thread(std::slice::from_ref(&comment));
     Ok(())

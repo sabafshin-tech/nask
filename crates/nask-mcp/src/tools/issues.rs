@@ -4,7 +4,7 @@
 //! Issue lifecycle tools: create/update, and linked-commit capture.
 //!
 //! Subtask listing is served by the unified
-//! `list_elements(target, element: "subtask")` read, and the issue
+//! `elements(target, view: "subtask")` read, and the issue
 //! listing by the unified `list` tool (the `tools::listing` module —
 //! the issue-arm summary rendering lives there, over the shared core
 //! `filter_issues`/`sort_issues`). `issue_update` carries the `subtask`
@@ -580,7 +580,7 @@ where
 pub struct IssueUpdateArgs {
     /// Issue id.
     //
-    // The `target` alias — read/edit/list_elements name the
+    // The `target` alias — read/edit/elements name the
     // subject `target`; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,

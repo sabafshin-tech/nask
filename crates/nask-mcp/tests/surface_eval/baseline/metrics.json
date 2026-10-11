@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 77549.0,
+      "measured": 77340.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19388.0,
+      "measured": 19335.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -44,7 +44,7 @@
       "expected_note": "conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
     },
     "mean_c": {
-      "measured": 0.4907089994223231,
+      "measured": 0.4885917771293266,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
@@ -357,11 +357,11 @@
       "family": "links",
       "outcome": "UNIQUE",
       "winners": [
-        "list_elements/link"
+        "elements/link"
       ],
       "expect_tool": "doc_link_list",
       "relaxed": false,
-      "candidates": 9
+      "candidates": 7
     },
     {
       "id": "link-graph-view",
@@ -647,7 +647,7 @@
       "a": "config",
       "b": "config_set",
       "nsim": 1.0,
-      "dsim": 0.25319941158372367,
+      "dsim": 0.25512603917085486,
       "ssim": 0.5
     },
     {
@@ -665,7 +665,7 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 342442,
+    "served_total_bytes": 344329,
     "entries": [
       {
         "uri": "nask://schema",
@@ -791,13 +791,13 @@
         "uri": "nask://config/reference",
         "name": "Configuration reference",
         "description_bytes": 163,
-        "served_bytes": 10418
+        "served_bytes": 11140
       },
       {
         "uri": "nask://config/overview",
         "name": "Configuration overview",
         "description_bytes": 74,
-        "served_bytes": 4976
+        "served_bytes": 6141
       },
       {
         "uri": "nask://config/doc-types",

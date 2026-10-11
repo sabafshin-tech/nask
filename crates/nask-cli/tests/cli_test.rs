@@ -22744,7 +22744,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
 
     // doctor --fix repairs the config: the retired line-trio names
     // normalize to the surviving line ops, the query pair routes to the
-    // `search` tool, the list family routes to `list_elements`, the read
+    // `search` tool, the list family routes to `elements`, the read
     // family routes to `read`, and the listing pair + subtask toggle
     // route to `list` / `issue_update`.
     let fix = nask()
@@ -22783,7 +22783,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     assert!(
         fix_out.contains("edit")
             && fix_out.contains("search")
-            && fix_out.contains("list_elements")
+            && fix_out.contains("elements")
             && fix_out.contains("read")
             && fix_out.contains("issue_update"),
         "fix names the successor tools: {fix_out}"
@@ -22798,7 +22798,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     assert!(
         rewritten.contains("edit")
             && rewritten.contains("search")
-            && rewritten.contains("list_elements")
+            && rewritten.contains("elements")
             && rewritten.contains("read")
             && rewritten.contains("issue_update"),
         "the successors are in the config: {rewritten}"

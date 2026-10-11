@@ -297,7 +297,7 @@ fn vault_guide_never_advertises_retired_mcp_tool_names() {
         assert!(
             matches!(
                 *successor,
-                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+                "edit" | "search" | "elements" | "read" | "list" | "issue_update"
             ),
             "every fold routes into a live successor tool: {retired} -> {successor}"
         );
@@ -521,16 +521,16 @@ fn op_reference_never_advertises_retired_mcp_tool_names() {
         "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
     );
     for (retired, successor) in routes {
-        // `search`, `list_elements`, `read`, `list`, and `issue_update`
+        // `search`, `elements`, `read`, `list`, and `issue_update`
         // join `edit` as live fold successors (the query pair folds into
-        // search's scope param; the list reads fold into list_elements's
-        // element param; the read family folds into read's view param;
+        // search's scope param; the list reads fold into elements's
+        // view param; the read family folds into read's view param;
         // the entity listings fold into list's kind param; the subtask
         // toggle folds into issue_update's subtask op).
         assert!(
             matches!(
                 *successor,
-                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+                "edit" | "search" | "elements" | "read" | "list" | "issue_update"
             ),
             "every fold routes into a live successor tool: {retired} -> {successor}"
         );

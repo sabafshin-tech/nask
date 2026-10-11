@@ -603,14 +603,13 @@ async fn markdown_view_content_gate_and_full_payload_escape() -> anyhow::Result<
     Ok(())
 }
 
-/// The `item_id` selector returns one comment (with
-/// its reply subtree), rejects an unknown id loudly naming the target,
-/// the id, and the thread count, and a selection over the content gate
-/// ships the summary in `content` plus the payload in
-/// `structuredContent`.
+/// `comments {op: show}` returns one comment (with its reply subtree),
+/// rejects an unknown id loudly naming the target, the id, and the
+/// thread count, and a selection over the content gate ships the
+/// summary in `content` plus the payload in `structuredContent`.
 #[tokio::test]
-async fn list_elements_item_id_selects_one_comment_and_gates_correctly() -> anyhow::Result<()> {
-    let root = temp_vault_with_actor("comment-item-id", "mcp-commenter");
+async fn comments_show_selects_one_comment_and_gates_correctly() -> anyhow::Result<()> {
+    let root = temp_vault_with_actor("comment-show", "mcp-commenter");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     let created = client
@@ -663,10 +662,10 @@ async fn list_elements_item_id_selects_one_comment_and_gates_correctly() -> anyh
     // Selecting c1 returns just c1 with its reply subtree.
     let selected = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
+            CallToolRequestParams::new("comments").with_arguments(args(&json!({
                 "target": id,
-                "element": "comment",
-                "item_id": "c1",
+                "op": "show",
+                "comment_id": "c1",
             }))),
         )
         .await?;
@@ -676,10 +675,13 @@ async fn list_elements_item_id_selects_one_comment_and_gates_correctly() -> anyh
         first_text(&selected)
     );
     let payload = selected.structured_content.clone().expect("structured");
-    let items = payload["items"].as_array().expect("items");
-    assert_eq!(items.len(), 1, "one selected item: {payload}");
-    assert_eq!(items[0]["id"], "c1");
-    assert_eq!(items[0]["replies"][0]["id"], "c1-r1");
+    let comments = payload["comments"].as_array().expect("comments");
+    assert_eq!(comments.len(), 1, "one selected comment: {payload}");
+    assert_eq!(comments[0]["id"], "c1");
+    assert_eq!(comments[0]["replies"][0]["id"], "c1-r1");
+    // The single-comment arm mirrors the selection.
+    assert_eq!(payload["comment"]["id"], "c1", "{payload}");
+    assert_eq!(payload["op"], "show", "{payload}");
 
     // Over the gate: the summary rides `content`, the payload stays in
     // structuredContent; `full_payload: true` restores.
@@ -688,10 +690,10 @@ async fn list_elements_item_id_selects_one_comment_and_gates_correctly() -> anyh
     assert_eq!(summary["summary"], true, "gated selection: {text}");
     let restored = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
+            CallToolRequestParams::new("comments").with_arguments(args(&json!({
                 "target": id,
-                "element": "comment",
-                "item_id": "c1",
+                "op": "show",
+                "comment_id": "c1",
                 "full_payload": true,
             }))),
         )
@@ -704,24 +706,24 @@ async fn list_elements_item_id_selects_one_comment_and_gates_correctly() -> anyh
     // The reply selects by its own id (empty replies).
     let reply = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
+            CallToolRequestParams::new("comments").with_arguments(args(&json!({
                 "target": id,
-                "element": "comment",
-                "item_id": "c1-r1",
+                "op": "show",
+                "comment_id": "c1-r1",
             }))),
         )
         .await?;
     let payload = reply.structured_content.expect("structured");
-    assert_eq!(payload["items"][0]["id"], "c1-r1");
-    assert!(payload["items"][0].get("replies").is_none());
+    assert_eq!(payload["comments"][0]["id"], "c1-r1");
+    assert!(payload["comments"][0].get("replies").is_none());
 
     // An unknown id is a loud typed rejection naming target/id/count.
     let missing = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
+            CallToolRequestParams::new("comments").with_arguments(args(&json!({
                 "target": id,
-                "element": "comment",
-                "item_id": "c9",
+                "op": "show",
+                "comment_id": "c9",
             }))),
         )
         .await?;
@@ -2901,7 +2903,7 @@ async fn doc_create_category_param_with_body_override_succeeds() -> anyhow::Resu
 }
 
 #[tokio::test]
-async fn list_elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<()> {
+async fn elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<()> {
     let root = temp_vault("codeblocks");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
@@ -2930,8 +2932,8 @@ async fn list_elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<(
     // offsets and the closed flag.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "codeblock"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": id, "view": "codeblock"}))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
@@ -3235,7 +3237,7 @@ fn find_op_variant<'a>(value: &'a serde_json::Value, tag: &str) -> Option<&'a se
 }
 
 #[tokio::test]
-async fn list_elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
+async fn elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
     let root = temp_vault("details");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
@@ -3264,8 +3266,8 @@ async fn list_elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()>
     // byte offsets and the closed flag.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "details"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": id, "view": "details"}))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
@@ -3462,13 +3464,13 @@ async fn list_elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Result<()> {
-    let root = temp_vault("list-elements");
+async fn elements_serves_the_seven_views_across_entities() -> anyhow::Result<()> {
+    let root = temp_vault("elements-views");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     // A doc with a codeblock, a details block, links + wikilinks in a
-    // section, and a related entry; plus supersedes frontmatter on both
-    // entities (the unified list_elements tool).
+    // section, and a related entry; plus an issue with a subtasks
+    // checklist (the unified elements tool).
     let created = client
         .call_tool(
             CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
@@ -3491,8 +3493,8 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     // codeblock listing (doc side): items tagged `element: codeblock`.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "codeblock"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "codeblock"
             }))),
         )
         .await?;
@@ -3500,7 +3502,7 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     let json = listed.structured_content.expect("structured content");
     assert_eq!(json["id"], doc_id.as_str());
     assert_eq!(json["target"], "doc");
-    assert_eq!(json["element"], "codeblock");
+    assert_eq!(json["view"], "codeblock");
     assert!(
         json["version"]
             .as_str()
@@ -3516,8 +3518,8 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     // details listing carries stray_closes at the envelope.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "details"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "details"
             }))),
         )
         .await?;
@@ -3536,8 +3538,8 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     // link listing is section-scoped (root-anchored heading path).
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "link", "section": ["Elements", "Refs"]
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "link", "section": ["Elements", "Refs"]
             }))),
         )
         .await?;
@@ -3552,8 +3554,8 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     // wikilink listing (same section scope).
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "wikilink", "section": ["Elements", "Refs"]
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "wikilink", "section": ["Elements", "Refs"]
             }))),
         )
         .await?;
@@ -3565,23 +3567,57 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     assert_eq!(items[0]["target"], "TEST-iss001");
     assert_eq!(items[0]["alias"], "tracked");
 
-    // comment listing on the doc (empty — no comments yet).
+    // the `map` catalogue on the doc lists the doc-legal views with
+    // their section scoping.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "comment"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "map"
             }))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let json = listed.structured_content.expect("structured content");
-    assert_eq!(json["items"].as_array().expect("items").len(), 0);
+    assert_eq!(json["view"], "map");
+    let supported: Vec<&str> = json["supported"]
+        .as_array()
+        .expect("supported")
+        .iter()
+        .map(|entry| entry["view"].as_str().expect("view tag"))
+        .collect();
+    assert_eq!(
+        supported,
+        ["codeblock", "details", "link", "wikilink", "related"],
+        "{json:?}"
+    );
+
+    // The retired `comment` view rejects loudly naming the comments tool
+    // (a schema-level rejection, never an empty-listing door).
+    let retired = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "comment"
+            }))),
+        )
+        .await;
+    let message = match retired {
+        Err(error) => error.to_string(),
+        Ok(result) => {
+            assert!(
+                result.is_error.unwrap_or(false),
+                "the retired comment view must reject: {}",
+                first_text(&result)
+            );
+            first_text(&result)
+        }
+    };
+    assert!(message.contains("comments"), "{message}");
 
     // related listing on the doc.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "related"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "related"
             }))),
         )
         .await?;
@@ -3593,21 +3629,7 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     assert_eq!(items[0]["kind"], "link");
     assert_eq!(items[0]["target"], "https://example.com/t");
 
-    // supersedes listing on the doc: edge lists ride the envelope
-    // (omitted when empty — skip-when-empty).
-    let listed = client
-        .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "supersedes"
-            }))),
-        )
-        .await?;
-    assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
-    let json = listed.structured_content.expect("structured content");
-    assert!(json.get("supersedes").is_none(), "{json:?}");
-    assert!(json.get("superseded_by").is_none(), "{json:?}");
-
-    // Issue side: subtask + comment + related + supersedes on a live issue.
+    // Issue side: subtask + related on a live issue.
     let issue = client
         .call_tool(
             CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
@@ -3624,8 +3646,8 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": issue_id, "element": "subtask"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": issue_id, "view": "subtask"
             }))),
         )
         .await?;
@@ -3640,45 +3662,29 @@ async fn list_elements_serves_all_eight_kinds_across_entities() -> anyhow::Resul
     assert_eq!(items[1]["done"], false);
     assert_eq!(items[1]["text"], "two");
 
-    // comment listing on the issue.
+    // related on the issue (empty but valid).
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": issue_id, "element": "comment"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": issue_id, "view": "related"
             }))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     assert_eq!(
-        listed.structured_content.expect("comments")["items"]
+        listed.structured_content.expect("related")["items"]
             .as_array()
             .expect("items")
             .len(),
         0
     );
 
-    // related + supersedes on the issue (empty but valid).
-    for element in ["related", "supersedes"] {
-        let listed = client
-            .call_tool(
-                CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                    "target": issue_id, "element": element
-                }))),
-            )
-            .await?;
-        assert!(
-            !listed.is_error.unwrap_or(false),
-            "{element}: {}",
-            first_text(&listed)
-        );
-    }
-
     teardown(server_handle, client).await;
     Ok(())
 }
 
 #[tokio::test]
-async fn list_elements_reports_code_span_labels_unmasked() -> anyhow::Result<()> {
+async fn elements_reports_code_span_labels_unmasked() -> anyhow::Result<()> {
     let root = temp_vault("list-elements-code-span");
     let vault = Vault::init(&root, "TEST")?;
     // A doc whose link and related-entry labels are code spans holding
@@ -3692,8 +3698,8 @@ async fn list_elements_reports_code_span_labels_unmasked() -> anyhow::Result<()>
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": "TEST-lab001", "element": "link", "section": ["Labels", "Refs"]
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-lab001", "view": "link", "section": ["Labels", "Refs"]
             }))),
         )
         .await?;
@@ -3704,8 +3710,8 @@ async fn list_elements_reports_code_span_labels_unmasked() -> anyhow::Result<()>
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": "TEST-lab001", "element": "related"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-lab001", "view": "related"
             }))),
         )
         .await?;
@@ -3719,7 +3725,7 @@ async fn list_elements_reports_code_span_labels_unmasked() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn list_elements_reports_wikilink_code_span_aliases_unmasked() -> anyhow::Result<()> {
+async fn elements_reports_wikilink_code_span_aliases_unmasked() -> anyhow::Result<()> {
     let root = temp_vault("list-elements-wikilink-alias");
     let vault = Vault::init(&root, "TEST")?;
     // A doc whose wikilink alias is a code span — the listing must report
@@ -3733,8 +3739,8 @@ async fn list_elements_reports_wikilink_code_span_aliases_unmasked() -> anyhow::
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": "TEST-wik001", "element": "wikilink", "section": ["Wiki Alias", "Refs"]
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-wik001", "view": "wikilink", "section": ["Wiki Alias", "Refs"]
             }))),
         )
         .await?;
@@ -3749,7 +3755,7 @@ async fn list_elements_reports_wikilink_code_span_aliases_unmasked() -> anyhow::
 }
 
 #[tokio::test]
-async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()> {
+async fn elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()> {
     let root = temp_vault("list-elements-reject");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let created = client
@@ -3782,8 +3788,8 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
     for element in ["codeblock", "details", "link", "wikilink"] {
         let rejected = client
             .call_tool(
-                CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                    "target": issue_id, "element": element
+                CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                    "target": issue_id, "view": element
                 }))),
             )
             .await?;
@@ -3799,8 +3805,8 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
     // The issue-only subtask element at a doc target rejects loudly.
     let rejected = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "subtask"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "subtask"
             }))),
         )
         .await?;
@@ -3817,8 +3823,8 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
     // A non-empty section on a whole-entity element rejects loudly.
     let rejected = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "codeblock", "section": ["Plain"]
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "codeblock", "section": ["Plain"]
             }))),
         )
         .await?;
@@ -3836,8 +3842,8 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
     fs::write(root.join("docs/plain-note.md"), "# Plain\n\nbody\n")?;
     let rejected = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": "docs/plain-note.md", "element": "codeblock"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "docs/plain-note.md", "view": "codeblock"
             }))),
         )
         .await?;
@@ -3857,8 +3863,8 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
     // silently empty-listed.
     let rejected = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-                "target": doc_id, "element": "frontmatter"
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": doc_id, "view": "frontmatter"
             }))),
         )
         .await?;
@@ -3867,6 +3873,77 @@ async fn list_elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()>
         "frontmatter is NOT an element kind: {}",
         first_text(&rejected)
     );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn elements_window_defaults_capped_and_limit_zero_rejects() -> anyhow::Result<()> {
+    let root = temp_vault("elements-window");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::create_dir_all(vault.docs_dir())?;
+    let mut links = String::new();
+    for i in 1..=25 {
+        let _ = writeln!(links, "[{i}](https://example.com/{i})");
+    }
+    fs::write(
+        vault.docs_dir().join("window.md"),
+        format!(
+            "---\nid: TEST-win001\ntype: doc\ntitle: Window\ncreated: now\nupdated: now\n---\n\n# Window\n\n## Refs\n\n{links}"
+        ),
+    )?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    // The default window is capped (20) and reports the pre-window total.
+    let listed = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "link", "section": ["Window", "Refs"]
+            }))),
+        )
+        .await?;
+    assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
+    let json = listed.structured_content.expect("listing");
+    assert_eq!(
+        json["items"].as_array().expect("items").len(),
+        20,
+        "the default window is capped: {json:?}"
+    );
+    assert_eq!(json["total"], 25, "{json:?}");
+    assert_eq!(json["limit"], 20, "{json:?}");
+
+    // limit: 0 rejects loudly (the shared paginate seam).
+    let zero = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "link", "section": ["Window", "Refs"], "limit": 0
+            }))),
+        )
+        .await?;
+    assert!(zero.is_error.unwrap_or(false), "limit 0 must reject");
+    assert!(
+        first_text(&zero).contains("limit must be >= 1"),
+        "{}",
+        first_text(&zero)
+    );
+
+    // offset pages through: items 21..25.
+    let page = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "link", "section": ["Window", "Refs"], "offset": 20
+            }))),
+        )
+        .await?;
+    let json = page.structured_content.expect("page");
+    assert_eq!(
+        json["items"].as_array().expect("items").len(),
+        5,
+        "{json:?}"
+    );
+    assert_eq!(json["offset"], 20, "{json:?}");
+    assert_eq!(json["total"], 25, "{json:?}");
 
     teardown(server_handle, client).await;
     Ok(())
@@ -4482,13 +4559,13 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "comment"}))),
+            CallToolRequestParams::new("comments")
+                .with_arguments(args(&json!({"target": id, "op": "list"}))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let list_json = listed.structured_content.expect("structured content");
-    let comments = list_json["items"].as_array().expect("comments array");
+    let comments = list_json["comments"].as_array().expect("comments array");
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0]["id"], "c1");
     assert_eq!(comments[0]["body"], "First question");
@@ -6412,11 +6489,9 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
     // link list / edit / remove with 1-based indexes (the list read
     // stays a dedicated tool; edit/remove fold into `edit`).
     let listed = client
-        .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(
-                &json!({"target": id, "section": ["Notes"], "element": "link"}),
-            )),
-        )
+        .call_tool(CallToolRequestParams::new("elements").with_arguments(args(
+            &json!({"target": id, "section": ["Notes"], "view": "link"}),
+        )))
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let listed_json = listed.structured_content.expect("links");
@@ -6536,11 +6611,9 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
     assert!(wl_ghost.is_error.unwrap_or(false), "ghost must fail");
 
     let wl_list = client
-        .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(
-                &json!({"target": id, "section": ["Notes"], "element": "wikilink"}),
-            )),
-        )
+        .call_tool(CallToolRequestParams::new("elements").with_arguments(args(
+            &json!({"target": id, "section": ["Notes"], "view": "wikilink"}),
+        )))
         .await?;
     assert!(
         !wl_list.is_error.unwrap_or(false),
@@ -8065,7 +8138,7 @@ async fn restore_no_match_keeps_the_doc_side_diagnostic() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
-async fn list_elements_subtask_and_set_roundtrip() -> anyhow::Result<()> {
+async fn elements_subtask_and_set_roundtrip() -> anyhow::Result<()> {
     let root = temp_vault_with_actor("subtasks", "mcp-test");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
@@ -8084,8 +8157,8 @@ async fn list_elements_subtask_and_set_roundtrip() -> anyhow::Result<()> {
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "subtask"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": id, "view": "subtask"}))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
@@ -8130,11 +8203,11 @@ async fn list_elements_subtask_and_set_roundtrip() -> anyhow::Result<()> {
         version.as_str(),
         "a changed subtask write returns a fresh token"
     );
-    // The item echo rides the list_elements read.
+    // The item echo rides the elements read.
     let echo = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "subtask"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": id, "view": "subtask"}))),
         )
         .await?;
     let echo_json = echo.structured_content.expect("structured content");
@@ -8873,7 +8946,7 @@ async fn tools_list_carries_annotations() -> anyhow::Result<()> {
     // `edit` (the frontmatter quartet, the link/wikilink sextet, the 13
     // block-elements mutations, the 10 relationship mutations, and the
     // line trio), `search` (the `scope` param carries the query pair),
-    // `list_elements` (the 11 element list reads), `read` (the view enum
+    // `elements` (the element view reads), `read` (the view enum
     // carries the 8-tool doc_read family), `list` (carrying `doc_list`/
     // `issue_list`, with `issue_subtask_set` absorbed into
     // `issue_update`), the generic `resource_get` lookup, the unified
@@ -8920,7 +8993,7 @@ async fn tools_list_carries_annotations() -> anyhow::Result<()> {
         "read",
         "list",
         "search",
-        "list_elements",
+        "elements",
         "validate",
     ] {
         let tool = tools
@@ -10578,11 +10651,11 @@ async fn doc_related_and_supersedes_tools_roundtrip() -> anyhow::Result<()> {
         "label defaults to the target doc's title and the entry is emitted source-relative"
     );
 
-    // list_elements (related) reports both entries; remove cleans the issue one.
+    // elements (related) reports both entries; remove cleans the issue one.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": anchor_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": anchor_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -10641,13 +10714,23 @@ async fn doc_related_and_supersedes_tools_roundtrip() -> anyhow::Result<()> {
     );
     let listed_peer = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": peer_id, "element": "supersedes"}))),
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": peer_id, "view": "meta"}))),
         )
         .await?;
-    assert_eq!(
-        listed_peer.structured_content.expect("list")["superseded_by"][0],
-        anchor_id
+    let meta = listed_peer.structured_content.expect("meta");
+    let superseded_by = meta["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["key"] == "superseded_by")
+        .unwrap_or_else(|| panic!("the meta inventory carries superseded_by: {meta:?}"));
+    assert!(
+        superseded_by["value"]
+            .as_str()
+            .expect("value")
+            .contains(&anchor_id),
+        "{meta:?}"
     );
     let version = mcp_doc_version(&client, &peer_id).await;
     let cycle = call_edit_elements(
@@ -10689,7 +10772,7 @@ async fn doc_related_and_supersedes_tools_roundtrip() -> anyhow::Result<()> {
 async fn doc_related_add_never_reports_false_success() -> anyhow::Result<()> {
     // MCP-surface regression: a successful `related_add`
     // op MUST leave the entry in the file — read-back via
-    // `list_elements` (related) and `related_remove` must find it. In the
+    // `elements` (related) and `related_remove` must find it. In the
     // folded seam the report's success is bound to the batch's checked
     // write (the text that persisted is the text the op produced), and
     // the persistence is still verified out-of-band here.
@@ -10729,8 +10812,8 @@ async fn doc_related_add_never_reports_false_success() -> anyhow::Result<()> {
     // Read-back: the entry is present in the doc's `## Related`.
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": anchor_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": anchor_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -10823,8 +10906,8 @@ async fn doc_related_add_padded_targets_succeed_trimmed() -> anyhow::Result<()> 
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": anchor_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": anchor_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -10926,8 +11009,8 @@ async fn related_add_padded_issue_targets_succeed_trimmed() -> anyhow::Result<()
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": anchor_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": anchor_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -10956,8 +11039,8 @@ async fn related_add_padded_issue_targets_succeed_trimmed() -> anyhow::Result<()
     );
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": anchor_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": anchor_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -11025,8 +11108,8 @@ async fn related_add_padded_issue_targets_succeed_trimmed() -> anyhow::Result<()
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": issue_id, "element": "related"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": issue_id, "view": "related"}))),
         )
         .await?;
     let entries = listed.structured_content.expect("list")["items"]
@@ -11149,13 +11232,23 @@ async fn issue_related_and_supersedes_tools_mirror_doc_side() -> anyhow::Result<
     );
     let second_list = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": second_id, "element": "supersedes"}))),
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": second_id, "view": "meta"}))),
         )
         .await?;
-    assert_eq!(
-        second_list.structured_content.expect("list")["superseded_by"][0],
-        first_id
+    let meta = second_list.structured_content.expect("meta");
+    let superseded_by = meta["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["key"] == "superseded_by")
+        .unwrap_or_else(|| panic!("the meta inventory carries superseded_by: {meta:?}"));
+    assert!(
+        superseded_by["value"]
+            .as_str()
+            .expect("value")
+            .contains(&first_id),
+        "{meta:?}"
     );
 
     // Removing the edge cleans both sides.
@@ -11184,18 +11277,27 @@ async fn issue_related_and_supersedes_tools_mirror_doc_side() -> anyhow::Result<
     );
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": first_id, "element": "supersedes"}))),
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": first_id, "view": "meta"}))),
         )
         .await?;
-    assert!(
-        listed
-            .structured_content
-            .expect("list")
-            .get("supersedes")
-            .is_none(),
-        "empty edge lists are omitted (skip-when-empty)"
-    );
+    let meta = listed.structured_content.expect("meta");
+    let supersedes = meta["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["key"] == "supersedes");
+    if let Some(field) = supersedes {
+        let value = field["value"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        assert!(
+            value.is_empty() || value == "[]",
+            "the emptied edge list stays empty in the inventory: {meta:?}"
+        );
+    }
 
     teardown(server_handle, client).await;
     Ok(())
@@ -11716,8 +11818,8 @@ async fn list_kind_issue_summaries_include_progress() -> anyhow::Result<()> {
     );
     let child_read = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": child_id, "element": "subtask"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": child_id, "view": "subtask"}))),
         )
         .await?;
     assert!(
@@ -12842,7 +12944,7 @@ async fn retired_read_family_deleted_and_unroutable() -> anyhow::Result<()> {
 async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<()> {
     // The 11 element list tools are gone from the
     // registry AND unroutable on the wire (call → error), while the
-    // fold successor `list_elements` IS live.
+    // fold successor `elements` IS live.
     const RETIRED: &[&str] = &[
         "doc_codeblock_list",
         "doc_details_list",
@@ -12877,8 +12979,8 @@ async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<
         }
     }
     assert!(
-        names.contains(&"list_elements"),
-        "list_elements is the fold successor: {names:?}"
+        names.contains(&"elements"),
+        "elements is the fold successor: {names:?}"
     );
     teardown(server_handle, client).await;
     Ok(())
@@ -14476,13 +14578,13 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
 
     let listed = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "comment"}))),
+            CallToolRequestParams::new("comments")
+                .with_arguments(args(&json!({"target": id, "op": "list"}))),
         )
         .await?;
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let list_json = listed.structured_content.expect("structured content");
-    let comments = list_json["items"].as_array().expect("comments array");
+    let comments = list_json["comments"].as_array().expect("comments array");
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0]["id"], "c1");
     assert_eq!(comments[0]["body"], "First question");
@@ -15861,9 +15963,9 @@ async fn read_table_view_carries_sha256_version_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `list_elements` (link) carries the SHA-256 version token.
+/// `elements` (link) carries the SHA-256 version token.
 #[tokio::test(flavor = "current_thread")]
-async fn list_elements_link_carries_sha256_version_token() -> anyhow::Result<()> {
+async fn elements_link_carries_sha256_version_token() -> anyhow::Result<()> {
     let dir = temp_vault("mcp-doc-link-list-version");
     let vault = Vault::discover(&dir).unwrap();
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -15886,15 +15988,15 @@ async fn list_elements_link_carries_sha256_version_token() -> anyhow::Result<()>
         .to_string();
 
     let list = client
-        .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(&json!({"target": doc_id, "element": "link", "section": ["Link list MCP", "Details"]}))),
-        )
+        .call_tool(CallToolRequestParams::new("elements").with_arguments(args(
+            &json!({"target": doc_id, "view": "link", "section": ["Link list MCP", "Details"]}),
+        )))
         .await?;
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
-    let parsed = list.structured_content.expect("list_elements");
+    let parsed = list.structured_content.expect("elements");
     let version = parsed["version"]
         .as_str()
-        .expect("list_elements link listing must carry version")
+        .expect("elements link listing must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
 
@@ -15903,9 +16005,9 @@ async fn list_elements_link_carries_sha256_version_token() -> anyhow::Result<()>
     Ok(())
 }
 
-/// `list_elements` (wikilink) carries the SHA-256 version token.
+/// `elements` (wikilink) carries the SHA-256 version token.
 #[tokio::test(flavor = "current_thread")]
-async fn list_elements_wikilink_carries_sha256_version_token() -> anyhow::Result<()> {
+async fn elements_wikilink_carries_sha256_version_token() -> anyhow::Result<()> {
     let dir = temp_vault("mcp-doc-wikilink-list-version");
     let vault = Vault::discover(&dir).unwrap();
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -15942,16 +16044,15 @@ async fn list_elements_wikilink_carries_sha256_version_token() -> anyhow::Result
 
     let list = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": doc_id,
- "section": ["Wikilink list MCP", "Details"], "element": "wikilink"}))),
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({"target": doc_id,
+ "section": ["Wikilink list MCP", "Details"], "view": "wikilink"}))),
         )
         .await?;
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
-    let parsed = list.structured_content.expect("list_elements");
+    let parsed = list.structured_content.expect("elements");
     let version = parsed["version"]
         .as_str()
-        .expect("list_elements wikilink listing must carry version")
+        .expect("elements wikilink listing must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
 
@@ -15960,9 +16061,9 @@ async fn list_elements_wikilink_carries_sha256_version_token() -> anyhow::Result
     Ok(())
 }
 
-/// `list_elements` (codeblock) carries the SHA-256 version token.
+/// `elements` (codeblock) carries the SHA-256 version token.
 #[tokio::test(flavor = "current_thread")]
-async fn list_elements_codeblock_carries_sha256_version_token() -> anyhow::Result<()> {
+async fn elements_codeblock_carries_sha256_version_token() -> anyhow::Result<()> {
     let dir = temp_vault("mcp-doc-codeblock-list-version");
     let vault = Vault::discover(&dir).unwrap();
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -15986,15 +16087,15 @@ async fn list_elements_codeblock_carries_sha256_version_token() -> anyhow::Resul
 
     let list = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": doc_id, "element": "codeblock"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": doc_id, "view": "codeblock"}))),
         )
         .await?;
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
-    let parsed = list.structured_content.expect("list_elements");
+    let parsed = list.structured_content.expect("elements");
     let version = parsed["version"]
         .as_str()
-        .expect("list_elements codeblock listing must carry version")
+        .expect("elements codeblock listing must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
 
@@ -16003,9 +16104,9 @@ async fn list_elements_codeblock_carries_sha256_version_token() -> anyhow::Resul
     Ok(())
 }
 
-/// `list_elements` (details) carries the SHA-256 version token.
+/// `elements` (details) carries the SHA-256 version token.
 #[tokio::test(flavor = "current_thread")]
-async fn list_elements_details_carries_sha256_version_token() -> anyhow::Result<()> {
+async fn elements_details_carries_sha256_version_token() -> anyhow::Result<()> {
     let dir = temp_vault("mcp-doc-details-list-version");
     let vault = Vault::discover(&dir).unwrap();
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -16029,15 +16130,15 @@ async fn list_elements_details_carries_sha256_version_token() -> anyhow::Result<
 
     let list = client
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": doc_id, "element": "details"}))),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": doc_id, "view": "details"}))),
         )
         .await?;
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
-    let parsed = list.structured_content.expect("list_elements");
+    let parsed = list.structured_content.expect("elements");
     let version = parsed["version"]
         .as_str()
-        .expect("list_elements details listing must carry version")
+        .expect("elements details listing must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
 
@@ -16046,18 +16147,19 @@ async fn list_elements_details_carries_sha256_version_token() -> anyhow::Result<
     Ok(())
 }
 
-/// `list_elements` (comment) carries the SHA-256 version token.
+/// `comments {op: show}` carries the SHA-256 version token — the
+/// single-comment read path that replaced the retired element selector.
 #[tokio::test(flavor = "current_thread")]
-async fn list_elements_comment_carries_sha256_version_token() -> anyhow::Result<()> {
-    let dir = temp_vault("mcp-doc-comment-list-version");
+async fn comments_show_carries_sha256_version_token() -> anyhow::Result<()> {
+    let dir = temp_vault("mcp-doc-comment-show-version");
     let vault = Vault::discover(&dir).unwrap();
     let (server_handle, client) = spawn_server(vault.clone()).await;
 
     let created = client
         .call_tool(CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
             "doc_type": "doc",
-            "title": "Comment list MCP",
-            "body": "# Comment list MCP\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n\n## Comments\n\n```yaml\n- id: c1\n  author: alice\n  at: 2026-01-01T00:00:00Z\n  body: hello\n```\n",
+            "title": "Comment show MCP",
+            "body": "# Comment show MCP\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n\n## Comments\n\n```yaml\n- id: c1\n  author: alice\n  at: 2026-01-01T00:00:00Z\n  body: hello\n```\n",
         }))))
         .await?;
     assert!(
@@ -16071,16 +16173,15 @@ async fn list_elements_comment_carries_sha256_version_token() -> anyhow::Result<
         .to_string();
 
     let list = client
-        .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": doc_id, "element": "comment"}))),
-        )
+        .call_tool(CallToolRequestParams::new("comments").with_arguments(args(
+            &json!({"target": doc_id, "op": "show", "comment_id": "c1"}),
+        )))
         .await?;
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
-    let parsed = list.structured_content.expect("list_elements");
+    let parsed = list.structured_content.expect("comments show");
     let version = parsed["version"]
         .as_str()
-        .expect("list_elements comment listing must carry version")
+        .expect("comments show must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
 
@@ -16465,7 +16566,7 @@ fn relationships_family_tools_removed_and_ops_reachable() {
             "{tag} must be an extractable discriminator of the edit union"
         );
     }
-    // The list reads fold into `list_elements` —
+    // The list reads fold into `elements` —
     // the retired names are gone from the registry, and the fold
     // successor IS live.
     for read in [
@@ -16477,12 +16578,9 @@ fn relationships_family_tools_removed_and_ops_reachable() {
         "issue_comment_list",
         "issue_subtask_list",
     ] {
-        assert!(!names.contains(read), "{read} folds into list_elements");
+        assert!(!names.contains(read), "{read} folds into elements");
     }
-    assert!(
-        names.contains("list_elements"),
-        "list_elements is the fold successor"
-    );
+    assert!(names.contains("elements"), "elements is the fold successor");
 }
 
 /// The three
@@ -17479,12 +17577,12 @@ async fn mutation_family_failures_emit_one_envelope() -> anyhow::Result<()> {
         .expect("error text is the envelope JSON");
     assert_eq!(envelope["applied"], json!(false));
 
-    // (5) list_elements rejection: unknown target.
+    // (5) elements rejection: unknown target.
     let elements = bounded_call(
-        "mutation_family_failures_emit_one_envelope/list_elements",
+        "mutation_family_failures_emit_one_envelope/elements",
         &client,
-        CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
-            "target": "NASK-zzzzzz", "element": "comment"
+        CallToolRequestParams::new("elements").with_arguments(args(&json!({
+            "target": "NASK-zzzzzz", "view": "related"
         }))),
     )
     .await?;
@@ -17635,7 +17733,7 @@ async fn lint_dirty_create_then_fixing_edit_succeeds() -> anyhow::Result<()> {
 #[test]
 fn issue_update_accepts_target_alias_for_the_issue_id() {
     // `issue_update` names the subject `id` while
-    // read/edit/list_elements use `target` — the alias keeps the
+    // read/edit/elements use `target` — the alias keeps the
     // cross-tool pattern-match working without loosening the wire.
     let aliased: nask_mcp::IssueUpdateArgs = serde_json::from_value(json!({
         "target": "NASK-grk8",
@@ -18153,7 +18251,7 @@ async fn read_file_unchanged_stub_serves_repeat_reads_only() -> anyhow::Result<(
 async fn edit_accepts_current_token_from_a_non_read_surface() -> anyhow::Result<()> {
     // The MCP-edit-only session read gate is retired — the version token
     // is a freshness proof, not a session-read proof.
-    // A current token served by a NON-read surface (here `list_elements`)
+    // A current token served by a NON-read surface (here `elements`)
     // is accepted by `edit`; only a CAS-stale token rejects.
     let vault = Vault::init(&temp_vault("non-read-token-edit"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -18174,11 +18272,11 @@ async fn edit_accepts_current_token_from_a_non_read_surface() -> anyhow::Result<
 
     // No session `read` of this doc: the token comes from a listing.
     let listing = bounded_call(
-        "list_elements",
+        "elements",
         &client,
-        CallToolRequestParams::new("list_elements").with_arguments(args(&json!({
+        CallToolRequestParams::new("elements").with_arguments(args(&json!({
             "target": doc_id,
-            "element": "comment",
+            "view": "related",
         }))),
     )
     .await?;
@@ -19625,7 +19723,7 @@ async fn vault_fmt_paths_scope_the_run() -> anyhow::Result<()> {
 /// returns the full serialized JSON in `content` regardless of size; a
 /// small result keeps the serialized JSON. The gate is the shared
 /// result boundary, so the probes below exercise the mutation surface
-/// (`read`, `edit`) AND non-read/edit tools (`list`, `list_elements`).
+/// (`read`, `edit`) AND non-read/edit tools (`list`, `elements`).
 #[tokio::test]
 async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
 -> anyhow::Result<()> {
@@ -19653,7 +19751,7 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
             ),
         )?;
     }
-    // An element-rich doc, so `list_elements` crosses the gate.
+    // An element-rich doc, so `elements` crosses the gate.
     let mut links = String::new();
     for i in 0..120 {
         let _ = writeln!(links, "- [[listed-{:02}]] item {i}", i % 30);
@@ -19742,9 +19840,8 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
     // 3) A small result keeps the serialized JSON (below the gate).
     let small = client
         .call_tool(
-            CallToolRequestParams::new("list_elements").with_arguments(args(
-                &json!({"target": "TEST-el0001", "element": "comment"}),
-            )),
+            CallToolRequestParams::new("elements")
+                .with_arguments(args(&json!({"target": "TEST-el0001", "view": "related"}))),
         )
         .await?;
     assert!(payload_bytes(&small) < 2048);
@@ -19760,7 +19857,7 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
         "small results keep the serialized JSON in content"
     );
 
-    // 4) Non-read/edit probes: `list` and `list_elements` gate too, and
+    // 4) Non-read/edit probes: `list` and `elements` gate too, and
     // the escape hatch restores each.
     for (tool, base, full_args) in [
         (
@@ -19769,9 +19866,9 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
             json!({"kind": "doc", "limit": 40, "full_payload": true}),
         ),
         (
-            "list_elements",
-            json!({"target": "TEST-el0001", "element": "wikilink", "section": ["Elements", "Links"]}),
-            json!({"target": "TEST-el0001", "element": "wikilink", "section": ["Elements", "Links"], "full_payload": true}),
+            "elements",
+            json!({"target": "TEST-el0001", "view": "wikilink", "section": ["Elements", "Links"], "limit": 200}),
+            json!({"target": "TEST-el0001", "view": "wikilink", "section": ["Elements", "Links"], "limit": 200, "full_payload": true}),
         ),
     ] {
         let gated = client
