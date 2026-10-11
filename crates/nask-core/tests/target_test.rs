@@ -695,3 +695,45 @@ fn containment_rejects_external_paths_without_symlink_creation() {
     fs::remove_dir_all(&external_dir).ok();
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// A BARE Comments span is protected through its whole span (the shared v2
+// span end), exactly as the fold and codeblock seams read it: a legal
+// level-1/2 heading line in a comment body closes the heading-tree section
+// range but never the section, so the tree range would leave the
+// post-heading span lines unprotected and open to the generic edit seam.
+// A folded block keeps its widened range — the wrapper is the boundary.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_bare_comments_span_is_protected_to_the_section_end() {
+    let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Comments\n\n### comment-c1\n\ntester <tester@example.com>, 2026-10-11T00:00:00Z\n\nbefore\n\n</details>\n\n## Probe heading\n\ntail after heading\n";
+    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let heading_start = text.find("## Comments").unwrap();
+    let tail_start = text.find("tail after heading").unwrap();
+    let tail_end = tail_start + "tail after heading\n".len();
+    assert!(
+        ranges.iter().any(|range| {
+            range.kind == ProtectedRangeKind::Section(ManagedSection::Comments)
+                && range.start == heading_start
+                && range.end >= tail_end
+        }),
+        "the bare Comments span is protected through the section end (the span runs to EOF): {ranges:?}"
+    );
+}
+
+#[test]
+fn a_folded_comments_block_keeps_its_widened_protected_range() {
+    let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n\n</details>\n";
+    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let opener = text.find("<details>").unwrap();
+    let closer_end = text.find("</details>").unwrap() + "</details>\n".len();
+    assert!(
+        ranges.iter().any(|range| {
+            range.kind == ProtectedRangeKind::Section(ManagedSection::Comments)
+                && range.start == opener
+                && range.end == closer_end
+        }),
+        "the folded block keeps its widened range (opener through closer): {ranges:?}"
+    );
+}

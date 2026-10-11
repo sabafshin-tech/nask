@@ -294,8 +294,8 @@ async fn gate1_parallel_search_fan_out_single_flight_after_write() -> anyhow::Re
 ///   the comma-OR `code:rust,python` hits; an absent language matches
 ///   nothing (not an error);
 /// - a 2-target wikilink doc is found by EACH `links:[[t]]`;
-/// - a managed-Comments doc (the comment thread is a fenced yaml
-///   block) is hit by `code:yaml` — the exact regression from the
+/// - a managed-Comments doc whose comment body carries a fenced yaml
+///   block is hit by `code:yaml` — the exact regression from the
 ///   finding.
 #[tokio::test]
 async fn gate2_code_and_links_member_match_on_multi_value_docs() -> anyhow::Result<()> {
@@ -373,16 +373,18 @@ async fn gate2_code_and_links_member_match_on_multi_value_docs() -> anyhow::Resu
         );
     }
 
-    // Managed comments: the comment thread is a fenced yaml block in
-    // the managed `## Comments` section, so `code:yaml` must hit the
-    // doc (the joined-string bug made this exact shape miss).
+    // Managed comments: a fenced block inside a comment body is comment
+    // content, so `code:yaml` must hit the doc (the joined-string bug
+    // made this exact shape miss). The v2 thread itself carries no fence,
+    // so the fence is seeded in the body rather than by the thread
+    // serialization.
     let commented = create_doc(&client, "Commented", "").await;
     let version = read_version(&client, &commented).await;
     edit_element_op(
         &client,
         &commented,
         &version,
-        json!({"op": "comment_add", "body": "Please review the migration plan."}),
+        json!({"op": "comment_add", "body": "Please review the migration plan.\n\n```yaml\nkey: value\n```\n"}),
     )
     .await;
     let hits = search_hits(&client, "code:yaml").await;

@@ -3003,7 +3003,12 @@ fn append_history_entry(body: &str, entry: &str) -> String {
             out.push_str("\n\n");
             out.push_str(rest);
         }
-        out.push('\n');
+        // The body tail is exactly one trailing LF (`prepare_doc_text`
+        // normalises it before this append); re-terminate only when the
+        // carried-over rest does not already end the line.
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
         return out;
     }
     let section = format!("## History\n\n- {entry}\n");

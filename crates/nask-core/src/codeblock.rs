@@ -88,8 +88,6 @@ use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use thiserror::Error;
 
-use crate::parse;
-
 /// The curated fence-language allow-list (`text` is the default when the
 /// language is omitted). Exact-match only: no case folding, no aliases.
 pub const CODEBLOCK_LANGS: &[&str] = &[
@@ -249,18 +247,27 @@ pub enum CodeBlockError {
         /// Absolute column of the closing fence on the emitted line.
         column: usize,
     },
-    /// The block is the `## Comments` YAML block — the threaded comment
-    /// serialization. Removing or editing it would destroy the comment
-    /// thread; comments are tool-managed through the
-    /// `doc comment` / `issue comment` ops.
+    /// The block lies inside the `## Comments` span — the threaded comment
+    /// section. Removing or editing it would corrupt the comment thread;
+    /// comments are tool-managed through the `doc comment` / `issue
+    /// comment` ops.
     #[error(
-        "cannot modify code block {index}: it is the `## Comments` YAML block, which serializes \
-         the comment thread (comments are tool-managed; use `doc comment add` to post)"
+        "cannot modify code block {index}: it lies inside the `## Comments` section, which \
+         holds the comment thread (comments are tool-managed; use `doc comment add` to post)"
     )]
     ProtectedComments {
         /// The 1-based block index the caller addressed.
         index: usize,
     },
+    /// An add would land inside the `## Comments` span: appending at the
+    /// document end of a section that reaches EOF, anchoring before a
+    /// block inside the span, or targeting the managed section itself
+    /// would join (or split) the comment thread.
+    #[error(
+        "cannot add a code block into the `## Comments` section, which holds the comment \
+         thread (comments are tool-managed; use `doc comment add` to post)"
+    )]
+    ProtectedCommentsAdd,
     /// The section path did not resolve to a section (a
     /// section-targeted add).
     #[error("section not found: {0}")]
@@ -389,6 +396,7 @@ pub fn codeblock_add(
         Some(n) => return Err(CodeBlockError::IndexOutOfRange { index: n, count }),
         None => (doc.len(), count + 1),
     };
+    reject_comments_insert(doc, at)?;
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
     // A before-insertion targets the block at `at` (its fence byte offset).
@@ -463,6 +471,17 @@ pub fn codeblock_add_to_section(
 ) -> Result<CodeBlockChange, CodeBlockError> {
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
+    // A path that resolves into the `## Comments` span targets the comment
+    // thread: the add is refused like an in-span edit/remove, rather than
+    // silently redirected away by the tail clamp.
+    if let (Some((start, end)), Some((span_start, span_end))) = (
+        crate::parse::section_by_path(doc, section_path),
+        crate::comment::comments_span(doc),
+    ) && start < span_end
+        && end > span_start
+    {
+        return Err(CodeBlockError::ProtectedCommentsAdd);
+    }
     if let Some((line, column)) = fence_closing_line(content, '`', 3, "", &[]) {
         return Err(CodeBlockError::ClosingFenceInContent { line, column });
     }
@@ -680,42 +699,45 @@ pub fn codeblock_remove(doc: &str, index: usize) -> Result<CodeBlockChange, Code
     })
 }
 
-/// Reject an op whose target block is the `## Comments` YAML block
-/// comments serialize as a fenced block that `codeblock
-/// list` shows like any other, and removing/editing it silently destroys
-/// the comment thread. The guard is unconditional — even a no-op edit is
-/// rejected, so an agent can never open the door to a corrupting edit.
-///
-/// Only a valid serialized comment list inside the `## Comments` section is
-/// protected. The section boundary matters because the section's `end` is
-/// otherwise the start of the next heading, or EOF for the last section;
-/// scanning to EOF would misidentify ordinary YAML blocks after `Comments`
-/// as the thread.
+/// Reject an op whose target block lies inside the `## Comments` span.
+/// The span is the whole managed section — element headings, attribution
+/// lines, and verbatim bodies — so a fenced block in it is comment content
+/// that `codeblock list` shows like any other, and removing/editing it
+/// would corrupt the thread. The guard is unconditional — even a no-op
+/// edit is rejected, so an agent can never open the door to a corrupting
+/// edit.
 fn reject_comments_block(
     doc: &str,
     blocks: &[CodeBlock],
     index: usize,
 ) -> Result<(), CodeBlockError> {
-    if comments_thread_block(doc, blocks) == Some(index) {
+    let Some((span_start, span_end)) = crate::comment::comments_span(doc) else {
+        return Ok(());
+    };
+    let inside = blocks
+        .get(index.wrapping_sub(1))
+        .is_some_and(|block| block.start >= span_start && block.start < span_end);
+    if inside {
         return Err(CodeBlockError::ProtectedComments { index });
     }
     Ok(())
 }
 
-/// The 1-based index of the valid `## Comments` thread block. `None` when
-/// the document has no Comments heading, has no YAML block in that section,
-/// or the candidate does not deserialize as a comment list.
-fn comments_thread_block(doc: &str, blocks: &[CodeBlock]) -> Option<usize> {
-    let comments_heading = parse::flat_headings(doc)
-        .into_iter()
-        .find(|heading| heading.level >= 2 && heading.title == "Comments")?;
-    let block = blocks.iter().find(|block| {
-        block.lang == "yaml"
-            && block.start >= comments_heading.start
-            && block.end <= comments_heading.end
-    })?;
-    serde_yaml::from_str::<Vec<crate::comment::DocComment>>(&block.content).ok()?;
-    Some(block.index)
+/// Reject an add whose insertion point `at` lands inside the `## Comments`
+/// span. The span is half-open, but a point at its end appends into the
+/// section when the section reaches EOF (no terminator follows): the new
+/// block would join the last comment's body, and a line-based element scan
+/// then reads any `### comment-<id>` line in it as a new element. The whole
+/// span is protected for inserts, not just existing fence ranges.
+fn reject_comments_insert(doc: &str, at: usize) -> Result<(), CodeBlockError> {
+    let Some((span_start, span_end)) = crate::comment::comments_span(doc) else {
+        return Ok(());
+    };
+    let inside = at >= span_start && (at < span_end || span_end == doc.len());
+    if inside {
+        return Err(CodeBlockError::ProtectedCommentsAdd);
+    }
+    Ok(())
 }
 
 /// Build the [`CodeBlock`] record for the block spanning `start..end`.

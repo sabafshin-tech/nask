@@ -211,6 +211,44 @@ pub struct FoldedSection {
     pub end: usize,
 }
 
+/// The content end of a managed section: the heading-tree section end for
+/// `History`; for `Comments` the shared v2 span end — the first
+/// managed-titled level-2 heading after the section, or the body end. A
+/// legal comment body may carry a level-1/2 heading line, which closes a
+/// heading-tree section range but never the section, so the tree range
+/// would truncate the wrapper and its counts.
+fn section_content_end(
+    body: &str,
+    section: ManagedSection,
+    heading_start: usize,
+    tree_end: usize,
+) -> usize {
+    if section != ManagedSection::Comments {
+        return tree_end;
+    }
+    crate::comment::comments_span(body)
+        .filter(|(start, _)| *start == heading_start)
+        .map_or(tree_end, |(_, end)| end)
+}
+
+/// Emit a managed section's content with the document's line ending. The
+/// History list is tool-written (`- <ts> <action>` entries) and must not
+/// mix conventions — the auto-history append joins with a bare LF, which
+/// this pass normalises on the next fold. Comment bodies stay verbatim.
+fn normalise_history_line_endings(
+    section: ManagedSection,
+    content: String,
+    line_ending: &str,
+) -> String {
+    if section != ManagedSection::History
+        || line_ending != "\r\n"
+        || !content.replace("\r\n", "").contains('\n')
+    {
+        return content;
+    }
+    content.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 /// Find the folded managed-section blocks of a body, in document order.
 ///
 /// A details block whose summary matches the canonical managed-tail
@@ -240,7 +278,10 @@ pub fn folded_managed_sections(body: &str) -> Vec<FoldedSection> {
                 && h.start < block.content_end
         });
         let count_source = match heading {
-            Some(h) => &body[h.start..h.end],
+            Some(h) => {
+                let end = section_content_end(body, section, h.start, h.end);
+                &body[h.start..end]
+            }
             None => &body[block.content_start..block.content_end],
         };
         let count = count_entries(section, count_source);
@@ -268,11 +309,12 @@ pub const fn section_heading(section: ManagedSection) -> &'static str {
 
 /// Count the entries of a managed section's raw content.
 ///
-/// History bullets are `- ` lines. The comment thread is the
-/// fenced-YAML block parsed by [`crate::comment::comments`] (falling
-/// back to a top-level-yaml-entry count when the block is malformed —
-/// the count shown is best-effort; the lint owns malformed blocks).
-/// Related entries are `- ` lines; subtasks are `- [ ]`/`- [x]` lines.
+/// History bullets are `- ` lines. The comment thread is the canonical
+/// element sequence (or the legacy fenced YAML list) parsed by
+/// [`crate::comment::comments`], falling back to a top-level-yaml-entry
+/// count when the section is malformed — the count shown is best-effort;
+/// the lint owns malformed sections. Related entries are `- ` lines;
+/// subtasks are `- [ ]`/`- [x]` lines.
 #[must_use]
 pub fn count_entries(section: ManagedSection, content: &str) -> usize {
     match section {
@@ -286,9 +328,10 @@ pub fn count_entries(section: ManagedSection, content: &str) -> usize {
             if trimmed.is_empty() {
                 return 0;
             }
-            // `comments` expects a body carrying the section heading;
-            // the raw slice starts after it.
-            let section_body = format!("## Comments\n\n{after_heading}");
+            // `comments` expects a body carrying the section heading; the
+            // raw slice starts after it, so the synthetic heading supplies
+            // the one blank line the canonical content begins with.
+            let section_body = format!("## Comments\n{after_heading}");
             crate::comment::comments(&section_body).map_or_else(
                 |_| {
                     // Best-effort: count top-level `- id:` entries.
@@ -413,9 +456,11 @@ fn has_cross_boundary_closer(body: &str, start: usize, end: usize) -> bool {
         .any(|line| !doc_stray_starts.contains(&(start + content_ranges[line - 1].0)))
 }
 
-/// Drop the stray `</details>` closer lines a managed section's content
+/// Drop the stray `</details>` closer lines the History section's content
 /// carries before the content is folded (the normalization),
-/// and keep the managed history list tight.
+/// and keep the managed history list tight. The Comments section is never
+/// stripped: a literal closer there is legal verbatim body content, and
+/// the render-time block scan keeps such a section bare instead.
 ///
 /// Strays are classified at DOCUMENT level: only a line
 /// the document-level scan reports as a stray closer AND that falls inside
@@ -524,13 +569,18 @@ pub fn fold_managed_tail(body: &str) -> String {
         else {
             continue;
         };
+        // The Comments content end is the shared v2 span end: a legal
+        // comment body may carry a level-1/2 heading line, which closes a
+        // heading-tree section range but never the section. History keeps
+        // the heading-tree range (its entries cannot open a heading).
+        let end = section_content_end(&out, section, heading.start, heading.end);
         // Never delete a document-matched closer.
         // A closer inside the slice whose opener lies outside it is a
         // slice-local stray but NOT a document-level stray; deleting it
         // would silently leave the user's balanced block unclosed, and
         // wrapping the slice would nest the managed fold inside that block
         // (unstable on the next write). Leave the section bare instead.
-        if has_cross_boundary_closer(&out, heading.start, heading.end) {
+        if has_cross_boundary_closer(&out, heading.start, end) {
             continue;
         }
         // A pre-damaged tail may carry stray
@@ -538,9 +588,16 @@ pub fn fold_managed_tail(body: &str) -> String {
         // an earlier churn). Wrapping them verbatim embeds the stray,
         // which closes the new fold early and turns the fold's own closer
         // into the next stray — the count-only delta gate then tolerates
-        // the relocated damage. Drop the document-level strays first: the
-        // fold never wraps a closer that has no opener anywhere.
-        let content = strip_stray_closers(&out, heading.start, heading.end);
+        // the relocated damage. The heal owns the History section only:
+        // History entries are tool-written `- <ts> <action>` lines, so a
+        // closer there is always residue. In a Comments section the same
+        // line is legal verbatim body content, and the render-time block
+        // scan below keeps the section bare instead of deleting a byte.
+        let content = if section == ManagedSection::History {
+            strip_stray_closers(&out, heading.start, end)
+        } else {
+            out[heading.start..end].to_string()
+        };
         let after_heading = content.find('\n').map_or("", |nl| &content[nl + 1..]);
         let has_comments_tail = section == ManagedSection::History
             && crate::parse::flat_headings(&out).iter().any(|candidate| {
@@ -552,9 +609,24 @@ pub fn fold_managed_tail(body: &str) -> String {
             continue; // an empty section stays a bare heading.
         }
         let line_ending = line_ending(&out);
+        let content = normalise_history_line_endings(section, content, line_ending);
         let content = content.trim_end_matches(['\r', '\n']).to_string();
-        let trailing_line_ending = heading.end < out.len() || out.ends_with('\n');
+        let trailing_line_ending = end < out.len() || out.ends_with('\n');
         let block = render_folded(section, &content, line_ending, trailing_line_ending);
+        // A wrapper must be a block the fence-aware scanner can close. A
+        // legal unpaired fence — or an unbalanced body details block — in
+        // the section content fences the wrapper's own closer away, and
+        // the emitted block would read as unclosed (`render_folded` emits
+        // exactly the wrapper, so the scan sees it in isolation). Leave
+        // the section bare then: the section stays fully readable, and the
+        // next write folds it again once that body is edited.
+        let block_scan = details::details_blocks(&block);
+        if block_scan.blocks.len() != 1
+            || !block_scan.blocks[0].closed
+            || !block_scan.stray_closes.is_empty()
+        {
+            continue;
+        }
         let mut new_out = String::with_capacity(out.len() + block.len());
         let prefix = &out[..heading.start];
         new_out.push_str(prefix);
@@ -567,7 +639,7 @@ pub fn fold_managed_tail(body: &str) -> String {
             }
         }
         new_out.push_str(&block);
-        let suffix = &out[heading.end..];
+        let suffix = &out[end..];
         if !suffix.is_empty() && !suffix.starts_with(line_ending) {
             new_out.push_str(line_ending);
         }
@@ -636,10 +708,12 @@ pub fn clamp_section_end_to_folded_block(body: &str, start: usize, end: usize) -
 }
 
 /// The number of `</details>` closers a mutation INTRODUCES: `after`'s
-/// stray closers minus `before`'s (`0` when the count does not grow).
+/// stray closers minus `before`'s (`0` when the count does not grow). The
+/// raw delta; [`new_details_damage`] is the gate's span-aware variant —
+/// details structure inside a bare `## Comments` span is legal verbatim
+/// body content and never counts as introduced damage.
 ///
-/// The edit output gate uses this as the managed-tail fold-integrity
-/// delta: an output that adds an unmatched closer — a
+/// An output that adds an unmatched closer — a
 /// splice or section range that split a folded tail block — is damage the
 /// mutation introduced, while closers already present in `before` are
 /// tolerated by the same baseline rule the markdown gate applies.
@@ -655,7 +729,8 @@ pub fn new_stray_details_closers(before: &str, after: &str) -> usize {
 /// when the count does not grow) — the opener-side sibling of
 /// [`new_stray_details_closers`]: an opener whose
 /// closer never arrives is the mirror-image fold damage, and the gate
-/// flags it on both seams.
+/// flags it on both seams. The raw delta; [`new_details_damage`] is the
+/// gate's span-aware variant.
 #[must_use]
 pub fn new_unclosed_details_blocks(before: &str, after: &str) -> usize {
     unclosed_details_blocks(after).saturating_sub(unclosed_details_blocks(before))
@@ -664,10 +739,61 @@ pub fn new_unclosed_details_blocks(before: &str, after: &str) -> usize {
 /// The total DETAILS damage a mutation INTRODUCES: new
 /// stray closers plus new unclosed blocks. Pre-existing damage stays
 /// tolerated by the baseline rule, exactly like the stray-only
-/// delta before.
+/// delta before. Details structure inside a BARE `## Comments` span is
+/// legal verbatim body content — the fold layer left the section bare
+/// rather than delete a byte — so it never counts as introduced damage;
+/// a folded Comments block's span stays fully guarded.
 #[must_use]
 pub fn new_details_damage(before: &str, after: &str) -> usize {
-    new_stray_details_closers(before, after) + new_unclosed_details_blocks(before, after)
+    stray_closers_outside_bare_span(after).saturating_sub(stray_closers_outside_bare_span(before))
+        + unclosed_blocks_outside_bare_span(after)
+            .saturating_sub(unclosed_blocks_outside_bare_span(before))
+}
+
+/// The managed `## Comments` span of `text` when its section is BARE — no
+/// folded Comments block is recognised. Only a bare section may legally
+/// carry a literal `</details>` line or an unpaired `<details>` tag in a
+/// verbatim body (the render-time wrapper scan refused to fold it, and the
+/// fold layer preserves every byte). A folded block's span stays fully
+/// guarded.
+fn bare_comments_span(text: &str) -> Option<(usize, usize)> {
+    if folded_managed_sections(text)
+        .iter()
+        .any(|folded| folded.section == ManagedSection::Comments)
+    {
+        return None;
+    }
+    crate::comment::comments_span(text)
+}
+
+/// Stray closers outside a bare Comments span. Details damage inside one is
+/// legal verbatim body content, never introduced fold damage.
+fn stray_closers_outside_bare_span(text: &str) -> usize {
+    let strays = details::details_blocks(text).stray_closes;
+    let Some((span_start, span_end)) = bare_comments_span(text) else {
+        return strays.len();
+    };
+    let ranges = crate::line_edit::byte_ranges(text);
+    strays
+        .iter()
+        .filter(|line| {
+            let start = ranges[**line - 1].0;
+            start < span_start || start >= span_end
+        })
+        .count()
+}
+
+/// Unclosed details blocks outside a bare Comments span — the same rule as
+/// [`stray_closers_outside_bare_span`].
+fn unclosed_blocks_outside_bare_span(text: &str) -> usize {
+    let blocks = details::details_blocks(text).blocks;
+    let Some((span_start, span_end)) = bare_comments_span(text) else {
+        return blocks.iter().filter(|block| !block.closed).count();
+    };
+    blocks
+        .iter()
+        .filter(|block| !(block.closed || (block.start >= span_start && block.start < span_end)))
+        .count()
 }
 
 /// The unclosed `<details>` blocks of one text: the scanner's blocks whose
@@ -728,7 +854,8 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
         {
             continue;
         }
-        let content = &body[heading.start..heading.end];
+        let end = section_content_end(body, section, heading.start, heading.end);
+        let content = &body[heading.start..end];
         let after_heading = content.find('\n').map_or("", |nl| &content[nl + 1..]);
         if after_heading.trim().is_empty() {
             continue; // an empty section has nothing to hide.
@@ -736,7 +863,7 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
         spans.push(ManagedSpan {
             section,
             start: heading.start,
-            end: heading.end,
+            end,
             count: count_entries(section, content),
         });
     }

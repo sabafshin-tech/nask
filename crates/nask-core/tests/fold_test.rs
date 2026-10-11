@@ -745,9 +745,14 @@ fn issue_comment_and_history_tools_are_the_only_surface() {
     // re-folds with the new count, and the parse round-trips.
     let vault = temp_vault("issue-tools");
     let mut created = issue::create_issue(&vault, "Tools", None).unwrap();
-    created.add_comment("one", "Alice", "t1", None).unwrap();
     created
-        .set_status(nask_core::issue::IssueStatus::InProgress, "t2")
+        .add_comment("one", "Alice", "2026-09-23T00:00:00Z", None)
+        .unwrap();
+    created
+        .set_status(
+            nask_core::issue::IssueStatus::InProgress,
+            "2026-09-23T00:01:00Z",
+        )
         .unwrap();
     let rendered = issue::render_issue(&created);
     assert!(
@@ -949,5 +954,140 @@ fn fold_managed_tail_heals_crlf_damaged_tail() {
     assert!(
         !folded.replace("\r\n", "").contains('\n'),
         "line endings stay CRLF: {folded:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The comments span drives the fold boundary: the wrapper must contain the
+// whole section, however the comment bodies are shaped, and the counts must
+// agree with what the writer emits.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fold_keeps_heading_lines_in_a_comment_body_inside_the_wrapper() {
+    // A level-1 or level-2 heading line inside a comment body is legal v2
+    // content. The heading-tree section range closes at such a line, so the
+    // fold boundary must come from the shared comments span instead.
+    for body in [
+        "# Body heading",
+        "## Body heading",
+        "intro\n\n# Mid heading\n\noutro",
+        "intro\n\n## Mid heading\n\noutro\n\n### not an element\n\ntail",
+    ] {
+        let logical = format!(
+            "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\n{body}\n"
+        );
+        let folded = nask_core::fold::fold_managed_tail(&logical);
+        let scan = nask_core::details::details_blocks(&folded);
+        assert_eq!(scan.blocks.len(), 1, "one wrapper: {folded:?}");
+        assert!(scan.blocks[0].closed, "a closed wrapper: {folded:?}");
+        assert!(
+            scan.stray_closes.is_empty(),
+            "no strays: {scan:?}\n{folded:?}"
+        );
+        let sections = nask_core::fold::folded_managed_sections(&folded);
+        assert_eq!(sections.len(), 1, "{folded:?}");
+        assert_eq!(sections[0].count, 1, "the count agrees: {folded:?}");
+        assert!(
+            sections[0].summary.contains("Comments (1 entry)"),
+            "{folded:?}"
+        );
+        assert_eq!(
+            nask_core::fold::unfold_managed_tail(&folded),
+            logical,
+            "the inverse law holds: {folded:?}"
+        );
+        let parsed = nask_core::comment::comments(&folded).expect("the wrapper parses");
+        assert_eq!(parsed.len(), 1, "{folded:?}");
+        assert_eq!(parsed[0].body, body, "read back verbatim: {folded:?}");
+    }
+}
+
+#[test]
+fn a_second_comment_add_after_a_heading_body_does_not_duplicate_content() {
+    let logical = "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nintro\n\n# Mid heading\n\noutro\n";
+    let folded = nask_core::fold::fold_managed_tail(logical);
+    let change = nask_core::comment::comment_add(
+        &folded,
+        "second",
+        "Bob <bob@example.com>",
+        "2026-08-06T18:18:00Z",
+        None,
+    )
+    .expect("add into the folded document");
+    let refolded = nask_core::fold::fold_managed_tail(&change.text);
+    let parsed = nask_core::comment::comments(&refolded).expect("the section parses");
+    assert_eq!(parsed.len(), 2, "{refolded:?}");
+    assert_eq!(
+        parsed[0].body, "intro\n\n# Mid heading\n\noutro",
+        "{refolded:?}"
+    );
+    assert_eq!(parsed[1].body, "second", "{refolded:?}");
+    assert_eq!(
+        refolded.matches("# Mid heading").count(),
+        1,
+        "no duplication: {refolded:?}"
+    );
+}
+
+#[test]
+fn fold_emits_the_managed_tail_with_the_document_line_ending() {
+    // A bare-LF History entry inside a CRLF document (the auto-history
+    // append) must be emitted with the document's ending: the wrapped tail
+    // carries no mixed terminators.
+    let body = "## Body\r\n\r\ncontent\r\n\r\n## History\r\n\r\n- one\n- two\r\n";
+    let folded = nask_core::fold::fold_managed_tail(body);
+    assert!(
+        !folded.replace("\r\n", "").contains('\n'),
+        "no bare LF survives in the CRLF tail: {folded:?}"
+    );
+}
+
+#[test]
+fn a_comment_body_with_an_unpaired_fence_keeps_the_section_readable() {
+    // A fence marker is legal body content, paired or unpaired: the parser
+    // is not fence-based. The write must land and the body read back
+    // verbatim, and the fold must never emit a wrapper the fence-aware
+    // scanner reads as unclosed.
+    let body = "An unpaired fence:\n\n```\nunclosed block\n\nmore content";
+    let logical = nask_core::comment::comment_add(
+        "",
+        body,
+        "Alice <alice@example.com>",
+        "2026-08-06T18:17:53Z",
+        None,
+    )
+    .expect("an unpaired fence is legal body content")
+    .text;
+    let folded = nask_core::fold::fold_managed_tail(&logical);
+    let parsed = nask_core::comment::comments(&folded).expect("reads back");
+    assert_eq!(parsed.len(), 1, "{folded:?}");
+    assert_eq!(parsed[0].body, body, "{folded:?}");
+}
+
+#[test]
+fn a_literal_details_line_in_a_comment_body_survives_the_fold() {
+    // A literal `</details>` line is legal comment-body content (the v2
+    // grammar is not fence- or tag-based). The stray-closer heal owns the
+    // History section only: folding a Comments section must never delete
+    // the line. When the fence-aware scanner cannot close a wrapper around
+    // the section content, the fold leaves the section bare instead.
+    let logical = "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nbefore\n\n</details>\n\nafter\n";
+    let folded = nask_core::fold::fold_managed_tail(logical);
+    assert_eq!(
+        nask_core::fold::unfold_managed_tail(&folded),
+        folded,
+        "the section stays bare — no wrapper the scanner cannot close: {folded:?}"
+    );
+    let parsed = nask_core::comment::comments(&folded).expect("the section still reads");
+    assert_eq!(parsed.len(), 1, "{folded:?}");
+    assert_eq!(
+        parsed[0].body, "before\n\n</details>\n\nafter",
+        "the body line survives byte-for-byte: {folded:?}"
+    );
+    assert_eq!(
+        folded.matches("</details>").count(),
+        1,
+        "exactly the body's own line remains: {folded:?}"
     );
 }

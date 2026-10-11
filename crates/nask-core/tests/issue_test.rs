@@ -440,11 +440,10 @@ fn comments_render_after_history_and_round_trip() {
     let history_idx = rendered.find("## History").expect("history");
     let comments_idx = rendered.find("## Comments").expect("comments");
     assert!(history_idx < comments_idx, "{rendered}");
-    assert!(rendered.contains("```yaml"), "{rendered}");
+    // The canonical v2 section: an element heading, the attribution line,
+    // then the verbatim body.
     assert!(
-        rendered.contains(
-            "- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First question\"\n"
-        ),
+        rendered.contains("### comment-c1\n\nAlice, 2026-08-06T18:17:53Z\n\nFirst question"),
         "{rendered}"
     );
 
@@ -453,12 +452,12 @@ fn comments_render_after_history_and_round_trip() {
     assert_eq!(parsed.comments[0].id, "c1");
     assert_eq!(parsed.comments[0].author, "Alice");
     assert_eq!(parsed.comments[0].body, "First question");
-    // The yaml comment lines must not leak into the history section.
+    // The comment element headings must not leak into the history section.
     assert!(
         parsed
             .history
             .iter()
-            .all(|entry| !entry.starts_with("id: \"c1\"")),
+            .all(|entry| !entry.starts_with("### comment-c1")),
         "history must not swallow comment lines: {:?}",
         parsed.history
     );
@@ -482,11 +481,14 @@ fn add_comment_appends_history_entry_and_bumps_updated_at() {
     let mut issue = make_issue();
     let before = issue.history.len();
     issue
-        .add_comment("Kickoff", "Alice", "t1", None)
+        .add_comment("Kickoff", "Alice", "2026-08-06T18:17:53Z", None)
         .expect("add");
     assert_eq!(issue.history.len(), before + 1);
-    assert_eq!(issue.history.last().unwrap(), "t1 comment added: c1");
-    assert_eq!(issue.updated_at, "t1");
+    assert_eq!(
+        issue.history.last().unwrap(),
+        "2026-08-06T18:17:53Z comment added: c1"
+    );
+    assert_eq!(issue.updated_at, "2026-08-06T18:17:53Z");
     // The comment survives a render -> parse round-trip.
     let rendered = render_issue(&issue);
     let parsed = parse_issue("issues/NASK-ab12.md", &rendered).unwrap();
@@ -5125,5 +5127,116 @@ fn a_render_the_parser_refuses_never_lands_bytes() {
         before,
         "a refusal must write zero bytes"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A BARE Comments section — the steady state for hazard bodies (a literal
+// `</details>` line, an unpaired fence, or an unbalanced details block in a
+// verbatim body keeps the render-time wrapper scan from folding) — still
+// carries legal level-1/2 heading lines in its bodies. The managed tail end
+// must come from the shared v2 span (`comment::comments_span` on the logical
+// body), not the heading-tree range a body heading line truncates; otherwise
+// the tool's own write refuses its own next write with zero bytes.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_bare_comments_section_with_a_heading_body_accepts_the_next_write() {
+    let vault = temp_vault("teqx5p-bare-two-write");
+    let issue = create_issue(&vault, "Bare two-write", Some("Body.")).expect("create");
+    let path = find_issue_path(&vault, &issue.id).expect("issue path");
+
+    // Write 1 — the hazard body; the section stays bare.
+    let mut first = read_issue(&vault, &issue.id).expect("read");
+    first
+        .add_comment(
+            "before\n\n</details>\n\nafter",
+            "tester",
+            "2026-10-11T00:00:00Z",
+            None,
+        )
+        .expect("add c1");
+    write_issue(&vault, &first).expect("write 1");
+    let after_first = fs::read_to_string(&path).unwrap();
+    assert!(
+        !after_first.contains("<summary>Comments"),
+        "the section stays bare — no wrapper the scanner cannot close: {after_first}"
+    );
+
+    // Write 2 — a body carrying a legal level-2 heading line.
+    let mut second = read_issue(&vault, &issue.id).expect("the tool's own output re-reads");
+    second
+        .add_comment(
+            "## Routing: (a)\n\nprose",
+            "tester",
+            "2026-10-11T00:00:01Z",
+            None,
+        )
+        .expect("add c2");
+    write_issue(&vault, &second).expect("write 2 must land");
+
+    // Bodies read back verbatim, the section stays bare, and the next
+    // write keeps working with a byte-stable canonical render.
+    let reread = read_issue(&vault, &issue.id).expect("re-read");
+    assert_eq!(reread.comments.len(), 2);
+    assert_eq!(reread.comments[0].body, "before\n\n</details>\n\nafter");
+    assert_eq!(reread.comments[1].body, "## Routing: (a)\n\nprose");
+    let stable = fs::read_to_string(&path).unwrap();
+    assert!(
+        !stable.contains("<summary>Comments"),
+        "still bare after the second write: {stable}"
+    );
+    write_issue(&vault, &reread).expect("write 3 keeps working");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        stable,
+        "the canonical shape round-trips byte-stably"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_v1_folded_file_with_hazard_bodies_converts_on_the_canonical_write() {
+    // The vault's own NASK-diqyuo class: a v1 folded Comments block whose
+    // decoded bodies carry a literal `</details>` and a level-2 heading
+    // line. The decode yields a bare v2 section, and the conversion write
+    // must land rather than refusing on the truncated tree range.
+    let vault = temp_vault("teqx5p-v1-conversion");
+    let rest = "## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester <tester@example.com>\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"before\\n\\n</details>\\n\\nafter\\n\\n## Routing: (a) + one exception\\n\\nprose\"\n```\n\n</details>\n";
+    let path = write_handwritten_issue(&vault, "NASK-zz88", "v1-hazard-bodies", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let mut issue = parse_issue(&path.display().to_string(), &text).expect("the v1 shape parses");
+    assert_eq!(issue.comments.len(), 1);
+    assert_eq!(
+        issue.comments[0].body,
+        "before\n\n</details>\n\nafter\n\n## Routing: (a) + one exception\n\nprose",
+        "the legacy yaml body decodes with real newlines"
+    );
+
+    // The conversion write must land and normalise the section to v2.
+    issue
+        .add_comment("second", "tester", "2026-10-11T00:00:02Z", None)
+        .expect("add");
+    write_issue(&vault, &issue).expect("the conversion write must land");
+
+    let converted = fs::read_to_string(&path).unwrap();
+    assert!(
+        converted.contains("### comment-c1"),
+        "converted to the v2 element form: {converted}"
+    );
+    let reread = read_issue(&vault, &issue.id).expect("re-read");
+    assert_eq!(reread.comments.len(), 2);
+    assert_eq!(
+        reread.comments[0].body,
+        "before\n\n</details>\n\nafter\n\n## Routing: (a) + one exception\n\nprose"
+    );
+    assert_eq!(reread.comments[1].body, "second");
+
+    // The converted file keeps accepting writes.
+    let mut next = reread;
+    next.add_comment("third", "tester", "2026-10-11T00:00:03Z", None)
+        .expect("add");
+    write_issue(&vault, &next).expect("a later write keeps working");
     fs::remove_dir_all(&vault.root).ok();
 }
