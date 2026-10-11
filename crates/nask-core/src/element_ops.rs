@@ -831,6 +831,32 @@ impl ElementOp {
         )
     }
 
+    /// The section paths the op addresses, for the span-door pre-check
+    /// over a target kind whose body-content seam is region-scoped (an
+    /// issue's body-content family addresses the description region, so
+    /// the door is computed against the full render, where the managed
+    /// span lives). Index- and entity-addressed ops carry none.
+    #[must_use]
+    pub(crate) fn section_paths(&self) -> Vec<&[String]> {
+        match self {
+            Self::LinkAdd(op) => vec![op.path.as_slice()],
+            Self::LinkEdit(op) => vec![op.path.as_slice()],
+            Self::LinkRemove(op) => vec![op.path.as_slice()],
+            Self::WikilinkAdd(op) => vec![op.path.as_slice()],
+            Self::WikilinkEdit(op) => vec![op.path.as_slice()],
+            Self::WikilinkRemove(op) => vec![op.path.as_slice()],
+            Self::SectionAdd(op) => vec![op.path.as_slice()],
+            Self::SectionMove(op) => vec![op.from.as_slice(), op.to.as_slice()],
+            Self::SectionDelete(op) => vec![op.path.as_slice()],
+            Self::TableInsertRow(op) => vec![op.path.as_slice()],
+            Self::TableInsertColumn(op) => vec![op.path.as_slice()],
+            Self::ItemAdd(op) => vec![op.path.as_slice()],
+            Self::CalloutAdd(op) => vec![op.path.as_slice()],
+            Self::CodeblockAdd(op) => vec![op.path.as_slice()],
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether the op supports the resolved target entity. Every op
     /// applies to docs EXCEPT the dependency pair (issue-to-issue
     /// edges); on issues, the relationships family, the line
@@ -1006,7 +1032,7 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
         CodeBlockError::ClosingFenceInContent { .. } => {
             "remove or re-fence the offending line so it cannot close the block's fence".to_string()
         }
-        CodeBlockError::ProtectedComments { .. } => {
+        CodeBlockError::ProtectedComments { .. } | CodeBlockError::ProtectedCommentsSpan { .. } => {
             "post to the comment thread through the dedicated `doc comment add` \
              operation instead"
                 .to_string()
@@ -1124,7 +1150,7 @@ const LINK_FALLBACK: &str = "fix the rejected link input; list the section's lin
 /// The phrasing names the read VIEWS, which both the MCP
 /// `read` tool and the CLI porcelain route through — never the CLI
 /// verbs.
-const BLOCK_FALLBACK: &str = "fix the rejected input; read the section (view: section) to \
+pub(crate) const BLOCK_FALLBACK: &str = "fix the rejected input; read the section (view: section) to \
      inspect its content; view: table shows the section's table";
 
 /// The family fallback suggestion for the relationships arms: the

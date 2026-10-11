@@ -1262,8 +1262,14 @@ fn walk_heading_path(sections: Vec<Heading>, path: &[&str]) -> Option<(usize, us
     found
 }
 
-/// Build the heading tree from flat `(level, title, start)` records.
-fn build_heading_tree(flat: Vec<(u8, String, usize)>, body_len: usize) -> Vec<Heading> {
+/// Build the heading tree from flat `(level, title, start)` records; every
+/// open heading ends at the next same-or-higher-level heading or
+/// `body_len`.
+///
+/// Crate-visible so the managed-tail layer can rebuild the tree from a
+/// filtered heading list ([`crate::fold::span_scoped_headings`]), which is
+/// how the comments span is omitted from the document heading tree.
+pub(crate) fn build_heading_tree(flat: Vec<(u8, String, usize)>, body_len: usize) -> Vec<Heading> {
     let mut roots = Vec::new();
     let mut stack: Vec<Heading> = Vec::new();
     for (level, title, start) in flat {

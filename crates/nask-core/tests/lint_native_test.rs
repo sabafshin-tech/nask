@@ -1381,7 +1381,10 @@ fn malformed_comments_block_is_a_finding() {
 #[test]
 fn comments_must_be_the_last_section() {
     let vault = init_vault("comments-position");
-    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First\"\n```\n\n## Later\n\ncontent\n";
+    // The span must reach EOF. A non-managed heading after the section is
+    // span content (bodies are never heading-scanned), so the violation is
+    // a managed-titled level-2 heading — the span's terminator.
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First\"\n```\n\n## Subtasks\n\n- [ ] hand-written tail\n";
     let findings = lint_body(&vault, text);
     assert!(
         findings.iter().any(|f| {
@@ -1390,6 +1393,58 @@ fn comments_must_be_the_last_section() {
                 && f.message.contains("last section")
         }),
         "{findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn comments_span_headings_do_not_trip_the_last_section_rules() {
+    // A heading line inside a v2 comment body is span content, never
+    // document structure: neither the HISTORY nor the COMMENTS
+    // last-section rule may fire on it, and the COMMENTS parse must run
+    // over the shared span (to EOF), not the truncated heading-tree range.
+    let vault = init_vault("comments-span-scope");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nintro\n\n## Body heading one\n\noutro\n\n### comment-c2\n\nB <b@example.com>, 2026-08-01T00:00:01Z\n\nsecond\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.rule == "HISTORY" || f.rule == "COMMENTS"),
+        "span headings are not sections: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_terminated_comments_span_is_flagged_not_last() {
+    // The span ends at a managed-titled terminator heading: `## Comments`
+    // is not the last document section, and the COMMENTS rule warns at
+    // the terminator line.
+    let vault = init_vault("comments-terminated");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nintro\n\n## Subtasks\n\n- [ ] hand-written tail\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "COMMENTS" && f.message.contains("last section")),
+        "a terminated span is not the last section: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn malformed_v2_element_sequence_behind_a_body_heading_is_flagged() {
+    // The span runs past a legal body heading line: the malformed element
+    // behind it is inside the span, so the COMMENTS rule must still parse
+    // it (a heading-tree-truncated range would never see it).
+    let vault = init_vault("comments-span-malformed");
+    let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nintro\n\n## Body heading\n\n### comment-c2\n\nnot-a-timestamp\n\nsecond\n";
+    let findings = lint_body(&vault, text);
+    assert!(
+        findings.iter().any(|f| {
+            f.rule == "COMMENTS" && f.severity == Severity::Error && f.message.contains("malformed")
+        }),
+        "the malformed element inside the span must be flagged: {findings:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

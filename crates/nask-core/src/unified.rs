@@ -1045,6 +1045,20 @@ fn slice_view(
     let (span, resolved_section) = if options.section.is_empty() {
         (options.range, None)
     } else {
+        // A span-continuing section path is refused FIRST: the map's
+        // leaf-resolution heuristics must never serve a path below the
+        // managed `## Comments` span (the span is a tool-owned thread,
+        // not part of the document section model).
+        let target = crate::target::resolve(vault, reference)?;
+        let snapshot = crate::edit_batch::Snapshot::read(vault, &target)
+            .map_err(UnifiedReadError::Snapshot)?;
+        let refs: Vec<&str> = options.section.iter().map(String::as_str).collect();
+        if let Some(message) = crate::edit_ops::span_address_refusal(snapshot.text(), &refs) {
+            return Err(ReadViewError::Invalid {
+                view: ReadView::Slice,
+                message,
+            });
+        }
         let (span, path) = resolve_slice_section(&map, &options.section, map_total)?;
         (Some(span), Some(path))
     };
@@ -3504,8 +3518,27 @@ fn edit_elements_issue(
         })
         .map(|(index, _)| index)
         .collect();
+    // The span door is kind-uniform: a body-content op whose section path
+    // names or resolves into the managed `## Comments` span takes the same
+    // refusal as the doc seam. The issue-side body family addresses the
+    // description region, where the span never appears, so the door is
+    // computed against the full render — the text the span lives in.
+    let span_failures: Vec<(usize, String)> = ops
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !unsupported.contains(index))
+        .filter_map(|(index, op)| {
+            op.section_paths()
+                .into_iter()
+                .find_map(|path| {
+                    let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+                    crate::edit_ops::span_write_refusal(&before_text, &refs)
+                })
+                .map(|message| (index, message))
+        })
+        .collect();
     let delegating = ops.iter().filter(|op| op.delegated()).count();
-    if !unsupported.is_empty() || (delegating > 0 && ops.len() > 1) {
+    if !unsupported.is_empty() || !span_failures.is_empty() || (delegating > 0 && ops.len() > 1) {
         let verdicts: Vec<OpVerdict> = ops
             .iter()
             .enumerate()
@@ -3543,6 +3576,15 @@ fn edit_elements_issue(
                         )
                     };
                     OpVerdict::fail(index, op.edit_kind(), reason, suggestion)
+                } else if let Some((_, message)) =
+                    span_failures.iter().find(|(peer, _)| *peer == index)
+                {
+                    OpVerdict::fail(
+                        index,
+                        op.edit_kind(),
+                        message.clone(),
+                        crate::element_ops::BLOCK_FALLBACK.to_string(),
+                    )
                 } else if op.delegated() && ops.len() > 1 {
                     OpVerdict::fail(
                         index,

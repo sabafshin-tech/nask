@@ -268,6 +268,14 @@ pub enum CodeBlockError {
          thread (comments are tool-managed; use `doc comment add` to post)"
     )]
     ProtectedCommentsAdd,
+    /// A section-path add whose path names or resolves into the managed
+    /// `## Comments` span: the span door — the refused path, the reason,
+    /// and the one channel for comment content.
+    #[error("{message}")]
+    ProtectedCommentsSpan {
+        /// The span-door refusal text, the refused path included.
+        message: String,
+    },
     /// The section path did not resolve to a section (a
     /// section-targeted add).
     #[error("section not found: {0}")]
@@ -471,6 +479,13 @@ pub fn codeblock_add_to_section(
 ) -> Result<CodeBlockChange, CodeBlockError> {
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
+    // A path naming or resolving into the managed `## Comments` span takes
+    // the span door — the span is a tool-owned thread, not part of the
+    // document section model. The codeblock-shaped refusal below stays for
+    // adds that merely overlap the span's range from an ancestor section.
+    if let Some(message) = crate::edit_ops::span_write_refusal(doc, section_path) {
+        return Err(CodeBlockError::ProtectedCommentsSpan { message });
+    }
     // A path that resolves into the `## Comments` span targets the comment
     // thread: the add is refused like an in-span edit/remove, rather than
     // silently redirected away by the tail clamp.

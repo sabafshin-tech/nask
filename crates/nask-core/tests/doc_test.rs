@@ -1188,6 +1188,45 @@ fn write_doc_text_rejects_unparseable_text_and_unknown_docs() {
 }
 
 #[test]
+fn a_write_refuses_when_a_managed_heading_ends_the_comments_span() {
+    // A hand-written comment body carrying a managed-titled line (`##
+    // History` here) ends the `## Comments` span there: the next canonical
+    // write folds the thread to that boundary and leaves the line and
+    // everything behind it as a bare duplicate managed section at the
+    // tail. The write is refused with zero bytes instead; a body heading
+    // that is NOT a managed title stays legal.
+    let vault = init_vault("comments-managed-tail");
+    let doc = doc::create_doc(&vault, "doc", "Tail guard", None).unwrap();
+    let path = &doc.path;
+    let current = fs::read_to_string(path).unwrap();
+
+    let hazard = format!(
+        "{current}\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-09-23T00:00:00Z\n\nintro\n\n## History\n\nstray tail\n"
+    );
+    let err = doc::write_doc_text(&vault, &path.display().to_string(), &hazard)
+        .expect_err("a managed heading ending the span refuses the write");
+    let message = err.to_string();
+    assert!(
+        matches!(err, DocError::ManagedHeadingEndsComments { .. })
+            && message.contains("## History"),
+        "the refusal names the managed heading: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        current,
+        "a refused write leaves zero bytes"
+    );
+
+    // The legal control: a non-managed body heading line writes through.
+    let legal = format!(
+        "{current}\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-09-23T00:00:00Z\n\nintro\n\n## Body heading\n\noutro\n"
+    );
+    doc::write_doc_text(&vault, &path.display().to_string(), &legal)
+        .expect("a non-managed body heading stays legal");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn a_write_refuses_when_comment_elements_sit_outside_the_section() {
     // A `## History` line inside a comment body ends the `## Comments`
     // section there; an element heading behind it is then read by nothing.

@@ -154,6 +154,25 @@ pub enum DocError {
         /// The offending element heading line (trimmed).
         element: String,
     },
+    /// The `## Comments` section does not reach the end of the document:
+    /// a managed-titled level-2 heading (`History` / `Comments` /
+    /// `Related` / `Subtasks`) ends the span there — a line no comment
+    /// body may carry. The write is refused with zero bytes: without the
+    /// refusal the fold would cut the thread at that boundary and leave
+    /// the heading line and everything behind it as a bare duplicate
+    /// managed section at the tail.
+    #[error(
+        "`## {title}` at line {line} ends the '## Comments' section — a managed-section \
+         heading cannot sit inside a comment body; writing it back would leave a bare \
+         duplicate `## {title}` at the tail — rename the heading or move the content out \
+         of the comments section"
+    )]
+    ManagedHeadingEndsComments {
+        /// The managed-titled heading that terminates the span.
+        title: String,
+        /// 1-based line number of the heading in the body.
+        line: usize,
+    },
 }
 
 /// Create a typed doc from a template (or `body_override`) and write it.
@@ -1168,6 +1187,40 @@ fn check_comment_elements_in_section(body: &str) -> Result<(), DocError> {
     })
 }
 
+/// Refuse a prospective doc body whose `## Comments` span does not reach
+/// the end of the document. The span's terminator is a managed-titled
+/// level-2 heading (`History` / `Comments` / `Related` / `Subtasks`) — a
+/// line no comment body may carry: bodies are never heading-scanned, so
+/// the line ends the section, and the write would fold the thread to that
+/// boundary, leaving the line and everything behind it as a bare
+/// duplicate managed section at the tail. Refused with zero bytes; a
+/// hand-written file keeps its shape until it is fixed.
+fn check_comments_span_reaches_eof(body: &str) -> Result<(), DocError> {
+    let Some((_, span_end)) = crate::comment::comments_span(body) else {
+        return Ok(());
+    };
+    if span_end >= body.len() {
+        return Ok(());
+    }
+    // The span end is the terminator heading's line start by
+    // construction; the heading scan names its title for the refusal.
+    let Some(heading) = crate::parse::flat_headings(body)
+        .into_iter()
+        .find(|heading| heading.start == span_end)
+    else {
+        return Ok(());
+    };
+    let line = body[..heading.start]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1;
+    Err(DocError::ManagedHeadingEndsComments {
+        title: heading.title.trim().to_string(),
+        line,
+    })
+}
+
 /// Prepare a full doc replacement without writing it.
 ///
 /// This is the canonical doc transformation used by both ordinary writes and
@@ -1207,6 +1260,10 @@ pub(crate) fn prepare_doc_text(
     // so the write would orphan them. Refuse with zero bytes before any
     // transformation.
     check_comment_elements_in_section(&parsed.body)?;
+    // The span must reach the end of the document: a managed-titled
+    // heading line ends it, and the next write would leave a bare
+    // duplicate managed section at the tail. Refuse with zero bytes.
+    check_comments_span_reaches_eof(&parsed.body)?;
     // Normalize over-long GFM table delimiter cells (more
     // than three hyphens, e.g. `|-----|`) to exactly `---` (alignment
     // colons preserved) on every doc write — rumdl's compact formatter

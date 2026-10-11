@@ -231,6 +231,53 @@ fn section_content_end(
         .map_or(tree_end, |(_, end)| end)
 }
 
+/// The document heading tree with the comments span omitted: every heading
+/// whose start offset lies inside the span — the element headings and any
+/// heading lines in comment bodies — is dropped, and the `## Comments`
+/// heading's section end recomputes to the span end (the terminator
+/// heading, or the body end). The span heading itself stays the last
+/// structural heading of the span. Without a comments span the body's own
+/// tree is returned unchanged.
+///
+/// This is the scoping authority for structure consumers (the section map,
+/// the TOC, the lint section rules): the span is a tool-owned thread, not
+/// document structure, and its extent is the shared
+/// `comment::comments_span`. The guard seams that must SEE the
+/// span (`comment.rs`, the codeblock guard, protected ranges) keep the raw
+/// tree.
+#[must_use]
+pub fn span_scoped_headings(body: &str) -> Vec<crate::parse::Heading> {
+    let Some((span_start, span_end)) = crate::comment::comments_span(body) else {
+        return crate::parse::headings(body);
+    };
+    let flat = crate::parse::flat_headings(body)
+        .into_iter()
+        .filter(|heading| heading.start <= span_start || heading.start >= span_end)
+        .map(|heading| (heading.level, heading.title, heading.start))
+        .collect();
+    crate::parse::build_heading_tree(flat, body.len())
+}
+
+/// The flat form of [`span_scoped_headings`]: every heading of the body in
+/// document order with the comments span omitted and section ends
+/// recomputed against the remaining headings, for consumers that walk
+/// headings without section ranges (the TOC, the outline renumbering, the
+/// lint section rules).
+#[must_use]
+pub fn span_scoped_flat_headings(body: &str) -> Vec<crate::parse::Heading> {
+    fn walk(heading: crate::parse::Heading, out: &mut Vec<crate::parse::Heading>) {
+        out.push(heading.clone());
+        for child in heading.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for heading in span_scoped_headings(body) {
+        walk(heading, &mut out);
+    }
+    out
+}
+
 /// Emit a managed section's content with the document's line ending. The
 /// History list is tool-written (`- <ts> <action>` entries) and must not
 /// mix conventions — the auto-history append joins with a bare LF, which

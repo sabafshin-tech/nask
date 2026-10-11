@@ -409,20 +409,28 @@ fn section_delete_rejects_history_and_comments() {
     // Deleting the canonical tail sections silently destroys the history
     // log or comment thread (the canonical writer re-creates an empty
     // section) — the same guard `section_add` applies must reject the
-    // delete loudly. Docs are rooted at H2 in most templates, so
-    // `## History`/`## Comments` are top-level sections addressable by
-    // path.
+    // delete loudly, at zero bytes. Docs are rooted at H2 in most
+    // templates, so `## History`/`## Comments` are top-level sections
+    // addressable by path. `History` takes the tail-order wording; the
+    // span heading itself takes the span door on a write (the v2 span is
+    // authoritative).
     let body = "## Alpha\n\nx\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  body: \"hello\"\n```\n";
-    for target in ["History", "Comments"] {
-        let err = section_delete(body, &[target]).expect_err("must be rejected");
-        assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
-        let message = err.to_string();
-        assert!(message.contains(target), "names the section: {message}");
-        assert!(
-            message.contains("must stay the last section"),
-            "mirrors the section_add guard: {message}"
-        );
-    }
+    let err = section_delete(body, &["History"]).expect_err("must be rejected");
+    assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
+    let message = err.to_string();
+    assert!(message.contains("History"), "names the section: {message}");
+    assert!(
+        message.contains("must stay the last section"),
+        "mirrors the section_add guard: {message}"
+    );
+    let err = section_delete(body, &["Comments"]).expect_err("must be rejected");
+    assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("cannot write into the managed `## Comments` span")
+            && message.contains("[\"Comments\"] is inside it"),
+        "the span door owns the span heading on a write: {message}"
+    );
     // A plain section still deletes.
     section_delete(body, &["Alpha"]).expect("plain section deletes");
 }
@@ -568,6 +576,43 @@ fn section_move_rejects_managed_tail_targets() {
     let alpha_at = out.find("## Alpha").expect("moved section present");
     let beta_at = out.find("## Beta").expect("target section present");
     assert!(beta_at < alpha_at, "Alpha follows Beta: {out:?}");
+}
+
+#[test]
+fn section_ops_take_the_span_door_before_resolution() {
+    // The span door is authoritative on the section family: a path
+    // naming the managed `## Comments` span and continuing into it — a
+    // nonexistent element id included — or the span heading itself
+    // refuses before any section resolution. The resolver's
+    // `section not found` enumeration (which would even advertise
+    // span-interior headings as addressable) and the tail-order wording
+    // never surface for a span path.
+    let body = "# T\n\nintro\n\n## Summary\n\nsummary\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\n## Body heading one\n\noutro\n\n### comment-c2\n\nA <a@example.com>, 2026-08-01T00:00:01Z\n\nsecond\n";
+    let continuing: &[&str] = &["Comments", "comment-c9"];
+    let heading_only: &[&str] = &["Comments"];
+    for path in [continuing, heading_only] {
+        let door =
+            format!("cannot write into the managed `## Comments` span: {path:?} is inside it");
+        let refusals = [
+            section_add(body, path, "## New bit", SectionPosition::After).expect_err("add"),
+            section_move(body, path, &["Summary"]).expect_err("move from"),
+            section_move(body, &["Summary"], path).expect_err("move to"),
+            section_delete(body, path).expect_err("delete"),
+        ];
+        for err in refusals {
+            assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
+            let message = err.to_string();
+            assert!(
+                message.contains(&door),
+                "the door names the path {path:?}: {message}"
+            );
+            assert!(
+                !message.contains("section not found")
+                    && !message.contains("must stay the last section"),
+                "no pre-door shape leaks for {path:?}: {message}"
+            );
+        }
+    }
 }
 
 #[test]

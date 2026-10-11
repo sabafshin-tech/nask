@@ -1800,6 +1800,15 @@ struct OpFailure {
 /// hit.
 const PROTECTED_SUGGESTION: &str = "move the operation outside managed content — History/Comments sections and managed frontmatter fields are never editable; the numbered read flags protected lines";
 
+/// The comments-span door clause appended to a protected-range suggestion
+/// when the refused range intersects the `## Comments` span: the span's
+/// content is written through the `comments` tool alone.
+const COMMENTS_DOOR_CLAUSE: &str = "comment content is written through the `comments` tool alone: op `update` replaces a comment body (fetch it first with op `show`)";
+
+/// The recovery pointer for a section selector that names or resolves
+/// into the managed `## Comments` span.
+const SPAN_DOOR_SUGGESTION: &str = "write the comment through the `comments` tool — op `update` replaces a comment body (fetch it first with op `show`)";
+
 /// The overlap recovery suggestion.
 const OVERLAP_SUGGESTION: &str = "merge the overlapping operations or adjust their ranges; every range resolves against the original snapshot coordinates";
 
@@ -1842,12 +1851,22 @@ fn check_protection(
                 && range.0 == snapshot.text.len()
                 && protected.end == snapshot.text.len())
     }) {
+        // A refusal that intersects the `## Comments` span gains the span
+        // door clause; the generic wording stays for History and
+        // frontmatter hits.
+        let span_hit = crate::comment::comments_span(snapshot.text())
+            .is_some_and(|(span_start, span_end)| range.0 < span_end && span_start < range.1);
+        let suggestion = if span_hit {
+            format!("{PROTECTED_SUGGESTION}; {COMMENTS_DOOR_CLAUSE}")
+        } else {
+            PROTECTED_SUGGESTION.to_string()
+        };
         return Err(OpFailure {
             reason: format!(
                 "overlaps protected range {}..{} ({:?})",
                 protected.start, protected.end, protected.kind
             ),
-            suggestion: PROTECTED_SUGGESTION.to_string(),
+            suggestion,
         });
     }
     Ok(())
@@ -1972,6 +1991,19 @@ fn resolve_target(snapshot: &Snapshot, edit: &EditOperation) -> Result<(usize, u
                 return Err(OpFailure {
                     reason: "section selector cannot be empty".to_string(),
                     suggestion: "name at least the root heading".to_string(),
+                });
+            }
+            // A path naming or resolving into the managed `## Comments`
+            // span is refused at the boundary with the span door — the
+            // span is a tool-owned thread, not part of the document
+            // section model, and its heading is a write target only in
+            // the write-sense (it is still the span).
+            let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
+            if let Some(message) = crate::edit_ops::span_write_refusal(snapshot.text(), &path_refs)
+            {
+                return Err(OpFailure {
+                    reason: message,
+                    suggestion: SPAN_DOOR_SUGGESTION.to_string(),
                 });
             }
             let Some((start, end)) = snapshot.section_range(path) else {
@@ -2817,7 +2849,7 @@ fn build_sections(body: &str, body_offset: usize, text: &str) -> Vec<SnapshotSec
     let lines = crate::line_edit::byte_ranges(text);
     let mut sections = Vec::new();
     visit(
-        &parse::headings(body),
+        &crate::fold::span_scoped_headings(body),
         &[],
         body_offset,
         &lines,

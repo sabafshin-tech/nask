@@ -84,11 +84,49 @@ fn toc_entries_skip_h1_and_the_toc_heading_itself() {
 }
 
 #[test]
+fn toc_entries_omit_headings_inside_the_comments_span() {
+    // The v2 comments span is a tool-owned thread: its element headings
+    // and any heading lines inside comment bodies are not document
+    // structure, so the TOC must not index them. The managed `##
+    // Comments` heading itself stays a structural heading.
+    let body = "## Summary\n\none\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nintro\n\n## Body heading one\n\noutro\n\n#### comment-c1-r1\n\nB <b@example.com>, 2026-08-01T00:00:01Z\n\nreply\n";
+    let entries = heading::toc_entries(body);
+    let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Summary", "Comments"], "{entries:?}");
+    let rendered = heading::render_toc(body);
+    assert_eq!(
+        rendered, "## Table of Contents\n\n- [Summary](#summary)\n- [Comments](#comments)\n",
+        "{rendered:?}"
+    );
+}
+
+#[test]
 fn toc_entries_dedupe_anchors() {
     let body = "# T\n\n## Notes\n\na\n\n## Notes\n\nb\n";
     let entries = heading::toc_entries(body);
     assert_eq!(entries[0].anchor, "notes");
     assert_eq!(entries[1].anchor, "notes-1");
+}
+
+#[test]
+fn renumber_headings_leaves_the_comments_span_untouched() {
+    // The comments span is a tool-owned thread, not outline structure: its
+    // element headings and body headings must not be renumbered (numbering
+    // them would corrupt the element sequence), and they must not advance
+    // the outline counters seen by the sections around them.
+    let body = "# T\n\n## Alpha\n\nalpha\n\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-08-01T00:00:00Z\n\nintro\n\n## Body heading one\n\noutro\n";
+    let out = heading::renumber_headings(body);
+    assert!(
+        out.contains("### comment-c1"),
+        "the element heading keeps its canonical text: {out}"
+    );
+    assert!(
+        out.contains("\n## Body heading one\n"),
+        "the body heading stays verbatim: {out}"
+    );
+    assert!(out.contains("## 1. Alpha"), "{out}");
+    // Idempotent on the span content too.
+    assert_eq!(heading::renumber_headings(&out), out, "{out}");
 }
 
 #[test]
