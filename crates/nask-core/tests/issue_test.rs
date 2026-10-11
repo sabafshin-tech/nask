@@ -5009,6 +5009,131 @@ fn a_malformed_comment_block_keeps_the_readers_diagnostic() {
 }
 
 // ---------------------------------------------------------------------------
+// Tail completeness: every line of the managed tail must be read by a
+// region of the model — the History slice, the comments span, a managed
+// fold's own wrapper, or blank separation. A comment body line that the
+// heading model reads as a level-2 managed-titled heading ends the
+// `## Comments` section there, and a region between the two sections is
+// read by nothing: both have no render slot, so the next write would drop
+// them in silence. Loud parse errors instead.
+// ---------------------------------------------------------------------------
+
+/// The canonical folded tail around a hand-written comment thread, with
+/// `body` substituted into the first comment.
+fn folded_thread_fixture(body: &str) -> String {
+    format!(
+        "## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n### comment-c1\n\ntester <t@example.com>, 2026-09-23T00:00:00Z\n\n{body}\n\n</details>"
+    )
+}
+
+#[test]
+fn a_managed_heading_line_in_a_comment_body_is_refused_loudly() {
+    // The four managed titles all end the section when they appear at
+    // level 2 inside a body; the lines behind them are read by no region,
+    // so the parse must refuse rather than truncate silently.
+    for title in ["History", "Comments", "Related", "Subtasks"] {
+        let vault = temp_vault(&format!("managed-body-heading-{}", title.to_lowercase()));
+        let body = format!("before\n\n## {title}\n\nafter");
+        let rest = folded_thread_fixture(&body);
+        let path = write_handwritten_issue(
+            &vault,
+            "NASK-mh01",
+            &format!("managed-body-heading-{}", title.to_lowercase()),
+            &rest,
+        );
+        let before = fs::read(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let err = read_issue(&vault, "NASK-mh01").expect_err(
+            "a managed-section heading inside a comment body must be refused, never \
+             silently truncate the thread",
+        );
+        let message = err.to_string();
+        assert!(
+            matches!(err, IssueError::Parse(_))
+                && message.contains(&format!("## {title}"))
+                && message.contains("comment body"),
+            "{title}: the refusal names the body-carried heading: {message}"
+        );
+        // And the same bytes parse as an invalid document through the
+        // direct seam, leaving the file untouched.
+        let direct = parse_issue(&path.display().to_string(), &text)
+            .expect_err("the direct seam refuses too");
+        assert!(matches!(direct, IssueError::Parse(_)), "{title}: {direct}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "{title}: zero bytes written"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn content_between_history_and_comments_is_refused_loudly() {
+    // A stray section between the two managed sections is read by neither
+    // region of the tail; the next render would drop it. Loud refusal.
+    let vault = temp_vault("tail-interior-orphan");
+    let rest = "## Description\n\nBody.\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n## Orphan\n\nprose no region reads\n\n## Comments\n\n### comment-c1\n\ntester <t@example.com>, 2026-09-23T00:00:00Z\n\nhi\n";
+    let path = write_handwritten_issue(&vault, "NASK-oi01", "tail-interior-orphan", rest);
+    let before = fs::read(&path).unwrap();
+    let err = read_issue(&vault, "NASK-oi01").expect_err(
+        "content inside the managed tail that neither section consumes must be \
+         refused, never dropped by the next write",
+    );
+    let message = err.to_string();
+    assert!(
+        matches!(err, IssueError::Parse(_)) && message.contains("## Orphan"),
+        "the refusal names the orphaned section: {message}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before, "zero bytes written");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_folded_thread_with_a_heading_body_round_trips_byte_stably() {
+    // The acceptance shape: a level-2 heading line in a comment body is
+    // legal content (an arbitrary title never terminates the section), a
+    // reply after it stays attached, the render is a fixed point, and the
+    // next write keeps working.
+    let vault = temp_vault("folded-heading-body");
+    let rest = "## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (2 entries) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n### comment-c1\n\ntester <t@example.com>, 2026-09-23T00:00:00Z\n\nintro\n\n## Routing: (a)\n\noutro\n\n#### comment-c1-r1\n\ntester <t@example.com>, 2026-09-23T00:00:01Z\n\nanswer\n\n</details>";
+    let path = write_handwritten_issue(&vault, "NASK-hb01", "folded-heading-body", rest);
+    let text = fs::read_to_string(&path).unwrap();
+
+    let issue = parse_issue(&path.display().to_string(), &text).expect("the shape parses");
+    assert_eq!(issue.comments.len(), 1, "{issue:?}");
+    assert_eq!(
+        issue.comments[0].body, "intro\n\n## Routing: (a)\n\noutro",
+        "the heading line is body content: {issue:?}"
+    );
+    assert_eq!(issue.comments[0].replies.len(), 1, "{issue:?}");
+    // The canonical render (the hand-written fixture's frontmatter
+    // canonicalizes once) is a fixed point.
+    let rendered = render_issue(&issue);
+    let reparsed =
+        parse_issue(&path.display().to_string(), &rendered).expect("the render reparses");
+    assert_eq!(
+        render_issue(&reparsed),
+        rendered,
+        "a canonical folded thread is a render fixed point"
+    );
+
+    // The next write lands and the thread survives intact.
+    let mut next = read_issue(&vault, "NASK-hb01").expect("read");
+    next.add_comment("later", "tester", "2026-09-23T00:00:02Z", None)
+        .expect("add");
+    write_issue(&vault, &next).expect("write must land");
+    let reread = read_issue(&vault, "NASK-hb01").expect("re-read");
+    assert_eq!(reread.comments.len(), 2);
+    assert_eq!(
+        reread.comments[0].body, "intro\n\n## Routing: (a)\n\noutro",
+        "the heading body survives the write: {reread:?}"
+    );
+    assert_eq!(reread.comments[0].replies.len(), 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
 // The write pipeline's fixed point: a tool-written file (no preamble,
 // canonical managed tail) is byte-identical through parse → render, and a
 // write of the re-parsed issue leaves the file untouched.

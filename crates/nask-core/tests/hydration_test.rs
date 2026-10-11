@@ -135,6 +135,82 @@ fn noop_edit_keeps_materialized_file() {
 }
 
 // ---------------------------------------------------------------------------
+// The archive replay path end-to-end: post-close comment delta records fold
+// back to the effective record and materialize to the canonical v2 file
+// block, with the JSONL record shape unchanged.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn archived_comment_deltas_replay_to_the_canonical_v2_file_block() {
+    let vault = temp_vault("hydrate-v2-comments");
+    let id = create_and_close(&vault, "Hydrate comments").id;
+
+    // Two post-close comment writes append `comment_add` deltas: a
+    // top-level comment whose body carries a level-2 heading line, and a
+    // reply.
+    archive::archive_comment_add(
+        &vault,
+        &id,
+        "first line\n\n## Step one\n\ndetail",
+        "tester <t@example.com>",
+        "2026-08-05T01:00:00Z",
+        None,
+    )
+    .unwrap();
+    let reply = archive::archive_comment_add(
+        &vault,
+        &id,
+        "reply body",
+        "tester <t@example.com>",
+        "2026-08-05T02:00:00Z",
+        Some("c1"),
+    )
+    .unwrap();
+    assert_eq!(reply.id, "c1-r1");
+
+    // The JSONL shape is unchanged: one snapshot followed by two
+    // `comment_add` deltas.
+    let log = fs::read_to_string(archive::archive_path_for_log(&vault, "closed.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3, "{log}");
+    assert!(lines[0].contains(r#""kind":"snapshot""#), "{}", lines[0]);
+    for line in &lines[1..] {
+        assert!(
+            line.contains(r#""kind":"delta""#) && line.contains(r#""action":"comment_add""#),
+            "delta record shape unchanged: {line}"
+        );
+    }
+
+    // The folded record materializes to the canonical v2 block.
+    let effective = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("effective record");
+    assert_eq!(effective.comments.len(), 1, "{effective:?}");
+    assert_eq!(effective.comments[0].replies.len(), 1, "{effective:?}");
+    let path = issue::materialize_issue(&vault, &effective).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(
+            "### comment-c1\n\ntester <t@example.com>, 2026-08-05T01:00:00Z\n\nfirst line\n\n## Step one\n\ndetail"
+        ),
+        "the canonical block renders: {text}"
+    );
+    assert!(
+        text.contains(
+            "#### comment-c1-r1\n\ntester <t@example.com>, 2026-08-05T02:00:00Z\n\nreply body"
+        ),
+        "the reply renders in the canonical block: {text}"
+    );
+    let reparsed = issue::parse_issue(&path.display().to_string(), &text).unwrap();
+    assert_eq!(
+        issue::render_issue(&reparsed),
+        text,
+        "the materialized file is a render fixed point"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
 // write path on archived records: closed → re-append; active → materialize
 // ---------------------------------------------------------------------------
 

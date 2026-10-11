@@ -1188,6 +1188,45 @@ fn write_doc_text_rejects_unparseable_text_and_unknown_docs() {
 }
 
 #[test]
+fn a_write_refuses_when_comment_elements_sit_outside_the_section() {
+    // A `## History` line inside a comment body ends the `## Comments`
+    // section there; an element heading behind it is then read by nothing.
+    // The section splice replaces only the span, so a write would orphan
+    // (and silently duplicate the id of) that element on the next read —
+    // a loud refusal with zero bytes instead.
+    let vault = init_vault("orphaned-comment-element");
+    let doc = doc::create_doc(&vault, "doc", "Orphan guard", None).unwrap();
+    let path = &doc.path;
+    let current = fs::read_to_string(path).unwrap();
+
+    let orphaned = format!(
+        "{current}\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-09-23T00:00:00Z\n\nbefore\n\n## History\n\nafter\n\n### comment-c2\n\nB <b@example.com>, 2026-09-23T00:00:01Z\n\nsecond\n"
+    );
+    let err = doc::write_doc_text(&vault, &path.display().to_string(), &orphaned)
+        .expect_err("an element outside the section must refuse the write");
+    let message = err.to_string();
+    assert!(
+        matches!(err, DocError::OrphanedCommentElement { .. })
+            && message.contains("### comment-c2")
+            && message.contains("## Comments"),
+        "the refusal names the orphaned element and the section: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        current,
+        "the refusal writes zero bytes"
+    );
+
+    // Control: the same thread without the orphaned element still writes.
+    let contained = format!(
+        "{current}\n## Comments\n\n### comment-c1\n\nA <a@example.com>, 2026-09-23T00:00:00Z\n\nbefore\n\nafter\n"
+    );
+    doc::write_doc_text(&vault, &path.display().to_string(), &contained)
+        .expect("a section-contained thread writes");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn write_text_on_a_complex_key_doc_preserves_the_frontmatter_block() {
     // A doc carrying a hand-written complex key cannot ride the canonical
     // re-render (the render is lossy for that entry), so the auto-field

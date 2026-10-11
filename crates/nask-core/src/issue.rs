@@ -376,9 +376,11 @@ pub struct Issue {
     /// [`Issue::blocked_by`]; ID-based, tool-managed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<String>,
-    /// The threaded `## Comments` section (fenced-YAML comment list, ids
-    /// `c1…`, replies `c1-r1…` one level deep — the same shape as doc
-    /// comments, see [`crate::comment`]). Rendered after `## History`;
+    /// The threaded `## Comments` section (element headings
+    /// `### comment-<id>` / `#### comment-<id>`, each followed by an
+    /// attribution line and a verbatim markdown body — ids `c1…`, replies
+    /// `c1-r1…` one level deep; the same shape as doc comments, see
+    /// [`crate::comment`]). Rendered after `## History`;
     /// absent from the document and from archive lines when empty, so
     /// issues written before the field existed stay byte-stable and old
     /// JSONL records parse unchanged.
@@ -3777,14 +3779,16 @@ fn check_tail_placement(
 }
 
 /// Refuse content in the `## Comments` section that the comment reader does
-/// not consume. The section carries one fenced YAML block — the reader takes
-/// the first fence and the render re-emits only the parsed list — so any
+/// not consume. The legacy section carries one fenced YAML block — the reader
+/// takes the first fence and the render re-emits only the parsed list — so any
 /// other line sits outside the model and the next canonical write would
 /// drop it in silence. A loud parse error instead (the malformed-section
 /// contract, matching the History entry check). Blank lines and the managed
 /// fold's own structural wrapper lines may surround the block; every other
 /// wrapper-shaped line is a stray, refused the same way (the
-/// next render would drop it).
+/// next render would drop it). Canonical (v2) sections are fully modelled
+/// by the reader, so this check guards the legacy shape only; tail
+/// completeness for both shapes is [`check_tail_consumed`].
 fn check_comments_section(
     path: &str,
     rest: &str,
@@ -3837,7 +3841,7 @@ fn check_comments_section(
             }
             _ => {
                 violation = Some(IssueError::Parse(format!(
-                    "{path}: '## Comments' accepts only its fenced yaml block; move other content into '## Description'"
+                    "{path}: '## Comments' accepts only its comment elements — `### comment-<id>` headings, attribution lines, and bodies — or its legacy yaml block; move other content into '## Description'"
                 )));
                 break;
             }
@@ -3853,6 +3857,112 @@ fn check_comments_section(
         return Ok(());
     }
     Err(error)
+}
+
+/// Refuse content inside the managed tail that no region consumes.
+///
+/// The tail is read by exactly three regions — the History slice, the
+/// `## Comments` span, and the managed folds' own structural wrapper
+/// lines — so any other line has no slot and the next canonical write
+/// would drop it in silence. The loud refusal also covers the truncating
+/// shape: a comment body line the heading model reads as a level-2
+/// managed-titled heading ends the section there, and everything behind
+/// it falls outside every region.
+fn check_tail_consumed(
+    path: &str,
+    rest: &str,
+    history: Option<&crate::parse::Heading>,
+    comments: Option<&crate::parse::Heading>,
+    tail: (usize, usize),
+) -> Result<(), IssueError> {
+    let (tail_start, tail_end) = tail;
+    if tail_end <= tail_start || tail_end > rest.len() {
+        return Ok(());
+    }
+    // The reader-consumed ranges: the History slice and, when the located
+    // heading owns it, the shared comments span (the tree-range fallback
+    // mirrors `managed_tail_bounds`).
+    let comments_end = comments.map(|heading| {
+        crate::comment::comments_span(rest)
+            .filter(|(start, _)| *start == heading.start)
+            .map_or(heading.end, |(_, end)| end)
+    });
+    let consumed = [
+        history.map_or((tail_end, tail_end), |heading| (heading.start, heading.end)),
+        comments.map_or((tail_end, tail_end), |heading| {
+            (heading.start, comments_end.unwrap_or(heading.end))
+        }),
+    ];
+    // The managed folds' own structural lines in the tail: each block's
+    // opener and closer, as `managed_wrapper_ranges` yields them for the
+    // section (or the following section's opener) it wraps.
+    let mut allowed: Vec<(usize, usize)> = Vec::new();
+    if let Some(heading) = history {
+        allowed.extend(crate::fold::managed_wrapper_ranges(
+            rest,
+            (heading.start, heading.end),
+            Some((heading.start, heading.end)),
+        ));
+        if let Some(candidate) = comments {
+            allowed.extend(crate::fold::managed_wrapper_ranges(
+                rest,
+                (heading.start, heading.end),
+                Some((candidate.start, candidate.end)),
+            ));
+        }
+    }
+    if let Some(heading) = comments {
+        allowed.extend(crate::fold::managed_wrapper_ranges(
+            rest,
+            (heading.start, heading.end),
+            None,
+        ));
+    }
+
+    let mut offset = 0usize;
+    for raw in rest[tail_start..tail_end].split('\n') {
+        let line_start = tail_start + offset;
+        offset += raw.len() + 1;
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        if consumed
+            .iter()
+            .any(|(start, end)| *start <= line_start && line_start < *end)
+        {
+            continue;
+        }
+        if crate::fold::is_folded_wrapper(line)
+            && crate::fold::wrapper_allowed(&allowed, line_start, raw.len())
+        {
+            continue;
+        }
+        let offender = line_snippet(line);
+        if comments_end.is_some_and(|end| line_start == end) {
+            return Err(IssueError::Parse(format!(
+                "{path}: '{offender}' ends the '## Comments' section; the content behind it is \
+                 read by nothing and the next write would drop it — a comment body cannot \
+                 carry a section heading"
+            )));
+        }
+        return Err(IssueError::Parse(format!(
+            "{path}: '{offender}' sits inside the managed tail outside '## History' and \
+             '## Comments'; the next write would drop it — move the content into \
+             '## Description'"
+        )));
+    }
+    Ok(())
+}
+
+/// A single line rendered for a refusal message: trimmed, capped at a
+/// readable length.
+fn line_snippet(line: &str) -> String {
+    let mut snippet: String = line.chars().take(72).collect();
+    if line.chars().count() > 72 {
+        snippet.push('…');
+    }
+    snippet
 }
 
 /// Split the document body into `(description, history, comments_rest)`.
@@ -4054,6 +4164,16 @@ fn body_and_history<'a>(
     if let Some(heading) = comments_heading {
         check_comments_section(path, rest, heading)?;
     }
+    // Tail completeness last: every line of the tail must be consumed by
+    // the History slice, the comments span, or a managed fold's own
+    // wrapper — anything else has no render slot and would be dropped.
+    check_tail_consumed(
+        path,
+        rest,
+        history_heading,
+        comments_heading,
+        (body_end, tail_end),
+    )?;
     Ok((body, history, comments_rest))
 }
 

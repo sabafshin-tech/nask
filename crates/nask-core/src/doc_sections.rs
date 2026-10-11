@@ -43,7 +43,8 @@ pub enum Section {
     /// The auto `## History` (append-only `- <ts> <description>`
     /// entries, created/updated on writes).
     History,
-    /// The threaded `## Comments` fenced-YAML section.
+    /// The threaded `## Comments` section (element headings with
+    /// attribution lines and verbatim markdown bodies).
     Comments,
     /// The `## Related` link section (`related add` appends here).
     Related,
