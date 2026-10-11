@@ -88,8 +88,6 @@ use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use thiserror::Error;
 
-use crate::parse;
-
 /// The curated fence-language allow-list (`text` is the default when the
 /// language is omitted). Exact-match only: no case folding, no aliases.
 pub const CODEBLOCK_LANGS: &[&str] = &[

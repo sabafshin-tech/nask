@@ -3654,7 +3654,7 @@ mod tests {
             "the seam prefixes the entity id; the constructor emits the rest"
         );
         assert!(prepared.text.contains("## Comments"));
-        assert!(prepared.text.contains("id: \"c1\""));
+        assert!(prepared.text.contains("### comment-c1"));
         let reply = ElementOp::CommentAdd(CommentAddOp {
             body: "Good answer".to_string(),
             reply_to: Some("c1".to_string()),

@@ -4499,15 +4499,21 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     assert_eq!(reply_list[0]["body"], "Good answer");
     assert_eq!(list_json["version"], version);
 
-    // The file carries the threaded fenced-YAML block.
+    // The file carries the canonical anchored-markdown section: the element
+    // headings, the attribution line with the author, and the reply as a
+    // level-4 element.
     let vault = Vault::discover(&root).expect("discover vault");
     let doc_path = nask_core::doc::read_doc(&vault, &id)
         .expect("read doc")
         .path;
     let file = fs::read_to_string(&doc_path)?;
     assert!(file.contains("## Comments"), "{file}");
-    assert!(file.contains("replies:"), "{file}");
-    assert!(file.contains("author: \"mcp-commenter\""), "{file}");
+    assert!(file.contains("### comment-c1"), "{file}");
+    assert!(file.contains("#### comment-c1-r1"), "{file}");
+    assert!(
+        file.contains("mcp-commenter,"),
+        "author from the chain: {file}"
+    );
 
     // An empty body is a loud, per-op rejection.
     let empty = call_edit_elements(
@@ -14491,7 +14497,8 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     let issue_path = nask_core::issue::find_issue_path(&vault, &id).expect("find issue path");
     let file = fs::read_to_string(&issue_path)?;
     assert!(file.contains("## Comments"), "{file}");
-    assert!(file.contains("replies:"), "{file}");
+    assert!(file.contains("### comment-c1"), "{file}");
+    assert!(file.contains("#### comment-c1-r1"), "{file}");
     let history_idx = file.find("## History").expect("auto history");
     let comments_idx = file.find("## Comments").expect("comments section");
     assert!(
@@ -15456,15 +15463,15 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
     {
         assert!(file.contains(body), "comment {i} was lost: {file}");
     }
-    // Distinct ids: parse every assigned comment id out of the
-    // persisted fenced-YAML block (the folded report carries the id in
-    // its detail phrase; the file is the persistence truth).
+    // Distinct ids: parse every assigned id out of the persisted section's
+    // element headings (the folded report carries the id in its detail
+    // phrase; the file is the persistence truth).
     let comment_ids: Vec<String> = file
         .lines()
         .filter_map(|line| {
-            let trimmed = line.trim().strip_prefix("- ")?;
-            let rest = trimmed.strip_prefix("id: \"")?;
-            rest.split('"').next().map(str::to_string)
+            let trimmed = line.trim();
+            let rest = trimmed.strip_prefix("### comment-")?;
+            (!rest.contains(' ')).then(|| rest.to_string())
         })
         .collect();
     let comment_ids: Vec<&str> = comment_ids.iter().map(String::as_str).collect();

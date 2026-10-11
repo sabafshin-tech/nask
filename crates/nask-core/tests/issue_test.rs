@@ -440,11 +440,10 @@ fn comments_render_after_history_and_round_trip() {
     let history_idx = rendered.find("## History").expect("history");
     let comments_idx = rendered.find("## Comments").expect("comments");
     assert!(history_idx < comments_idx, "{rendered}");
-    assert!(rendered.contains("```yaml"), "{rendered}");
+    // The canonical v2 section: an element heading, the attribution line,
+    // then the verbatim body.
     assert!(
-        rendered.contains(
-            "- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-06T18:17:53Z\"\n  body: \"First question\"\n"
-        ),
+        rendered.contains("### comment-c1\n\nAlice, 2026-08-06T18:17:53Z\n\nFirst question"),
         "{rendered}"
     );
 
@@ -453,12 +452,12 @@ fn comments_render_after_history_and_round_trip() {
     assert_eq!(parsed.comments[0].id, "c1");
     assert_eq!(parsed.comments[0].author, "Alice");
     assert_eq!(parsed.comments[0].body, "First question");
-    // The yaml comment lines must not leak into the history section.
+    // The comment element headings must not leak into the history section.
     assert!(
         parsed
             .history
             .iter()
-            .all(|entry| !entry.starts_with("id: \"c1\"")),
+            .all(|entry| !entry.starts_with("### comment-c1")),
         "history must not swallow comment lines: {:?}",
         parsed.history
     );
@@ -482,11 +481,14 @@ fn add_comment_appends_history_entry_and_bumps_updated_at() {
     let mut issue = make_issue();
     let before = issue.history.len();
     issue
-        .add_comment("Kickoff", "Alice", "t1", None)
+        .add_comment("Kickoff", "Alice", "2026-08-06T18:17:53Z", None)
         .expect("add");
     assert_eq!(issue.history.len(), before + 1);
-    assert_eq!(issue.history.last().unwrap(), "t1 comment added: c1");
-    assert_eq!(issue.updated_at, "t1");
+    assert_eq!(
+        issue.history.last().unwrap(),
+        "2026-08-06T18:17:53Z comment added: c1"
+    );
+    assert_eq!(issue.updated_at, "2026-08-06T18:17:53Z");
     // The comment survives a render -> parse round-trip.
     let rendered = render_issue(&issue);
     let parsed = parse_issue("issues/NASK-ab12.md", &rendered).unwrap();

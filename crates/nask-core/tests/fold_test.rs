@@ -745,9 +745,14 @@ fn issue_comment_and_history_tools_are_the_only_surface() {
     // re-folds with the new count, and the parse round-trips.
     let vault = temp_vault("issue-tools");
     let mut created = issue::create_issue(&vault, "Tools", None).unwrap();
-    created.add_comment("one", "Alice", "t1", None).unwrap();
     created
-        .set_status(nask_core::issue::IssueStatus::InProgress, "t2")
+        .add_comment("one", "Alice", "2026-09-23T00:00:00Z", None)
+        .unwrap();
+    created
+        .set_status(
+            nask_core::issue::IssueStatus::InProgress,
+            "2026-09-23T00:01:00Z",
+        )
         .unwrap();
     let rendered = issue::render_issue(&created);
     assert!(

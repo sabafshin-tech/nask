@@ -2306,10 +2306,10 @@ fn doc_comment_add_rejects_missing_or_stale_version() {
 }
 
 #[test]
-fn doc_comment_add_refuses_prose_after_the_comments_block() {
-    // A hand-written note after the doc comments fence must be refused
-    // loudly instead of being dropped silently by the next add, and the
-    // file stays untouched.
+fn doc_comment_add_absorbs_prose_after_the_comments_section() {
+    // Under the v2 grammar the section is positional: prose after the
+    // managed span (no terminator heading) belongs to the last element's
+    // body, so the add succeeds and the prose survives inside it.
     let dir = temp_dir("doc-comments-prose");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Comments prose", "# Comments prose\n");
@@ -2357,28 +2357,42 @@ fn doc_comment_add_refuses_prose_after_the_comments_block() {
         ])
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success(), "the add must refuse: {stderr}");
-    assert!(
-        stderr.contains("accepts only its fenced yaml block"),
-        "the refusal names the rule: {stderr}"
-    );
-    assert_eq!(
-        fs::read(&path).ok().as_deref(),
-        Some(before.as_slice()),
-        "the file is untouched"
-    );
+    let stdout = String::from_utf8_lossy(&refused.stdout);
+    assert!(refused.status.success(), "the add must succeed: {stdout}");
     assert!(
         fs::read_to_string(&path)
             .unwrap()
             .contains("Prose after the doc comments block."),
-        "the prose survives"
+        "the prose survives inside the section: {}",
+        fs::read_to_string(&path).unwrap()
     );
+    assert_ne!(fs::read(&path).unwrap(), before, "the section is rewritten");
 
-    // Control: the canonical section (no stray content) still writes.
-    let canonical = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\n\nProse after the doc comments block.\n", "");
+    // The prose round-trips as part of the first comment's body, so the
+    // read surface reports it rather than dropping it.
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["doc", "comment", "list", "comments-prose"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "list: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listed_text = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed_text.contains("a doc comment"),
+        "the original body is reported: {listed_text}"
+    );
+    assert!(
+        listed_text.contains("Prose after the doc comments block."),
+        "the absorbed prose is reported with its element: {listed_text}"
+    );
+    let _ = before;
+
+    // Control: an ordinary section without stray content still writes.
+    let canonical = fs::read_to_string(&path).unwrap();
     fs::write(&path, &canonical).unwrap();
     let version = read_doc_version(&dir, "comments-prose");
     let ok = nask()
@@ -18047,17 +18061,19 @@ fn doc_comment_add_list_round_trip_with_reply() {
     let out = String::from_utf8_lossy(&reply.stdout);
     assert!(out.contains("comment c1-r1 (reply to c1)"), "{out}");
 
-    // The stored block is the threaded fenced YAML shape.
+    // The stored section is the canonical anchored-markdown shape: the
+    // element headings, the attribution line carrying the author from the
+    // chain, and the reply as a level-4 element.
     let file = fs::read_to_string(dir.join("docs/commented.md")).unwrap();
     assert!(file.contains("## Comments"), "{file}");
-    assert!(file.contains("```yaml"), "{file}");
+    assert!(file.contains("### comment-c1"), "{file}");
     assert!(
-        file.contains("- id: \"c1\"\n  author: \"cli-tester\"\n  at: \"")
-            || file.contains("author: \"cli-tester\""),
+        file.contains("cli-tester,"),
         "author from the chain: {file}"
     );
-    assert!(file.contains("replies:"), "{file}");
-    assert!(file.contains("c1-r1"), "{file}");
+    assert!(file.contains("#### comment-c1-r1"), "{file}");
+    assert!(file.contains("First question"), "{file}");
+    assert!(file.contains("Good answer"), "{file}");
     // ## History (auto) sits before ## Comments (fixed at end, after
     // History).
     let history_idx = file.find("## History").expect("auto history");
@@ -18134,7 +18150,7 @@ fn doc_comment_add_resolves_author_through_the_chain() {
         String::from_utf8_lossy(&add.stderr)
     );
     let file = fs::read_to_string(dir.join("docs/authored.md")).unwrap();
-    assert!(file.contains("author: \"env-actor\""), "{file}");
+    assert!(file.contains("env-actor,"), "author from the chain: {file}");
 
     // Unset NASK_ACTOR → the vault `author:` config. The subprocess is
     // isolated from any machine git identity, so nothing else resolves.
@@ -18196,7 +18212,10 @@ fn doc_comment_add_resolves_author_through_the_chain() {
         String::from_utf8_lossy(&add.stderr)
     );
     let file = fs::read_to_string(dir.join("docs/authored.md")).unwrap();
-    assert!(file.contains("author: \"Config Author\""), "{file}");
+    assert!(
+        file.contains("Config Author,"),
+        "author from the chain: {file}"
+    );
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -20233,17 +20252,19 @@ fn issue_comment_add_list_round_trip_with_reply() {
     let out = String::from_utf8_lossy(&reply.stdout);
     assert!(out.contains("comment c1-r1 (reply to c1)"), "{out}");
 
-    // The stored block is the threaded fenced YAML shape, after History.
+    // The stored section is the canonical anchored-markdown shape, after
+    // History: element headings, the attribution line carrying the author
+    // from the chain, and the reply as a level-4 element.
     let file = fs::read_to_string(issue_file(&dir, &id)).unwrap();
     assert!(file.contains("## Comments"), "{file}");
-    assert!(file.contains("```yaml"), "{file}");
+    assert!(file.contains("### comment-c1"), "{file}");
     assert!(
-        file.contains("- id: \"c1\"\n  author: \"cli-tester\"\n  at: \"")
-            || file.contains("author: \"cli-tester\""),
+        file.contains("cli-tester,"),
         "author from the chain: {file}"
     );
-    assert!(file.contains("replies:"), "{file}");
-    assert!(file.contains("c1-r1"), "{file}");
+    assert!(file.contains("#### comment-c1-r1"), "{file}");
+    assert!(file.contains("First question"), "{file}");
+    assert!(file.contains("Good answer"), "{file}");
     let history_idx = file.find("## History").expect("auto history");
     let comments_idx = file.find("## Comments").expect("comments");
     assert!(
@@ -20337,7 +20358,7 @@ fn issue_comment_add_resolves_author_through_the_chain() {
         String::from_utf8_lossy(&add.stderr)
     );
     let file = fs::read_to_string(issue_file(&dir, &id)).unwrap();
-    assert!(file.contains("author: \"env-actor\""), "{file}");
+    assert!(file.contains("env-actor,"), "author from the chain: {file}");
 
     // Unset NASK_ACTOR → the vault `author:` config. The subprocess is
     // isolated from any machine git identity, so nothing else resolves.
@@ -20397,7 +20418,10 @@ fn issue_comment_add_resolves_author_through_the_chain() {
         String::from_utf8_lossy(&add.stderr)
     );
     let file = fs::read_to_string(issue_file(&dir, &id)).unwrap();
-    assert!(file.contains("author: \"Config Author\""), "{file}");
+    assert!(
+        file.contains("Config Author,"),
+        "author from the chain: {file}"
+    );
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -21292,7 +21316,7 @@ fn doc_codeblock_remove_and_edit_reject_the_comments_block() {
             "--expect-version",
             &version,
             "--body",
-            "thread",
+            "thread\n\n```yaml\nkey: value\n```",
         ])
         .output()
         .unwrap();
@@ -21302,8 +21326,9 @@ fn doc_codeblock_remove_and_edit_reject_the_comments_block() {
         String::from_utf8_lossy(&add.stderr)
     );
 
-    // `codeblock list` shows the comments YAML block like any other;
-    // find its index.
+    // The comment body's fence is comment content inside the managed
+    // `## Comments` span; `codeblock list` shows it like any other block,
+    // so the guard is what protects it.
     let list = nask()
         .current_dir(&dir)
         .args(["doc", "codeblock", "list", &doc_id])

@@ -41,21 +41,45 @@ use proptest::prelude::*;
 const DOC: &str = "# Notes\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph LR\n```\ntail\n";
 
 // ---------------------------------------------------------------------------
-// auto-section guard: the `## Comments` YAML block is tool-managed —
-// codeblock remove/edit must not destroy the thread
+// auto-section guard: the managed `## Comments` span is tool-owned —
+// codeblock remove/edit must not corrupt the thread. Under the anchored
+// markdown grammar a fence inside the span is comment body content, so the
+// guard is span containment, not block-shape matching.
 // ---------------------------------------------------------------------------
 
-/// A doc with an ordinary rust block plus a canonical `## Comments`
-/// section (the threaded comment serialization: a fenced YAML block).
-const COMMENTS_DOC: &str = "# Notes\n\n```rust\nfn main() {}\n```\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-01T00:00:00Z\"\n  body: \"hello\"\n```\n";
+/// The same doc with a fence inside the comment body: the fence is body
+/// content, so it is protected like the rest of the span.
+const COMMENTS_DOC_WITH_BODY_FENCE: &str = "# Notes\n\n```rust\nfn main() {}\n```\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nhello\n\n```yaml\nkey: value\n```\n";
+
+/// A doc whose comments span is the final section (no ordinary block after
+/// it), carrying a body fence as the only fenced block.
+const COMMENTS_ONLY_WITH_BODY_FENCE: &str = "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nhello\n\n```yaml\nkey: value\n```\n";
+
+/// A doc with a fence inside the comment body followed by an ordinary
+/// block, then a managed `## History` terminator. The span ends at the
+/// terminator, so the appended bash block sits outside it.
+const COMMENTS_BODY_FENCE_THEN_PLAIN: &str = "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nhello\n\n```yaml\nkey: value\n```\n\n## History\n\n- 2026-08-06T18:17:53Z created\n\n```bash\nafter comments\n```\n";
+
+/// An empty comments span terminated by a managed heading, with an
+/// ordinary yaml fence past the terminator: the terminator is a managed
+/// title, so the fence sits outside the span and ops reach it.
+const EMPTY_COMMENTS_WITH_LATER_YAML: &str =
+    "## Comments\n\n## History\n\n```yaml\nordinary: true\n```\n";
+
+/// A comments span whose content the v2 grammar rejects, terminated by a
+/// managed heading, with an ordinary yaml fence past the terminator.
+const MALFORMED_COMMENTS_WITH_LATER_YAML: &str = "## Comments\n\nthis is not a canonical element sequence\n\n## History\n\n```yaml\nordinary: true\n```\n";
 
 #[test]
-fn codeblock_remove_rejects_the_comments_block() {
-    let blocks = codeblocks(COMMENTS_DOC);
-    assert_eq!(blocks.len(), 2);
-    assert_eq!(blocks[1].lang, "yaml", "block 2 is the comments block");
+fn codeblock_remove_rejects_a_block_inside_the_comments_span() {
+    // Under the anchored-markdown grammar there is no thread fence to
+    // match by shape: the whole managed span is protected, so any fence
+    // inside it is comment content.
+    let blocks = codeblocks(COMMENTS_ONLY_WITH_BODY_FENCE);
+    assert_eq!(blocks.len(), 1, "the body fence is the only block");
+    assert_eq!(blocks[0].lang, "yaml", "the body fence is a yaml fence");
 
-    let err = codeblock_remove(COMMENTS_DOC, blocks[1].index).expect_err("protected");
+    let err = codeblock_remove(COMMENTS_ONLY_WITH_BODY_FENCE, 1).expect_err("protected");
     assert!(
         matches!(err, CodeBlockError::ProtectedComments { .. }),
         "got {err:?}"
@@ -64,52 +88,74 @@ fn codeblock_remove_rejects_the_comments_block() {
     assert!(message.contains("Comments"), "names the section: {message}");
     assert!(message.contains("comment"), "says why: {message}");
 
-    // Ordinary blocks keep working.
-    codeblock_remove(COMMENTS_DOC, 1).expect("ordinary block removes");
+    // The same doc's ordinary block, before the span, keeps working.
+    let blocks = codeblocks(COMMENTS_DOC_WITH_BODY_FENCE);
+    assert_eq!(
+        blocks.len(),
+        2,
+        "an ordinary rust block plus the body fence"
+    );
+    codeblock_remove(COMMENTS_DOC_WITH_BODY_FENCE, 1).expect("ordinary block removes");
 }
 
 #[test]
-fn codeblock_edit_rejects_the_comments_block() {
-    let err = codeblock_edit(COMMENTS_DOC, 2, Some("yaml"), Some("- id: \"c2\"\n"))
-        .expect_err("protected");
+fn codeblock_edit_rejects_a_block_inside_the_comments_span() {
+    let err = codeblock_edit(
+        COMMENTS_ONLY_WITH_BODY_FENCE,
+        1,
+        Some("yaml"),
+        Some("- id: \"c2\"\n"),
+    )
+    .expect_err("protected");
     assert!(
         matches!(err, CodeBlockError::ProtectedComments { .. }),
         "got {err:?}"
     );
-    // Even a no-op edit of the comments block is rejected loudly (a
-    // later edit could corrupt the YAML and the COMMENTS lint would
-    // fire — the guard is unconditional).
-    codeblock_edit(COMMENTS_DOC, 2, None, None).expect_err("no-op edit also rejected");
-    // Ordinary blocks keep working.
-    codeblock_edit(COMMENTS_DOC, 1, Some("rust"), Some("fn g() {}\n")).expect("ordinary edit");
+    // Even a no-op edit of a block inside the span is rejected loudly (a
+    // later edit could corrupt the comment body and the COMMENTS lint
+    // would fire — the guard is unconditional).
+    codeblock_edit(COMMENTS_ONLY_WITH_BODY_FENCE, 1, None, None)
+        .expect_err("no-op edit also rejected");
+
+    // The ordinary block before the span keeps working.
+    codeblock_edit(
+        COMMENTS_DOC_WITH_BODY_FENCE,
+        1,
+        Some("rust"),
+        Some("fn g() {}\n"),
+    )
+    .expect("ordinary edit");
 }
 
-/// A commented doc with an ordinary code block appended AFTER the
-/// `## Comments` section — the add-then-edit flow (`codeblock_add`
-/// appends at the document end). Block 3 is ordinary content, not the
-/// thread block.
-const COMMENTS_DOC_TAIL: &str = "# Notes\n\n```rust\nfn main() {}\n```\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"Alice\"\n  at: \"2026-08-01T00:00:00Z\"\n  body: \"hello\"\n```\n\n```bash\nafter comments\n```\n";
-
 #[test]
-fn codeblock_edit_allows_blocks_appended_after_comments() {
-    // Regression guard: the section range of `## Comments` extends to EOF,
-    // so a block after it must not be misidentified as the thread block —
-    // the post-Comments block is editable.
-    let blocks = codeblocks(COMMENTS_DOC_TAIL);
-    assert_eq!(blocks.len(), 3);
-    assert_eq!(blocks[1].lang, "yaml", "block 2 is the thread block");
-    assert_eq!(blocks[2].lang, "bash", "block 3 is the appended block");
+fn codeblock_ops_allow_fences_past_the_comments_terminator() {
+    // Regression guard: the span ends at the section terminator, so a
+    // fence after it is ordinary content that ops must still reach.
+    let blocks = codeblocks(COMMENTS_BODY_FENCE_THEN_PLAIN);
+    assert_eq!(blocks.len(), 2, "the body fence plus the appended block");
+    assert_eq!(blocks[0].lang, "yaml", "block 1 is inside the span");
+    assert_eq!(blocks[1].lang, "bash", "block 2 is past the terminator");
 
-    let changed = codeblock_edit(COMMENTS_DOC_TAIL, 3, Some("bash"), Some("echo hi\n"))
-        .expect("post-Comments block is editable");
+    let changed = codeblock_edit(
+        COMMENTS_BODY_FENCE_THEN_PLAIN,
+        2,
+        Some("bash"),
+        Some("echo hi\n"),
+    )
+    .expect("post-span block is editable");
     assert!(changed.changed);
     let reparsed = codeblocks(&changed.text);
-    assert_eq!(reparsed.len(), 3);
-    assert_eq!(reparsed[2].content, "echo hi\n");
+    assert_eq!(reparsed.len(), 2);
+    assert_eq!(reparsed[1].content, "echo hi\n");
 
-    // The thread block itself stays protected on the same doc.
-    let err = codeblock_edit(COMMENTS_DOC_TAIL, 2, Some("yaml"), Some("- id: \"c2\"\n"))
-        .expect_err("thread block stays protected");
+    // The block inside the span stays protected on the same doc.
+    let err = codeblock_edit(
+        COMMENTS_BODY_FENCE_THEN_PLAIN,
+        1,
+        Some("yaml"),
+        Some("- id: \"c2\"\n"),
+    )
+    .expect_err("block inside the span stays protected");
     assert!(
         matches!(err, CodeBlockError::ProtectedComments { .. }),
         "got {err:?}"
@@ -117,41 +163,66 @@ fn codeblock_edit_allows_blocks_appended_after_comments() {
 }
 
 #[test]
-fn codeblock_remove_allows_blocks_appended_after_comments() {
+fn codeblock_remove_allows_a_block_past_the_comments_terminator() {
     // Remove follows the same guard.
-    let changed = codeblock_remove(COMMENTS_DOC_TAIL, 3).expect("post-Comments block is removable");
+    let changed =
+        codeblock_remove(COMMENTS_BODY_FENCE_THEN_PLAIN, 2).expect("post-span block is removable");
     assert!(changed.changed);
-    assert_eq!(codeblocks(&changed.text).len(), 2);
+    assert_eq!(codeblocks(&changed.text).len(), 1);
 
-    // The thread block itself stays protected on the same doc.
-    codeblock_remove(COMMENTS_DOC_TAIL, 2).expect_err("thread block stays protected");
+    // The block inside the span stays protected on the same doc.
+    codeblock_remove(COMMENTS_BODY_FENCE_THEN_PLAIN, 1)
+        .expect_err("block inside the span stays protected");
 }
 
 #[test]
-fn add_then_edit_flow_works_on_commented_docs() {
-    // Acceptance: `codeblock_add` appends at the document end — after
-    // `## Comments` — and the added block must then be editable and
+fn append_then_edit_flow_lands_past_a_terminated_comments_span() {
+    // Acceptance: with a managed terminator after the span, `codeblock_add`
+    // appends past the span and the added block stays editable and
     // removable.
-    let added = codeblock_add(COMMENTS_DOC, None, Some("bash"), "echo hi\n")
+    let source = "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nhello\n\n## History\n\n- 2026-08-06T18:17:53Z created\n";
+    let added = codeblock_add(source, None, Some("bash"), "echo hi\n")
         .expect("append to a commented doc succeeds");
     let blocks = codeblocks(&added.text);
-    assert_eq!(blocks.len(), 3, "thread + rust + appended bash block");
-    assert_eq!(blocks[2].lang, "bash");
+    assert_eq!(blocks.len(), 1, "the appended bash block");
+    assert_eq!(blocks[0].lang, "bash");
 
-    let edited = codeblock_edit(&added.text, 3, Some("bash"), Some("echo changed\n"))
+    let edited = codeblock_edit(&added.text, 1, Some("bash"), Some("echo changed\n"))
         .expect("appended block is editable");
     assert!(edited.changed);
-    assert_eq!(codeblocks(&edited.text)[2].content, "echo changed\n");
+    assert_eq!(codeblocks(&edited.text)[0].content, "echo changed\n");
 
-    let removed = codeblock_remove(&edited.text, 3).expect("appended block is removable");
-    assert_eq!(codeblocks(&removed.text).len(), 2);
+    let removed = codeblock_remove(&edited.text, 1).expect("appended block is removable");
+    assert_eq!(codeblocks(&removed.text).len(), 0);
 }
 
-const EMPTY_COMMENTS_WITH_LATER_YAML: &str =
-    "## Comments\n\n## Later\n\n```yaml\nordinary: true\n```\n";
+#[test]
+fn append_past_an_unterminated_comments_span_is_comment_content() {
+    // Without a managed terminator the span runs to EOF, so a block
+    // appended after it is absorbed by the last body and is protected like
+    // any other fence inside the span.
+    let added = codeblock_add(
+        COMMENTS_ONLY_WITH_BODY_FENCE,
+        None,
+        Some("bash"),
+        "echo hi\n",
+    )
+    .expect("append to a commented doc succeeds");
+    let blocks = codeblocks(&added.text);
+    assert_eq!(
+        blocks.len(),
+        2,
+        "the body fence plus the appended bash block"
+    );
+
+    codeblock_edit(&added.text, 2, Some("bash"), Some("echo changed\n"))
+        .expect_err("a block appended past an unterminated span is comment content");
+    codeblock_remove(&added.text, 2)
+        .expect_err("a block appended past an unterminated span is comment content");
+}
 
 #[test]
-fn codeblock_ops_allow_yaml_after_empty_comments_section() {
+fn codeblock_ops_allow_fences_after_an_empty_comments_section() {
     let blocks = codeblocks(EMPTY_COMMENTS_WITH_LATER_YAML);
     assert_eq!(blocks.len(), 1);
 
@@ -161,15 +232,13 @@ fn codeblock_ops_allow_yaml_after_empty_comments_section() {
         Some("yaml"),
         Some("ordinary: changed\n"),
     )
-    .expect("yaml outside empty Comments section is editable");
+    .expect("yaml outside the empty Comments span is editable");
     codeblock_remove(EMPTY_COMMENTS_WITH_LATER_YAML, 1)
-        .expect("yaml outside empty Comments section is removable");
+        .expect("yaml outside the empty Comments span is removable");
 }
 
-const MALFORMED_COMMENTS_WITH_LATER_YAML: &str = "## Comments\n\nthis is not a serialized comment thread\n\n## Later\n\n```yaml\nordinary: true\n```\n";
-
 #[test]
-fn codeblock_ops_allow_yaml_after_malformed_comments_section() {
+fn codeblock_ops_allow_fences_after_a_malformed_comments_section() {
     let blocks = codeblocks(MALFORMED_COMMENTS_WITH_LATER_YAML);
     assert_eq!(blocks.len(), 1);
 
@@ -179,36 +248,27 @@ fn codeblock_ops_allow_yaml_after_malformed_comments_section() {
         Some("yaml"),
         Some("ordinary: changed\n"),
     )
-    .expect("yaml outside malformed Comments section is editable");
+    .expect("yaml outside the malformed Comments span is editable");
     codeblock_remove(MALFORMED_COMMENTS_WITH_LATER_YAML, 1)
-        .expect("yaml outside malformed Comments section is removable");
+        .expect("yaml outside the malformed Comments span is removable");
 }
 
-const NON_THREAD_COMMENTS_WITH_LATER_YAML: &str =
-    "## Comments\n\n```yaml\nordinary: true\n```\n\n## Later\n\n```yaml\nordinary: later\n```\n";
-
 #[test]
-fn codeblock_ops_allow_non_thread_yaml_inside_comments_section() {
-    let blocks = codeblocks(NON_THREAD_COMMENTS_WITH_LATER_YAML);
-    assert_eq!(blocks.len(), 2);
+fn codeblock_ops_protect_every_fence_inside_the_comments_span() {
+    // A yaml fence inside the span is comment body content, not a
+    // non-thread block that ops may address: the guard protects it.
+    let blocks = codeblocks(COMMENTS_ONLY_WITH_BODY_FENCE);
+    assert_eq!(blocks.len(), 1);
 
     codeblock_edit(
-        NON_THREAD_COMMENTS_WITH_LATER_YAML,
+        COMMENTS_ONLY_WITH_BODY_FENCE,
         1,
         Some("yaml"),
         Some("ordinary: changed\n"),
     )
-    .expect("non-thread yaml is editable");
-    codeblock_edit(
-        NON_THREAD_COMMENTS_WITH_LATER_YAML,
-        2,
-        Some("yaml"),
-        Some("ordinary: later changed\n"),
-    )
-    .expect("yaml after non-thread Comments content is editable");
-    codeblock_remove(NON_THREAD_COMMENTS_WITH_LATER_YAML, 1).expect("non-thread yaml is removable");
-    codeblock_remove(NON_THREAD_COMMENTS_WITH_LATER_YAML, 2)
-        .expect("yaml after non-thread Comments content is removable");
+    .expect_err("a yaml fence inside the span is protected");
+    codeblock_remove(COMMENTS_ONLY_WITH_BODY_FENCE, 1)
+        .expect_err("a yaml fence inside the span is protected");
 }
 
 // ---------------------------------------------------------------------------
