@@ -3698,6 +3698,16 @@ fn unread_after_tail(path: &str, region: &str) -> IssueError {
 /// last section, with every folded tail block's end folded in (a block's
 /// closer sits beyond its inner heading's section range), so the returned
 /// end is the tail's last byte.
+///
+/// The `## Comments` end is the shared v2 span end
+/// ([`crate::comment::comments_span`] — the first managed-titled level-2
+/// heading after the section, or the body end), mirroring
+/// [`crate::fold::section_content_end`]: a legal level-1/2 heading line in
+/// a comment body closes the heading-tree section range but never the
+/// section, so the tree range would read the rest of the thread as
+/// content beyond the tail. A span that does not start at the located
+/// heading (a `### Comments` shape the span does not own) falls back to
+/// the tree range.
 fn managed_tail_bounds(
     rest: &str,
     history: Option<&crate::parse::Heading>,
@@ -3710,7 +3720,9 @@ fn managed_tail_bounds(
         (folded, history) => folded.or(history).unwrap_or(rest.len()),
     };
     let sections_end = match (history, comments) {
-        (_, Some(comments)) => comments.end,
+        (_, Some(comments)) => crate::comment::comments_span(rest)
+            .filter(|(start, _)| *start == comments.start)
+            .map_or(comments.end, |(_, end)| end),
         (Some(history), None) => history.end,
         (None, None) => rest.len(),
     };
