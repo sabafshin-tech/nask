@@ -290,9 +290,17 @@ fn codeblock_add_to_section_refuses_the_comments_section() {
         "plain content",
     )
     .expect_err("targeting the comments section is refused");
+    // The span door: the refused path, the reason, and the one channel
+    // comment content is written through.
     assert!(
-        matches!(err, CodeBlockError::ProtectedCommentsAdd),
+        matches!(err, CodeBlockError::ProtectedCommentsSpan { .. }),
         "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("cannot write into the managed `## Comments` span")
+            && message.contains(r#"["Comments"]"#),
+        "{message}"
     );
 }
 

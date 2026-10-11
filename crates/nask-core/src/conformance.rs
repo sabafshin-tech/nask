@@ -473,7 +473,7 @@ pub fn check_spec(
         .map(|doc| doc.body)
         .unwrap_or_default();
     let body_offset = text.len() - body.len();
-    let headings = flat_headings(&body);
+    let headings = crate::fold::span_scoped_flat_headings(&body);
     let line_of = |offset: usize| {
         let full = body_offset + offset.min(body.len());
         text[..full.min(text.len())]

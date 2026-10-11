@@ -328,17 +328,61 @@ fn tail_clamped_end(body: &str, end: usize) -> usize {
 /// `## Comments` span: the span is a tool-owned comment thread with its own
 /// element model, and a generic section write must neither join nor split
 /// it.
-fn span_door_refusal(op: &'static str, path: &[&str]) -> ParseError {
-    ParseError::EditFailed {
-        op,
-        message: format!(
-            "cannot write into the managed `## Comments` span: {path:?} is inside it.\n\
-             The span is a tool-owned comment thread — element ids, attribution lines, \
-             reply tree, verbatim bodies — and is not part of the document section model; \
-             comment content is written through the `comments` tool alone: op `update` \
-             replaces a comment body (fetch it first with op `show`)."
-        ),
-    }
+fn span_door_message(path: &[&str]) -> String {
+    format!(
+        "cannot write into the managed `## Comments` span: {path:?} is inside it.\n\
+         The span is a tool-owned comment thread — element ids, attribution lines, \
+         reply tree, verbatim bodies — and is not part of the document section model; \
+         comment content is written through the `comments` tool alone: op `update` \
+         replaces a comment body (fetch it first with op `show`)."
+    )
+}
+
+/// The refusal for an address-resolution path (read views, section/slice
+/// paths) that lies inside the managed `## Comments` span: the same door,
+/// with the read form of its channel — op `show` fetches a comment.
+fn span_address_message(path: &[&str]) -> String {
+    format!(
+        "cannot address the managed `## Comments` span: {path:?} is inside it.\n\
+         The span is a tool-owned comment thread — element ids, attribution lines, \
+         reply tree, verbatim bodies — and is not part of the document section model; \
+         read a comment through the `comments` tool: op `show` with comment_id."
+    )
+}
+
+/// Whether a proper prefix of `path` names the managed `## Comments`
+/// heading and resolves to it — the path continues into the span.
+fn continues_into_comments_span(body: &str, path: &[&str], span_start: usize) -> bool {
+    path.iter().enumerate().any(|(index, segment)| {
+        index + 1 < path.len()
+            && segment.eq_ignore_ascii_case("Comments")
+            && locate(body, &path[..=index]).is_some_and(|range| range.start == span_start)
+    })
+}
+
+/// The span-door refusal message for a mutating op whose target path names
+/// the managed `## Comments` heading and continues into it — a nonexistent
+/// element id included — or resolves into the span (the span heading itself
+/// included: on a write it is the span). `None` when the path is outside
+/// the span.
+pub(crate) fn span_write_refusal(body: &str, path: &[&str]) -> Option<String> {
+    let (span_start, span_end) = crate::comment::comments_span(body)?;
+    let continues = continues_into_comments_span(body, path, span_start);
+    let resolves_inside =
+        locate(body, path).is_some_and(|range| range.start >= span_start && range.start < span_end);
+    (continues || resolves_inside).then(|| span_door_message(path))
+}
+
+/// The span-door refusal message for an address-resolution path that names
+/// the managed `## Comments` heading and continues into it, or resolves
+/// strictly below it. Reads of the span heading itself stay served, so the
+/// heading-only path never refuses here.
+pub(crate) fn span_address_refusal(body: &str, path: &[&str]) -> Option<String> {
+    let (span_start, span_end) = crate::comment::comments_span(body)?;
+    let continues = continues_into_comments_span(body, path, span_start);
+    let resolves_below =
+        locate(body, path).is_some_and(|range| range.start > span_start && range.start < span_end);
+    (continues || resolves_below).then(|| span_address_message(path))
 }
 
 /// Refuse a mutating typed op whose target path resolves into the managed
@@ -349,21 +393,22 @@ fn span_door_refusal(op: &'static str, path: &[&str]) -> ParseError {
 /// [`tail_clamped_end`] is for content sections whose range includes the
 /// tail children, never for a target inside the tail.
 fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(), ParseError> {
-    let Some((span_start, span_end)) = crate::comment::comments_span(body) else {
-        return Ok(());
-    };
-    let continues_into_span = path.iter().enumerate().any(|(index, segment)| {
-        index + 1 < path.len()
-            && segment.eq_ignore_ascii_case("Comments")
-            && locate(body, &path[..=index]).is_some_and(|range| range.start == span_start)
-    });
-    if continues_into_span {
-        return Err(span_door_refusal(op, path));
+    if let Some(message) = span_write_refusal(body, path) {
+        return Err(ParseError::EditFailed { op, message });
     }
-    let resolves_inside =
-        locate(body, path).is_some_and(|range| range.start >= span_start && range.start < span_end);
-    if resolves_inside {
-        return Err(span_door_refusal(op, path));
+    Ok(())
+}
+
+/// Refuse an address-resolution path that reaches into the managed
+/// `## Comments` span (the read form of the span door). Used by the
+/// section/table scanners; the slice resolver applies the same check over
+/// the target's text.
+pub(crate) fn reject_span_address(body: &str, path: &[&str]) -> Result<(), ParseError> {
+    if let Some(message) = span_address_refusal(body, path) {
+        return Err(ParseError::EditFailed {
+            op: "read",
+            message,
+        });
     }
     Ok(())
 }
@@ -433,8 +478,18 @@ pub fn section_read(body: &str, path: &[&str]) -> Result<String, ParseError> {
     if path.is_empty() {
         return Ok(body.trim_start_matches('\n').to_string());
     }
+    // A path continuing into the managed `## Comments` span is refused at
+    // the boundary with the address door; the span heading itself stays
+    // served, as one protected leaf.
+    reject_span_address(body, path)?;
     let section = require_section(body, path)?;
-    Ok(body[section.start..section.end].to_string())
+    // The span heading's section runs to the shared span end — the
+    // terminator heading, or the body end — never the truncating
+    // heading-tree range a body heading line would compute.
+    let end = crate::comment::comments_span(body)
+        .filter(|(span_start, _)| *span_start == section.start)
+        .map_or(section.end, |(_, span_end)| span_end);
+    Ok(body[section.start..end].to_string())
 }
 
 /// Insert a new section after the section named by `path`, or at the end of
@@ -1056,6 +1111,10 @@ fn require_table(body: &str, section_path: &[&str]) -> Result<Table, ParseError>
 /// - [`ParseError::SectionNotFound`] when `section_path` matches nothing.
 /// - [`ParseError::TableNotFound`] when the section contains no table.
 pub fn table_rows(body: &str, section_path: &[&str]) -> Result<Vec<Vec<String>>, ParseError> {
+    // The read face of the table scanner takes the same span door as the
+    // section scanner: a path reaching into the managed `## Comments`
+    // span is refused at the boundary.
+    reject_span_address(body, section_path)?;
     let table = require_table(body, section_path)?;
     let mut rows = Vec::with_capacity(table.rows.len() + 1);
     rows.push(table.header);

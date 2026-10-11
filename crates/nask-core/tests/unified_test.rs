@@ -4267,6 +4267,10 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: every typed op against the same span fixture plus its content-section control"
+)]
 fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     use nask_core::element_ops::{CalloutAddOp, ItemAddOp};
 
@@ -4375,13 +4379,476 @@ fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     .expect("a content section target still applies");
     assert!(ok.result.changed);
 
-    // The refusal is a write door, not a lock-out: the read face still
-    // resolves the span element.
+    // The refusal is a write door, not a lock-out: reads of the span
+    // HEADING itself stay served, while a path continuing into the span is
+    // refused at the boundary with the address door — the section exists,
+    // it is simply inside a span the view does not address.
     let text = fs::read_to_string(&path).unwrap();
     let body = nask_core::parse::Document::parse(&text).unwrap().body;
-    let served = nask_core::edit_ops::section_read(&body, &["Comments", "comment-c1"])
-        .expect("the read face serves the span element");
-    assert!(served.contains("hello"), "{served}");
+    let served = nask_core::edit_ops::section_read(&body, &["Comments"])
+        .expect("the span heading itself stays served");
+    assert!(served.contains("### comment-c1"), "{served}");
+    let err = nask_core::edit_ops::section_read(&body, &["Comments", "comment-c1"])
+        .expect_err("a span-continuing path is refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("cannot address the managed `## Comments` span"),
+        "{message}"
+    );
+    assert!(
+        message.contains("op `show` with comment_id"),
+        "the address door names op `show`: {message}"
+    );
+}
+
+#[test]
+fn read_faces_refuse_span_paths_with_the_address_door() {
+    use nask_core::element_ops::CommentAddOp;
+    use nask_core::unified::read_view;
+
+    let vault = temp_vault("span-address-door");
+    write_doc(&vault, "span", &doc_text());
+    let version = read_doc_version(&vault, "span");
+    let added = unified::edit_elements(
+        &vault,
+        "span",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+
+    let options = |section: &[&str]| ReadViewOptions {
+        section: section
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
+        ..ReadViewOptions::default()
+    };
+
+    // The span heading itself stays served, as one protected leaf.
+    let served = read_view(&vault, "span", ReadView::Section, &options(&["Comments"]))
+        .expect("the span heading itself is served");
+    assert!(
+        format!("{served:?}").contains("### comment-c1"),
+        "{served:?}"
+    );
+
+    // A path naming the span heading and continuing is refused with the
+    // address door — a nonexistent element id included, never
+    // `section not found` or a candidate list.
+    for section in [["Comments", "comment-c1"], ["Comments", "comment-nope"]] {
+        let error = read_view(&vault, "span", ReadView::Section, &options(&section))
+            .expect_err("a span-continuing path is refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("cannot address the managed `## Comments` span"),
+            "{section:?}: {message}"
+        );
+        assert!(
+            message
+                .contains("read a comment through the `comments` tool: op `show` with comment_id"),
+            "{section:?}: {message}"
+        );
+        assert!(
+            !message.contains("addressable sections"),
+            "{section:?}: no candidate enumeration: {message}"
+        );
+    }
+
+    // The slice and table views take the same door.
+    let error = read_view(
+        &vault,
+        "span",
+        ReadView::Slice,
+        &options(&["Comments", "comment-c1"]),
+    )
+    .expect_err("a span-continuing slice is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot address the managed `## Comments` span"),
+        "{error}"
+    );
+    let error = read_view(
+        &vault,
+        "span",
+        ReadView::Table,
+        &options(&["Comments", "comment-c1"]),
+    )
+    .expect_err("a span-continuing table read is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot address the managed `## Comments` span"),
+        "{error}"
+    );
+
+    // A legal content section stays addressable.
+    read_view(&vault, "span", ReadView::Section, &options(&["Details"]))
+        .expect("a content section stays addressable");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: section-path doors, the span-heading write, and the protected-range clause on one fixture"
+)]
+fn section_target_splices_refuse_span_paths_with_the_write_door() {
+    use nask_core::element_ops::CommentAddOp;
+    use nask_core::unified::{UnifiedEditKind, UnifiedEditRequest};
+
+    let vault = temp_vault("span-write-door");
+    write_doc(&vault, "span", &doc_text());
+    let version = read_doc_version(&vault, "span");
+    let added = unified::edit_elements(
+        &vault,
+        "span",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    let path = vault.docs_dir().join("span.md");
+    let before = fs::read_to_string(&path).unwrap();
+    let version = added.result.version;
+
+    let splice = |section: &[&str]| UnifiedEditRequest {
+        target: "span".to_string(),
+        version: version.clone(),
+        operations: vec![UnifiedEditOp {
+            kind: UnifiedEditKind::Update,
+            text: "MUTATED".to_string(),
+            range: None,
+            section: Some(
+                section
+                    .iter()
+                    .map(|segment| (*segment).to_string())
+                    .collect(),
+            ),
+        }],
+        dry_run: false,
+        include_text: true,
+    };
+
+    // Continuing into the span: the write door, never the false
+    // `matched no heading` hint with a closest-path suggestion.
+    let error = unified::edit(&vault, &splice(&["Comments", "comment-c1"]))
+        .expect_err("a span-continuing section splice is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("cannot write into the managed `## Comments` span"),
+        "{message}"
+    );
+    assert!(!message.contains("matched no heading"), "{message}");
+
+    // The span heading itself on a write: the same door.
+    let error = unified::edit(&vault, &splice(&["Comments"]))
+        .expect_err("the span heading itself is a write door");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot write into the managed `## Comments` span"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "refused splices write zero bytes"
+    );
+
+    // A line splice intersecting the span keeps the protected-range
+    // refusal, whose suggestion gains the comments door clause.
+    let span_line = before
+        .lines()
+        .position(|line| line == "hello")
+        .expect("comment body line")
+        + 1;
+    let error = unified::edit(
+        &vault,
+        &UnifiedEditRequest {
+            target: "span".to_string(),
+            version: version.clone(),
+            operations: vec![UnifiedEditOp::update_lines(
+                span_line,
+                span_line,
+                "X".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("a line splice into the span is refused");
+    let UnifiedEditError::Rejected(rejection) = &error else {
+        panic!("expected a structured rejection, got {error:?}");
+    };
+    let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("overlaps protected range"), "{reason}");
+    let suggestion = rejection.ops[0].suggestion.as_deref().unwrap_or_default();
+    assert!(
+        suggestion.contains("op `update` replaces a comment body"),
+        "the span hit carries the comments door clause: {suggestion}"
+    );
+
+    // A History hit keeps the generic wording (no comments door clause).
+    let history_line = before
+        .lines()
+        .position(|line| line == "## History")
+        .expect("history heading")
+        + 1;
+    let error = unified::edit(
+        &vault,
+        &UnifiedEditRequest {
+            target: "span".to_string(),
+            version: version.clone(),
+            operations: vec![UnifiedEditOp::update_lines(
+                history_line,
+                history_line,
+                "X".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect_err("a line splice into History is refused");
+    assert!(
+        !error
+            .to_string()
+            .contains("op `update` replaces a comment body"),
+        "the History refusal keeps the generic wording: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "refused splices write zero bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn codeblock_add_to_a_span_path_carries_the_write_door() {
+    use nask_core::element_ops::{CodeblockAddOp, CommentAddOp};
+
+    let vault = temp_vault("span-codeblock-door");
+    write_doc(&vault, "span", &doc_text());
+    let version = read_doc_version(&vault, "span");
+    let added = unified::edit_elements(
+        &vault,
+        "span",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    let path = vault.docs_dir().join("span.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let error = unified::edit_elements(
+        &vault,
+        "span",
+        &added.result.version,
+        &[ElementOp::CodeblockAdd(CodeblockAddOp {
+            index: None,
+            lang: Some("text".into()),
+            content: "PROBE".into(),
+            path: vec!["Comments".into(), "comment-c1".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("a codeblock add into the span is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("cannot write into the managed `## Comments` span"),
+        "{message}"
+    );
+    assert!(
+        message.contains("comment-c1"),
+        "the door names the refused path: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused add writes zero bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_section_map_scopes_the_comments_span_in_a_v2_target() {
+    use nask_core::element_ops::CommentAddOp;
+
+    // A clean tool-written issue: the first comment body carries a level-2
+    // heading line — the class whose heading-tree range truncates the
+    // `## Comments` section — and a second comment follows it. The map
+    // must serve `Comments` as one protected leaf running to the span end
+    // (EOF), with every span heading omitted and no mis-nesting.
+    let vault = temp_vault("map-span-scope");
+    let issue = create_issue(&vault, "map span scope");
+    let version = read_doc_version(&vault, &issue.id);
+    let first = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "intro\n\n## Body heading one\n\noutro".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("first comment");
+    let read = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &first.result.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "second comment".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("second comment");
+    assert!(read.result.changed);
+
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+
+    let comments = read
+        .map
+        .iter()
+        .find(|entry| entry.path == ["Comments".to_string()])
+        .unwrap_or_else(|| panic!("Comments entry: {:?}", read.map));
+    assert!(comments.protected, "{:?}", read.map);
+    assert_eq!(
+        comments.end_line, read.read.total_lines,
+        "the Comments section runs to the span end (EOF): {:?}",
+        read.map
+    );
+    assert!(
+        read.map
+            .iter()
+            .all(|entry| entry.path.iter().all(|segment| {
+                segment != "comment-c1"
+                    && segment != "comment-c1-r1"
+                    && segment != "comment-c2"
+                    && segment != "Body heading one"
+            })),
+        "no span heading may appear in the map: {:?}",
+        read.map
+    );
+
+    // The numbered read's line attribution follows the same heading tree:
+    // the body heading line inside the span belongs to `Comments`, never
+    // to a section of its own; the element heading does too.
+    for text in ["## Body heading one", "### comment-c2"] {
+        let line = read
+            .read
+            .lines
+            .iter()
+            .find(|line| line.text == text)
+            .unwrap_or_else(|| panic!("{text:?} line"));
+        assert!(line.protected, "span lines stay protected: {line:?}");
+        assert_eq!(line.section.as_deref(), Some("Comments"), "{line:?}");
+    }
+}
+
+#[test]
+fn span_refusals_are_identical_on_a_live_issue_target() {
+    use nask_core::element_ops::{CalloutAddOp, CommentAddOp, ItemAddOp};
+
+    // The span door is kind-uniform: the same refusal text and the same
+    // zero-byte guarantee on a live issue target as on a doc.
+    let vault = temp_vault("span-issue-door");
+    let issue = create_issue(&vault, "span issue door");
+    let version = read_doc_version(&vault, &issue.id);
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    let read = unified::read(
+        &vault,
+        &issue.id,
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("issue read");
+    let before = fs::read_to_string(&read.path).unwrap();
+
+    let err = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &added.result.version,
+        &[ElementOp::ItemAdd(ItemAddOp {
+            item: "PROBE".into(),
+            bullet: None,
+            path: vec!["Comments".into(), "comment-c1".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("an issue-side span target is refused");
+    assert!(
+        err.to_string()
+            .contains("cannot write into the managed `## Comments` span"),
+        "{err}"
+    );
+    let err = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &added.result.version,
+        &[ElementOp::CalloutAdd(CalloutAddOp {
+            kind: "NOTE".into(),
+            text: "PROBE".into(),
+            path: vec!["Comments".into(), "comment-nope".into()],
+        })],
+        false,
+        false,
+    )
+    .expect_err("an issue-side span path with a nonexistent id is refused");
+    assert!(
+        err.to_string()
+            .contains("cannot write into the managed `## Comments` span"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&read.path).unwrap(),
+        before,
+        "a refused batch writes zero bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]

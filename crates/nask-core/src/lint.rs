@@ -678,10 +678,40 @@ pub fn path_is_excluded(
     matchers.excludes_file(relative.as_deref(), path)
 }
 
-/// Run the markdown rules over a document's text.
+/// Mask the comments span of `text`: the span's bytes are replaced with
+/// nothing but their newlines, so markdown rules evaluate the tool-owned
+/// thread as blank lines and every line number outside the span stays
+/// exactly in place (the newline count is untouched). `None` when the text
+/// carries no comments span.
+///
+/// The span is never markdown structure: heading lines, duplicates, and
+/// fences inside comment bodies are legal hazard content and must not
+/// produce findings; the `COMMENTS` lint rule is the authority inside the
+/// span. Blank lines (rather than space-filled lines) are the mask shape
+/// because a line of spaces is itself a markdownlint finding (MD009
+/// trailing spaces); MD012's multiple-blank-lines rule is off in the
+/// curated default set.
+fn mask_comments_span(text: &str) -> Option<String> {
+    let (start, end) = crate::comment::comments_span(text)?;
+    let mut masked = String::with_capacity(text.len());
+    masked.push_str(&text[..start]);
+    for byte in &text.as_bytes()[start..end] {
+        if matches!(byte, b'\n' | b'\r') {
+            masked.push(char::from(*byte));
+        }
+    }
+    masked.push_str(&text[end..]);
+    Some(masked)
+}
+
+/// Run the markdown rules over a document's text, with the comments span
+/// masked first (see [`mask_comments_span`]): the span is a tool-owned
+/// comment thread, never markdown structure, and line numbers elsewhere do
+/// not move under the mask.
 #[must_use]
 pub fn lint_markdown(text: &str, rules: &MarkdownRules) -> Vec<Finding> {
-    let ctx = LintContext::new(text, rules.flavor, None);
+    let masked = mask_comments_span(text);
+    let ctx = LintContext::new(masked.as_deref().unwrap_or(text), rules.flavor, None);
     let mut findings = Vec::new();
     for rule in &rules.rules {
         if rule.should_skip(&ctx) {
@@ -1648,7 +1678,7 @@ fn doc_section_findings(
     findings: &mut Vec<Finding>,
 ) {
     let body_offset = text.len() - body.len();
-    let headings = crate::parse::flat_headings(body);
+    let headings = crate::fold::span_scoped_flat_headings(body);
     let line_of = |offset: usize| {
         let full = body_offset + offset.min(body.len());
         text[..full.min(text.len())]

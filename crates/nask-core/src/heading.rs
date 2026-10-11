@@ -78,7 +78,7 @@ pub fn gfm_anchor(title: &str) -> String {
 pub fn toc_entries(body: &str) -> Vec<TocEntry> {
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut entries = Vec::new();
-    for heading in parse::flat_headings(body) {
+    for heading in crate::fold::span_scoped_flat_headings(body) {
         if heading.level < 2 {
             continue;
         }
@@ -201,7 +201,7 @@ pub fn insert_toc(body: &str) -> Option<String> {
 /// matching by exact title.
 #[must_use]
 pub fn renumber_headings(body: &str) -> String {
-    let headings = parse::flat_headings(body);
+    let headings = crate::fold::span_scoped_flat_headings(body);
     if headings.is_empty() {
         return body.to_string();
     }
