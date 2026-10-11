@@ -140,6 +140,20 @@ pub enum DocError {
     /// the vault disabled.
     #[error("the `{1}` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
     SectionDisabled(String, String),
+    /// A comment element (`### comment-<id>` / `#### comment-<id>`) sits
+    /// outside the `## Comments` section, after the section has ended.
+    /// The section splice replaces only its span and the read surface
+    /// never sees the element again, so a write would orphan it (and its
+    /// id would silently duplicate on the next read). The write is
+    /// refused with zero bytes.
+    #[error(
+        "comment element `{element}` sits outside the '## Comments' section; the next write \
+         would orphan it — move it into the section (or remove it)"
+    )]
+    OrphanedCommentElement {
+        /// The offending element heading line (trimmed).
+        element: String,
+    },
 }
 
 /// Create a typed doc from a template (or `body_override`) and write it.
@@ -1115,6 +1129,45 @@ fn write_doc_text_with_version(
     }
 }
 
+/// Refuse a prospective doc body carrying comment-element headings
+/// (`### comment-<id>` / `#### comment-<id>`) outside the `## Comments`
+/// section — the section ended before them (a managed-titled heading line
+/// inside a comment body ends it there) and the read surface never sees
+/// them again, so a write would orphan them and their ids would silently
+/// duplicate on the next read.
+///
+/// The scan is fence-aware ([`crate::parse::flat_headings`]): an element
+/// heading quoted in a fenced block is inert content, never structure.
+fn check_comment_elements_in_section(body: &str) -> Result<(), DocError> {
+    let headings = crate::parse::flat_headings(body);
+    let Some(comments) = headings.iter().find(|heading| {
+        heading.level == 2 && heading.title.trim().eq_ignore_ascii_case("Comments")
+    }) else {
+        return Ok(());
+    };
+    let span_end = crate::comment::comments_span(body)
+        .filter(|(start, _)| *start == comments.start)
+        .map_or(comments.end, |(_, end)| end);
+    let Some(element) = headings.iter().find(|heading| {
+        matches!(heading.level, 3 | 4)
+            && heading.start >= span_end
+            && heading
+                .title
+                .trim()
+                .strip_prefix("comment-")
+                .is_some_and(|id| !id.is_empty())
+    }) else {
+        return Ok(());
+    };
+    Err(DocError::OrphanedCommentElement {
+        element: format!(
+            "{} {}",
+            "#".repeat(element.level.into()),
+            element.title.trim()
+        ),
+    })
+}
+
 /// Prepare a full doc replacement without writing it.
 ///
 /// This is the canonical doc transformation used by both ordinary writes and
@@ -1149,6 +1202,11 @@ pub(crate) fn prepare_doc_text(
     // appending history or applying formatting, then fold them again at the
     // canonical write boundary below.
     parsed.body = crate::fold::unfold_managed_tail(&parsed.body);
+    // A prospective body whose comment elements sit outside the `## Comments`
+    // section has no safe write: the section splice replaces only the span,
+    // so the write would orphan them. Refuse with zero bytes before any
+    // transformation.
+    check_comment_elements_in_section(&parsed.body)?;
     // Normalize over-long GFM table delimiter cells (more
     // than three hyphens, e.g. `|-----|`) to exactly `---` (alignment
     // colons preserved) on every doc write — rumdl's compact formatter
