@@ -559,10 +559,12 @@ fn legacy_v1_section_normalises_to_v2_on_the_next_write() {
     let change = comment_add(LEGACY_V1, "New note", BOB, AT3, None).expect("add to legacy");
     assert_eq!(change.comment.id, "c3");
     assert!(!change.text.contains("```"), "{}", change.text);
-    assert!(!change.text.contains("Comments ("), "{}", change.text);
+    // The comment writer emits the logical body: the managed wrappers are
+    // the fold layer's concern (re-applied on the full-document write).
+    assert!(!change.text.contains("<details>"), "{}", change.text);
     assert!(
-        change.text.contains("<summary>History (1 entry)"),
-        "the History fold stays: {}",
+        change.text.contains("- 2026-09-12T19:25:24Z body: updated"),
+        "the History entries stay: {}",
         change.text
     );
     assert!(change.text.contains("### comment-c3"), "{}", change.text);
@@ -626,7 +628,7 @@ fn legacy_write_refuses_unmodelled_content_around_the_block() {
         );
         assert!(
             err.to_string()
-                .contains("accepts only its fenced yaml block"),
+                .contains("accepts only its comment elements"),
             "{name}: the refusal names the rule: {err}"
         );
     }
@@ -852,4 +854,81 @@ fn trailing_whitespace_only_lines_are_not_bodies() {
     let parsed = comments(section).expect("parses");
     assert_eq!(parsed[0].body, "Body.");
     assert_eq!(parsed[1].body, "Two");
+}
+
+// ---------------------------------------------------------------------------
+// Managed-wrapper residue: the parse and the write work on the logical body.
+// ---------------------------------------------------------------------------
+
+/// A canonical folded section followed by hand-written prose: the prose is
+/// absorbed into the last body (the accepted positional grammar), while the
+/// wrapper's own `<details>`/`<summary>`/`</details>` lines must never reach
+/// a body.
+#[test]
+fn a_folded_section_with_trailing_prose_never_absorbs_wrapper_lines() {
+    let logical =
+        "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nAAA\n";
+    let folded = nask_core::fold::fold_managed_tail(logical);
+    let with_prose = format!("{folded}\nPROSE-TAIL\n");
+    let parsed = comments(&with_prose).expect("the wrapped section parses");
+    assert_eq!(parsed.len(), 1, "{parsed:?}");
+    assert_eq!(
+        parsed[0].body, "AAA\n\nPROSE-TAIL",
+        "the prose is absorbed verbatim; wrapper lines never are: {parsed:?}"
+    );
+}
+
+/// The write side of the same shape: the next `comment_add` must produce the
+/// section a caller-side unfold would produce — the absorbed prose lands in
+/// the last pre-existing body exactly once, never in the newly added one.
+#[test]
+fn comment_add_after_wrapper_residue_does_not_duplicate_content() {
+    let logical =
+        "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nAAA\n";
+    let folded = nask_core::fold::fold_managed_tail(logical);
+    let with_prose = format!("{folded}\nPROSE-TAIL\n");
+    let change = comment_add(&with_prose, "BBB", BOB, AT2, None).expect("add");
+    let refolded = nask_core::fold::fold_managed_tail(&change.text);
+    let parsed = comments(&refolded).expect("parses");
+    assert_eq!(parsed.len(), 2, "{refolded:?}");
+    assert_eq!(parsed[0].body, "AAA\n\nPROSE-TAIL", "{refolded:?}");
+    assert_eq!(parsed[1].body, "BBB", "no duplication: {refolded:?}");
+    assert_eq!(
+        refolded.matches("PROSE-TAIL").count(),
+        1,
+        "the prose appears once: {refolded:?}"
+    );
+}
+
+/// A byte-identical canonical re-render is a no-op: an update that repeats
+/// the current body returns the document unchanged, so the caller records no
+/// history entry and bumps no timestamp — on CRLF bytes exactly as on LF.
+#[test]
+fn an_identical_update_on_a_crlf_document_is_a_no_op() {
+    let body = "# Doc\r\n\r\n## Comments\r\n\r\n### comment-c1\r\n\r\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\r\n\r\nbody one\r\n";
+    let change = comment_update(body, "c1", "body one").expect("update");
+    assert_eq!(
+        change.text, body,
+        "an identical update on CRLF bytes is byte-identical"
+    );
+    let folded = nask_core::fold::fold_managed_tail(body);
+    let folded_change = comment_update(&folded, "c1", "body one").expect("update");
+    assert_eq!(
+        folded_change.text, folded,
+        "the folded form stays byte-identical too"
+    );
+}
+
+/// The tolerated empty-body record after the write path's trailing-newline
+/// normalization: the region ends at the attribution line, and the fold
+/// still counts one entry.
+#[test]
+fn an_empty_body_at_the_end_of_the_section_parses_on_read() {
+    let section =
+        "## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n";
+    let parsed = comments(section).expect("an empty body at EOF is tolerated on read");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].body, "");
+    let folded = nask_core::fold::fold_managed_tail(section);
+    assert!(folded.contains("Comments (1 entry)"), "{folded:?}");
 }

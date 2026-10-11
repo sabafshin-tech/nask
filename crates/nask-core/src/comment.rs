@@ -50,10 +50,12 @@
 //!
 //! # Legacy fenced-YAML read tolerance
 //!
-//! Until the one-time vault rewrite lands, comment-carrying files still
-//! carry the retired fenced YAML list; the reader decodes it so the vault
-//! keeps parsing, and every write re-emits the canonical section above.
-//! The tolerance is read-only and is removed with the rewrite.
+//! Until the one-time vault migration has rewritten every
+//! comment-carrying file, some of them still carry the retired fenced
+//! YAML list; the reader decodes it so the vault keeps parsing, and every
+//! write re-emits the canonical section above. The window is read-only —
+//! no writer emits the legacy shape — and it dies with the migration,
+//! never shipping as product behaviour.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -115,21 +117,20 @@ pub struct CommentChange {
 /// is not a canonical element sequence (or the legacy fenced YAML list)
 /// is [`CommentError::Malformed`], naming the offending line and id.
 ///
+/// The grammar is defined over the logical body: managed `<details>`
+/// wrappers are unwrapped first, so wrapper lines never reach a body.
+///
 /// # Errors
 ///
 /// [`CommentError::Malformed`] when the `## Comments` section exists but
 /// its content does not parse.
 pub fn comments(body: &str) -> Result<Vec<DocComment>, CommentError> {
-    let Some(section) = comments_section(body) else {
+    let logical = crate::fold::unfold_managed_tail(body);
+    let Some(section) = comments_section(&logical) else {
         return Ok(Vec::new());
     };
-    let content = normalise_newlines(&body[section.content_start..section.end]);
-    let content = if wrapped_in_managed_comments_fold(body, section.heading_start) {
-        strip_wrapper_residue(&content)
-    } else {
-        content
-    };
-    let base_line = line_of(body, section.content_start);
+    let content = normalise_newlines(&logical[section.content_start..section.end]);
+    let base_line = line_of(&logical, section.content_start);
     if content.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -142,7 +143,7 @@ pub fn comments(body: &str) -> Result<Vec<DocComment>, CommentError> {
     }
     let first_line = content.split('\n').nth(first).unwrap_or("");
     if element_heading(first_line).is_some() {
-        return parse_elements(&content, base_line, section.end < body.len());
+        return parse_elements(&content, base_line, section.end < logical.len());
     }
     if yaml_fence(&content).is_some() {
         return decode_legacy(&content);
@@ -227,7 +228,12 @@ pub fn comment_add(
     };
 
     let block = render_block(&existing);
-    let text = splice_comments(body, &block)?;
+    // The write works on the logical body: the splice replaces the whole
+    // section (its managed wrapper included when one exists), and the
+    // document fold layer re-wraps the returned section on the
+    // full-document write.
+    let logical = crate::fold::unfold_managed_tail(body);
+    let text = splice_comments(&logical, &block)?;
     Ok(CommentChange { text, comment })
 }
 
@@ -257,7 +263,17 @@ pub fn comment_update(
         return Err(CommentError::CommentNotFound(comment_id.to_string()));
     };
     let block = render_block(&existing);
-    let text = splice_comments(body, &block)?;
+    let logical = crate::fold::unfold_managed_tail(body);
+    let text = splice_comments(&logical, &block)?;
+    // A byte-identical canonical re-render is a no-op: the input stands
+    // unchanged, so no history entry and no `updated` bump follow — on
+    // CRLF bytes exactly as on LF.
+    if text == logical {
+        return Ok(CommentChange {
+            text: body.to_string(),
+            comment,
+        });
+    }
     Ok(CommentChange { text, comment })
 }
 
@@ -427,55 +443,6 @@ fn managed_title(title: &str) -> bool {
         .any(|managed| title.eq_ignore_ascii_case(managed))
 }
 
-/// Whether the `## Comments` heading sits inside a managed `<details>`
-/// block, so a trailing `</details>` in the content is the wrapper's
-/// closer rather than body bytes.
-fn wrapped_in_managed_comments_fold(body: &str, heading_start: usize) -> bool {
-    crate::details::details_blocks(body)
-        .blocks
-        .iter()
-        .any(|block| {
-            crate::fold::managed_section_from_summary(&block.summary)
-                == Some(crate::target::ManagedSection::Comments)
-                && block.start <= heading_start
-                && heading_start < block.end
-        })
-}
-
-/// Drop a trailing managed-wrapper closer line — the fragment of a
-/// legacy folded wrapper left when the caller did not unfold the body
-/// first. The line immediately before it (the wrapper's structural blank)
-/// goes with it.
-fn strip_wrapper_residue(content: &str) -> String {
-    let scan = crate::details::details_blocks(content);
-    if scan.stray_closes.is_empty() {
-        return content.to_string();
-    }
-    let ranges = crate::line_edit::byte_ranges(content);
-    let Some(last) = ranges
-        .iter()
-        .rposition(|(start, end)| !content[*start..*end].trim().is_empty())
-    else {
-        return content.to_string();
-    };
-    if !scan.stray_closes.contains(&(last + 1)) {
-        return content.to_string();
-    }
-    let mut keep = last;
-    if last > 0
-        && content[ranges[last - 1].0..ranges[last - 1].1]
-            .trim()
-            .is_empty()
-    {
-        keep = last - 1;
-    }
-    let mut out = String::with_capacity(content.len());
-    for (start, end) in ranges.iter().take(keep) {
-        out.push_str(&content[*start..*end]);
-    }
-    out
-}
-
 /// Normalise CRLF and lone CR line endings to LF (body bytes are stored
 /// LF-only; the parser accepts both document conventions).
 fn normalise_newlines(text: &str) -> String {
@@ -593,11 +560,14 @@ fn scan_regions(
                 attribution.trim()
             )));
         };
-        // Exactly one blank line, then the body.
+        // Exactly one blank line, then the body. A region that ends at the
+        // attribution line — the empty body the write path's
+        // trailing-newline normalisation can leave at the section end — is
+        // the tolerated empty-body read (`R` empty).
         let body_start = attribution_index + 1;
         if lines
             .get(body_start)
-            .is_none_or(|line| !line.trim().is_empty())
+            .is_some_and(|line| !line.trim().is_empty())
         {
             return Err(CommentError::Malformed(format!(
                 "line {}: element `comment-{id}` attribution line must be followed by exactly \
@@ -622,7 +592,9 @@ fn scan_regions(
                 None,
             )?
         } else {
-            lines[body_start + 1..].join("\n")
+            lines
+                .get(body_start + 1..)
+                .map_or_else(String::new, |rest| rest.join("\n"))
         };
         regions.push(ElementRegion {
             level,
@@ -745,7 +717,9 @@ fn parse_attribution(line: &str) -> Option<(String, String)> {
 fn decode_legacy(content: &str) -> Result<Vec<DocComment>, CommentError> {
     let Some((fence_start, fence_end)) = yaml_fence(content) else {
         return Err(CommentError::Malformed(
-            "## Comments has no fenced yaml block".to_string(),
+            "the section is not a canonical comment sequence and carries no decodable \
+             legacy `yaml` list"
+                .to_string(),
         ));
     };
     serde_yaml::from_str(&content[fence_start..fence_end])
@@ -904,7 +878,8 @@ fn splice_comments(body: &str, block: &str) -> Result<String, CommentError> {
 /// and the managed fold's own structural wrapper lines — never strays.
 fn unmodelled_section() -> CommentError {
     CommentError::Malformed(
-        "'## Comments' accepts only its fenced yaml block; move other content out of the section"
+        "'## Comments' accepts only its comment elements — `### comment-<id>` headings, \
+         attribution lines, and bodies; move other content out of the section"
             .to_string(),
     )
 }
