@@ -15496,26 +15496,50 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
 /// symptom mix). The contract now requires a fresh caller
 /// `version` per mutation; concurrent writers with the SAME token
 /// serialize at the lock and only the first wins. The agent pattern
-/// is read → write → on-stale re-read → write again. (This covers
-/// element wrappers only — `doc_related_add` is out of scope.)
+/// is read → write → on-stale re-read → write again. The block add
+/// targets `Summary` explicitly: an end-of-document append would race
+/// the comment section being created at the same end, where the
+/// code-block guard refuses a landing inside the comments span once
+/// the comment wins — a legal refusal, not a lost update. (This
+/// covers element wrappers only — `doc_related_add` is out of scope.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result<()> {
-    // The wikilink arm rides the unified `edit` element-op seam with
-    // the same retry-on-stale pattern.
+    // One target, five concurrent writers: each round's winner
+    // invalidates every other writer's token, so a writer can lose
+    // several rounds in a row. The budget outlasts a full stampede, the
+    // yield returns the losing writer's slot to the runtime, and only
+    // the stale-CAS class is retried — every other rejection is the
+    // operation's real verdict and surfaces at once.
     async fn edit_element_with_retry(
         client: &Client,
         id: &str,
         op: serde_json::Value,
     ) -> anyhow::Result<rmcp::model::CallToolResult> {
+        const MAX_ATTEMPTS: u32 = 20;
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+        let started = std::time::Instant::now();
         let mut version = read_version(client, id).await?;
-        for _ in 0..5 {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
             let result = call_edit_elements(client, id, &version, json!([op]), false).await?;
             if !result.is_error.unwrap_or(false) {
                 return Ok(result);
             }
+            let rejection = first_text(&result);
+            let stale = rejection.contains("you sent") && rejection.contains("current is");
+            if !stale {
+                anyhow::bail!("edit element op rejected after {attempts} attempt(s): {rejection}");
+            }
+            if attempts >= MAX_ATTEMPTS || started.elapsed() >= DEADLINE {
+                anyhow::bail!(
+                    "edit element op still stale after {attempts} attempts in {:?}: {rejection}",
+                    started.elapsed()
+                );
+            }
             version = read_version(client, id).await?;
+            tokio::task::yield_now().await;
         }
-        anyhow::bail!("edit element op never landed")
     }
 
     let root = temp_vault("same-doc-mixed");
@@ -15558,7 +15582,12 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
         edit_element_with_retry(
             &client,
             &id,
-            json!({"op": "codeblock_add", "lang": "rust", "content": "fn raced() {}"}),
+            json!({
+                "op": "codeblock_add",
+                "lang": "rust",
+                "content": "fn raced() {}",
+                "path": ["Mixed race", "Summary"]
+            }),
         ),
         edit_element_with_retry(
             &client,
@@ -15616,8 +15645,6 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
 
     // The file stays parseable, and every mutation recorded its History
     // entry — a stale-snapshot race drops entries (and whole edits).
-    // (A code block appended with position "end" lands inside the last
-    // section by design, so no placement assertion is made about it.)
     let document = Document::parse(&file).expect("file must stay parseable");
     assert!(!document.body.is_empty(), "body must not be empty");
     let updated_entries = file
