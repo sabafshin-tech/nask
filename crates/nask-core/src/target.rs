@@ -478,7 +478,25 @@ fn protected_ranges_with_classifier(
         if heading.level >= 2
             && let Some(section) = classify_section(kind, &heading.title)
         {
-            let (start, end) = crate::fold::widen_to_folded_block(body, heading.start, heading.end);
+            let widened = crate::fold::widen_to_folded_block(body, heading.start, heading.end);
+            // A BARE `## Comments` heading takes its end from the shared v2
+            // span ([`crate::comment::comments_span`] — the same authority
+            // the fold and codeblock seams read): a legal level-1/2
+            // heading line in a comment body closes the heading-tree
+            // section range but never the section, so the tree range
+            // would leave the post-heading span lines unprotected. A
+            // folded block keeps the widened range — the wrapper is the
+            // boundary, and the widen returns the input unchanged when
+            // the heading is not inside a folded block.
+            let (start, end) =
+                if section == ManagedSection::Comments && widened == (heading.start, heading.end) {
+                    let span_end = crate::comment::comments_span(body)
+                        .filter(|(span_start, _)| *span_start == heading.start)
+                        .map_or(heading.end, |(_, span_end)| span_end);
+                    (widened.0, span_end)
+                } else {
+                    widened
+                };
             ranges.push(ProtectedRange {
                 start: body_start + start,
                 end: body_start + end,

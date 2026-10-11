@@ -4565,6 +4565,109 @@ fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
     assert_eq!(listed.comments[0].body, body, "{listed:?}");
 }
 
+#[test]
+fn generic_edits_into_a_bare_comments_span_are_refused_with_zero_bytes() {
+    // A BARE Comments section (the steady state for hazard bodies) is
+    // protected through its whole span: the `## Probe heading` line in a
+    // body closes the heading-tree range, but the post-heading span lines
+    // stay inside the shared span — the read surface flags them and the
+    // generic `line_replace` and `search_replace` seams refuse them with
+    // zero bytes. The comment surface remains the only writer.
+    let vault = temp_vault("bare-span-protection");
+    write_doc(&vault, "bare-gap", &doc_text());
+    let version = read_doc_version(&vault, "bare-gap");
+    let added = unified::edit_elements(
+        &vault,
+        "bare-gap",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "before\n\n</details>\n\n## Probe heading\n\ntail after heading".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+    let path = vault.docs_dir().join("bare-gap.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    // Read surface: every span line is flagged protected.
+    let read = unified::read(
+        &vault,
+        "bare-gap",
+        UnifiedReadOptions {
+            all: true,
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("read");
+    for text in [
+        "## Comments",
+        "### comment-c1",
+        "before",
+        "## Probe heading",
+        "tail after heading",
+    ] {
+        let line = read
+            .lines
+            .iter()
+            .find(|line| line.text == text)
+            .unwrap_or_else(|| panic!("{text:?} is in the span: {read:?}"));
+        assert!(
+            line.protected,
+            "the span line {text:?} is flagged protected: {line:?}"
+        );
+    }
+
+    // Probe 1 — the `line_replace` seam on the post-heading span line.
+    let error = unified::edit_elements(
+        &vault,
+        "bare-gap",
+        &added.result.version,
+        &[ElementOp::LineReplace(LineReplaceOp {
+            anchor: Some("tail after heading".into()),
+            line: None,
+            content: "MUTATED BY GENERIC EDIT".into(),
+        })],
+        false,
+        false,
+    )
+    .expect_err("a line replace inside the bare comments span is refused");
+    match error {
+        UnifiedEditError::Rejected(rejection) => {
+            let reason = rejection.ops[0].reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains("protected"),
+                "the protected range is named: {reason}"
+            );
+        }
+        other => panic!("expected a protected-range rejection, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a rejected batch writes zero bytes"
+    );
+
+    // Probe 2 — the `search_replace` seam on the same span line.
+    let error = unified::search_replace(
+        &vault,
+        "bare-gap",
+        &added.result.version,
+        "tail after heading",
+        "SECOND GENERIC MUTATION",
+    )
+    .expect_err("a search_replace inside the bare comments span is refused");
+    assert!(error.to_string().contains("protected"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the second refusal also writes zero bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 // ---------------------------------------------------------------------------
 // the relaxed/mandatory class policy on the element seam.
 // ---------------------------------------------------------------------------
