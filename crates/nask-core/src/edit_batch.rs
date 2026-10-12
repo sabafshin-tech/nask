@@ -2475,7 +2475,13 @@ fn lint_output_checked(
     // The produced-text conservation guard: the transform must not drop
     // content it was not asked to remove (attribution: replaced spans and
     // explicitly addressed sections).
-    crate::conservation::check_produced_text(before, text, addressing.spans, addressing.titles)?;
+    crate::conservation::check_produced_text(
+        before,
+        text,
+        addressing.spans,
+        addressing.titles,
+        span,
+    )?;
     let baseline = crate::lint::lint_markdown_scoped(before, rules, span);
     let findings = crate::lint::lint_markdown_scoped(text, rules, span);
     let findings = new_lint_findings(&baseline, &findings);

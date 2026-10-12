@@ -10,7 +10,8 @@
 //! attribution (the transform diverged from its input):
 //!
 //! 1. the produced text must not leave a code fence open at the end
-//!    when the input did not;
+//!    when the input did not (an opener inside the MANAGED `## Comments`
+//!    span is tolerated: verbatim bodies may carry unpaired fences);
 //! 2. a managed `## History` tail present in the input must stay
 //!    visible outside code fences in the output;
 //! 3. a heading present in the input must survive in the output — by
@@ -25,23 +26,33 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::edit_ops::SpanOwnership;
+
 /// One produced-text refusal: the transform diverged from its input.
+/// `span` scopes the comments-span tolerance (check 1): only a managed
+/// span tolerates an open fence at EOF whose opener sits inside it.
 pub(crate) fn check_produced_text(
     before: &str,
     after: &str,
     addressed_spans: &[Range<usize>],
     addressed_titles: &[String],
+    span: SpanOwnership,
 ) -> Result<(), String> {
     if before == after {
         return Ok(());
     }
-    // 1. No new open fence at the end of the text. An open fence whose
-    //    opener lies inside the `## Comments` span is legal comment
-    //    content — any fence marker is legal in a body, paired or
-    //    unpaired — so it is not structural divergence.
+    // 1. No new open fence at the end of the text. On a managed span an
+    //    open fence whose opener lies inside the `## Comments` span is
+    //    legal comment content — any fence marker is legal in a body,
+    //    paired or unpaired — so it is not structural divergence. The
+    //    tolerance stays managed-kind scoped: a kind that owns no
+    //    managed span (plain Markdown) has no verbatim thread, so its
+    //    user `## Comments` region grants no tolerance.
+    let span_tolerates_open_fence = span == SpanOwnership::Managed
+        && open_fence_start(after).is_some_and(|opener| inside_comments_span(after, opener));
     if open_fence_at_eof(before).is_none()
         && let Some((marker, length)) = open_fence_at_eof(after)
-        && !open_fence_start(after).is_some_and(|opener| inside_comments_span(after, opener))
+        && !span_tolerates_open_fence
     {
         return Err(format!(
             "the transform diverged from its input: the produced text ends inside an open \
@@ -193,6 +204,8 @@ fn open_fence_start(text: &str) -> Option<usize> {
 
 /// Whether `offset` lies inside the target's managed `## Comments` span —
 /// the section whose verbatim bodies may legally carry any fence marker.
+/// Consulted only under [`SpanOwnership::Managed`]: the tolerance it
+/// grants is kind-scoped at the guard above.
 fn inside_comments_span(text: &str, offset: usize) -> bool {
     crate::comment::comments_span(text).is_some_and(|(start, end)| offset >= start && offset < end)
 }
@@ -210,22 +223,26 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)] // tests unwrap freely
 
     use super::check_produced_text;
+    use crate::edit_ops::SpanOwnership;
 
     fn refused(before: &str, after: &str) -> String {
-        check_produced_text(before, after, &[], &[]).expect_err("the guard must refuse")
+        check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
+            .expect_err("the guard must refuse")
     }
 
     #[test]
     fn identical_text_conserves() {
         let text = "---\nid: NASK-aaaaaa\n---\n\n# Doc\n\n## Summary\n\nbody\n";
-        check_produced_text(text, text, &[], &[]).expect("an untouched text conserves");
+        check_produced_text(text, text, &[], &[], SpanOwnership::Managed)
+            .expect("an untouched text conserves");
     }
 
     #[test]
     fn an_unrelated_body_edit_conserves() {
         let before = "---\nid: NASK-aaaaaa\n---\n\n# Doc\n\n## Summary\n\nbody\n";
         let after = "---\nid: NASK-aaaaaa\n---\n\n# Doc\n\n## Summary\n\nchanged body\n";
-        check_produced_text(before, after, &[], &[]).expect("a body edit conserves the headings");
+        check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
+            .expect("a body edit conserves the headings");
     }
 
     #[test]
@@ -243,7 +260,7 @@ mod tests {
     fn an_input_already_open_at_eof_is_not_re_attributed() {
         let before = "# Doc\n\n```rust\ncode\n";
         let after = "# Doc\n\n```rust\nlonger code\n";
-        check_produced_text(before, after, &[], &[])
+        check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
             .expect("pre-existing damage is not the transform's");
     }
 
@@ -271,7 +288,7 @@ mod tests {
         let before = "# Doc\n\n## Summary\n\nbody\n\n## Context\n\nctx\n";
         let after = "# Doc\n\n## Summary\n\nbody\n";
         let span = before.find("## Context").expect("span")..before.len();
-        check_produced_text(before, after, &[span], &[])
+        check_produced_text(before, after, &[span], &[], SpanOwnership::Managed)
             .expect("an addressed span owns its headings");
     }
 
@@ -279,14 +296,38 @@ mod tests {
     fn a_heading_addressed_by_title_may_go() {
         let before = "# Doc\n\n## Summary\n\nbody\n\n## Context\n\nctx\n";
         let after = "# Doc\n\n## Summary\n\nbody\n";
-        check_produced_text(before, after, &[], &["Context".to_string()])
-            .expect("an addressed title owns its section");
+        check_produced_text(
+            before,
+            after,
+            &[],
+            &["Context".to_string()],
+            SpanOwnership::Managed,
+        )
+        .expect("an addressed title owns its section");
     }
 
     #[test]
     fn adding_a_heading_is_never_a_violation() {
         let before = "# Doc\n\n## Summary\n\nbody\n";
         let after = "# Doc\n\n## Summary\n\nbody\n\n## Extra\n\nmore\n";
-        check_produced_text(before, after, &[], &[]).expect("additions conserve");
+        check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
+            .expect("additions conserve");
+    }
+
+    #[test]
+    fn the_span_tolerance_for_an_open_fence_is_managed_only() {
+        // A plain target owns no managed span: a user `## Comments`
+        // heading grants no tolerance, so a transform that ends inside an
+        // open fence is refused there like anywhere else.
+        let before = "# Notes\n\n## Comments\n\nuser text\n";
+        let after = "# Notes\n\n## Comments\n\nuser text\n```\n";
+        let error = check_produced_text(before, after, &[], &[], SpanOwnership::Unowned)
+            .expect_err("a plain target gets no span tolerance");
+        assert!(error.contains("open"), "names the class: {error}");
+
+        // The managed span keeps the tolerance: an unpaired fence in a
+        // verbatim comment body is legal content.
+        check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
+            .expect("the managed span tolerates an unpaired fence");
     }
 }
