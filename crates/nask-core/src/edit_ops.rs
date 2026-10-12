@@ -364,8 +364,12 @@ fn continues_into_comments_span(body: &str, path: &[&str], span_start: usize) ->
 /// the managed `## Comments` heading and continues into it — a nonexistent
 /// element id included — or resolves into the span (the span heading itself
 /// included: on a write it is the span). `None` when the path is outside
-/// the span.
-pub(crate) fn span_write_refusal(body: &str, path: &[&str]) -> Option<String> {
+/// the span, or when the target kind owns no managed span at all
+/// ([`SpanOwnership::Unowned`]).
+pub(crate) fn span_write_refusal(body: &str, path: &[&str], span: SpanOwnership) -> Option<String> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     let (span_start, span_end) = crate::comment::comments_span(body)?;
     let continues = continues_into_comments_span(body, path, span_start);
     let resolves_inside =
@@ -385,6 +389,22 @@ pub enum SpanOwnership {
     Managed,
     /// The target kind owns no managed content: the door is skipped.
     Unowned,
+}
+
+impl SpanOwnership {
+    /// The span ownership of a resolved target kind: docs, live issues,
+    /// and archived records own the managed `## Comments` span; plain
+    /// Markdown owns no managed content, so its user sections named
+    /// `Comments` stay addressable (the doors have no subject on that
+    /// kind).
+    #[must_use]
+    pub const fn for_kind(kind: crate::target::TargetKind) -> Self {
+        if matches!(kind, crate::target::TargetKind::PlainMarkdown) {
+            Self::Unowned
+        } else {
+            Self::Managed
+        }
+    }
 }
 
 /// The span-door refusal message for an address-resolution path that names
@@ -411,11 +431,12 @@ pub(crate) fn span_address_refusal(
 /// `## Comments` span. Fires for any path that names the span heading and
 /// continues — a nonexistent element id included — and for any path whose
 /// resolved section starts inside the span. Reads keep their own path and
-/// stay served; only the mutating seam is guarded. The clamp
+/// stay served; only the mutating seam is guarded. The typed (element) ops
+/// apply to managed kinds only, so the door stays armed here. The clamp
 /// [`tail_clamped_end`] is for content sections whose range includes the
 /// tail children, never for a target inside the tail.
 fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(), ParseError> {
-    if let Some(message) = span_write_refusal(body, path) {
+    if let Some(message) = span_write_refusal(body, path, SpanOwnership::Managed) {
         return Err(ParseError::EditFailed { op, message });
     }
     Ok(())
@@ -499,11 +520,7 @@ pub(crate) fn insert_block_into_section(
 ///
 /// [`ParseError::SectionNotFound`] when `path` (including an empty path)
 /// matches no section.
-pub fn section_read(
-    body: &str,
-    path: &[&str],
-    span: SpanOwnership,
-) -> Result<String, ParseError> {
+pub fn section_read(body: &str, path: &[&str], span: SpanOwnership) -> Result<String, ParseError> {
     // The default (empty) path targets the doc root — the
     // whole body content, from the first heading down.
     if path.is_empty() {

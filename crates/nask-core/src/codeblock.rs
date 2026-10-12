@@ -481,9 +481,15 @@ pub fn codeblock_add_to_section(
     validate_lang(&lang)?;
     // A path naming or resolving into the managed `## Comments` span takes
     // the span door — the span is a tool-owned thread, not part of the
-    // document section model. The codeblock-shaped refusal below stays for
-    // adds that merely overlap the span's range from an ancestor section.
-    if let Some(message) = crate::edit_ops::span_write_refusal(doc, section_path) {
+    // document section model. The typed (element) ops serve managed kinds
+    // only, so the door stays armed here. The codeblock-shaped refusal
+    // below stays for adds that merely overlap the span's range from an
+    // ancestor section.
+    if let Some(message) = crate::edit_ops::span_write_refusal(
+        doc,
+        section_path,
+        crate::edit_ops::SpanOwnership::Managed,
+    ) {
         return Err(CodeBlockError::ProtectedCommentsSpan { message });
     }
     // A path that resolves into the `## Comments` span targets the comment

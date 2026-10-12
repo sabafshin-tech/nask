@@ -296,7 +296,12 @@ impl Snapshot {
             .map_err(|error| SnapshotError::Source(error.to_string()))?
             .1;
         let body_offset = text.len() - body_start.len();
-        let sections = build_sections(body_start, body_offset, text);
+        let sections = build_sections(
+            body_start,
+            body_offset,
+            text,
+            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        );
         // The ONE line-model splitter.
         let ranges = crate::line_edit::byte_ranges(text);
         let lines = ranges
@@ -1998,10 +2003,14 @@ fn resolve_target(snapshot: &Snapshot, edit: &EditOperation) -> Result<(usize, u
             // span is refused at the boundary with the span door — the
             // span is a tool-owned thread, not part of the document
             // section model, and its heading is a write target only in
-            // the write-sense (it is still the span).
+            // the write-sense (it is still the span). Target kinds that
+            // own no managed span (plain Markdown) skip the door.
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            if let Some(message) = crate::edit_ops::span_write_refusal(snapshot.text(), &path_refs)
-            {
+            if let Some(message) = crate::edit_ops::span_write_refusal(
+                snapshot.text(),
+                &path_refs,
+                crate::edit_ops::SpanOwnership::for_kind(snapshot.kind()),
+            ) {
                 return Err(OpFailure {
                     reason: message,
                     suggestion: SPAN_DOOR_SUGGESTION.to_string(),
@@ -2821,7 +2830,17 @@ fn normalize_line_references(message: &str) -> String {
     normalized
 }
 
-fn build_sections(body: &str, body_offset: usize, text: &str) -> Vec<SnapshotSection> {
+/// Build the snapshot's section model: the document heading tree with
+/// the managed comments span scoped out for target kinds that can own
+/// one (the span is a tool-owned thread, not document structure). A
+/// plain target owns no span — a user section named `Comments` there is
+/// ordinary content — so its raw heading tree stands unchanged.
+fn build_sections(
+    body: &str,
+    body_offset: usize,
+    text: &str,
+    span: crate::edit_ops::SpanOwnership,
+) -> Vec<SnapshotSection> {
     fn visit(
         headings: &[parse::Heading],
         parent: &[String],
@@ -2849,13 +2868,12 @@ fn build_sections(body: &str, body_offset: usize, text: &str) -> Vec<SnapshotSec
     }
     let lines = crate::line_edit::byte_ranges(text);
     let mut sections = Vec::new();
-    visit(
-        &crate::fold::span_scoped_headings(body),
-        &[],
-        body_offset,
-        &lines,
-        &mut sections,
-    );
+    let headings = if span == crate::edit_ops::SpanOwnership::Unowned {
+        crate::parse::headings(body)
+    } else {
+        crate::fold::span_scoped_headings(body)
+    };
+    visit(&headings, &[], body_offset, &lines, &mut sections);
     sections
 }
 

@@ -4660,6 +4660,7 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
     reason = "one scenario: every typed op against the same span fixture plus its content-section control"
 )]
 fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
+    use nask_core::edit_ops::SpanOwnership;
     use nask_core::element_ops::{CalloutAddOp, ItemAddOp};
 
     let vault = temp_vault("span-target-refusals");
@@ -4773,11 +4774,15 @@ fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     // it is simply inside a span the view does not address.
     let text = fs::read_to_string(&path).unwrap();
     let body = nask_core::parse::Document::parse(&text).unwrap().body;
-    let served = nask_core::edit_ops::section_read(&body, &["Comments"])
+    let served = nask_core::edit_ops::section_read(&body, &["Comments"], SpanOwnership::Managed)
         .expect("the span heading itself stays served");
     assert!(served.contains("### comment-c1"), "{served}");
-    let err = nask_core::edit_ops::section_read(&body, &["Comments", "comment-c1"])
-        .expect_err("a span-continuing path is refused");
+    let err = nask_core::edit_ops::section_read(
+        &body,
+        &["Comments", "comment-c1"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("a span-continuing path is refused");
     let message = err.to_string();
     assert!(
         message.contains("cannot address the managed `## Comments` span"),
@@ -4973,6 +4978,101 @@ fn the_span_door_fires_on_issue_targets_in_the_read_form() {
 }
 
 #[test]
+fn plain_markdown_serves_its_user_comments_section_in_read_views() {
+    use nask_core::unified::read_view;
+
+    // A plain target owns no managed span, so a user section named
+    // `Comments` is ordinary content: every address-resolution view
+    // serves its paths — nested headings included — instead of taking
+    // the managed-span address door.
+    let vault = temp_vault("plain-user-comments");
+    let path = vault.root.join("notes/user-comments.md");
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    fs::write(
+        &path,
+        "# User Comments File\n\n## Comments\n\n### Sub\n\nuser body line\n\n\
+         | Name | Qty |\n| --- | --- |\n| p | 9 |\n",
+    )
+    .unwrap();
+
+    let options = |section: &[&str]| ReadViewOptions {
+        section: section
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
+        ..ReadViewOptions::default()
+    };
+
+    // `section`: the nested heading path serves, and the heading-only
+    // path serves the whole user section (no protected-leaf reading).
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Section,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("a plain user `Comments` section is addressable")
+    {
+        ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert_eq!(served.id, None, "plain Markdown carries no id");
+    assert!(
+        served.content.contains("user body line"),
+        "{}",
+        served.content
+    );
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Section,
+        &options(&["Comments"]),
+    )
+    .expect("the user section heading itself serves")
+    {
+        ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert!(served.content.contains("### Sub"), "{}", served.content);
+
+    // `table`: the nested path reaches the table inside the user
+    // section.
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Table,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("the user section's table is addressable")
+    {
+        ReadViewResult::Table(table) => table,
+        other => panic!("table payload expected, got {other:?}"),
+    };
+    assert_eq!(served.rows, vec![vec!["p", "9"]]);
+
+    // `slice`: the same span-continuing path serves a numbered slice.
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Slice,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("the user section slices")
+    {
+        ReadViewResult::Slice(slice) => slice,
+        other => panic!("slice payload expected, got {other:?}"),
+    };
+    assert!(
+        served
+            .lines
+            .iter()
+            .any(|line| line.text.contains("user body line")),
+        "{served:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: section-path doors, the span-heading write, and the protected-range clause on one fixture"
@@ -5109,6 +5209,44 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
         before,
         "refused splices write zero bytes"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn plain_markdown_accepts_a_section_splice_into_its_user_comments_section() {
+    use nask_core::unified::UnifiedEditRequest;
+
+    // The write-form door is keyed on span ownership too: a plain
+    // target owns no managed span, so a section splice into a user
+    // `## Comments` section applies instead of taking the write door.
+    let vault = temp_vault("plain-user-comments-write");
+    let path = vault.root.join("notes/user-comments.md");
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    let body = "# User Comments File\n\n## Comments\n\n### Sub\n\nuser body line\n";
+    fs::write(&path, body).unwrap();
+    let version = nask_core::edit_batch::version_for(body);
+
+    let result = unified::edit(
+        &vault,
+        &UnifiedEditRequest {
+            target: "notes/user-comments.md".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::section(
+                vec![
+                    "User Comments File".to_string(),
+                    "Comments".to_string(),
+                    "Sub".to_string(),
+                ],
+                "replaced user text".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("a plain user `Comments` section is writable");
+    assert!(result.changed);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("replaced user text"), "{after}");
     fs::remove_dir_all(&vault.root).ok();
 }
 

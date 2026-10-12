@@ -2987,7 +2987,11 @@ fn cmd_doc_section(command: DocSectionCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &id)?;
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            let section = edit_ops::section_read(&doc.doc.body, &path_refs)?;
+            let section = edit_ops::section_read(
+                &doc.doc.body,
+                &path_refs,
+                edit_ops::SpanOwnership::Managed,
+            )?;
             print!("{section}");
             // Print the SHA-256 token so a human or scraper can pipe it
             // into a subsequent mutating call without re-reading.
@@ -3077,7 +3081,8 @@ fn cmd_doc_table(command: DocTableCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &id)?;
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            let rows = edit_ops::table_rows(&doc.doc.body, &path_refs)?;
+            let rows =
+                edit_ops::table_rows(&doc.doc.body, &path_refs, edit_ops::SpanOwnership::Managed)?;
             print_table(&rows);
             // Print the SHA-256 token.
             println!("version: {}", doc.version());

@@ -14,8 +14,8 @@
 
 use nask_core::details::{details_add, details_edit};
 use nask_core::edit_ops::{
-    LinkInfo, LinkTargets, RelatedEntryKind, SectionPosition, WikilinkInfo, callout_add,
-    code_block_add, link_add, link_edit, link_list, link_remove, list_item_add,
+    LinkInfo, LinkTargets, RelatedEntryKind, SectionPosition, SpanOwnership, WikilinkInfo,
+    callout_add, code_block_add, link_add, link_edit, link_list, link_remove, list_item_add,
     normalize_table_delimiters, related_add, related_add_issue, related_list, related_remove,
     section_add, section_delete, section_move, section_read, table_insert_column, table_insert_row,
     table_rows, wikilink_add, wikilink_edit, wikilink_list, wikilink_remove,
@@ -86,9 +86,12 @@ fn section_read_returns_exact_section_bytes() {
     let body = "# Alpha\n\nsome\n\n## Beta\n\nmore\n";
     // A section's range includes its children: `## Beta` nests under
     // `# Alpha`, so the top section spans the whole body.
-    assert_eq!(section_read(body, &["Alpha"]).expect("top section"), body);
     assert_eq!(
-        section_read(body, &["Alpha", "Beta"]).expect("nested section"),
+        section_read(body, &["Alpha"], SpanOwnership::Managed).expect("top section"),
+        body
+    );
+    assert_eq!(
+        section_read(body, &["Alpha", "Beta"], SpanOwnership::Managed).expect("nested section"),
         "## Beta\n\nmore\n"
     );
 }
@@ -97,7 +100,7 @@ fn section_read_returns_exact_section_bytes() {
 fn section_read_first_match_wins_when_titles_repeat() {
     let body = "# X\n\nfirst\n\n# X\n\nsecond\n";
     assert_eq!(
-        section_read(body, &["X"]).expect("first match"),
+        section_read(body, &["X"], SpanOwnership::Managed).expect("first match"),
         "# X\n\nfirst\n\n"
     );
 }
@@ -106,7 +109,8 @@ fn section_read_first_match_wins_when_titles_repeat() {
 fn section_read_not_found_errors_with_path() {
     // The error names the addressable sections so the path form is
     // discoverable.
-    let err = section_read("# A\n", &["Nope"]).expect_err("missing section");
+    let err =
+        section_read("# A\n", &["Nope"], SpanOwnership::Managed).expect_err("missing section");
     assert!(matches!(err, ParseError::SectionNotFound { .. }));
     assert_eq!(
         err.to_string(),
@@ -128,7 +132,7 @@ fn section_add_after_derives_child_level_and_inserts_after_section() {
     // carries the blank line below it (MD022).
     assert_eq!(out, "# Alpha\n\n## Beta\n\nb\n\n## Gamma\n\ng\n");
     assert_eq!(
-        section_read(&out, &["Alpha", "Gamma"]).expect("reads back"),
+        section_read(&out, &["Alpha", "Gamma"], SpanOwnership::Managed).expect("reads back"),
         "## Gamma\n\ng\n"
     );
 }
@@ -296,7 +300,7 @@ fn section_move_moves_section_with_children_after_target() {
     // (MD047).
     assert_eq!(out, "# B\n\nb\n\n# A\n\n## A1\n\nx\n\n## A2\n\ny\n");
     assert_eq!(
-        section_read(&out, &["A", "A1"]).expect("child moved along"),
+        section_read(&out, &["A", "A1"], SpanOwnership::Managed).expect("child moved along"),
         "## A1\n\nx\n\n"
     );
 }
@@ -651,7 +655,7 @@ const TABLE_BODY: &str = "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n
 #[test]
 fn table_rows_parses_header_and_data() {
     assert_eq!(
-        table_rows(TABLE_BODY, &["Report"]).expect("rows parse"),
+        table_rows(TABLE_BODY, &["Report"], SpanOwnership::Managed).expect("rows parse"),
         vec![
             vec!["Name".to_string(), "Qty".to_string()],
             vec!["a".to_string(), "1".to_string()],
@@ -664,7 +668,7 @@ fn table_rows_parses_header_and_data() {
 fn table_rows_without_outer_pipes() {
     let body = "# T\n\na | b\n--- | ---\n1 | 2\n";
     assert_eq!(
-        table_rows(body, &["T"]).expect("rows parse"),
+        table_rows(body, &["T"], SpanOwnership::Managed).expect("rows parse"),
         vec![
             vec!["a".to_string(), "b".to_string()],
             vec!["1".to_string(), "2".to_string()],
@@ -676,7 +680,7 @@ fn table_rows_without_outer_pipes() {
 fn table_rows_handles_escaped_pipes_and_empty_cells() {
     let body = "# T\n\n| a\\|b | c |\n| --- | --- |\n| x\\|y | z |\n";
     assert_eq!(
-        table_rows(body, &["T"]).expect("rows parse"),
+        table_rows(body, &["T"], SpanOwnership::Managed).expect("rows parse"),
         vec![
             vec!["a|b".to_string(), "c".to_string()],
             vec!["x|y".to_string(), "z".to_string()],
@@ -684,7 +688,7 @@ fn table_rows_handles_escaped_pipes_and_empty_cells() {
     );
     let body = "# T\n\n| a |  |\n| --- | --- |\n| 1 | |\n";
     assert_eq!(
-        table_rows(body, &["T"]).expect("rows parse"),
+        table_rows(body, &["T"], SpanOwnership::Managed).expect("rows parse"),
         vec![
             vec!["a".to_string(), String::new()],
             vec!["1".to_string(), String::new()],
@@ -694,9 +698,11 @@ fn table_rows_handles_escaped_pipes_and_empty_cells() {
 
 #[test]
 fn table_rows_errors_loudly() {
-    let err = table_rows(TABLE_BODY, &["Nope"]).expect_err("missing section");
+    let err =
+        table_rows(TABLE_BODY, &["Nope"], SpanOwnership::Managed).expect_err("missing section");
     assert!(matches!(err, ParseError::SectionNotFound { .. }));
-    let err = table_rows("# Notes\n\nplain\n", &["Notes"]).expect_err("no table");
+    let err =
+        table_rows("# Notes\n\nplain\n", &["Notes"], SpanOwnership::Managed).expect_err("no table");
     assert!(matches!(err, ParseError::TableNotFound { .. }));
     assert!(err.to_string().contains("Notes"));
 }
@@ -716,7 +722,7 @@ fn table_insert_row_appends_and_rerenders_compactly() {
 #[test]
 fn table_insert_row_keeps_alignment_invariant() {
     let out = table_insert_row(TABLE_BODY, &["Report"], &["c", "10"]).expect("insert succeeds");
-    let rows = table_rows(&out, &["Report"]).expect("output re-parses");
+    let rows = table_rows(&out, &["Report"], SpanOwnership::Managed).expect("output re-parses");
     for row in &rows {
         assert_eq!(row.len(), 2, "every row must have the same cell count");
     }
@@ -745,7 +751,7 @@ fn table_insert_column_extends_header_delimiter_and_rows() {
         out,
         "# Report\n\n| Name | Qty | Status |\n| --- | --- | --- |\n| a | 1 | ok |\n| b | 2 | done |\n"
     );
-    let rows = table_rows(&out, &["Report"]).expect("output re-parses");
+    let rows = table_rows(&out, &["Report"], SpanOwnership::Managed).expect("output re-parses");
     for row in &rows {
         assert_eq!(row.len(), 3, "every row must have the same cell count");
     }
@@ -764,7 +770,7 @@ fn table_rerender_is_compact_for_wide_cells() {
         "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| 日本語 | 2 |\n"
     );
     // Round-trip: the compact table still parses back to the same cells.
-    let rows = table_rows(&out, &["Report"]).expect("output re-parses");
+    let rows = table_rows(&out, &["Report"], SpanOwnership::Managed).expect("output re-parses");
     assert_eq!(
         rows,
         vec![
@@ -783,7 +789,7 @@ fn table_rerender_is_compact_for_emoji() {
         out,
         "# T\n\n| Icon | Note |\n| --- | --- |\n| x | go |\n| 🚀 | launch |\n"
     );
-    let rows = table_rows(&out, &["T"]).expect("output re-parses");
+    let rows = table_rows(&out, &["T"], SpanOwnership::Managed).expect("output re-parses");
     assert_eq!(
         rows.last().expect("inserted row"),
         &vec!["🚀".to_string(), "launch".to_string()]
@@ -828,7 +834,7 @@ fn table_insert_column_delimiter_is_exactly_three_hyphens() {
         out,
         "# Report\n\n| Name | Qty | Status |\n| --- | --- | --- |\n| a | 1 | ok |\n| b | 2 | done |\n"
     );
-    let rows = table_rows(&out, &["Report"]).expect("output re-parses");
+    let rows = table_rows(&out, &["Report"], SpanOwnership::Managed).expect("output re-parses");
     for row in &rows {
         assert_eq!(row.len(), 3, "every row must have the same cell count");
     }
@@ -913,7 +919,7 @@ fn table_with_mismatched_delimiter_is_not_a_table() {
         "# T\n\n| a | b |\n| --- |\n| 1 | 2 |\n",
         "# T\n\n| a | b |\n| --- | --- | --- |\n| 1 | 2 |\n",
     ] {
-        let err = table_rows(body, &["T"]).expect_err("malformed table");
+        let err = table_rows(body, &["T"], SpanOwnership::Managed).expect_err("malformed table");
         assert!(matches!(err, ParseError::TableNotFound { .. }), "{err}");
         assert!(matches!(
             table_insert_row(body, &["T"], &["x", "y"]).expect_err("malformed table"),
@@ -2619,7 +2625,7 @@ proptest! {
         path in prop::collection::vec("[A-Za-z]{1,8}", 0..3),
     ) {
         let body = FIXTURES[idx];
-        match section_read(body, &str_slice(&path)) {
+        match section_read(body, &str_slice(&path), SpanOwnership::Managed) {
             Ok(_) => {}
             Err(error) => prop_assert!(is_loud(&error), "unexpected error: {error}"),
         }
@@ -2670,7 +2676,7 @@ proptest! {
         section_path in prop::collection::vec("[A-Za-z]{1,8}", 1..2),
     ) {
         let body = FIXTURES[idx];
-        match table_rows(body, &str_slice(&section_path)) {
+        match table_rows(body, &str_slice(&section_path), SpanOwnership::Managed) {
             Ok(rows) => {
                 for row in &rows {
                     prop_assert!(row.iter().all(|cell| cell == cell.trim()),
@@ -2892,7 +2898,8 @@ fn link_add_rejects_a_live_issue_id_as_a_markdown_destination() {
 #[test]
 fn section_read_empty_path_targets_the_doc_root() {
     let body = "# Title\n\n## Summary\n\nbody\n";
-    let root = section_read(body, &[]).expect("empty path reads the doc root");
+    let root =
+        section_read(body, &[], SpanOwnership::Managed).expect("empty path reads the doc root");
     assert!(
         root.contains("# Title"),
         "root read must contain the body: {root}"
@@ -2919,7 +2926,7 @@ fn section_not_found_lists_real_addressable_headings_including_managed_tail() {
     // `doc`-type shape: Related/History/Comments are children of the H1
     // root — the hint must list them, not just the H1s.
     let body = "# Title\n\n## Summary\n\nbody\n\n## Related\n\n- [[x]]\n\n## History\n\n- created\n\n## Comments\n\n- c\n";
-    let err = section_read(body, &["Nope"]).expect_err("unknown section");
+    let err = section_read(body, &["Nope"], SpanOwnership::Managed).expect_err("unknown section");
     let message = err.to_string();
     for expected in ["Summary", "Related", "History", "Comments"] {
         assert!(
@@ -2939,7 +2946,8 @@ const NESTED_TABLE_BODY: &str =
 
 #[test]
 fn table_rows_finds_tables_nested_in_list_items() {
-    let rows = table_rows(NESTED_TABLE_BODY, &["Nested"]).expect("nested table found");
+    let rows = table_rows(NESTED_TABLE_BODY, &["Nested"], SpanOwnership::Managed)
+        .expect("nested table found");
     assert_eq!(rows, vec![vec!["col1", "col2"], vec!["x", "y"]]);
 }
 
@@ -2951,7 +2959,7 @@ fn table_insert_row_on_a_nested_table_rerenders_canonically() {
         "the appended row is compact: {out}"
     );
     // The re-rendered table is readable through the same finder.
-    let rows = table_rows(&out, &["Nested"]).expect("still found");
+    let rows = table_rows(&out, &["Nested"], SpanOwnership::Managed).expect("still found");
     assert_eq!(
         rows.last().map(Vec::as_slice),
         Some(["p".to_string(), "q".to_string()].as_slice())

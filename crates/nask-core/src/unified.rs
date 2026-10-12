@@ -1059,7 +1059,7 @@ fn slice_view(
         if let Some(message) = crate::edit_ops::span_address_refusal(
             snapshot.text(),
             &refs,
-            span_ownership(target.kind()),
+            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
         ) {
             return Err(ReadViewError::Invalid {
                 view: ReadView::Slice,
@@ -1234,8 +1234,9 @@ pub fn paginate<T>(
 // (`full`, the default), the map/slice/traversal views, and the
 // structured views that absorb the retired doc_read family —
 // `doc_category_get` and the frontmatter
-// get/list pair fold into `meta`). `meta` serves doc and live-issue
-// targets; `section`/`table`/`toc`/`links` stay doc-scoped.
+// get/list pair fold into `meta`). Each view's served target kinds are
+// declared once in [`ReadView::served_kinds`] — the kind gate reads that
+// declaration, never this prose.
 // ---------------------------------------------------------------------------
 
 /// The view of a [`read_view`] call (the `read` tool's `view` parameter).
@@ -1839,7 +1840,7 @@ pub enum ReadViewError {
     /// The traversal views' loud errors (depth bounds, unknown roots).
     #[error(transparent)]
     Traversal(#[from] crate::graph::TraversalError),
-    /// A doc-scoped view's doc resolution or read failed.
+    /// A doc-backed view's doc resolution or read failed.
     #[error(transparent)]
     Doc(#[from] crate::doc::DocError),
     /// A live-issue `meta` read failed (resolve → parse).
@@ -1857,8 +1858,8 @@ pub enum ReadViewError {
     #[error(transparent)]
     GitLinks(#[from] crate::git_links::GitLinksError),
     /// A view-specific parameter misuse: a param outside its view, a
-    /// bad data-row range, or a doc-scoped view aimed at a non-doc
-    /// target. Always loud, never a silent ignore.
+    /// bad data-row range, or a view aimed at a target kind it does not
+    /// serve. Always loud, never a silent ignore.
     #[error("read view `{view}`: {message}")]
     Invalid {
         /// The view the call named.
@@ -1871,9 +1872,9 @@ pub enum ReadViewError {
 /// The view-switched read: resolve the target once, then render the
 /// requested view over the existing readers — the numbered read seam for
 /// `full`, `doc::read_doc` plus the shared scanners for the structured
-/// views. `meta` serves doc and live-issue targets; the four doc-scoped
-/// views (`section`/`table`/`toc`/`links`) reject non-doc targets
-/// loudly, naming the working alternatives.
+/// views. Each view's served target kinds are declared once in
+/// [`ReadView::served_kinds`]; the kind gate rejects a target kind the
+/// view does not serve loudly, naming the working alternatives.
 ///
 /// # Errors
 ///
@@ -1884,11 +1885,12 @@ pub enum ReadViewError {
 /// [`ReadViewError::Issue`] for a live-issue `meta` read failure;
 /// [`ReadViewError::GitLinks`] for a `commits` view git-walk failure;
 /// [`ReadViewError::Invalid`] for per-view parameter misuse (including
-/// doc-scoped views aimed at issue/archived/plain targets).
+/// a view aimed at a target kind it does not serve).
 ///
-/// The version-returning views (`full`, `map`, `slice`, `meta`, the
-/// four doc-scoped views, `integrity`, and the `file_unchanged` stub)
-/// serve the target's current token; the graph-traversal views
+/// The version-returning views (`full`, `map`, `slice`, `meta`,
+/// `section`, `table`, `toc`, `links`, `integrity`, and the
+/// `file_unchanged` stub) serve the target's current token; the
+/// graph-traversal views
 /// (`neighbors`, `path`) and the `commits` view serve none, and the
 /// `overview` payload's `version` is a graph fingerprint rather than the
 /// target's content version.
@@ -2057,9 +2059,10 @@ fn read_view_inner(
     }
 
     // The structured views: resolve for the kind gate, then render
-    // (`meta` additionally serves live issues; the other four stay
-    // doc-scoped). The integrity view is FILE-scoped (docs, issues,
-    // plain Markdown) — it resolves its own target before the gate.
+    // (`meta` additionally serves live issues; each view's served kinds
+    // are declared in `ReadView::served_kinds`). The integrity view is
+    // FILE-scoped (docs, issues, plain Markdown) — it resolves its own
+    // target before the gate.
     if view == ReadView::Integrity {
         ensure_absent(view, options.range.is_none(), "`range`")?;
         ensure_absent(view, !options.all, "`all`")?;
@@ -2430,19 +2433,6 @@ fn canonical_text(
     }
 }
 
-/// The span-door scope of an address-resolution read, keyed on the
-/// resolved target kind: docs, live issues, and archived records own the
-/// managed `## Comments` span; plain Markdown owns no managed content,
-/// so its user sections named `Comments` stay addressable (the door has
-/// no subject on that kind).
-fn span_ownership(kind: TargetKind) -> crate::edit_ops::SpanOwnership {
-    if kind == TargetKind::PlainMarkdown {
-        crate::edit_ops::SpanOwnership::Unowned
-    } else {
-        crate::edit_ops::SpanOwnership::Managed
-    }
-}
-
 /// Render the `section` view over the shared section scanner (empty
 /// paths and unmatched paths error there — the retired contract). The
 /// scanner runs over the target's canonical text, so docs (the parsed
@@ -2459,8 +2449,11 @@ fn section_view(
 ) -> Result<DocSectionResult, ReadViewError> {
     let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let content =
-        crate::edit_ops::section_read(&canonical.text, &path, span_ownership(target.kind()))?;
+    let content = crate::edit_ops::section_read(
+        &canonical.text,
+        &path,
+        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+    )?;
     Ok(DocSectionResult {
         id: canonical.id,
         content,
@@ -2484,8 +2477,11 @@ fn table_view(
 ) -> Result<DocTableResult, ReadViewError> {
     let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let all =
-        crate::edit_ops::table_rows(&canonical.text, &path, span_ownership(target.kind()))?;
+    let all = crate::edit_ops::table_rows(
+        &canonical.text,
+        &path,
+        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+    )?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
     let data: Vec<Vec<String>> = iterator.collect();
@@ -3746,7 +3742,11 @@ fn edit_elements_issue(
                 .into_iter()
                 .find_map(|path| {
                     let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-                    crate::edit_ops::span_write_refusal(&before_text, &refs)
+                    crate::edit_ops::span_write_refusal(
+                        &before_text,
+                        &refs,
+                        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+                    )
                 })
                 .map(|message| (index, message))
         })
@@ -3770,7 +3770,7 @@ fn edit_elements_issue(
                                 op.tag()
                             ),
                             "edit the live issue instead; archived records keep the \
-                             relationships, line, and comment ops"
+                             relationships and line ops"
                                 .to_string(),
                         )
                     } else {
@@ -3779,8 +3779,8 @@ fn edit_elements_issue(
                                 "{} does not apply to issue targets: issue-side edits \
                                  cover links, wikilinks, body content (sections, tables, \
                                  items, callouts, code blocks, details), lines, related, \
-                                 supersedes, deps, and comments; frontmatter and category \
-                                 stay doc-only",
+                                 supersedes, and deps; comment writes stay with the \
+                                 `comments` tool; frontmatter and category stay doc-only",
                                 op.tag()
                             ),
                             "edit a doc target with this op, or use issue_update for \
