@@ -4887,11 +4887,12 @@ fn a_bare_history_above_a_folded_comments_block_renders_once() {
 // ---------------------------------------------------------------------------
 // Prose after a folded `## Comments` block. The Comments heading's section
 // range runs to the next same-or-higher heading — or EOF — while the reader
-// stops at the fenced YAML block, so a trailing note would sit inside the
-// region the tail check measures and outside the model: the write would be
-// accepted and the next canonical render would omit the note. The section
-// admits only its fenced block (blank lines and the folded wrapper may
-// surround it); anything else is a loud parse error, never a silent drop.
+// stops at the section's thread block (the canonical element sequence, or the
+// legacy fenced YAML list), so a trailing note would sit inside the region the
+// tail check measures and outside the model: the write would be accepted and
+// the next canonical render would omit the note. The section admits only its
+// thread block (blank lines and the folded wrapper may surround it); anything
+// else is a loud parse error, never a silent drop.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -4914,9 +4915,9 @@ fn prose_after_a_folded_comments_block_is_refused_loudly() {
 
 #[test]
 fn a_folded_comments_tail_without_stray_content_still_parses() {
-    // The refusal is scoped to unmodelled content: the canonical folded
-    // tail (the same shape, no trailing note) still parses, and its render
-    // is a fixed point.
+    // The refusal is scoped to unmodelled content: a folded tail with the
+    // same legacy v1 content (no trailing note) still parses, and its
+    // canonical render is a fixed point.
     let text = "---\nid: NASK-zz88\ntitle: Folded comments tail\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n\n</details>\n";
     let issue = parse_issue("issues/NASK-zz88.md", text).expect("a folded Comments tail parses");
     assert_eq!(issue.comments.len(), 1, "the comments read: {issue:?}");
@@ -4938,7 +4939,8 @@ fn a_folded_comments_tail_without_stray_content_still_parses() {
 // structural wrapper lines are allowed; strays are refused loudly.
 // ---------------------------------------------------------------------------
 
-/// The canonical folded tail: both managed sections wrapped, one comment.
+/// The folded tail used across the wrapper tests: both managed sections
+/// wrapped, one legacy v1 comment.
 const FOLDED_COMMENTS_TAIL: &str = "---\nid: NASK-zz87\ntitle: Folded comments tail\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n\n</details>\n";
 
 #[test]

@@ -20202,7 +20202,7 @@ fn doc_links_missing_doc_exits_1() {
 
 // ---------------------------------------------------------------------------
 // Issue comments: threaded ## Comments on issues, 1:1 parity
-// with doc comments (same fenced-YAML shape, author chain, ids c1/c1-r1)
+// with doc comments (same thread shape, author chain, ids c1/c1-r1)
 // ---------------------------------------------------------------------------
 
 #[test]

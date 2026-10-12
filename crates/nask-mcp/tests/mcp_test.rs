@@ -14764,7 +14764,7 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
         "{shown_json}"
     );
 
-    // The file carries the threaded fenced-YAML block after ## History,
+    // The file carries the threaded comment elements after ## History,
     // plus the explicit comment-added history entry.
     let vault = Vault::discover(&root).expect("discover vault");
     let issue_path = nask_core::issue::find_issue_path(&vault, &id).expect("find issue path");

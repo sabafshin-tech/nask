@@ -1305,7 +1305,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
 
     // Doc section rules (RELATED / HISTORY / COMMENTS): the canonical
     // tail order is `## Related` → `## History` (auto) → `## Comments`
-    // (threaded fenced YAML), and `## Related` must carry links —
+    // (threaded elements), and `## Related` must carry links —
     // wikilinks or standard `[label](uri)` markdown links. Issue refs in
     // `## Related` must use the `[[PREFIX-xxxx]]` wikilink form; doc refs
     // are canonical source-relative paths or `http(s)://` URLs — the
@@ -1913,7 +1913,7 @@ fn doc_section_findings(
         });
     }
 
-    // COMMENTS: every threaded YAML block must parse, and the section is
+    // COMMENTS: the threaded section must parse, and the section is
     // the last one. Skipped when the type disables `comments`
     // (doc_sections:).
     if doc_sections.enabled(doc_type, Section::Comments) {

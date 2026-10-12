@@ -1124,9 +1124,9 @@ fn title_optional_doc_index_title_prefers_first_h1() {
 // multi-valued (one term per value), so each value matches individually.
 // ---------------------------------------------------------------------------
 
-/// The canonical managed-`## Comments` section shape (comment.rs
-/// `render_block` — pub(crate), so the canonical fenced yaml block is
-/// reproduced here verbatim).
+/// The legacy v1 managed-`## Comments` shape (`render_block` is
+/// `pub(crate)`, so the retired fenced YAML block is reproduced here
+/// verbatim).
 fn managed_comments_block() -> String {
     "## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-08-10T00:00:00Z\"\n  body: \"First note\"\n```\n"
         .to_string()
@@ -1207,8 +1207,9 @@ fn search_links_matches_each_target_of_multi_link_doc() {
 
 #[test]
 fn search_code_matches_managed_comments_yaml_doc() {
-    // A doc with a rust fence AND a managed `## Comments` section (a
-    // fenced yaml block): each fence language must match individually.
+    // A doc with a rust fence AND a managed `## Comments` section
+    // carrying a legacy fenced yaml block: each fence language must
+    // match individually.
     let vault = init_vault("code-comments-yaml");
     write_markdown(
         &vault.docs_dir().join("commented.md"),
