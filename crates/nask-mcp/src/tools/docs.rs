@@ -718,9 +718,9 @@ pub struct EditArgs {
     ///
     /// Each element is converted per op: a malformed operation is named
     /// by its batch index, its op token, the offending field, and the
-    /// expected shape — e.g. `comment_add: unknown field 'text',
-    /// expected one of 'body', 'reply_to' (shape reference:
-    /// nask://reference/op)` — never an opaque untagged-enum message,
+    /// expected shape — e.g. ``frontmatter_set: unknown field `bogus`,
+    /// expected one of `field`, `value`, `string` (shape reference:
+    /// nask://reference/op)`` — never an opaque untagged-enum message,
     /// so a dense batch never needs an op-by-op bisect.
     #[schemars(schema_with = "edit_ops_arg_schema")]
     #[serde(deserialize_with = "deserialize_operations")]

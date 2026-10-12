@@ -1756,7 +1756,7 @@ fn fixture_comment_sections_parse() {
     }
     assert!(
         stale.is_empty(),
-        "fixture comment sections are not the canonical fenced-YAML block:\n{}",
+        "fixture comment sections do not parse with the canonical comment reader:\n{}",
         stale.join("\n")
     );
     assert!(

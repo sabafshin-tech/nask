@@ -1219,8 +1219,9 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
     match error {
         CommentError::EmptyBody => "write a non-empty comment body".to_string(),
         CommentError::Malformed(_) => {
-            "re-read the doc: the `## Comments` section must stay the canonical \
-             fenced YAML block — fix or remove the hand-edited content"
+            "re-read the doc: the `## Comments` section must stay in its canonical \
+             form (one heading per comment with an attribution line); fix or remove \
+             the hand-edited content"
                 .to_string()
         }
         CommentError::ReplyNotFound(_) => {

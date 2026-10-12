@@ -40,8 +40,9 @@ lint](../config/conformance.md).
 ## Auto-managed sections
 
 `## History` (append-only RFC3339 bullets on create and update),
-`## Related` (the related-links grammar), and `## Comments` (threaded
-fenced-YAML) are tool-managed and protected: editing or removing
+`## Related` (the related-links grammar), and `## Comments` (threaded:
+one heading per comment with a visible attribution line and a verbatim
+markdown body) are tool-managed and protected: editing or removing
 managed content, or the managed frontmatter fields (`id`, `type`,
 `title`, `created`, `updated`), rejects loudly. Mutate them through the
 element ops (`related_add`, ...) or the `comments` tool for the

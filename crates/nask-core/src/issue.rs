@@ -563,7 +563,7 @@ pub enum IssueError {
          regions). Pass `allow_replace` (the CLI flag is `--allow-replace`) to confirm \
          the wholesale replacement, or make a non-destructive write instead: a \
          section-scoped `edit` write, or a relationships op (`related_*` / \
-         `supersedes_*` / `comment_add`) for links and comments."
+         `supersedes_*`) for links, or the `comments` tool (`op: add`) for comments."
     )]
     BodyReplaceNotAllowed,
     /// Materialize-on-edit was denied by the archive config

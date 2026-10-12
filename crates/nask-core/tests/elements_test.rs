@@ -115,7 +115,7 @@ fn doc_codeblock_listing_reports_blocks_version_and_window() {
     let serde_json::Value::Array(items) = serde_json::to_value(&listing.items).unwrap() else {
         panic!("items serialize to an array");
     };
-    // Two fenced blocks: the rust block in `## Code` AND the managed
+    // Two fenced blocks: the rust block in `## Code` AND the legacy
     // `## Comments` fenced-YAML block.
     assert_eq!(items.len(), 2, "{items:?}");
     let block = &items[0];

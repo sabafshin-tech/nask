@@ -75,9 +75,10 @@ Member-match fields (`tags`, `heading`, `section`, `links`, `code`) are
 multi-valued in the index: the document's values are indexed as
 individual terms, so a query value matches when it equals ANY one of
 them — a document with two code blocks is found by either language, a
-document linking to three targets by any one of them. A document whose
-managed `## Comments` section carries a fenced yaml block is likewise
-reachable via `code:yaml`.
+document linking to three targets by any one of them. A code block
+inside a comment body is indexed the same way: a document whose managed
+`## Comments` thread carries a fenced `yaml` block is reachable via
+`code:yaml`.
 
 A declared enum field is indexed as a **rank**, not as its text: the
 declaration order is the rank order (the first declared value is the
