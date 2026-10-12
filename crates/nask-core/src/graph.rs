@@ -35,11 +35,11 @@
 //! Stem matches are ambiguous when two files share a stem; the first node in
 //! path-sorted order wins. Fenced and indented code blocks are stripped
 //! before extraction — links inside code samples are not extracted — and a
-//! managed `## Comments` span (a nask doc, a live or archived issue) is
-//! masked too: a comment body is raw markdown under element headings, and
-//! its links are comment content, never graph edges. A plain Markdown
-//! file's user `## Comments` section owns no managed span and keeps its
-//! links in the graph.
+//! managed `## Comments` span is masked too: a comment body is raw markdown
+//! under element headings, and its links are comment content, never graph
+//! edges. Span ownership mirrors the resolver's kind — a nask doc under the
+//! configured docs root, a live or archived issue — so a plain Markdown
+//! file's user `## Comments` section keeps its links in the graph.
 //!
 //! # Standard markdown links
 //!
@@ -1734,7 +1734,7 @@ fn build_graph_with_roots(
 ) -> Graph {
     let mut nodes: Vec<GraphNode> = files
         .iter()
-        .map(|(path, text)| graph_node(path, text))
+        .map(|(path, text)| graph_node(path, text, &docs_root, &issue_root))
         .collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
     assemble(nodes, Vec::new(), docs_root, issue_root)
@@ -1821,7 +1821,8 @@ fn derive_backlinks(
 
 /// The [`GraphNode`] for one file — the single node-builder the full
 /// build and the per-file incremental cells share, so both
-/// paths produce byte-identical nodes for the same `(path, text)`.
+/// paths produce byte-identical nodes for the same `(path, text)` and
+/// content roots.
 ///
 /// A managed `## Comments` span is masked before extraction: a comment
 /// body is raw markdown under element headings, and its links are comment
@@ -1829,8 +1830,8 @@ fn derive_backlinks(
 /// positions the extraction reports for every other link stay valid in
 /// the original text.
 #[must_use]
-fn graph_node(path: &str, text: &str) -> GraphNode {
-    let masked = mask_managed_comments_span(path, text);
+fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> GraphNode {
+    let masked = mask_managed_comments_span(path, text, docs_root, issue_root);
     let body = masked.as_deref().unwrap_or(text);
     GraphNode {
         path: path.to_string(),
@@ -1848,14 +1849,21 @@ fn graph_node(path: &str, text: &str) -> GraphNode {
 
 /// The comments-span mask of one scanned file, `None` when the file owns
 /// no managed span or carries none. The ownership test is the graph-side
-/// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc,
-/// a live or archived issue) owns a tool-written thread, so a plain
-/// Markdown file's user `## Comments` section is ordinary content and its
-/// links stay in the graph. Pure in `(path, text)`: the full build and
-/// the per-file incremental cells must agree byte-for-byte.
+/// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc
+/// under the docs root, a live issue under the issues root) owns a
+/// tool-written thread, so a plain Markdown file's user `## Comments`
+/// section is ordinary content and its links stay in the graph. Pure in
+/// `(path, text, roots)`: the full build and the per-file incremental
+/// cells must agree byte-for-byte, and a `paths:` change alters the
+/// scanned set, so the cache version moves with it.
 #[must_use]
-fn mask_managed_comments_span(path: &str, text: &str) -> Option<String> {
-    if !manages_comments_span(path, text) {
+fn mask_managed_comments_span(
+    path: &str,
+    text: &str,
+    docs_root: &str,
+    issue_root: &str,
+) -> Option<String> {
+    if !manages_comments_span(path, text, docs_root, issue_root) {
         return None;
     }
     let (start, end) = crate::comment::comments_span(text)?;
@@ -1863,31 +1871,50 @@ fn mask_managed_comments_span(path: &str, text: &str) -> Option<String> {
 }
 
 /// Whether a file owns a managed `## Comments` span: it parses as a
-/// managed entity — a live issue (the resolver's own test) or a nask doc
-/// (frontmatter carrying the doc marker fields). The doc side is the
-/// schema-free field-presence half of the doc conformance check; the
-/// full check needs the vault schema, which this pure seam cannot reach.
+/// managed entity — a live issue under the issues root (the resolver's
+/// own test) or a nask doc under the docs root (frontmatter carrying the
+/// doc marker fields). The doc side is the schema-free field-presence
+/// half of the doc conformance check; the full check needs the vault
+/// schema, which this pure seam cannot reach (a recorded residual: a
+/// marker-complete file that only fails schema validation is masked, the
+/// deliberate approximation boundary).
 #[must_use]
-fn manages_comments_span(path: &str, text: &str) -> bool {
-    crate::issue::parse_issue(path, text).is_ok() || frontmatter_has_doc_markers(text)
+fn manages_comments_span(path: &str, text: &str, docs_root: &str, issue_root: &str) -> bool {
+    (under_root(path, issue_root) && crate::issue::parse_issue(path, text).is_ok())
+        || (under_root(path, docs_root) && frontmatter_has_doc_markers(text))
+}
+
+/// Whether a node path lies under a content root — the `/`-separated key
+/// convention [`scan_vault`] builds (a root configured outside the vault
+/// is an absolute path there too), with the separator guard so a sibling
+/// directory sharing a prefix (`issues-old/`) never matches.
+#[must_use]
+fn under_root(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Whether a file's frontmatter carries the nask-doc marker fields: the
-/// mandatory `type` plus the tool-maintained auto fields (`id`,
-/// `created`, `updated`), each a non-empty string. A doc without them is
-/// not nask-shaped — it is a plain file, and its user sections stay
-/// content.
+/// mandatory `type` and `title` plus the tool-maintained auto fields
+/// (`id`, `created`, `updated`), each a non-empty string. A file without
+/// them is not nask-shaped — it is a plain file, and its user sections
+/// stay content. `title` rides the same schema-free field-presence rule
+/// the doc conformance check applies (a type manifest declaring `title`
+/// optional is the recorded residual: its title-less docs classify plain
+/// here).
 #[must_use]
 fn frontmatter_has_doc_markers(text: &str) -> bool {
     let (frontmatter, _) = split_frontmatter(text).unwrap_or(("", text));
     let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter) else {
         return false;
     };
-    ["type", "id", "created", "updated"].iter().all(|key| {
-        yaml.get(Value::String((*key).to_string()))
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
-    })
+    ["type", "title", "id", "created", "updated"]
+        .iter()
+        .all(|key| {
+            yaml.get(Value::String((*key).to_string()))
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
 }
 
 /// The text with a span's bytes space-masked: every byte inside
@@ -2653,6 +2680,10 @@ fn align_vault_graph(
         );
     }
 
+    // The content roots are re-validated and read ONCE per alignment:
+    // both the re-parsed cells' span ownership and the assembled graph
+    // key on them.
+    let (docs_root, issue_root) = content_roots(vault)?;
     // Re-parse the set (deduplicated by path).
     let mut cells = prior.cells.clone();
     for (path, stat) in reparse {
@@ -2670,7 +2701,7 @@ fn align_vault_graph(
             Err(error) => return Err(error.into()),
         };
         graph_read_probe_bump();
-        let node = graph_node(&path.to_string_lossy(), &text);
+        let node = graph_node(&path.to_string_lossy(), &text, &docs_root, &issue_root);
         cells.insert(
             path.clone(),
             FileCell {
@@ -2694,7 +2725,6 @@ fn align_vault_graph(
             .map(|record| ArchivedNode::from_issue(vault, &record))
             .collect()
     };
-    let (docs_root, issue_root) = content_roots(vault)?;
     let graph = Arc::new(assemble(nodes, archived, docs_root, issue_root));
 
     let dir_mtimes = state

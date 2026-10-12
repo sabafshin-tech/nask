@@ -4685,3 +4685,123 @@ fn archived_records_extract_no_links_from_the_comments_span() {
     assert!(node.markdown_links.is_empty());
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn marker_bearing_files_the_resolver_calls_plain_stay_unmasked() {
+    // The mask's ownership test mirrors the resolver's kind, not the
+    // frontmatter's shape: a managed span exists only in a nask doc under
+    // the docs root or a live issue under the issues root. A file the
+    // resolver calls PlainMarkdown keeps its user `## Comments` links in
+    // the graph, whatever markers its frontmatter carries.
+    let dir = temp_dir("span-mask-keying-plain");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = |body: &str| {
+        comment_add("", body, SPAN_AUTHOR, SPAN_AT, None)
+            .unwrap()
+            .text
+    };
+
+    // `type` only — no auto fields, not the doc shape.
+    fs::write(
+        dir.join("docs/type-only.md"),
+        format!(
+            "---\ntype: notes\n---\n\n# Type Only\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // Doc markers without `title` — fails the field-presence check.
+    fs::write(
+        dir.join("docs/missing-title.md"),
+        format!(
+            "---\ntype: doc\nid: TEST-n0tit1\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Missing Title\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // Doc markers under the issues root — not the docs tree.
+    fs::create_dir_all(dir.join("issues")).unwrap();
+    fs::write(
+        dir.join("issues/doc-markers.md"),
+        format!(
+            "---\ntype: doc\nid: TEST-1ss00d\ntitle: Markers\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Markers\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // A full issue shape under the docs root: `parse_issue` succeeds, but
+    // the resolver's live-issue test is "under the issues root AND
+    // parses".
+    let issue_shaped = format!(
+        "---\nid: TEST-1ss001\ntitle: Issue shaped\ntype: task\nstatus: open\ncreated_at: 2026-10-01T00:00:00Z\nupdated_at: 2026-10-01T00:00:00Z\n---\n\n# Issue shaped\n\nBody.\n\n## History\n\n- 2026-10-01T00:00:00Z created\n\n{}",
+        section("See [[beta-doc]].")
+    );
+    assert!(
+        issue::parse_issue("docs/issue-shaped.md", &issue_shaped).is_ok(),
+        "the fixture must be issue-shaped"
+    );
+    fs::write(dir.join("docs/issue-shaped.md"), &issue_shaped).unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    for plain in [
+        "docs/type-only.md",
+        "docs/missing-title.md",
+        "issues/doc-markers.md",
+        "docs/issue-shaped.md",
+    ] {
+        assert_eq!(
+            graph.forward_links(plain),
+            vec![beta.clone()],
+            "a plain file's user-Comments link is a real edge: {plain}"
+        );
+        assert!(
+            graph.backlinks(&beta).contains(&plain.to_string()),
+            "the user-Comments link backlinks the target: {plain}"
+        );
+        assert!(
+            graph.dangling_links(plain).is_empty(),
+            "the user-Comments link resolves: {plain}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_recorded_schema_free_residual_keeps_masking_a_marker_complete_unknown_type() {
+    // RECORDED RESIDUAL (deliberate): the seam is schema-free — it cannot
+    // reach the vault schema, and `.nask/nask.yaml` is not in the cache
+    // fingerprint — so a file carrying the full doc marker set (type plus
+    // the auto fields and a title) is masked even when its declared type
+    // is unknown to the schema and the resolver reports PlainMarkdown.
+    // This test pins the recorded boundary; a future schema-aware seam
+    // changes it deliberately.
+    let dir = temp_dir("span-mask-residual");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    fs::write(
+        dir.join("docs/unknown-type.md"),
+        format!(
+            "---\ntype: meeting-notes\nid: TEST-m33t01\ntitle: Unknown Type\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Unknown Type\n\n{section}"
+        ),
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/unknown-type.md").is_empty(),
+        "the recorded residual keeps the marker-complete file masked: {:?}",
+        graph.forward_links("docs/unknown-type.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/unknown-type.md".to_string()),
+        "no backlink from the recorded residual: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
