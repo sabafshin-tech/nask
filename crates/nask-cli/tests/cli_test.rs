@@ -22720,7 +22720,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     fs::write(
         &yaml,
         format!(
-            "{existing}\ntools:\n  deny: [doc_frontmatter_set, doc_line_insert, doc_line_replace, doc_line_remove, doc_query, issue_query, doc_codeblock_list, doc_related_list, issue_subtask_list, doc_read, doc_toc, doc_section_read, doc_table_rows, doc_links, doc_category_get, doc_frontmatter_get, doc_frontmatter_list, doc_list, issue_list, issue_subtask_set]\n"
+            "{existing}\ntools:\n  deny: [doc_frontmatter_set, doc_line_insert, doc_line_replace, doc_line_remove, doc_query, issue_query, doc_codeblock_list, doc_related_list, issue_subtask_list, doc_read, doc_toc, doc_section_read, doc_table_rows, doc_links, doc_category_get, doc_frontmatter_get, doc_frontmatter_list, doc_list, issue_list, issue_subtask_set, list_elements]\n"
         ),
     )
     .unwrap();
@@ -22744,7 +22744,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
 
     // doctor --fix repairs the config: the retired line-trio names
     // normalize to the surviving line ops, the query pair routes to the
-    // `search` tool, the list family routes to `list_elements`, the read
+    // `search` tool, the list family routes to `elements`, the read
     // family routes to `read`, and the listing pair + subtask toggle
     // route to `list` / `issue_update`.
     let fix = nask()
@@ -22774,6 +22774,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
         "doc_list",
         "issue_list",
         "issue_subtask_set",
+        "list_elements",
     ] {
         assert!(
             fix_out.contains(retired),
@@ -22783,7 +22784,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     assert!(
         fix_out.contains("edit")
             && fix_out.contains("search")
-            && fix_out.contains("list_elements")
+            && fix_out.contains("elements")
             && fix_out.contains("read")
             && fix_out.contains("issue_update"),
         "fix names the successor tools: {fix_out}"
@@ -22798,7 +22799,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     assert!(
         rewritten.contains("edit")
             && rewritten.contains("search")
-            && rewritten.contains("list_elements")
+            && rewritten.contains("elements")
             && rewritten.contains("read")
             && rewritten.contains("issue_update"),
         "the successors are in the config: {rewritten}"
@@ -22817,7 +22818,8 @@ fn doctor_fix_normalizes_stale_gating_names() {
             && !rewritten.contains("doc_links")
             && !rewritten.contains("doc_category_get")
             && !rewritten.contains("doc_frontmatter_get")
-            && !rewritten.contains("doc_frontmatter_list"),
+            && !rewritten.contains("doc_frontmatter_list")
+            && !rewritten.contains("list_elements"),
         "stale names gone from config: {rewritten}"
     );
 

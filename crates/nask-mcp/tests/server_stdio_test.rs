@@ -266,10 +266,10 @@ fn stdio_smoke_folded_block_element_ops() {
     // The folded surface: the retired tool names are GONE from
     // tools/list; the unified `edit` tool carries the element and
     // relationship ops, `search` carries the query pair via its `scope`
-    // param, `list_elements` carries the element list reads, `read`
+    // param, `elements` carries the element view reads, `read`
     // carries the doc_read family via its `view` enum, and `list`
     // carries `doc_list`/`issue_list` with `issue_subtask_set` absorbed
-    // into `issue_update` — the router holds 13 tools.
+    // into `issue_update` — the router holds 23 tools.
     let list = exchange(stdin, &mut reader, 2, "tools/list", &serde_json::json!({}));
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
@@ -503,7 +503,9 @@ fn stdio_smoke_folded_relationship_ops() {
     );
 
     // Surface census: the 10 relationships-mutation names are gone, the
-    // 11 list reads fold into `list_elements`, the 8-tool doc_read family
+    // 12 list reads route per capability (7 kind leaves fold into
+    // `elements`, the comment pair into `comments`, the supersede pair
+    // and `issue_deps_list` into `read`), the 8-tool doc_read family
     // folds into `read`'s view enum, and the edit description carries the
     // op-vocab summary within the 400-char budget.
     let list = exchange(stdin, &mut reader, 2, "tools/list", &serde_json::json!({}));
@@ -550,8 +552,8 @@ fn stdio_smoke_folded_relationship_ops() {
         assert!(!names.contains(&retired), "{retired} must be retired");
     }
     assert!(
-        names.contains(&"list_elements"),
-        "list_elements is the list-fold successor"
+        names.contains(&"elements"),
+        "elements is the list-fold successor"
     );
     assert!(
         names.contains(&"read"),

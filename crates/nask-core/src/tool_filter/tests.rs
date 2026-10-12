@@ -337,7 +337,7 @@ fn retired_routes_cover_the_frontmatter_quartet() {
 #[test]
 fn retired_routes_cover_the_link_sextet() {
     // The link/wikilink mutation family folds into `edit`; the read
-    // lists fold into `list_elements`.
+    // lists fold into `elements`.
     for name in [
         "doc_link_add",
         "doc_link_edit",
@@ -354,21 +354,24 @@ fn retired_routes_cover_the_link_sextet() {
     }
     assert_eq!(
         retired_tool_route("doc_link_list"),
-        Some("list_elements"),
-        "the link read folds into list_elements"
+        Some("elements"),
+        "the link read folds into elements"
     );
     assert_eq!(
         retired_tool_route("doc_wikilink_list"),
-        Some("list_elements"),
-        "the wikilink read folds into list_elements"
+        Some("elements"),
+        "the wikilink read folds into elements"
     );
 }
 
 #[test]
 fn retired_routes_cover_the_element_list_family() {
-    // The 11 element LIST reads fold into the ONE `list_elements` tool;
-    // the element value is the route discriminator. The section/table
-    // reads stay separate.
+    // The 12 element LIST reads route per capability: the seven kind
+    // leaves fold into the ONE `elements` tool (the view value is the
+    // route discriminator); the comment pair folds into `comments`;
+    // the supersede pair and `issue_deps_list` route to `read`
+    // (`view=meta` is their canonical op). The section/table reads stay
+    // separate.
     for name in [
         "doc_codeblock_list",
         "doc_details_list",
@@ -376,25 +379,46 @@ fn retired_routes_cover_the_element_list_family() {
         "doc_wikilink_list",
         "doc_related_list",
         "issue_related_list",
-        "doc_supersedes_list",
-        "issue_supersedes_list",
-        "doc_comment_list",
-        "issue_comment_list",
         "issue_subtask_list",
     ] {
         assert_eq!(
             retired_tool_route(name),
-            Some("list_elements"),
-            "{name} folded into list_elements"
+            Some("elements"),
+            "{name} folded into elements"
         );
     }
+    for name in ["doc_comment_list", "issue_comment_list"] {
+        assert_eq!(
+            retired_tool_route(name),
+            Some("comments"),
+            "{name} folded into comments"
+        );
+    }
+    for name in [
+        "doc_supersedes_list",
+        "issue_supersedes_list",
+        "issue_deps_list",
+    ] {
+        assert_eq!(
+            retired_tool_route(name),
+            Some("read"),
+            "{name} routes to read (view=meta)"
+        );
+    }
+    // The retired tool NAME itself is registered — the load-bearing
+    // repair path for a `tools:` config naming the old element surface.
+    assert_eq!(
+        retired_tool_route("list_elements"),
+        Some("elements"),
+        "the retired list_elements name repairs to elements"
+    );
 }
 
 #[test]
 fn retired_routes_cover_the_block_family() {
     // The block-elements mutation family (sections, tables, items,
     // callouts, code blocks, details) folds into `edit`; the
-    // codeblock/details list reads fold into `list_elements`; the
+    // codeblock/details list reads fold into `elements`; the
     // section/table reads fold into `read`'s view enum (covered by the
     // read-family test below).
     for name in [
@@ -432,7 +456,7 @@ fn retired_routes_cover_the_block_family() {
 fn retired_routes_cover_the_relationships_family() {
     // The relationships mutation family folds into `edit` on BOTH
     // entities; the related/supersedes/comment list reads fold into
-    // `list_elements`.
+    // `elements`.
     for name in [
         "doc_related_add",
         "doc_related_remove",
@@ -670,30 +694,39 @@ fn normalize_substitutes_every_relationships_family_name() {
 
 #[test]
 fn normalize_substitutes_every_element_list_name() {
-    // Doctor --fix normalization covers all eleven list-family names,
-    // routing to `list_elements`.
+    // Doctor --fix normalization covers the whole element-list family
+    // plus the retired tool name itself: the kind leaves route to
+    // `elements`, the comment pair to `comments`, the edge lists to
+    // `read`, and `list_elements` to `elements`.
     let names = [
-        "doc_codeblock_list",
-        "doc_details_list",
-        "doc_link_list",
-        "doc_wikilink_list",
-        "doc_related_list",
-        "issue_related_list",
-        "doc_supersedes_list",
-        "issue_supersedes_list",
-        "doc_comment_list",
-        "issue_comment_list",
-        "issue_subtask_list",
+        ("doc_codeblock_list", "elements"),
+        ("doc_details_list", "elements"),
+        ("doc_link_list", "elements"),
+        ("doc_wikilink_list", "elements"),
+        ("doc_related_list", "elements"),
+        ("issue_related_list", "elements"),
+        ("issue_subtask_list", "elements"),
+        ("doc_supersedes_list", "read"),
+        ("issue_supersedes_list", "read"),
+        ("issue_deps_list", "read"),
+        ("doc_comment_list", "comments"),
+        ("issue_comment_list", "comments"),
+        ("list_elements", "elements"),
     ];
     let config = ToolGatingConfig {
-        deny: Some(names.iter().map(|name| (*name).to_string()).collect()),
+        deny: Some(names.iter().map(|(name, _)| (*name).to_string()).collect()),
         ..Default::default()
     };
     let (normalized, notes) = normalize_gating_config(config);
     assert_eq!(
         normalized.deny,
-        Some(vec!["list_elements".to_string(); names.len()]),
-        "every list-family name substitutes to list_elements"
+        Some(
+            names
+                .iter()
+                .map(|(_, successor)| (*successor).to_string())
+                .collect::<Vec<_>>()
+        ),
+        "every list-family name substitutes to its successor"
     );
     assert_eq!(notes.len(), names.len(), "one note per name: {notes:?}");
 }

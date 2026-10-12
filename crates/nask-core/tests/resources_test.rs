@@ -240,14 +240,14 @@ fn doc_template_families_live_in_consolidated_subdirs() {
 fn the_guide_corpus_lists_details_tools_and_all_conformance_keys() {
     // The MCP-facing guide pages must keep pace with the tool set and
     // the conformance rules (the topic pages split the vault-guide
-    // corpus): the issues guide names the unified `list_elements` read
-    // and the `read` surface's view switch, and the conformance config
+    // corpus): the issues guide names the unified `elements` read and
+    // the `read` surface's view switch, and the conformance config
     // page documents the supersede_*/details_summary/table_separator
     // severity keys. The retired codeblock/details LIST tools are gone
-    // (folded into `list_elements`); the section/table reads are the
+    // (folded into `elements`); the section/table reads are the
     // `read` tool's `section`/`table` views.
     let issues = served_page("nask://guide/issues");
-    for tool in ["list_elements", "view"] {
+    for tool in ["elements", "view"] {
         assert!(
             issues.contains(tool),
             "the issues guide must list the {tool} tool/view:\n{issues}"
@@ -279,8 +279,8 @@ fn vault_guide_never_advertises_retired_mcp_tool_names() {
     // instructions), so advertising a retired MCP tool name makes every
     // follower call a nonexistent tool (method-not-found). The retired
     // families fold into `edit` element ops, `search`'s scope,
-    // `list_elements`, and `read`'s view enum; the guide must present
-    // them through the fold successors only.
+    // `elements`'s views, `comments`'s ops, and `read`'s view enum; the
+    // guide must present them through the fold successors only.
     //
     // The guard iterates THE one table
     // (`nask_core::tool_filter::RETIRED_TOOL_ROUTES`); the table is the
@@ -297,7 +297,7 @@ fn vault_guide_never_advertises_retired_mcp_tool_names() {
         assert!(
             matches!(
                 *successor,
-                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+                "edit" | "search" | "elements" | "comments" | "read" | "list" | "issue_update"
             ),
             "every fold routes into a live successor tool: {retired} -> {successor}"
         );
@@ -521,16 +521,17 @@ fn op_reference_never_advertises_retired_mcp_tool_names() {
         "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
     );
     for (retired, successor) in routes {
-        // `search`, `list_elements`, `read`, `list`, and `issue_update`
-        // join `edit` as live fold successors (the query pair folds into
-        // search's scope param; the list reads fold into list_elements's
-        // element param; the read family folds into read's view param;
-        // the entity listings fold into list's kind param; the subtask
-        // toggle folds into issue_update's subtask op).
+        // `search`, `elements`, `comments`, `read`, `list`, and
+        // `issue_update` join `edit` as live fold successors (the query
+        // pair folds into search's scope param; the list reads fold into
+        // elements's views; the comment reads fold into comments's list
+        // op; the read family folds into read's view param; the entity
+        // listings fold into list's kind param; the subtask toggle folds
+        // into issue_update's subtask op).
         assert!(
             matches!(
                 *successor,
-                "edit" | "search" | "list_elements" | "read" | "list" | "issue_update"
+                "edit" | "search" | "elements" | "comments" | "read" | "list" | "issue_update"
             ),
             "every fold routes into a live successor tool: {retired} -> {successor}"
         );

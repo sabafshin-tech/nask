@@ -317,29 +317,37 @@ async fn concurrent_edits_all_land_across_requests() {
         );
     }
 
-    // The read tool summarizes large results; the comment inventory is the
-    // precise channel for counting what landed.
+    // The read tool summarizes large results; the comments inventory is
+    // the precise channel for counting what landed.
     let listing = setup
         .call_tool(
-            CallToolRequestParams::new("list_elements")
-                .with_arguments(args(&json!({"target": id, "element": "comment"}))),
+            CallToolRequestParams::new("comments")
+                .with_arguments(args(&json!({"target": id, "op": "list"}))),
         )
         .await
-        .expect("list_elements call");
+        .expect("comments call");
     assert!(
         !listing.is_error.unwrap_or(false),
-        "list_elements: {}",
+        "comments: {}",
         first_text(&listing)
     );
-    let items = listing.structured_content.expect("structured content")["items"]
+    let items = listing.structured_content.expect("structured content")["comments"]
         .as_array()
-        .expect("items array")
+        .expect("comments array")
         .clone();
     assert_eq!(
         items.len(),
         8,
         "every concurrent append must land — cross-request serialization is broken"
     );
+    for n in 0..8_u32 {
+        assert!(
+            items.iter().any(|item| item["body"]
+                .as_str()
+                .is_some_and(|body| body.contains(&format!("comment {n}")))),
+            "append {n} was lost: {items:?}"
+        );
+    }
     for n in 0..8_u32 {
         assert!(
             items.iter().any(|item| item["body"]

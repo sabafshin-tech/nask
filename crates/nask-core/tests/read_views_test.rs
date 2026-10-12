@@ -15,7 +15,7 @@
 //! - `meta` serves doc and live-issue targets; the four doc-scoped views
 //!   (`section`/`table`/`toc`/`links`) reject non-doc targets LOUDLY,
 //!   naming the view, the resolved kind, and the working alternatives
-//!   (the `list_elements` unsupported-combo convention). Per-view params
+//!   (the `elements` unsupported-combo convention). Per-view params
 //!   reject misuse loudly instead of being silently ignored.
 #![expect(
     clippy::unwrap_used,

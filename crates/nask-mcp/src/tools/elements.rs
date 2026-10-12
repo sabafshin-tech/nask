@@ -1,18 +1,19 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! Doc element read tools — the unified `list_elements` read.
+//! Doc element read tools — the unified `elements` read and the
+//! `comments` surface.
 //!
 //! The link/wikilink, block-elements, and relationships mutations are
 //! the unified `edit` tool's typed element ops
 //! (`crates/nask-core/src/element_ops.rs`); line surgery runs the same
-//! route. The eleven element list reads are served by the ONE
-//! `list_elements(target, element, section?)` tool — the per-element
-//! listing runs over the shared scanners through the core seam
-//! (`nask_core::unified::list_elements`). Section and table reads are
-//! the `read` tool's `section`/`table` views.
+//! route. The element views are served by the ONE
+//! `elements(target, view, section?, limit?, offset?)` tool — the `map`
+//! kind catalogue plus the six element kinds — over the shared scanners
+//! through the core seam (`nask_core::unified::elements`). Section and
+//! table reads are the `read` tool's `section`/`table` views.
 
-use nask_core::unified::{CommentOp, ListElement, list_elements};
+use nask_core::unified::{CommentOp, ElementView, elements};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
 
@@ -24,9 +25,9 @@ use crate::NaskServer;
 #[allow(missing_docs)]
 #[tool_router(router = elements_tools_router, vis = "pub(crate)")]
 impl NaskServer {
-    /// List one element kind of any doc/issue target.
+    /// Read one element view of any doc/issue target.
     #[tool(
-        description = "List one element kind of a doc or issue (comment, codeblock, details, link, wikilink, related, supersedes, deps, subtask); items carry the indexes the write ops address; item_id selects one comment by id. The comment kind is the enumeration alias of the comments tool, which also writes. Details: nask://reference/op.",
+        description = "Read one view of a doc or issue's elements: map lists the supported views; codeblock, details, link, wikilink, related, and subtask list items with the write-op indexes. Details: nask://reference/op.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,
@@ -34,27 +35,28 @@ impl NaskServer {
             open_world_hint = false
         )
     )]
-    async fn list_elements(
+    async fn elements(
         &self,
-        Parameters(args): Parameters<ListElementsArgs>,
-    ) -> Result<Json<nask_core::unified::ListElementsResult>, crate::tools::ToolError> {
-        // The listing resolves the target (a vault scan) and reads the
+        Parameters(args): Parameters<ElementsArgs>,
+    ) -> Result<Json<nask_core::unified::ElementsResult>, crate::tools::ToolError> {
+        // The view resolves the target (a vault scan) and reads the
         // target file — blocking work on the blocking pool.
         let vault = self.vault.clone();
         let result = tokio::task::spawn_blocking(move || {
             let section: Vec<&str> = args.section.iter().map(String::as_str).collect();
-            list_elements(
+            elements(
                 &vault,
                 &args.target,
-                args.element,
+                args.view,
                 &section,
-                args.item_id.as_deref(),
+                args.limit,
+                args.offset.unwrap_or(0),
             )
             // Read-only failures ride the ONE envelope too.
             .map_err(crate::tools::ToolError::rejection)
         })
         .await
-        .map_err(|join| crate::tools::blocking_join_error("list elements", &join))??;
+        .map_err(|join| crate::tools::blocking_join_error("elements", &join))??;
         Ok(Json(result))
     }
 
@@ -108,26 +110,36 @@ impl NaskServer {
     }
 }
 
-/// Arguments of the `list_elements` tool: the element enum values are
-/// stable wire identifiers — renames are breaking changes.
+/// Arguments of the `elements` tool: the view values are stable wire
+/// identifiers — renames are breaking changes.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListElementsArgs {
+pub struct ElementsArgs {
     /// Doc id/stem/path under docs/, or an issue id (live or archived).
     pub target: String,
-    /// The element kind to list.
-    pub element: ListElement,
+    /// The view to serve: the `map` kind catalogue or one element kind.
+    pub view: ElementView,
     /// Root-anchored heading path of the target section (link/wikilink
-    /// listings only).
+    /// views only).
     #[serde(default)]
     pub section: Vec<String>,
-    /// Select one comment by its id (e.g. `c1`; a reply is `c1-r1`): the
-    /// result carries just that item — a top-level comment with its
-    /// reply subtree, or the reply itself. Applies to the comment
-    /// element only; an unknown id rejects loudly naming the target,
-    /// the id, and the thread's comment count.
+    /// Maximum items returned (default 20; 0 is rejected on every view;
+    /// a positive window has no effect on the windowless `map`)
+    #[serde(default = "default_elements_limit")]
+    pub limit: usize,
+    /// Skip this many items before applying `limit` (default 0; no
+    /// effect on the windowless `map`)
     #[serde(default)]
-    pub item_id: Option<String>,
+    pub offset: Option<usize>,
+}
+
+/// The default `limit` of the `elements` tool — the `list`/`search`
+/// precedent, single-sourced on
+/// [`nask_core::unified::DEFAULT_PAGE_LIMIT`] so the paginated read
+/// surfaces share one constant (the served docs promise "default 20",
+/// and the wire honors it by default rather than running unbounded).
+const fn default_elements_limit() -> usize {
+    nask_core::unified::DEFAULT_PAGE_LIMIT
 }
 
 /// Arguments of the `comments` tool: the one comments surface for docs

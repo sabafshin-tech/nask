@@ -331,11 +331,14 @@ impl ToolFilter {
 // Retired-tool routes (config normalization)
 // ---------------------------------------------------------------------------
 
-/// Tool names retired by the element-op consolidation, mapped to the
-/// surviving tool that now owns their capability (frontmatter
-/// mutations, link/wikilink mutations, block elements, the
-/// relationships family — related/supersedes/comment mutations on BOTH
-/// entities — and the line-surgery trio: all now handled by `edit`).
+/// Tool names retired by the surface consolidations, mapped to the
+/// surviving tool that now owns their capability: `edit` (frontmatter,
+/// link/wikilink, block elements, the relationships family, and the
+/// line-surgery trio), `search` (the query pair), `elements` (the
+/// element view reads — and the retired `list_elements` name itself),
+/// `comments` (the comment reads), `read` (the doc reads and the
+/// supersede/dependency edge lists), `list`, and `issue_update` (the
+/// subtask toggle).
 ///
 /// `tools:` config blocks referencing a retired name are FATAL at
 /// startup; these routes power the sanctioned repair path —
@@ -385,20 +388,28 @@ pub const RETIRED_TOOL_ROUTES: &[(&str, &str)] = &[
     // the CLI query verbs stay live porcelain.
     ("doc_query", "search"),
     ("issue_query", "search"),
-    // The 11 element LIST reads map to the ONE
-    // `list_elements(target, element, section?)` tool; the element value
-    // is the route discriminator. The CLI list verbs stay live porcelain.
-    ("doc_codeblock_list", "list_elements"),
-    ("doc_details_list", "list_elements"),
-    ("doc_link_list", "list_elements"),
-    ("doc_wikilink_list", "list_elements"),
-    ("doc_related_list", "list_elements"),
-    ("issue_related_list", "list_elements"),
-    ("doc_supersedes_list", "list_elements"),
-    ("issue_supersedes_list", "list_elements"),
-    ("doc_comment_list", "list_elements"),
-    ("issue_comment_list", "list_elements"),
-    ("issue_subtask_list", "list_elements"),
+    // The element LIST reads route per capability: the seven kind
+    // leaves map to the ONE `elements(target, view, section?)` tool
+    // (the view value is the route discriminator); the comment pair
+    // maps to `comments` (its read op); the supersede pair and
+    // `issue_deps_list` map to `read` (`view=meta` is their canonical
+    // op — the edge frontmatter inventory). The CLI list verbs stay
+    // live porcelain.
+    ("doc_codeblock_list", "elements"),
+    ("doc_details_list", "elements"),
+    ("doc_link_list", "elements"),
+    ("doc_wikilink_list", "elements"),
+    ("doc_related_list", "elements"),
+    ("issue_related_list", "elements"),
+    ("issue_subtask_list", "elements"),
+    ("doc_comment_list", "comments"),
+    ("issue_comment_list", "comments"),
+    ("doc_supersedes_list", "read"),
+    ("issue_supersedes_list", "read"),
+    ("issue_deps_list", "read"),
+    // The retired tool name itself: a `tools:` config written against
+    // the old element-surface name repairs to its successor.
+    ("list_elements", "elements"),
     // The doc_read family maps to the `read` tool's `view` enum —
     // doc_read → full, doc_toc → toc, doc_section_read → section,
     // doc_table_rows → table, doc_links → links, and doc_category_get

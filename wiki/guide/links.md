@@ -36,7 +36,10 @@ closed-archived, self-edges are rejected, and other cycles are legal
 writes. The `BLOCKED-*` lint rules report cycles, orphan ids, and
 self-edges; `doctor` reports cycles. The `read` tool's `neighbors` and
 `path` views traverse them with the `blocked_by` and `blocks` edge
-filters.
+filters; the edge lists themselves are the frontmatter inventory,
+served by `read view=meta` on docs and live issues (an archived
+target's inventory is `read view=full` with `all: true` — the
+inventory substitute, never the edge path).
 
 Readiness is derived from the edges, never stored: an issue is ready
 when it has no open blocker, where a blocker is open when its target
@@ -47,8 +50,9 @@ issue filters compose with it.
 
 ## Reading the graph
 
-`list_elements` returns a section's links and wikilinks in source order
-with the 1-based indexes the edit ops address. A wikilink target
+`elements` (views `link` and `wikilink`) returns a section's links and
+wikilinks in source order with the 1-based indexes the edit ops
+address. A wikilink target
 resolves by exact relative path first, then by file-stem fallback, plus
 closed-archived issue ids. When a stem matches several nodes, the
 ambiguity finding fires and the first path-sorted match wins — use a

@@ -24,7 +24,7 @@
 //!   shared seam ([`crate::unified::edit_elements`]).
 //! - **Family scope**: only MUTATION members fold. The reads of the
 //!   same families live in the read surface (element listings →
-//!   `list_elements`, the doc read family → `read`'s views, the entity
+//!   `elements`, the doc read family → `read`'s views, the entity
 //!   listings → `list`).
 
 use std::path::Path;
@@ -1020,7 +1020,7 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
     use crate::codeblock::CodeBlockError;
     match error {
         CodeBlockError::IndexOutOfRange { .. } => {
-            "list the doc's codeblocks (element: codeblock) for the valid \
+            "list the doc's codeblocks (view: codeblock) for the valid \
              1-based block indices"
                 .to_string()
         }
@@ -1056,7 +1056,7 @@ fn details_suggestion(error: &crate::details::DetailsError) -> String {
     use crate::details::DetailsError;
     match error {
         DetailsError::IndexOutOfRange { .. } => {
-            "list the doc's details blocks (element: details) for the valid \
+            "list the doc's details blocks (view: details) for the valid \
              1-based block indices"
                 .to_string()
         }
@@ -1139,11 +1139,11 @@ fn prepare_body(
 }
 
 /// The family fallback suggestion for the link/wikilink arms: the
-/// reads that show a section's indexed links. Transport-neutral
-/// The phrasing names the `element:` listing vocabulary
-/// (the `list_elements` surface) — never the CLI verbs.
+/// reads that show a section's indexed links. Transport-neutral.
+/// The phrasing names the `view:` listing vocabulary
+/// (the `elements` surface) — never the CLI verbs.
 const LINK_FALLBACK: &str = "fix the rejected link input; list the section's links \
-     (element: link) or wikilinks (element: wikilink) for the valid indexes";
+     (view: link) or wikilinks (view: wikilink) for the valid indexes";
 
 /// The family fallback suggestion for the block-elements arms: the
 /// reads that show a section's content and its table. Transport-neutral
@@ -1155,10 +1155,10 @@ pub(crate) const BLOCK_FALLBACK: &str = "fix the rejected input; read the sectio
 
 /// The family fallback suggestion for the relationships arms: the
 /// reads that show the `## Related` thread and the comment thread.
-/// Transport-neutral: the phrasing names the `element:`
-/// listing vocabulary — never the CLI verbs.
-const RELATIONS_FALLBACK: &str = "fix the rejected input; the managed threads are \
-     listed as element: related and element: comment";
+/// Transport-neutral: the phrasing names the element views and the
+/// comments surface — never the CLI verbs.
+const RELATIONS_FALLBACK: &str = "fix the rejected input; the managed threads \
+     list as view: related and the comments tool";
 /// The batch-level link-target context for consuming arms (the
 /// hoist): resolved once per batch by the seam (pre-scanning
 /// [`ElementOp::needs_targets`]); an absent context is an
@@ -1220,7 +1220,7 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
                 .to_string()
         }
         CommentError::ReplyNotFound(_) => {
-            "list the comment thread (element: comment) to see the valid \
+            "list the comment thread (comments {op: list}) to see the valid \
              top-level ids"
                 .to_string()
         }

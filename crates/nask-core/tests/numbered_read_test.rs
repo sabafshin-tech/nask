@@ -912,7 +912,7 @@ fn numbered_read_hidden_manifest_carries_the_reveal_pointer() {
         "the pointer names the all flag: {hint}"
     );
     assert!(
-        hint.contains("list_elements"),
+        hint.contains("the elements tool"),
         "the pointer names the structured path: {hint}"
     );
     // Nothing hidden -> no pointer (the field is omitted from the wire).

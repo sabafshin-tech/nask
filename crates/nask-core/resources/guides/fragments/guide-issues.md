@@ -80,8 +80,9 @@ template or the body). Every update takes the `expect_version` token
 from your last read, so a concurrent edit lands as a stale-version
 error instead of a silent overwrite. Reading an issue in full is the
 `read` tool's `full` view; pass `all: true` to include the managed
-`## Comments` and `## History` lines, or list just the comments with
-`list_elements`.
+`## Comments` and `## History` lines, read just the comments with the
+`comments` tool, or list the subtask checklist with `elements`
+(`view: subtask`).
 
 The body is whole-container: `issue_update`'s body replaces the entire
 `## Description` content container — a leading `## Description` heading

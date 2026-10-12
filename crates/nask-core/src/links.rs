@@ -415,9 +415,8 @@ fn check_adr_monotonic(
 }
 
 /// A string-list frontmatter field of a doc (absent → empty).
-/// `pub(crate)`: the unified `list_elements` seam reuses it for the
-/// supersedes listing — one extraction site, no duplicate frontmatter
-/// walk.
+/// `pub(crate)`: the links seam reuses it for the supersedes edge — one
+/// extraction site, no duplicate frontmatter walk.
 pub(crate) fn doc_string_list(doc: &Doc, key: &str) -> Vec<String> {
     let Some(frontmatter) = doc.doc.frontmatter.as_ref() else {
         return Vec::new();

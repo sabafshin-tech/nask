@@ -416,6 +416,23 @@
       ]
     }
   },
+  "elements": {
+    "cli": null,
+    "mcp": {
+      "properties": [
+        "target",
+        "view",
+        "section",
+        "limit",
+        "offset",
+        "full_payload"
+      ],
+      "required": [
+        "target",
+        "view"
+      ]
+    }
+  },
   "issue_archive": {
     "cli": {
       "flags": [
@@ -640,22 +657,6 @@
       ],
       "required": [
         "kind"
-      ]
-    }
-  },
-  "list_elements": {
-    "cli": null,
-    "mcp": {
-      "properties": [
-        "target",
-        "element",
-        "section",
-        "item_id",
-        "full_payload"
-      ],
-      "required": [
-        "target",
-        "element"
       ]
     }
   },

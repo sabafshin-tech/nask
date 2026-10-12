@@ -103,7 +103,7 @@ fn unknown_fields_are_denied_on_the_wire() {
 #[test]
 fn target_alias_is_accepted_on_issue_ref_params() {
     // The MCP surface names the subject `target` on
-    // read/edit/list_elements, while the id-named params keep `id`
+    // read/edit/elements, while the id-named params keep `id`
     // canonical — a client pattern-matching across tools sends `target`
     // and trips deny_unknown_fields. The id-named tools accept `target`
     // as a serde alias (zero wire break; `id` stays canonical).

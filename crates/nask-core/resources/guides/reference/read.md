@@ -32,6 +32,14 @@ surgery, and tokens](nask://guide/editing).
 naming the working alternatives; `meta` serves docs and live issues.
 `commits` is issue-scoped: the target is an issue id, live or archived.
 
+The frontmatter edges have two read shapes: `meta` serves the edge
+lists (`supersedes`/`superseded_by`, `blocked_by`/`blocks`) among
+every frontmatter field on docs and live issues, while `neighbors` and
+`path` serve the typed edges (`edge: supersedes`, `blocked_by`,
+`blocks`) on every target kind, archived issues included. For an
+archived target, `full` with `all: true` is the substitute for the
+frontmatter inventory, never the edge path.
+
 ## Parameters
 
 - `target` names the entity; it accepts the forms above.

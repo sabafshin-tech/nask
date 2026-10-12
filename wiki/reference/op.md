@@ -187,20 +187,34 @@ Batch rules (shared by every op):
 
 ## Element listing (docs AND issues)
 
-`list_elements` reads one element kind of any target. Docs serve
-`codeblock`, `details`, `link`, `wikilink`, `comment`, `related`, and
-`supersedes`; issues serve `comment`, `related`, `supersedes`, `deps`,
-and `subtask` — any other combination rejects loudly. `section` (a
-root-anchored heading path) scopes the `link`/`wikilink` listings only;
-the other kinds cover the whole entity and reject a non-empty section.
+`elements` reads one view of any target. `map` lists the views the
+resolved target serves, each with its section scoping: docs serve
+`codeblock`, `details`, `link`, `wikilink`, and `related`; issues
+(live or archived) serve `related` and `subtask`. The item views carry
+the durable inventory; any other view×entity combination rejects
+loudly. `section` (a root-anchored heading path) scopes the
+`link`/`wikilink` views only; the other views cover the whole entity
+and reject a non-empty section.
 
-`item_id` selects one comment by its id (`c1`, `c2`, ...; a reply is
-`c1-r1`, `c1-r2`, ...): the result carries just that item — a top-level
-comment with its reply subtree, or the reply itself. The selector
-applies to the `comment` element only; an unknown id rejects loudly
-naming the target, the id, and the thread's comment count. Selection
-addresses the parsed comment list, so ids stay stable across the stored
-comment format.
+The listing takes a `limit`/`offset` window (default 20; `limit: 0`
+rejects loudly on every view) and echoes both beside the pre-window
+`total`. The window bounds the number of items returned, not the size
+of an item: `codeblock` and `details` items carry full content. The
+`map` catalogue is windowless: a positive `limit`/`offset` has no
+effect on it.
+
+The retired views reject loudly, naming their successor: `comment`
+points at the `comments` tool, and `supersedes`/`deps` point at the
+`read` tool (`view=meta` for the frontmatter inventory,
+`view=neighbors`/`path` for the typed edges).
+
+The single-comment read lives on the comments surface: `comments
+{op: show, comment_id}` returns one comment by its id (`c1`, `c2`,
+...; a reply is `c1-r1`, `c1-r2`, ...) — a top-level comment with its
+reply subtree, or the reply itself. An unknown id rejects loudly
+naming the target, the id, and the thread's comment count; selection
+addresses the parsed comment list, so ids stay stable across the
+stored comment format.
 
 The listed indexes are the ones the write ops address: `codeblock` and
 `details` items carry 1-based indexes, line ranges, and byte offsets;
@@ -208,10 +222,8 @@ The listed indexes are the ones the write ops address: `codeblock` and
 `link_edit`/`link_remove` and `wikilink_edit`/`wikilink_remove` ops
 use; `subtask` items carry the 1-based indexes that `issue_update`'s
 `subtask` op addresses. Related entries are matched by target (via
-`related_remove`),
-never by index, and `supersedes` and `deps` return the entity's lists
-on the envelope. Every result carries the target's SHA-256 `version`
-token — the same token the write boundary compares.
+`related_remove`), never by index. Every result carries the target's
+SHA-256 `version` token — the same token the write boundary compares.
 
 ## Relationships (docs AND issues)
 

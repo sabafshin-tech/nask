@@ -643,7 +643,7 @@ async fn gate5_safe_preset_pins_exact_tool_membership() -> anyhow::Result<()> {
         "issue_create",
         "issue_update",
         "list",
-        "list_elements",
+        "elements",
         "read",
         "reindex",
         "resource_get",
