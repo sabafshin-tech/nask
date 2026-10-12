@@ -8,7 +8,7 @@
 //! record of the surface's selection quality, measured mechanically
 //! (zero-LLM, fast, in-process). Three instruments, one test each:
 //!
-//! 1. `manifest_is_wellformed` — the 38-case eval manifest is internally
+//! 1. `manifest_is_wellformed` — the 44-case eval manifest is internally
 //!    consistent: verbs from the closed lexicon, classes partitioned into
 //!    core/probe, every expected tool resolvable live (or via `op_map.toml`
 //!    post-fold), params keys within the target's live properties, and
@@ -61,7 +61,7 @@
 )]
 #![expect(
     clippy::cast_precision_loss,
-    reason = "counts are small (72 tools, 38 cases); usize/u64 -> f64 widening is exact here"
+    reason = "counts are small (23 tools, 44 cases); usize/u64 -> f64 widening is exact here"
 )]
 
 use std::{
@@ -79,7 +79,7 @@ use serde::Deserialize;
 
 /// Data directory, relative to the crate manifest.
 const SURFACE_EVAL_DIR: &str = "tests/surface_eval";
-/// Committed eval manifest (38 cases: 28 core + 10 probe).
+/// Committed eval manifest (44 cases: 32 core + 12 probe).
 const MANIFEST_FILE: &str = "manifest.toml";
 /// Old-name -> {tool, op} routes; EMPTY at baseline, extended by fold PRs.
 const OP_MAP_FILE: &str = "op_map.toml";

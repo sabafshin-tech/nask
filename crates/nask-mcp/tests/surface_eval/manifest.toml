@@ -1,4 +1,4 @@
-# Surface-eval manifest: 43 cases = 32 core + 11 probe.
+# Surface-eval manifest: 44 cases = 32 core + 12 probe.
 #
 # Each case is an authored selection-prompt proxy `{verb, object, entity}`
 # over the closed verb lexicon, plus the tool the author expected to win.
