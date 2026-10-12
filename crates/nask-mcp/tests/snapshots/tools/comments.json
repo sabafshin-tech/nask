@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Read and write doc or issue comments. To read one comment by id, pass comment_id with op show: it returns that comment verbatim with its replies; do not enumerate to find one. op list enumerates the thread, op add appends a comment (reply_to nests it under one), op update replaces an existing comment body. Details: nask://guide/editing.",
+  "description": "Read and write doc or issue comments. To read one comment by id, pass comment_id with op show: it returns that comment verbatim with its replies; do not enumerate to find one. op list enumerates the thread as an index (id, author, timestamp) with a limit/offset window; op add appends a comment (reply_to nests it under one), op update replaces an existing comment body. Details: nask://guide/editing.",
   "inputSchema": {
     "$defs": {
       "CommentOp": {
@@ -65,6 +65,23 @@
         "default": false,
         "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
+      },
+      "limit": {
+        "default": 20,
+        "description": "Maximum index entries returned by `list`, replies included\n(default 20; 0 is rejected on every op; the single-comment ops\ncarry no window).",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "offset": {
+        "default": null,
+        "description": "Skip this many index entries (replies included) before applying\n`limit` (default 0; `list` only).",
+        "format": "uint",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "op": {
         "$ref": "#/$defs/CommentOp",

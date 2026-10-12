@@ -431,6 +431,49 @@ pub struct IssueCommentAddParams {
     pub reply_to: Option<String>,
 }
 
+/// CLI parameters of `nask doc comment list` (read-only; the MCP face is
+/// `comments` with `op: list`). The listing is index-only — identity and
+/// attribution per entry, the body reads back through `comment show`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub struct DocCommentListParams {
+    /// Doc id, file stem, or path under docs/.
+    pub id: String,
+    /// Maximum index entries returned, replies included (default: all;
+    /// 0 is rejected loudly). The wire face's default is the shared
+    /// page cap.
+    #[arg(long)]
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Skip this many index entries (replies included) before applying
+    /// `--limit` (default 0).
+    #[arg(long, default_value_t = 0)]
+    #[serde(default)]
+    pub offset: usize,
+}
+
+/// CLI parameters of `nask issue comment list` (read-only; the MCP face
+/// is `comments` with `op: list`). The listing is index-only — identity
+/// and attribution per entry, the body reads back through `comment
+/// show`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub struct IssueCommentListParams {
+    /// Issue id.
+    pub id: String,
+    /// Maximum index entries returned, replies included (default: all;
+    /// 0 is rejected loudly). The wire face's default is the shared
+    /// page cap.
+    #[arg(long)]
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Skip this many index entries (replies included) before applying
+    /// `--limit` (default 0).
+    #[arg(long, default_value_t = 0)]
+    #[serde(default)]
+    pub offset: usize,
+}
+
 /// CLI parameters of `nask doc comment show` (read-only; the MCP face is
 /// `comments` with `op: show` and `comment_id`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]

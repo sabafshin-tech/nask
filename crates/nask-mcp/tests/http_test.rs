@@ -262,6 +262,10 @@ async fn legacy_session_path_lists_and_calls_tools() {
 /// land: the shared instance serializes the read-modify-write cycles. A
 /// per-request factory would give every request its own lock and lose
 /// updates (the regression the shared-Arc rule exists to prevent).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: spawn, join, and read-back of the eight appends share the fixture"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_edits_all_land_across_requests() {
     let root = temp_vault("concurrent");
@@ -288,7 +292,8 @@ async fn concurrent_edits_all_land_across_requests() {
         .to_string();
 
     // One session per request; the append class is token-optional, so no
-    // expect_version is supplied — the lock-held re-read is the CAS.
+    // expect_version is supplied — the lock-held re-read is the CAS. The
+    // comment write travels through the `comments` tool (the one door).
     let mut calls = Vec::new();
     for n in 0..8_u32 {
         let client = connect(addr, legacy()).await;
@@ -296,9 +301,10 @@ async fn concurrent_edits_all_land_across_requests() {
         calls.push(tokio::spawn(async move {
             client
                 .call_tool(
-                    CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                    CallToolRequestParams::new("comments").with_arguments(args(&json!({
                         "target": id,
-                        "operations": [{"op": "comment_add", "body": format!("comment {n}")}],
+                        "op": "add",
+                        "body": format!("comment {n}"),
                     }))),
                 )
                 .await
@@ -309,7 +315,7 @@ async fn concurrent_edits_all_land_across_requests() {
             .await
             .expect("the append resolves")
             .expect("the call task joins")
-            .expect("the edit call completes");
+            .expect("the comments call completes");
         assert!(
             !result.is_error.unwrap_or(false),
             "append {n}: {}",
@@ -340,20 +346,39 @@ async fn concurrent_edits_all_land_across_requests() {
         8,
         "every concurrent append must land — cross-request serialization is broken"
     );
-    for n in 0..8_u32 {
+    // The listing is an index; read each entry back through `comments
+    // show` to confirm every distinct body landed.
+    let mut landed: Vec<String> = Vec::new();
+    for item in &items {
+        let cid = item["id"].as_str().expect("comment id").to_string();
+        let shown = setup
+            .call_tool(
+                CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                    "target": id,
+                    "op": "show",
+                    "comment_id": cid,
+                }))),
+            )
+            .await
+            .expect("comments show call");
         assert!(
-            items.iter().any(|item| item["body"]
+            !shown.is_error.unwrap_or(false),
+            "show {cid}: {}",
+            first_text(&shown)
+        );
+        landed.push(
+            shown.structured_content.expect("structured content")["comment"]["body"]
                 .as_str()
-                .is_some_and(|body| body.contains(&format!("comment {n}")))),
-            "append {n} was lost: {items:?}"
+                .expect("comment body")
+                .to_string(),
         );
     }
     for n in 0..8_u32 {
         assert!(
-            items.iter().any(|item| item["body"]
-                .as_str()
-                .is_some_and(|body| body.contains(&format!("comment {n}")))),
-            "append {n} was lost: {items:?}"
+            landed
+                .iter()
+                .any(|body| body.contains(&format!("comment {n}"))),
+            "append {n} was lost: {landed:?}"
         );
     }
 

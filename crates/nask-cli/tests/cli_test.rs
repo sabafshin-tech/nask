@@ -2369,25 +2369,26 @@ fn doc_comment_add_absorbs_prose_after_the_comments_section() {
     assert_ne!(fs::read(&path).unwrap(), before, "the section is rewritten");
 
     // The prose round-trips as part of the first comment's body, so the
-    // read surface reports it rather than dropping it.
-    let listed = nask()
+    // read-one surface reports it rather than dropping it (the listing is
+    // index-only and carries no bodies).
+    let shown = nask()
         .current_dir(&dir)
-        .args(["doc", "comment", "list", "comments-prose"])
+        .args(["doc", "comment", "show", "comments-prose", "c1"])
         .output()
         .unwrap();
     assert!(
-        listed.status.success(),
-        "list: {}",
-        String::from_utf8_lossy(&listed.stderr)
+        shown.status.success(),
+        "show: {}",
+        String::from_utf8_lossy(&shown.stderr)
     );
-    let listed_text = String::from_utf8_lossy(&listed.stdout);
+    let shown_text = String::from_utf8_lossy(&shown.stdout);
     assert!(
-        listed_text.contains("a doc comment"),
-        "the original body is reported: {listed_text}"
+        shown_text.contains("a doc comment"),
+        "the original body is reported: {shown_text}"
     );
     assert!(
-        listed_text.contains("Prose after the doc comments block."),
-        "the absorbed prose is reported with its element: {listed_text}"
+        shown_text.contains("Prose after the doc comments block."),
+        "the absorbed prose is reported with its element: {shown_text}"
     );
     let _ = before;
 
@@ -18100,9 +18101,28 @@ fn doc_comment_add_list_round_trip_with_reply() {
     );
     let text = String::from_utf8_lossy(&list.stdout);
     assert!(text.contains("c1 cli-tester"), "{text}");
-    assert!(text.contains("First question"), "{text}");
     assert!(text.contains("c1-r1 cli-tester"), "{text}");
-    assert!(text.contains("Good answer"), "{text}");
+    // The listing is index-only: bodies are NOT carried — `comment show`
+    // reads one back.
+    assert!(!text.contains("First question"), "{text}");
+    assert!(
+        text.contains("showing 2 of 2 comment(s)"),
+        "the window line states the count: {text}"
+    );
+
+    let show = nask()
+        .current_dir(&dir)
+        .args(["doc", "comment", "show", "commented", "c1"])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "show: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let shown = String::from_utf8_lossy(&show.stdout);
+    assert!(shown.contains("First question"), "{shown}");
+    assert!(shown.contains("Good answer"), "{shown}");
 
     // Comments survive a validate (schema + hash intact). `--schema-only`:
     // the fixture doc carries no full section set, and the aggregate gate
@@ -20300,9 +20320,27 @@ fn issue_comment_add_list_round_trip_with_reply() {
     );
     let text = String::from_utf8_lossy(&list.stdout);
     assert!(text.contains("c1 cli-tester"), "{text}");
-    assert!(text.contains("First question"), "{text}");
     assert!(text.contains("c1-r1 cli-tester"), "{text}");
-    assert!(text.contains("Good answer"), "{text}");
+    // Index-only listing: bodies read back through `comment show`.
+    assert!(!text.contains("First question"), "{text}");
+    assert!(
+        text.contains("showing 2 of 2 comment(s)"),
+        "the window line states the count: {text}"
+    );
+
+    let show = nask()
+        .current_dir(&dir)
+        .args(["issue", "comment", "show", &id, "c1"])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "show: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let shown = String::from_utf8_lossy(&show.stdout);
+    assert!(shown.contains("First question"), "{shown}");
+    assert!(shown.contains("Good answer"), "{shown}");
 
     // Comments survive validate (schema + hash intact) and lint stays
     // clean (COMMENTS/HISTORY rules on issue files).
@@ -20546,7 +20584,8 @@ fn issue_comments_round_trip_through_close_and_reopen() {
     let text = String::from_utf8_lossy(&show.stdout);
     assert!(text.contains("persist me"), "{text}");
 
-    // issue comment list works on the re-opened issue too.
+    // issue comment list works on the re-opened issue too: the index
+    // carries the id; the body reads back through `comment show`.
     let list = nask()
         .current_dir(&dir)
         .args(["issue", "comment", "list", &id])
@@ -20554,9 +20593,20 @@ fn issue_comments_round_trip_through_close_and_reopen() {
         .unwrap();
     assert!(list.status.success());
     assert!(
-        String::from_utf8_lossy(&list.stdout).contains("persist me"),
+        String::from_utf8_lossy(&list.stdout).contains("c1 "),
         "{}",
         String::from_utf8_lossy(&list.stdout)
+    );
+    let show = nask()
+        .current_dir(&dir)
+        .args(["issue", "comment", "show", &id, "c1"])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert!(
+        String::from_utf8_lossy(&show.stdout).contains("persist me"),
+        "{}",
+        String::from_utf8_lossy(&show.stdout)
     );
 
     fs::remove_dir_all(&dir).ok();
@@ -20645,7 +20695,8 @@ fn issue_comment_add_on_archived_issue_mutates_json_directly() {
         line.contains(r#""kind":"delta""#) && line.contains(r#""action":"comment_add""#),
         "comment mutation must append a delta record: {line}"
     );
-    // comment list still reads the folded comment from the archive.
+    // comment list still reads the folded comment from the archive: the
+    // index carries the id; the body reads back through `comment show`.
     let list = nask()
         .current_dir(&dir)
         .args(["issue", "comment", "list", &id])
@@ -20653,9 +20704,20 @@ fn issue_comment_add_on_archived_issue_mutates_json_directly() {
         .unwrap();
     assert!(list.status.success());
     assert!(
-        String::from_utf8_lossy(&list.stdout).contains("direct"),
+        String::from_utf8_lossy(&list.stdout).contains("c1 "),
         "{}",
         String::from_utf8_lossy(&list.stdout)
+    );
+    let show = nask()
+        .current_dir(&dir)
+        .args(["issue", "comment", "show", &id, "c1"])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert!(
+        String::from_utf8_lossy(&show.stdout).contains("direct"),
+        "{}",
+        String::from_utf8_lossy(&show.stdout)
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -21931,6 +21993,111 @@ fn doc_show_json_carries_sha256_version_token() {
     let on_disk = std::fs::read_to_string(dir.join("docs/show-version.md")).unwrap();
     let expected = nask_core::edit_batch::version_for(&on_disk);
     assert_eq!(version, expected, "version must match on-disk bytes");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// `doc show --json` carries the structured `comments` array in the same
+/// `DocComment` shape `issue show --json` serves — the doc read surface
+/// must not lag the issue side for scripts reading comments.
+#[test]
+fn doc_show_json_carries_the_structured_comments_array() {
+    let dir = temp_dir("doc-show-comments");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Commented JSON",
+        "# Commented JSON\n\n## Details\n\nstuff\n",
+    );
+    for body in ["First", "Second"] {
+        let add = nask()
+            .current_dir(&dir)
+            .args(["doc", "comment", "add", "commented-json", "--body", body])
+            .output()
+            .unwrap();
+        assert!(
+            add.status.success(),
+            "add: {}",
+            String::from_utf8_lossy(&add.stderr)
+        );
+    }
+    let reply = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "comment",
+            "add",
+            "commented-json",
+            "--body",
+            "A reply",
+            "--reply-to",
+            "c1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        reply.status.success(),
+        "reply: {}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "commented-json", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "doc show --json: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let comments = parsed["comments"].as_array().expect("comments array");
+    assert_eq!(comments.len(), 2, "{parsed}");
+    assert_eq!(comments[0]["id"], "c1", "{parsed}");
+    assert_eq!(comments[0]["body"], "First", "{parsed}");
+    assert_eq!(comments[0]["replies"][0]["id"], "c1-r1", "{parsed}");
+    assert_eq!(comments[0]["replies"][0]["body"], "A reply", "{parsed}");
+    assert_eq!(comments[1]["id"], "c2", "{parsed}");
+    assert_eq!(comments[1]["body"], "Second", "{parsed}");
+
+    // Parity: the issue side serves the same `DocComment` shape.
+    let id = create_issue(&dir, "Comment host");
+    let add = nask()
+        .current_dir(&dir)
+        .args(["issue", "comment", "add", &id, "--body", "Issue note"])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "issue add: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let show = nask()
+        .current_dir(&dir)
+        .args(["issue", "show", "--json", &id])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    let issue_json: serde_json::Value = serde_json::from_slice(&show.stdout).expect("json");
+    let issue_comments = issue_json["comments"].as_array().expect("issue comments");
+    assert_eq!(issue_comments[0]["body"], "Issue note", "{issue_json}");
+    // Same key set as a doc comment without replies (`replies` is omitted
+    // when empty on both sides).
+    let doc_keys: Vec<&String> = comments[1]
+        .as_object()
+        .expect("doc comment object")
+        .keys()
+        .collect();
+    let issue_keys: Vec<&String> = issue_comments[0]
+        .as_object()
+        .expect("issue comment object")
+        .keys()
+        .collect();
+    assert_eq!(
+        doc_keys, issue_keys,
+        "doc show --json comments must carry the issue side's DocComment shape"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

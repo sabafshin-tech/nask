@@ -4040,12 +4040,35 @@ fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
     assert!(added.result.changed);
     let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
     assert!(text.contains("Comments (1 entry)"), "{text}");
-    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
-        "{listed:?}"
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("intro\n\n## Body heading\n\noutro"),
+        "{shown:?}"
     );
     let second = unified::edit_elements(
         &vault,
@@ -4062,14 +4085,174 @@ fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
     assert!(second.result.changed);
     let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
     assert_eq!(text.matches("## Body heading").count(), 1, "{text}");
-    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::Show,
+        Some("c2"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("second"),
+        "{shown:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// comments {op: list} — the index-only, windowed listing
+// ---------------------------------------------------------------------------
+
+/// A doc with five top-level comments (`c1` carries one reply).
+fn doc_with_long_thread() -> String {
+    let mut thread = String::new();
+    for index in 1..=5 {
+        let entry = format!(
+            "- id: c{index}\n  author: alice\n  at: \"2026-08-20T1{index}:00:00Z\"\n  \
+             body: Body {index}.\n"
+        );
+        thread.push_str(&entry);
+        if index == 1 {
+            thread.push_str(
+                "  replies:\n    - id: c1-r1\n      author: bob\n      \
+                 at: \"2026-08-20T11:30:00Z\"\n      body: Reply one.\n",
+            );
+        }
+    }
+    format!(
+        "---\nid: NASK-tttt01\ntype: doc\ntitle: Thread\ncreated: now\nupdated: now\n---\n\n\
+         # Thread\n\n## Comments\n\n```yaml\n{thread}```\n"
+    )
+}
+
+#[test]
+fn comment_list_is_an_index_only_windowed_listing() {
+    let vault = temp_vault("list-window");
+    write_doc(&vault, "thread", &doc_with_long_thread());
+
+    // The listing is index-only: identity and attribution per top-level
+    // entry (replies nest as index entries too) — never bodies. The
+    // uncapped default echoes the pre-window top-level count.
+    let listed = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
+    assert_eq!(listed.op, CommentOp::List);
+    assert_eq!(listed.total, Some(6), "{listed:?}");
+    assert_eq!(listed.limit, None, "uncapped: {listed:?}");
+    assert_eq!(listed.offset, Some(0), "{listed:?}");
+    assert_eq!(listed.comments.len(), 6, "{listed:?}");
+    assert_eq!(listed.comments[0].id, "c1");
+    assert_eq!(listed.comments[0].author, "alice");
+    assert_eq!(listed.comments[0].at, "2026-08-20T11:00:00Z");
+    assert_eq!(listed.comments[0].reply_to, None, "{listed:?}");
+    // The reply follows its parent and carries the parent link.
+    assert_eq!(listed.comments[1].id, "c1-r1", "{listed:?}");
+    assert_eq!(
+        listed.comments[1].reply_to.as_deref(),
+        Some("c1"),
         "{listed:?}"
     );
-    assert_eq!(listed.comments[1].body, "second", "{listed:?}");
+
+    // The window: skip one, keep two — counted over every entry.
+    let windowed = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(2),
+        1,
+    )
+    .expect("windowed list");
+    assert_eq!(windowed.limit, Some(2), "{windowed:?}");
+    assert_eq!(windowed.offset, Some(1), "{windowed:?}");
+    assert_eq!(windowed.total, Some(6), "{windowed:?}");
+    let ids: Vec<&str> = windowed
+        .comments
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, ["c1-r1", "c2"], "{windowed:?}");
+
+    // An offset past the end yields an empty page; the count still reports.
+    let past = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(2),
+        99,
+    )
+    .expect("past-the-end page");
+    assert!(past.comments.is_empty(), "{past:?}");
+    assert_eq!(past.total, Some(6), "{past:?}");
+
+    // `limit: 0` is the shared loud paginate misuse, on every op.
+    let error = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(0),
+        0,
+    )
+    .expect_err("a zero limit rejects");
+    assert!(error.to_string().contains("limit must be >= 1"), "{error}");
+
+    // The body reads back verbatim through `show` — the read-one path.
+    let shown = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c3"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("Body 3."),
+        "{shown:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -4094,18 +4277,25 @@ fn comment_show_selects_a_top_level_comment_with_its_reply_subtree() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("show selects one comment");
-    assert_eq!(shown.comments.len(), 1, "one selected comment: {shown:?}");
+    assert_eq!(shown.comments.len(), 2, "selected index: {shown:?}");
     assert_eq!(shown.comments[0].id, "c1");
-    assert_eq!(shown.comments[0].body, "Top note.");
-    assert_eq!(shown.comments[0].replies.len(), 1, "{shown:?}");
-    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
-    // The single-comment arm mirrors the selection for direct consumers.
+    assert_eq!(shown.comments[0].reply_to, None, "{shown:?}");
+    assert_eq!(shown.comments[1].id, "c1-r1", "{shown:?}");
     assert_eq!(
-        shown.comment.as_ref().map(|entry| entry.id.as_str()),
-        Some("c1")
+        shown.comments[1].reply_to.as_deref(),
+        Some("c1"),
+        "{shown:?}"
     );
+    // The single-comment arm carries the verbatim comment for direct
+    // consumers (the listing index carries no body).
+    let selected = shown.comment.as_ref().expect("the selected comment");
+    assert_eq!(selected.id, "c1");
+    assert_eq!(selected.body, "Top note.");
+    assert_eq!(selected.replies.len(), 1, "{selected:?}");
     assert!(shown.version.starts_with("sha256:"));
     assert_eq!(shown.id, "NASK-tttt00");
     fs::remove_dir_all(&vault.root).ok();
@@ -4123,12 +4313,15 @@ fn comment_show_selects_a_reply_by_its_own_id_with_empty_replies() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("a reply selects by its own id");
     assert_eq!(shown.comments.len(), 1, "{shown:?}");
     assert_eq!(shown.comments[0].id, "c1-r1");
-    assert_eq!(shown.comments[0].body, "First reply.");
-    assert!(shown.comments[0].replies.is_empty(), "{shown:?}");
+    let selected = shown.comment.as_ref().expect("the selected reply");
+    assert_eq!(selected.body, "First reply.");
+    assert!(selected.replies.is_empty(), "{shown:?}");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -4144,6 +4337,8 @@ fn comment_show_unknown_id_rejects_loudly_naming_target_id_and_count() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect_err("an unknown comment id must reject loudly");
     let message = error.to_string();
@@ -4176,10 +4371,17 @@ fn comment_show_selects_live_and_archived_issue_comments() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("live show");
     assert_eq!(shown.comments[0].id, "c1");
-    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
+    assert_eq!(shown.comments[1].id, "c1-r1", "{shown:?}");
+    assert_eq!(
+        shown.comments[1].reply_to.as_deref(),
+        Some("c1"),
+        "{shown:?}"
+    );
     assert_eq!(shown.target, TargetKind::LiveIssue);
 
     // The archived record selects the same way.
@@ -4192,10 +4394,15 @@ fn comment_show_selects_live_and_archived_issue_comments() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("archived show");
     assert_eq!(shown.comments[0].id, "c1-r1");
-    assert_eq!(shown.comments[0].body, "Reply.");
+    assert_eq!(
+        shown.comment.as_ref().map(|entry| entry.body.as_str()),
+        Some("Reply.")
+    );
     assert_eq!(shown.target, TargetKind::ArchivedIssue);
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -4222,10 +4429,36 @@ fn comment_add_with_an_unpaired_fence_body_lands_and_reads_back() {
     )
     .expect("an unpaired fence in a comment body must not be refused");
     assert!(added.result.changed);
-    let listed = unified::comments(&vault, "unpaired", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "unpaired",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "unpaired",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -4389,10 +4622,36 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
         block < comments,
         "the block lands before the managed tail: {text}"
     );
-    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, "hello", "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("hello"),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -5030,11 +5289,53 @@ fn comment_add_after_post_wrapper_prose_leaves_it_once() {
         2,
         "the wrapper's own closer is not absorbed: {text}"
     );
-    let listed = unified::comments(&vault, "residue", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
-    assert_eq!(listed.comments[0].body, "AAA\n\nPROSE-TAIL", "{listed:?}");
-    assert_eq!(listed.comments[1].body, "BBB", "{listed:?}");
+    let first = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show c1");
+    assert_eq!(
+        first.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("AAA\n\nPROSE-TAIL"),
+        "{first:?}"
+    );
+    let second = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::Show,
+        Some("c2"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show c2");
+    assert_eq!(
+        second.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("BBB"),
+        "{second:?}"
+    );
 }
 
 #[test]
@@ -5070,15 +5371,43 @@ fn issue_comment_add_with_a_heading_body_round_trips() {
     let text = fs::read_to_string(&read.path).unwrap();
     assert!(text.contains("Comments (1 entry)"), "{text}");
     assert_eq!(text.matches("## Routing").count(), 1, "{text}");
-    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Routing\n\noutro",
-        "{listed:?}"
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("intro\n\n## Routing\n\noutro"),
+        "{shown:?}"
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the literal-line body, its read-back through both the show and the \
+              index channel, and the zero-residue control all need the same fixture"
+)]
 #[test]
 fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
     // A literal `</details>` line is legal verbatim body content. The fold
@@ -5122,10 +5451,28 @@ fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
 
     // A second write keeps the line exactly once.
     let second = unified::edit_elements(
@@ -5155,10 +5502,28 @@ fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
 }
 
 #[test]

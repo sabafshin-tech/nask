@@ -378,8 +378,8 @@ pub const RETIRED_TOOL_ROUTES: &[(&str, &str)] = &[
     ("doc_supersedes_remove", "edit"),
     ("issue_supersedes_add", "edit"),
     ("issue_supersedes_remove", "edit"),
-    ("doc_comment_add", "edit"),
-    ("issue_comment_add", "edit"),
+    ("doc_comment_add", "comments"),
+    ("issue_comment_add", "comments"),
     // The line-surgery trio.
     ("doc_line_insert", "edit"),
     ("doc_line_replace", "edit"),

@@ -5544,9 +5544,53 @@ impl CommentOp {
     }
 }
 
+/// One index entry of a comment listing: the comment's identity,
+/// attribution, and its parent link — the body reads back through
+/// [`CommentOp::Show`], so a listing stays bounded regardless of comment
+/// length.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct CommentIndexEntry {
+    /// Short id unique within the target (`c1`, `c2`; replies `c1-r1`).
+    pub id: String,
+    /// The resolved author identity.
+    pub author: String,
+    /// RFC3339 timestamp of the comment.
+    pub at: String,
+    /// The parent top-level comment id when this entry is a reply;
+    /// absent for a top-level comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+}
+
+/// The flat index projection of a parsed thread: one entry per comment in
+/// thread order (each top-level entry followed by its replies), identity
+/// and attribution only — never a body. The flat entry list matches the
+/// managed marker's count convention (replies included), so list windows
+/// and counts agree with the fold summary.
+fn comment_index(comments: &[crate::comment::DocComment]) -> Vec<CommentIndexEntry> {
+    comments
+        .iter()
+        .flat_map(|comment| {
+            std::iter::once(CommentIndexEntry {
+                id: comment.id.clone(),
+                author: comment.author.clone(),
+                at: comment.at.clone(),
+                reply_to: None,
+            })
+            .chain(comment.replies.iter().map(|reply| CommentIndexEntry {
+                id: reply.id.clone(),
+                author: reply.author.clone(),
+                at: reply.at.clone(),
+                reply_to: Some(comment.id.clone()),
+            }))
+        })
+        .collect()
+}
+
 /// Result of a [`comments`] call: the target identity, the op that ran,
-/// the current version token, the thread (or the single selected comment
-/// for `show`), and — for the mutating ops — the affected comment.
+/// the current version token, the index-only thread listing (windowed for
+/// `list`), and — for the single-comment ops — the affected comment
+/// verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct CommentsResult {
     /// The target's id (frontmatter/issue id).
@@ -5558,10 +5602,27 @@ pub struct CommentsResult {
     /// The version token of the state after the call (the token a
     /// subsequent mutation binds with).
     pub version: String,
-    /// The thread in document order (`list`), or the single selected
-    /// comment (`show`).
-    pub comments: Vec<crate::comment::DocComment>,
-    /// The affected comment for `add` / `update`.
+    /// The thread's index in document order — one entry per comment
+    /// (top-level comments and their replies, replies carrying
+    /// `reply_to`), identity and attribution only (the body reads back
+    /// through `show`). Windowed for `list`, the `show` selection's
+    /// entries (with its replies) for `show`, the refreshed thread index
+    /// for the mutating ops.
+    pub comments: Vec<CommentIndexEntry>,
+    /// The listing window's cap (`list` only): at most `limit` entries
+    /// after skipping `offset`; omitted when the call ran uncapped. The
+    /// other ops apply no window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// The number of leading entries the window skipped (`list` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    /// The thread's entry count before the window (`list` only; replies
+    /// included, the managed marker's convention).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    /// The selected (`show`) or affected (`add` / `update`) comment,
+    /// verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<crate::comment::DocComment>,
     /// Whether a mutating op changed the target.
@@ -5602,6 +5663,10 @@ pub enum CommentsError {
     /// The mutating op's versioned write failed.
     #[error(transparent)]
     Edit(#[from] UnifiedEditError),
+    /// The listing window's `limit` was zero (the shared paginate seam,
+    /// validated on every op).
+    #[error(transparent)]
+    Paginate(#[from] PaginateError),
     /// A required argument for the chosen op is missing.
     #[error("comments op `{op}`: {message}")]
     Missing {
@@ -5614,10 +5679,12 @@ pub enum CommentsError {
 
 /// The ONE comments surface for docs and issues: enumerate the thread,
 /// fetch one comment by id, append a comment, or replace an existing
-/// comment's body. Enumeration and get-by-id read the resolved entity's
-/// comment list; the mutating ops route through the shared element-op
-/// seam (the same versioned write, author chain, and entity routing the
-/// `edit` tool uses).
+/// comment's body. Enumeration serves an index-only listing through the
+/// shared [`paginate`] window (identity and attribution per entry,
+/// replies nested, bodies NOT carried — a body reads back through
+/// `show`); the mutating ops route through the shared element-op seam
+/// (the same versioned write, author chain, and entity routing the `edit`
+/// tool uses).
 ///
 /// `show` selects one comment by its id: a top-level comment with its
 /// reply subtree, or a reply by its own id (replies nest one level
@@ -5634,8 +5701,15 @@ pub enum CommentsError {
 /// selected id; [`CommentsError::Doc`] / [`CommentsError::Issue`] /
 /// [`CommentsError::Comment`] for entity reads and thread parses;
 /// [`CommentsError::Edit`] for a rejected or stale mutation;
+/// [`CommentsError::Paginate`] for `limit: 0`;
 /// [`CommentsError::Missing`] when `add`/`update` lack their required
 /// arguments.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one flat seam mirrors the op payload both transports forward — its dispatch is \
+              four short arms over a shared preamble; splitting would duplicate the arms"
+)]
 pub fn comments(
     vault: &crate::vault::Vault,
     reference: &str,
@@ -5644,10 +5718,36 @@ pub fn comments(
     body: Option<&str>,
     reply_to: Option<&str>,
     expect_version: Option<&str>,
+    limit: Option<usize>,
+    offset: usize,
 ) -> Result<CommentsResult, CommentsError> {
-    let read_thread = |selected: Option<&str>| read_comment_thread(vault, reference, op, selected);
+    // The window is validated for every op: a zero `limit` is loud misuse
+    // even on the single-comment ops, which carry no window (the
+    // `elements` convention).
+    if limit.is_some_and(|limit| limit == 0) {
+        return Err(CommentsError::Paginate(PaginateError::LimitZero));
+    }
     match op {
-        CommentOp::List => read_thread(None),
+        CommentOp::List => {
+            let thread = read_comment_thread(vault, reference)?;
+            // The window counts every entry (top-level comments and
+            // replies) — the managed marker's count convention.
+            let entries = comment_index(&thread.comments);
+            let total = entries.len();
+            let windowed = paginate(entries, limit, offset)?;
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: thread.version,
+                comments: windowed,
+                limit,
+                offset: Some(offset),
+                total: Some(total),
+                comment: None,
+                changed: false,
+            })
+        }
         CommentOp::Show => {
             let Some(comment_id) = comment_id else {
                 return Err(CommentsError::Missing {
@@ -5655,9 +5755,21 @@ pub fn comments(
                     message: "pass `comment_id` naming the comment to fetch".to_string(),
                 });
             };
-            let mut result = read_thread(Some(comment_id))?;
-            result.comment = result.comments.first().cloned();
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let selected = select_comment(&thread.comments, comment_id, reference)?;
+            let comment = selected.first().cloned();
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: thread.version,
+                comments: comment_index(&selected),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: false,
+            })
         }
         CommentOp::Add => {
             let Some(body) = body else {
@@ -5666,7 +5778,7 @@ pub fn comments(
                     message: "pass `body` with the comment text".to_string(),
                 });
             };
-            let before = comment_ids(&read_thread(None)?.comments);
+            let before = comment_ids(&read_comment_thread(vault, reference)?.comments);
             let op_arg = ElementOp::CommentAdd(crate::element_ops::CommentAddOp {
                 body: body.to_string(),
                 reply_to: reply_to.map(str::to_string),
@@ -5679,11 +5791,20 @@ pub fn comments(
                 false,
                 false,
             )?;
-            let mut result = read_thread(None)?;
-            result.comment = find_by_id(&result.comments, |id| !before.iter().any(|b| b == id));
-            result.version = outcome.result.version;
-            result.changed = outcome.result.changed;
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let comment = find_by_id(&thread.comments, |id| !before.iter().any(|b| b == id));
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: outcome.result.version,
+                comments: comment_index(&thread.comments),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: outcome.result.changed,
+            })
         }
         CommentOp::Update => {
             let Some(comment_id) = comment_id else {
@@ -5710,26 +5831,42 @@ pub fn comments(
                 false,
                 false,
             )?;
-            let mut result = read_thread(None)?;
-            result.comment = find_by_id(&result.comments, |id| id == comment_id);
-            result.version = outcome.result.version;
-            result.changed = outcome.result.changed;
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let comment = find_by_id(&thread.comments, |id| id == comment_id);
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: outcome.result.version,
+                comments: comment_index(&thread.comments),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: outcome.result.changed,
+            })
         }
     }
 }
 
-/// Read the resolved target's comment thread (optionally narrowed to one
-/// selected comment id) and assemble the [`CommentsResult`] for `op`.
+/// One resolved comment thread: the target identity, its kind, the
+/// current version token, and the parsed comment tree — before any index
+/// projection or window.
+struct CommentThread {
+    id: String,
+    target: TargetKind,
+    version: String,
+    comments: Vec<crate::comment::DocComment>,
+}
+
+/// Read the resolved target's comment thread.
 ///
 /// One disk read per call: docs scan their body's managed `## Comments`
 /// section, issues (live or archived) carry the materialized thread.
 fn read_comment_thread(
     vault: &crate::vault::Vault,
     reference: &str,
-    op: CommentOp,
-    selected: Option<&str>,
-) -> Result<CommentsResult, CommentsError> {
+) -> Result<CommentThread, CommentsError> {
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
     if kind == TargetKind::PlainMarkdown {
@@ -5750,18 +5887,11 @@ fn read_comment_thread(
         }
         TargetKind::PlainMarkdown => unreachable!("rejected above"),
     };
-    let comments = match selected {
-        Some(selected) => select_comment(&comments, selected, reference)?,
-        None => comments,
-    };
-    Ok(CommentsResult {
+    Ok(CommentThread {
         id,
         target: kind,
-        op,
         version,
         comments,
-        comment: None,
-        changed: false,
     })
 }
 

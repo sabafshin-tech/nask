@@ -5,8 +5,7 @@ The `edit` tool applies versioned batches of typed element operations
 doc or an issue) comes from the batch's `target` reference; every op
 below runs on docs EXCEPT the issue-only dependency pair (`deps_add`,
 `deps_remove`), and on issues the relationships ops (`related_add`,
-`related_remove`, `supersedes_add`, `supersedes_remove`, `comment_add`,
-`comment_update`),
+`related_remove`, `supersedes_add`, `supersedes_remove`),
 the line ops (`line_insert`, `line_replace`, `line_remove`), the link
 ops (`link_add`, `link_edit`, `link_remove`, `wikilink_add`,
 `wikilink_edit`, `wikilink_remove`), and the body-content ops
@@ -270,20 +269,12 @@ SHA-256 `version` token — the same token the write boundary compares.
   `blocked_by` and, when it still resolves, the source leaves the
   target's `blocks`. No-op when the edge is absent. Delegated: runs
   alone.
-- `comment_add` — `{body, reply_to?}`. Appends to the managed
-  `## Comments` thread (ids `c1`, `c2`, ...; with `reply_to` a nested
-  reply `c1-r1` — one level deep). The author resolves through the
-  git-identity chain (NASK_ACTOR env, then the vault `author:` config,
-  then git user.name). On docs the `## Comments` section honors the
-  `doc_sections:` config gate; on issues the comment threads through
-  the issue struct and records `comment added: <id>` in the history
-  (archived issues append the corrected archive record directly).
-- `comment_update` — `{comment_id, body}`. Replaces the body of an
-  existing comment (a top-level `c1` or a reply `c1-r1`); the id,
-  author, and creation time are preserved. Token-mandatory. On issues
-  it records `comment updated: <id>` in the history (archived issues
-  append the corrected archive record directly). The comments tool's
-  `update` op wraps the same op.
+- Comment writes are NOT element ops on this tool: append, reply, and
+  body replacement travel through the `comments` tool (`op: add` with
+  `reply_to?`, `op: update` with a `comment_id` and a new `body`), the
+  comment family's only door on every transport. The managed
+  `## Comments` span stays protected here — a write refusal names the
+  `comments` route.
 
 ## See also
 

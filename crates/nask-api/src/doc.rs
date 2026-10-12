@@ -57,7 +57,9 @@ impl DocSummary {
 
 /// The full detail of one doc: frontmatter fields plus the body. The
 /// CLI-shared face of a full-doc read (the MCP face is the unified
-/// `read` tool's `full`/`meta` views).
+/// `read` tool's `full`/`meta` views). The threaded `## Comments`
+/// entries ride the same `DocComment` shape `issue show --json` serves,
+/// so scripts read doc comments the same way on both entities.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocDetail {
     /// Frontmatter `id`.
@@ -73,6 +75,8 @@ pub struct DocDetail {
     pub status: Option<String>,
     /// The markdown body (everything after the frontmatter block).
     pub body: String,
+    /// The threaded `## Comments` entries.
+    pub comments: Vec<nask_core::comment::DocComment>,
     /// SHA-256 version token of the doc's current bytes
     /// (`edit_batch::version_for(to_markdown())`); the read side of
     /// the versioned edit loop — agents thread this

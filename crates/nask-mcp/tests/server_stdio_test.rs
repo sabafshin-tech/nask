@@ -613,8 +613,8 @@ fn stdio_smoke_folded_relationship_ops() {
         .expect("issue id")
         .to_string();
 
-    // DOC: related_add (uri trio arm) chains with comment_add — two
-    // element reports, one batch.
+    // DOC: related_add (uri trio arm) chains with a body-content op —
+    // two element reports, one batch.
     let read = exchange(
         stdin,
         &mut reader,
@@ -638,7 +638,7 @@ fn stdio_smoke_folded_relationship_ops() {
                 "expect_version": version,
                 "operations": [
                     {"op": "related_add", "uri": "https://example.com/spec", "label": "spec"},
-                    {"op": "comment_add", "body": "looks good"}
+                    {"op": "codeblock_add", "lang": "text", "content": "looks good"}
                 ]
             }
         }),
@@ -666,8 +666,56 @@ fn stdio_smoke_folded_relationship_ops() {
         "related_add porcelain detail present: {details:?}"
     );
     assert!(
-        details.iter().any(|d| d.contains("comment c1 added")),
-        "comment_add porcelain detail present: {details:?}"
+        details.iter().any(|d| d.contains("added code block")),
+        "codeblock_add porcelain detail present: {details:?}"
+    );
+
+    // DOC: the comment write travels through the `comments` tool — the
+    // family's one door (the `edit` wire carries no comment ops).
+    let added = exchange(
+        stdin,
+        &mut reader,
+        80,
+        "tools/call",
+        &serde_json::json!({
+            "name": "comments",
+            "arguments": {"target": doc1, "op": "add", "body": "looks good"}
+        }),
+    );
+    let result = &added["result"];
+    assert_eq!(result["isError"], serde_json::json!(false), "{added}");
+    assert_eq!(
+        result["structuredContent"]["comment"]["body"],
+        serde_json::json!("looks good"),
+        "the comments tool returns the appended comment verbatim: {added}"
+    );
+    assert_eq!(
+        result["structuredContent"]["comments"][0]["id"],
+        serde_json::json!("c1"),
+        "the refreshed index carries the new comment: {added}"
+    );
+
+    // The retired op tag rejects loudly on the edit wire, naming the
+    // successor tool.
+    let retired = exchange(
+        stdin,
+        &mut reader,
+        82,
+        "tools/call",
+        &serde_json::json!({
+            "name": "edit",
+            "arguments": {
+                "target": doc1,
+                "operations": [{"op": "comment_add", "body": "late"}]
+            }
+        }),
+    );
+    let error_text = retired["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        error_text.contains("comments"),
+        "the retired comment op names the successor tool: {error_text}"
     );
 
     // DOC: the supersedes pair runs ALONE (delegated, links seam writes
@@ -720,7 +768,8 @@ fn stdio_smoke_folded_relationship_ops() {
         "supersedes_add porcelain detail present: {details:?}"
     );
 
-    // ISSUE: related_add (issue trio arm) + struct-threaded comment.
+    // ISSUE: related_add (issue trio arm) + body-content op on a live
+    // issue.
     let read = exchange(
         stdin,
         &mut reader,
@@ -744,7 +793,7 @@ fn stdio_smoke_folded_relationship_ops() {
                 "expect_version": version,
                 "operations": [
                     {"op": "related_add", "issue": issue2},
-                    {"op": "comment_add", "body": "triaged"}
+                    {"op": "codeblock_add", "lang": "text", "content": "triaged"}
                 ]
             }
         }),
@@ -772,8 +821,28 @@ fn stdio_smoke_folded_relationship_ops() {
         "issue related_add porcelain detail present: {details:?}"
     );
     assert!(
-        details.iter().any(|d| d.contains("comment c1 added")),
-        "issue comment_add porcelain detail present: {details:?}"
+        details.iter().any(|d| d.contains("added code block")),
+        "issue codeblock_add porcelain detail present: {details:?}"
+    );
+
+    // ISSUE: the comment write lands through the `comments` tool on the
+    // struct-threaded side.
+    let added = exchange(
+        stdin,
+        &mut reader,
+        81,
+        "tools/call",
+        &serde_json::json!({
+            "name": "comments",
+            "arguments": {"target": issue1, "op": "add", "body": "triaged"}
+        }),
+    );
+    let result = &added["result"];
+    assert_eq!(result["isError"], serde_json::json!(false), "{added}");
+    assert_eq!(
+        result["structuredContent"]["comment"]["body"],
+        serde_json::json!("triaged"),
+        "the issue-side comment lands verbatim: {added}"
     );
 
     // ISSUE: supersedes runs alone through the links seam.
@@ -818,7 +887,7 @@ fn stdio_smoke_folded_relationship_ops() {
             "arguments": {
                 "target": doc1,
                 "expect_version": "stale-token",
-                "operations": [{"op": "comment_add", "body": "late"}]
+                "operations": [{"op": "related_add", "uri": "https://example.com/late"}]
             }
         }),
     );

@@ -469,6 +469,11 @@ fn a_deliberately_dropped_row_fails_the_partition() {
     );
     assert_eq!(
         edit_op_class("comment_add"),
+        None,
+        "the retired comment-write ops are not edit-wire rows"
+    );
+    assert_eq!(
+        edit_op_class("related_add"),
         Some(PolicyClass::OptionalHonoured),
         "the op table resolves through the same surface vocabulary"
     );

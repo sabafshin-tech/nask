@@ -62,7 +62,7 @@ impl NaskServer {
 
     /// The ONE comments surface for docs and issues.
     #[tool(
-        description = "Read and write doc or issue comments. To read one comment by id, pass comment_id with op show: it returns that comment verbatim with its replies; do not enumerate to find one. op list enumerates the thread, op add appends a comment (reply_to nests it under one), op update replaces an existing comment body. Details: nask://guide/editing.",
+        description = "Read and write doc or issue comments. To read one comment by id, pass comment_id with op show: it returns that comment verbatim with its replies; do not enumerate to find one. op list enumerates the thread as an index (id, author, timestamp) with a limit/offset window; op add appends a comment (reply_to nests it under one), op update replaces an existing comment body. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -91,6 +91,8 @@ impl NaskServer {
         let body = args.body;
         let reply_to = args.reply_to;
         let expect_version = args.expect_version;
+        let limit = args.limit;
+        let offset = args.offset.unwrap_or(0);
         let result = tokio::task::spawn_blocking(move || {
             nask_core::unified::comments(
                 &vault,
@@ -100,6 +102,8 @@ impl NaskServer {
                 body.as_deref(),
                 reply_to.as_deref(),
                 expect_version.as_deref(),
+                Some(limit),
+                offset,
             )
             // Failures ride the ONE envelope shape.
             .map_err(crate::tools::ToolError::rejection)
@@ -172,6 +176,22 @@ pub struct CommentsArgs {
     /// read ops (`list`/`show`) ignore it.
     #[serde(default)]
     pub expect_version: Option<String>,
+    /// Maximum index entries returned by `list`, replies included
+    /// (default 20; 0 is rejected on every op; the single-comment ops
+    /// carry no window).
+    #[serde(default = "default_comments_limit")]
+    pub limit: usize,
+    /// Skip this many index entries (replies included) before applying
+    /// `limit` (default 0; `list` only).
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+/// The default `limit` of the `comments` tool — the shared paginated
+/// read-surface constant, so the window default cannot drift between
+/// the list, elements, and comments surfaces.
+const fn default_comments_limit() -> usize {
+    nask_core::unified::DEFAULT_PAGE_LIMIT
 }
 
 #[cfg(test)]
@@ -221,6 +241,8 @@ mod lock_tests {
                     body: None,
                     reply_to: None,
                     expect_version: None,
+                    limit: nask_core::unified::DEFAULT_PAGE_LIMIT,
+                    offset: None,
                 }))
                 .await
         });
