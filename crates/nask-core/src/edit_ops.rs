@@ -532,12 +532,19 @@ pub fn section_read(body: &str, path: &[&str], span: SpanOwnership) -> Result<St
     // span skip the door (`SpanOwnership::Unowned`).
     reject_span_address(body, path, span)?;
     let section = require_section(body, path)?;
-    // The span heading's section runs to the shared span end — the
-    // terminator heading, or the body end — never the truncating
-    // heading-tree range a body heading line would compute.
-    let end = crate::comment::comments_span(body)
-        .filter(|(span_start, _)| *span_start == section.start)
-        .map_or(section.end, |(_, span_end)| span_end);
+    // The managed span heading's section runs to the shared span end —
+    // the terminator heading, or the body end — never the truncating
+    // heading-tree range a body heading line would compute. A plain
+    // Markdown target owns no managed span; the scan would match the
+    // user's `## Comments` heading and swallow every following sibling,
+    // so the extension applies to managed kinds only.
+    let end = if span == SpanOwnership::Managed {
+        crate::comment::comments_span(body)
+            .filter(|(span_start, _)| *span_start == section.start)
+            .map_or(section.end, |(_, span_end)| span_end)
+    } else {
+        section.end
+    };
     Ok(body[section.start..end].to_string())
 }
 

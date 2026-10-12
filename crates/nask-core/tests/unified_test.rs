@@ -4776,7 +4776,14 @@ fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     let body = nask_core::parse::Document::parse(&text).unwrap().body;
     let served = nask_core::edit_ops::section_read(&body, &["Comments"], SpanOwnership::Managed)
         .expect("the span heading itself stays served");
-    assert!(served.contains("### comment-c1"), "{served}");
+    // The managed span-heading read runs to the shared span end (EOF
+    // here), never a truncating heading-tree range.
+    let span_start = body.find("## Comments").expect("span heading");
+    assert_eq!(
+        served,
+        body[span_start..],
+        "the span-heading read runs to the span end"
+    );
     let err = nask_core::edit_ops::section_read(
         &body,
         &["Comments", "comment-c1"],
@@ -4807,7 +4814,9 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
         "span",
         &version,
         &[ElementOp::CommentAdd(CommentAddOp {
-            body: "hello".into(),
+            // A level-2 heading line inside the verbatim body: the span
+            // still ends at the shared terminator, never at this line.
+            body: "hello\n\n## Hazard\n\nhazard body".into(),
             reply_to: None,
         })],
         false,
@@ -4827,10 +4836,12 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
     // The span heading itself stays served, as one protected leaf.
     let served = read_view(&vault, "span", ReadView::Section, &options(&["Comments"]))
         .expect("the span heading itself is served");
-    assert!(
-        format!("{served:?}").contains("### comment-c1"),
-        "{served:?}"
-    );
+    let rendered = format!("{served:?}");
+    assert!(rendered.contains("### comment-c1"), "{served:?}");
+    // The span-heading read runs to the shared span end, past the
+    // `## Hazard` heading line inside the comment body — a truncating
+    // heading-tree range would stop there.
+    assert!(rendered.contains("hazard body"), "{served:?}");
 
     // A path naming the span heading and continuing is refused with the
     // address door — a nonexistent element id included, never
@@ -4984,14 +4995,17 @@ fn plain_markdown_serves_its_user_comments_section_in_read_views() {
     // A plain target owns no managed span, so a user section named
     // `Comments` is ordinary content: every address-resolution view
     // serves its paths — nested headings included — instead of taking
-    // the managed-span address door.
+    // the managed-span address door, and `section` serves exactly the
+    // user section even when a sibling follows (the span-end extension
+    // is managed-kind only).
     let vault = temp_vault("plain-user-comments");
     let path = vault.root.join("notes/user-comments.md");
     fs::create_dir_all(path.parent().expect("parent")).unwrap();
     fs::write(
         &path,
         "# User Comments File\n\n## Comments\n\n### Sub\n\nuser body line\n\n\
-         | Name | Qty |\n| --- | --- |\n| p | 9 |\n",
+         | Name | Qty |\n| --- | --- |\n| p | 9 |\n\n\
+         ## After Section\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
     )
     .unwrap();
 
@@ -5034,6 +5048,16 @@ fn plain_markdown_serves_its_user_comments_section_in_read_views() {
         other => panic!("section payload expected, got {other:?}"),
     };
     assert!(served.content.contains("### Sub"), "{}", served.content);
+    // Exactly the user section: the sibling `## After Section` and its
+    // table stay outside — the span-end extension is managed-kind only.
+    let text = fs::read_to_string(&path).unwrap();
+    let user_start = text.find("## Comments").expect("user heading");
+    let sibling_start = text.find("## After Section").expect("sibling heading");
+    assert_eq!(
+        served.content,
+        text[user_start..sibling_start],
+        "`section` serves exactly the user section"
+    );
 
     // `table`: the nested path reaches the table inside the user
     // section.
