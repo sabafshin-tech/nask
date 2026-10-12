@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 77340.0,
+      "measured": 77545.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19335.0,
+      "measured": 19387.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -665,7 +665,7 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 344329,
+    "served_total_bytes": 345825,
     "entries": [
       {
         "uri": "nask://schema",
@@ -695,7 +695,7 @@
         "uri": "nask://guide/issues",
         "name": "Issues: statuses, transitions, and types",
         "description_bytes": 182,
-        "served_bytes": 7835
+        "served_bytes": 7901
       },
       {
         "uri": "nask://guide/docs",
@@ -707,19 +707,19 @@
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 8516
+        "served_bytes": 8555
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4114
+        "served_bytes": 4368
       },
       {
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 2676
+        "served_bytes": 2780
       },
       {
         "uri": "nask://guide/validation",
@@ -743,7 +743,7 @@
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3290
+        "served_bytes": 3285
       },
       {
         "uri": "nask://guide/mcp",
@@ -755,13 +755,13 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 16387
+        "served_bytes": 16980
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 90,
-        "served_bytes": 6462
+        "served_bytes": 6907
       },
       {
         "uri": "nask://reference/query-dsl",

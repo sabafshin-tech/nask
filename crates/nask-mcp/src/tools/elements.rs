@@ -123,10 +123,12 @@ pub struct ElementsArgs {
     /// views only).
     #[serde(default)]
     pub section: Vec<String>,
-    /// Maximum items returned (default 20; 0 is rejected)
+    /// Maximum items returned (default 20; 0 is rejected on every view;
+    /// a positive window has no effect on the windowless `map`)
     #[serde(default = "default_elements_limit")]
     pub limit: usize,
-    /// Skip this many items before applying `limit` (default 0)
+    /// Skip this many items before applying `limit` (default 0; no
+    /// effect on the windowless `map`)
     #[serde(default)]
     pub offset: Option<usize>,
 }

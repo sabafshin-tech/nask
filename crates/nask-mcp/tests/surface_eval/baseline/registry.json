@@ -5,8 +5,8 @@
   "tfidf_note": "cosine over tf*ln(N/df)",
   "bill_note": "UTF-8 bytes of compact serde_json of the full tool-record array (authoritative); tokens_est = ceil(bytes/4) labeled approximation",
   "tool_count": 23,
-  "bill_bytes": 77340,
-  "tokens_est_ceiled": 19335,
+  "bill_bytes": 77545,
+  "tokens_est_ceiled": 19387,
   "tools": [
     {
       "name": "archive_hydrate",
@@ -2186,7 +2186,7 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 344329,
+    "served_total_bytes": 345825,
     "entries": [
       {
         "uri": "nask://schema",
@@ -2216,7 +2216,7 @@
         "uri": "nask://guide/issues",
         "name": "Issues: statuses, transitions, and types",
         "description_bytes": 182,
-        "served_bytes": 7835
+        "served_bytes": 7901
       },
       {
         "uri": "nask://guide/docs",
@@ -2228,19 +2228,19 @@
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 8516
+        "served_bytes": 8555
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4114
+        "served_bytes": 4368
       },
       {
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 2676
+        "served_bytes": 2780
       },
       {
         "uri": "nask://guide/validation",
@@ -2264,7 +2264,7 @@
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3290
+        "served_bytes": 3285
       },
       {
         "uri": "nask://guide/mcp",
@@ -2276,13 +2276,13 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 16387
+        "served_bytes": 16980
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 90,
-        "served_bytes": 6462
+        "served_bytes": 6907
       },
       {
         "uri": "nask://reference/query-dsl",

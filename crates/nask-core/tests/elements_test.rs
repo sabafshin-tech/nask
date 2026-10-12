@@ -550,6 +550,26 @@ fn window_limit_zero_rejects_loudly() {
     assert!(error.to_string().contains("limit must be >= 1"), "{error}");
 }
 
+#[test]
+fn map_view_ignores_a_positive_window_and_limit_zero_rejects() {
+    let vault = temp_vault("map-window");
+    write_doc(&vault, "elements", &doc_with_elements());
+
+    // The catalogue is windowless: a positive limit/offset has no
+    // effect (the payload is a fixed, bounded catalogue).
+    let plain = elements(&vault, "elements", ElementView::Map, &[], WINDOW, 0).expect("map");
+    let windowed = elements(&vault, "elements", ElementView::Map, &[], 3, 2)
+        .expect("a positive window on map stays accepted");
+    assert_eq!(plain, windowed, "the window has no effect on the catalogue");
+
+    // `limit: 0` rejects loudly on every view — map included.
+    let error = elements(&vault, "elements", ElementView::Map, &[], 0, 0).unwrap_err();
+    assert!(
+        matches!(error, ElementsError::Paginate(PaginateError::LimitZero)),
+        "map must reject a zero limit through the shared seam: {error:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Loud rejections: unsupported combos, retired views, section misuse
 // ---------------------------------------------------------------------------

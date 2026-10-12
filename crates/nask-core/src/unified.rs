@@ -5015,7 +5015,8 @@ pub fn kind_of(vault: &crate::vault::Vault, reference: &str) -> Result<TargetKin
 pub enum ElementView {
     /// The target-scoped kind catalogue: the element kinds the resolved
     /// target serves, each with its section scoping. Whole-entity,
-    /// windowless, and tiny.
+    /// windowless, and tiny: a positive `limit`/`offset` has no effect
+    /// on it, while `limit: 0` rejects loudly on every view.
     Map,
     /// Fenced code blocks (docs only).
     Codeblock,
@@ -5361,7 +5362,9 @@ pub enum ElementsError {
 /// field-for-field faithful.
 ///
 /// `map` is the target-scoped kind catalogue, generated from
-/// [`ElementView::supports`] — the same gate this seam applies.
+/// [`ElementView::supports`] — the same gate this seam applies. It is
+/// windowless: a positive `limit`/`offset` has no effect on the
+/// catalogue, while `limit: 0` rejects loudly on every view.
 ///
 /// Section scoping exists only for the link/wikilink pair, which passes
 /// `section` straight to [`crate::edit_ops::link_list`] /
@@ -5370,8 +5373,9 @@ pub enum ElementsError {
 /// whole entity and rejects a non-empty section.
 ///
 /// The `limit`/`offset` window rides the shared [`paginate`] seam
-/// (`limit: 0` is the loud [`PaginateError::LimitZero`]); the result
-/// echoes the applied window beside the pre-window `total`.
+/// (`limit: 0` is the loud [`PaginateError::LimitZero`], validated for
+/// every view before the view dispatch); the result echoes the applied
+/// window beside the pre-window `total`.
 ///
 /// # Errors
 ///
@@ -5406,6 +5410,12 @@ pub fn elements(
         return Err(ElementsError::SectionUnsupported {
             element: view.wire_name(),
         });
+    }
+    // The window is validated for every view: a zero `limit` is loud
+    // misuse even on the windowless `map` catalogue, where a positive
+    // window is a documented no-op (the catalogue is inherently bounded).
+    if limit == 0 {
+        return Err(ElementsError::Paginate(PaginateError::LimitZero));
     }
     match kind {
         TargetKind::ImportedDoc => {

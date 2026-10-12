@@ -3945,6 +3945,59 @@ async fn elements_window_defaults_capped_and_limit_zero_rejects() -> anyhow::Res
     assert_eq!(json["offset"], 20, "{json:?}");
     assert_eq!(json["total"], 25, "{json:?}");
 
+    // The windowless `map` catalogue: limit: 0 rejects loudly there too
+    // (the shared seam validates the window before the view dispatch),
+    // while a positive window has no effect on it.
+    let map_plain = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "map"
+            }))),
+        )
+        .await?;
+    assert!(
+        !map_plain.is_error.unwrap_or(false),
+        "{}",
+        first_text(&map_plain)
+    );
+    let map_payload = map_plain.structured_content.expect("map");
+    assert_eq!(map_payload["view"], "map", "{map_payload:?}");
+
+    let map_zero = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "map", "limit": 0
+            }))),
+        )
+        .await?;
+    assert!(
+        map_zero.is_error.unwrap_or(false),
+        "map limit 0 must reject"
+    );
+    assert!(
+        first_text(&map_zero).contains("limit must be >= 1"),
+        "{}",
+        first_text(&map_zero)
+    );
+
+    let map_windowed = client
+        .call_tool(
+            CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                "target": "TEST-win001", "view": "map", "limit": 3, "offset": 2
+            }))),
+        )
+        .await?;
+    assert!(
+        !map_windowed.is_error.unwrap_or(false),
+        "{}",
+        first_text(&map_windowed)
+    );
+    assert_eq!(
+        map_windowed.structured_content.expect("map windowed"),
+        map_payload,
+        "a positive window has no effect on the catalogue"
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -12942,9 +12995,11 @@ async fn retired_read_family_deleted_and_unroutable() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<()> {
-    // The 11 element list tools are gone from the
-    // registry AND unroutable on the wire (call → error), while the
-    // fold successor `elements` IS live.
+    // The 12 element list tools are gone from the registry AND
+    // unroutable on the wire (call → error), while their capability
+    // successors stay live: this array's first seven kind leaves fold
+    // into `elements`, the comment pair routes to `comments`, and the
+    // supersede pair plus `issue_deps_list` route to `read`.
     const RETIRED: &[&str] = &[
         "doc_codeblock_list",
         "doc_details_list",
@@ -12952,11 +13007,12 @@ async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<
         "doc_wikilink_list",
         "doc_related_list",
         "issue_related_list",
-        "doc_supersedes_list",
-        "issue_supersedes_list",
+        "issue_subtask_list",
         "doc_comment_list",
         "issue_comment_list",
-        "issue_subtask_list",
+        "doc_supersedes_list",
+        "issue_supersedes_list",
+        "issue_deps_list",
     ];
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("list-family-retired"), "TEST")?).await;
@@ -12978,10 +13034,12 @@ async fn retired_element_list_family_deleted_and_unroutable() -> anyhow::Result<
             }
         }
     }
-    assert!(
-        names.contains(&"elements"),
-        "elements is the fold successor: {names:?}"
-    );
+    for successor in ["elements", "comments", "read"] {
+        assert!(
+            names.contains(&successor),
+            "{successor} is a fold successor: {names:?}"
+        );
+    }
     teardown(server_handle, client).await;
     Ok(())
 }

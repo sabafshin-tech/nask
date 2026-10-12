@@ -197,9 +197,11 @@ loudly. `section` (a root-anchored heading path) scopes the
 and reject a non-empty section.
 
 The listing takes a `limit`/`offset` window (default 20; `limit: 0`
-rejects loudly) and echoes both beside the pre-window `total`. The
-window bounds the number of items returned, not the size of an item:
-`codeblock` and `details` items carry full content.
+rejects loudly on every view) and echoes both beside the pre-window
+`total`. The window bounds the number of items returned, not the size
+of an item: `codeblock` and `details` items carry full content. The
+`map` catalogue is windowless: a positive `limit`/`offset` has no
+effect on it.
 
 The retired views reject loudly, naming their successor: `comment`
 points at the `comments` tool, and `supersedes`/`deps` point at the

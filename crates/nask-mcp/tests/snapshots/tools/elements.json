@@ -13,7 +13,7 @@
         "oneOf": [
           {
             "const": "map",
-            "description": "The target-scoped kind catalogue: the element kinds the resolved\ntarget serves, each with its section scoping. Whole-entity,\nwindowless, and tiny.",
+            "description": "The target-scoped kind catalogue: the element kinds the resolved\ntarget serves, each with its section scoping. Whole-entity,\nwindowless, and tiny: a positive `limit`/`offset` has no effect\non it, while `limit: 0` rejects loudly on every view.",
             "type": "string"
           },
           {
@@ -59,14 +59,14 @@
       },
       "limit": {
         "default": 20,
-        "description": "Maximum items returned (default 20; 0 is rejected)",
+        "description": "Maximum items returned (default 20; 0 is rejected on every view;\na positive window has no effect on the windowless `map`)",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
       },
       "offset": {
         "default": null,
-        "description": "Skip this many items before applying `limit` (default 0)",
+        "description": "Skip this many items before applying `limit` (default 0; no\neffect on the windowless `map`)",
         "format": "uint",
         "minimum": 0,
         "type": [

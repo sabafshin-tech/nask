@@ -503,7 +503,9 @@ fn stdio_smoke_folded_relationship_ops() {
     );
 
     // Surface census: the 10 relationships-mutation names are gone, the
-    // 11 list reads fold into `elements`, the 8-tool doc_read family
+    // 12 list reads route per capability (7 kind leaves fold into
+    // `elements`, the comment pair into `comments`, the supersede pair
+    // and `issue_deps_list` into `read`), the 8-tool doc_read family
     // folds into `read`'s view enum, and the edit description carries the
     // op-vocab summary within the 400-char budget.
     let list = exchange(stdin, &mut reader, 2, "tools/list", &serde_json::json!({}));
