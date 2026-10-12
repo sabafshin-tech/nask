@@ -34,7 +34,12 @@
 //!
 //! Stem matches are ambiguous when two files share a stem; the first node in
 //! path-sorted order wins. Fenced and indented code blocks are stripped
-//! before extraction — links inside code samples are not extracted.
+//! before extraction — links inside code samples are not extracted — and a
+//! managed `## Comments` span (a nask doc, a live or archived issue) is
+//! masked too: a comment body is raw markdown under element headings, and
+//! its links are comment content, never graph edges. A plain Markdown
+//! file's user `## Comments` section owns no managed span and keeps its
+//! links in the graph.
 //!
 //! # Standard markdown links
 //!
@@ -211,14 +216,21 @@ impl ArchivedNode {
     /// is config-derived ([`archived_node_path`]), so a
     /// custom `paths.issues` layout shows its archive under the
     /// configured tree.
+    ///
+    /// The record is an issue by definition, so a `## Comments` span in
+    /// its body is managed comment content: the span is masked before
+    /// extraction and its links stay out of the graph.
     #[must_use]
     pub fn from_issue(vault: &Vault, issue: &Issue) -> Self {
+        let masked = crate::comment::comments_span(&issue.body)
+            .map(|(start, end)| mask_span_content(&issue.body, start, end));
+        let body = masked.as_deref().unwrap_or(&issue.body);
         Self {
             id: issue.id.clone(),
             path: archived_node_path(vault, &issue.id),
             title: format!("{} (archived)", issue.title),
-            links: extract_wikilinks(&issue.body),
-            markdown_links: extract_markdown_links(&issue.body),
+            links: extract_wikilinks(body),
+            markdown_links: extract_markdown_links(body),
             related_issues: issue.related_issues.clone(),
             supersedes: issue.supersedes.clone(),
             blocked_by: issue.blocked_by.clone(),
@@ -1810,20 +1822,93 @@ fn derive_backlinks(
 /// The [`GraphNode`] for one file — the single node-builder the full
 /// build and the per-file incremental cells share, so both
 /// paths produce byte-identical nodes for the same `(path, text)`.
+///
+/// A managed `## Comments` span is masked before extraction: a comment
+/// body is raw markdown under element headings, and its links are comment
+/// content, never graph edges. The mask preserves byte offsets, so the
+/// positions the extraction reports for every other link stay valid in
+/// the original text.
 #[must_use]
 fn graph_node(path: &str, text: &str) -> GraphNode {
+    let masked = mask_managed_comments_span(path, text);
+    let body = masked.as_deref().unwrap_or(text);
     GraphNode {
         path: path.to_string(),
         id: extract_id(text),
         title: extract_title(path, text),
-        links: extract_wikilinks(text),
-        markdown_links: extract_markdown_links(text),
+        links: extract_wikilinks(body),
+        markdown_links: extract_markdown_links(body),
         related_issues: extract_frontmatter_list(text, "related_issues"),
         supersedes: extract_frontmatter_list(text, "supersedes"),
         blocked_by: extract_frontmatter_list(text, "blocked_by"),
         blocks: extract_frontmatter_list(text, "blocks"),
         status: extract_frontmatter_str(text, "status"),
     }
+}
+
+/// The comments-span mask of one scanned file, `None` when the file owns
+/// no managed span or carries none. The ownership test is the graph-side
+/// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc,
+/// a live or archived issue) owns a tool-written thread, so a plain
+/// Markdown file's user `## Comments` section is ordinary content and its
+/// links stay in the graph. Pure in `(path, text)`: the full build and
+/// the per-file incremental cells must agree byte-for-byte.
+#[must_use]
+fn mask_managed_comments_span(path: &str, text: &str) -> Option<String> {
+    if !manages_comments_span(path, text) {
+        return None;
+    }
+    let (start, end) = crate::comment::comments_span(text)?;
+    Some(mask_span_content(text, start, end))
+}
+
+/// Whether a file owns a managed `## Comments` span: it parses as a
+/// managed entity — a live issue (the resolver's own test) or a nask doc
+/// (frontmatter carrying the doc marker fields). The doc side is the
+/// schema-free field-presence half of the doc conformance check; the
+/// full check needs the vault schema, which this pure seam cannot reach.
+#[must_use]
+fn manages_comments_span(path: &str, text: &str) -> bool {
+    crate::issue::parse_issue(path, text).is_ok() || frontmatter_has_doc_markers(text)
+}
+
+/// Whether a file's frontmatter carries the nask-doc marker fields: the
+/// mandatory `type` plus the tool-maintained auto fields (`id`,
+/// `created`, `updated`), each a non-empty string. A doc without them is
+/// not nask-shaped — it is a plain file, and its user sections stay
+/// content.
+#[must_use]
+fn frontmatter_has_doc_markers(text: &str) -> bool {
+    let (frontmatter, _) = split_frontmatter(text).unwrap_or(("", text));
+    let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter) else {
+        return false;
+    };
+    ["type", "id", "created", "updated"].iter().all(|key| {
+        yaml.get(Value::String((*key).to_string()))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+/// The text with a span's bytes space-masked: every byte inside
+/// `start..end` except newlines becomes a space, so byte offsets and line
+/// numbers outside the span are unchanged (the mask shape
+/// [`crate::parse::strip_code`] and [`crate::parse::strip_html_comments`]
+/// use). Extraction over the masked text sees no link inside the span,
+/// while every offset it does report still maps to the original text.
+#[must_use]
+fn mask_span_content(text: &str, start: usize, end: usize) -> String {
+    let mut masked = String::with_capacity(text.len());
+    masked.push_str(&text[..start]);
+    for character in text[start..end].chars() {
+        if matches!(character, '\n' | '\r') {
+            masked.push(character);
+        } else {
+            masked.extend(std::iter::repeat_n(' ', character.len_utf8()));
+        }
+    }
+    masked.push_str(&text[end..]);
+    masked
 }
 
 /// A frontmatter string-list field of one file's content (absent or
