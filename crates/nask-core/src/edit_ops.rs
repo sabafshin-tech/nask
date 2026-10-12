@@ -373,11 +373,33 @@ pub(crate) fn span_write_refusal(body: &str, path: &[&str]) -> Option<String> {
     (continues || resolves_inside).then(|| span_door_message(path))
 }
 
+/// Whether an address-resolution read runs over a target kind that can
+/// own the managed `## Comments` span. The span is a managed-entity
+/// concept — docs, live issues, and archived records own one; plain
+/// Markdown carries no managed content, so a user section named
+/// `Comments` there is ordinary text and stays addressable (the address
+/// door has no subject on that kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanOwnership {
+    /// The target kind owns managed spans: the address door applies.
+    Managed,
+    /// The target kind owns no managed content: the door is skipped.
+    Unowned,
+}
+
 /// The span-door refusal message for an address-resolution path that names
 /// the managed `## Comments` heading and continues into it, or resolves
 /// strictly below it. Reads of the span heading itself stay served, so the
-/// heading-only path never refuses here.
-pub(crate) fn span_address_refusal(body: &str, path: &[&str]) -> Option<String> {
+/// heading-only path never refuses here. `None` when the target kind owns
+/// no managed span at all ([`SpanOwnership::Unowned`]).
+pub(crate) fn span_address_refusal(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Option<String> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     let (span_start, span_end) = crate::comment::comments_span(body)?;
     let continues = continues_into_comments_span(body, path, span_start);
     let resolves_below =
@@ -402,9 +424,14 @@ fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(),
 /// Refuse an address-resolution path that reaches into the managed
 /// `## Comments` span (the read form of the span door). Used by the
 /// section/table scanners; the slice resolver applies the same check over
-/// the target's text.
-pub(crate) fn reject_span_address(body: &str, path: &[&str]) -> Result<(), ParseError> {
-    if let Some(message) = span_address_refusal(body, path) {
+/// the target's text. Skipped entirely for a target kind that owns no
+/// managed span ([`SpanOwnership::Unowned`]).
+pub(crate) fn reject_span_address(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Result<(), ParseError> {
+    if let Some(message) = span_address_refusal(body, path, span) {
         return Err(ParseError::EditFailed {
             op: "read",
             message,
@@ -472,7 +499,11 @@ pub(crate) fn insert_block_into_section(
 ///
 /// [`ParseError::SectionNotFound`] when `path` (including an empty path)
 /// matches no section.
-pub fn section_read(body: &str, path: &[&str]) -> Result<String, ParseError> {
+pub fn section_read(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Result<String, ParseError> {
     // The default (empty) path targets the doc root — the
     // whole body content, from the first heading down.
     if path.is_empty() {
@@ -480,8 +511,9 @@ pub fn section_read(body: &str, path: &[&str]) -> Result<String, ParseError> {
     }
     // A path continuing into the managed `## Comments` span is refused at
     // the boundary with the address door; the span heading itself stays
-    // served, as one protected leaf.
-    reject_span_address(body, path)?;
+    // served, as one protected leaf. Target kinds that own no managed
+    // span skip the door (`SpanOwnership::Unowned`).
+    reject_span_address(body, path, span)?;
     let section = require_section(body, path)?;
     // The span heading's section runs to the shared span end — the
     // terminator heading, or the body end — never the truncating
@@ -1124,11 +1156,16 @@ fn require_table(body: &str, section_path: &[&str]) -> Result<Table, ParseError>
 ///
 /// - [`ParseError::SectionNotFound`] when `section_path` matches nothing.
 /// - [`ParseError::TableNotFound`] when the section contains no table.
-pub fn table_rows(body: &str, section_path: &[&str]) -> Result<Vec<Vec<String>>, ParseError> {
+pub fn table_rows(
+    body: &str,
+    section_path: &[&str],
+    span: SpanOwnership,
+) -> Result<Vec<Vec<String>>, ParseError> {
     // The read face of the table scanner takes the same span door as the
     // section scanner: a path reaching into the managed `## Comments`
-    // span is refused at the boundary.
-    reject_span_address(body, section_path)?;
+    // span is refused at the boundary — except on target kinds that own
+    // no managed span (`SpanOwnership::Unowned`).
+    reject_span_address(body, section_path, span)?;
     let table = require_table(body, section_path)?;
     let mut rows = Vec::with_capacity(table.rows.len() + 1);
     rows.push(table.header);

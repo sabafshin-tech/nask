@@ -1048,12 +1048,19 @@ fn slice_view(
         // A span-continuing section path is refused FIRST: the map's
         // leaf-resolution heuristics must never serve a path below the
         // managed `## Comments` span (the span is a tool-owned thread,
-        // not part of the document section model).
+        // not part of the document section model). The door is keyed on
+        // the resolved kind's span ownership: plain Markdown owns no
+        // managed span, so its user sections named `Comments` stay
+        // addressable.
         let target = crate::target::resolve(vault, reference)?;
         let snapshot = crate::edit_batch::Snapshot::read(vault, &target)
             .map_err(UnifiedReadError::Snapshot)?;
         let refs: Vec<&str> = options.section.iter().map(String::as_str).collect();
-        if let Some(message) = crate::edit_ops::span_address_refusal(snapshot.text(), &refs) {
+        if let Some(message) = crate::edit_ops::span_address_refusal(
+            snapshot.text(),
+            &refs,
+            span_ownership(target.kind()),
+        ) {
             return Err(ReadViewError::Invalid {
                 view: ReadView::Slice,
                 message,
@@ -2423,13 +2430,27 @@ fn canonical_text(
     }
 }
 
+/// The span-door scope of an address-resolution read, keyed on the
+/// resolved target kind: docs, live issues, and archived records own the
+/// managed `## Comments` span; plain Markdown owns no managed content,
+/// so its user sections named `Comments` stay addressable (the door has
+/// no subject on that kind).
+fn span_ownership(kind: TargetKind) -> crate::edit_ops::SpanOwnership {
+    if kind == TargetKind::PlainMarkdown {
+        crate::edit_ops::SpanOwnership::Unowned
+    } else {
+        crate::edit_ops::SpanOwnership::Managed
+    }
+}
+
 /// Render the `section` view over the shared section scanner (empty
 /// paths and unmatched paths error there — the retired contract). The
 /// scanner runs over the target's canonical text, so docs (the parsed
 /// body), live and archived issues (the rendered issue), and plain
 /// Markdown all serve. A path reaching into the managed `## Comments`
 /// span refuses before not-found resolution — the read form of the span
-/// door, the boundary with one door (`comments` op `show`).
+/// door, the boundary with one door (`comments` op `show`) — on the
+/// kinds that own a managed span.
 fn section_view(
     vault: &crate::vault::Vault,
     reference: &str,
@@ -2438,7 +2459,8 @@ fn section_view(
 ) -> Result<DocSectionResult, ReadViewError> {
     let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let content = crate::edit_ops::section_read(&canonical.text, &path)?;
+    let content =
+        crate::edit_ops::section_read(&canonical.text, &path, span_ownership(target.kind()))?;
     Ok(DocSectionResult {
         id: canonical.id,
         content,
@@ -2451,7 +2473,8 @@ fn section_view(
 /// below the header; `hi` past the last row clamps, `lo` beyond the
 /// rows is an out-of-bounds error naming the count). The scanner runs
 /// over the target's canonical text (one resolution, shared with
-/// `section`), and the span door refuses before not-found resolution.
+/// `section`), and the span door refuses before not-found resolution on
+/// the kinds that own a managed span.
 fn table_view(
     vault: &crate::vault::Vault,
     reference: &str,
@@ -2461,7 +2484,8 @@ fn table_view(
 ) -> Result<DocTableResult, ReadViewError> {
     let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let all = crate::edit_ops::table_rows(&canonical.text, &path)?;
+    let all =
+        crate::edit_ops::table_rows(&canonical.text, &path, span_ownership(target.kind()))?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
     let data: Vec<Vec<String>> = iterator.collect();
