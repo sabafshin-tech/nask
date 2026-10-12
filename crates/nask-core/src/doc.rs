@@ -30,6 +30,7 @@ use serde_yaml::{Mapping, Value};
 use thiserror::Error;
 
 use crate::conformance;
+use crate::edit_ops::SpanOwnership;
 use crate::issue;
 use crate::parse::{self, Document, ParseError};
 use crate::schema::{self, AUTO_FIELDS, DocSchema, FieldKind, SchemaError};
@@ -2486,8 +2487,16 @@ fn plan_inbound_rewrites(
                     // a file nask does not own.
                     let source_doc = read_doc(vault, &source_os.display().to_string())?;
                     let body = source_doc.doc.body.clone();
-                    let rewritten_body =
-                        rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph);
+                    // A plain file owns no managed span: its user
+                    // `## Comments` links are graph edges like any other.
+                    let rewritten_body = rewrite_inbound_links(
+                        &body,
+                        &source_rel,
+                        old_rel,
+                        new_rel,
+                        &graph,
+                        SpanOwnership::Unowned,
+                    );
                     if rewritten_body == body {
                         continue;
                     }
@@ -2513,7 +2522,17 @@ fn plan_inbound_rewrites(
                     )
                 }
             };
-        let rewritten = rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph);
+        // Managed kinds (a nask doc's body, a live issue's tail-excluded
+        // body): a `## Comments` span in the body is verbatim comment
+        // content and is never a rewrite target.
+        let rewritten = rewrite_inbound_links(
+            &body,
+            &source_rel,
+            old_rel,
+            new_rel,
+            &graph,
+            SpanOwnership::Managed,
+        );
         if rewritten == body {
             // No link in this file actually named the moved doc (the
             // graph may report a backlink from a code-fenced block its
@@ -2691,6 +2710,15 @@ pub fn plan_inbound_rewrites_for_test(
 /// so a rewrite and a lint finding cannot disagree about which link names
 /// the target.
 ///
+/// A managed `## Comments` span (`span` is [`SpanOwnership::Managed`]) is
+/// never a rewrite target: a comment body is verbatim comment content,
+/// and the rewrite's mandate is the graph's inbound set, which carries no
+/// span links. Links overlapping the span — a straddling link included —
+/// are skipped, so a span-only-link file and the span portion of an
+/// outside-inbound file are treated identically. A plain file's user
+/// `## Comments` section ([`SpanOwnership::Unowned`]) is ordinary content
+/// and its links are rewritten like any other.
+///
 /// The replacement preserves byte offsets where possible: the rewrite is
 /// applied right-to-left so earlier offsets stay valid. The trimmed field
 /// lengths (`link.label.len()`, `link.uri.len()`, `link.target.len()`)
@@ -2709,6 +2737,7 @@ fn rewrite_inbound_links(
     old_path: &str,
     new_path: &str,
     graph: &crate::graph::Graph,
+    span: SpanOwnership,
 ) -> String {
     let new_stem = std::path::Path::new(new_path)
         .file_stem()
@@ -2716,9 +2745,21 @@ fn rewrite_inbound_links(
         .unwrap_or("")
         .to_string();
     let mut out = body.to_string();
+    // The managed span's range is re-derived per pass: a rewrite to the
+    // left of the span shifts its offsets, and right-to-left processing
+    // within a pass keeps the extracted offsets valid against the range
+    // the same pass read.
+    let managed_span = |text: &str| match span {
+        SpanOwnership::Managed => crate::comment::comments_span(text),
+        SpanOwnership::Unowned => None,
+    };
     // Markdown links first (right-to-left to keep earlier offsets valid).
     let md_links = parse::extract_markdown_links(&out);
+    let md_span = managed_span(&out);
     for link in md_links.iter().rev() {
+        if in_comments_span(md_span, link.start, link.end) {
+            continue;
+        }
         if !graph.md_link_names_path(&link.uri, source_path, old_path) {
             continue;
         }
@@ -2742,7 +2783,11 @@ fn rewrite_inbound_links(
     }
     // Wikilinks (right-to-left).
     let wikilinks = parse::extract_wikilinks(&out);
+    let wiki_span = managed_span(&out);
     for link in wikilinks.iter().rev() {
+        if in_comments_span(wiki_span, link.start, link.end) {
+            continue;
+        }
         if graph.resolve_target(&link.target) != Some(old_path) {
             continue;
         }
@@ -2758,6 +2803,14 @@ fn rewrite_inbound_links(
         out.replace_range(target_open..target_close, &new_stem);
     }
     out
+}
+
+/// Whether a link range overlaps the managed comments span — wholly or
+/// partly, so a link straddling the span boundary is skipped too (its
+/// replacement bytes could land inside the span). `None` means the body
+/// owns no managed span and every link is rewritable.
+fn in_comments_span(span: Option<(usize, usize)>, start: usize, end: usize) -> bool {
+    span.is_some_and(|(span_start, span_end)| start < span_end && span_start < end)
 }
 
 /// The fragment of a markdown destination (`#section`, `""` when it
