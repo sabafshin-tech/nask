@@ -379,14 +379,22 @@ async fn gate2_code_and_links_member_match_on_multi_value_docs() -> anyhow::Resu
     // so the fence is seeded in the body rather than by the thread
     // serialization.
     let commented = create_doc(&client, "Commented", "").await;
-    let version = read_version(&client, &commented).await;
-    edit_element_op(
-        &client,
-        &commented,
-        &version,
-        json!({"op": "comment_add", "body": "Please review the migration plan.\n\n```yaml\nkey: value\n```\n"}),
-    )
-    .await;
+    // The comment write travels through the `comments` tool (the one
+    // door for comment content).
+    let _ = read_version(&client, &commented).await;
+    let added = client
+        .call_tool(
+            CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                "target": commented,
+                "op": "add",
+                "body": "Please review the migration plan.\n\n```yaml\nkey: value\n```\n",
+            }))),
+        )
+        .await;
+    assert!(
+        added.is_ok_and(|result| !result.is_error.unwrap_or(false)),
+        "the comment body must land"
+    );
     let hits = search_hits(&client, "code:yaml").await;
     assert_eq!(
         hits.iter()

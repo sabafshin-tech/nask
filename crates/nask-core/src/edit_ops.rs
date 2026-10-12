@@ -364,8 +364,12 @@ fn continues_into_comments_span(body: &str, path: &[&str], span_start: usize) ->
 /// the managed `## Comments` heading and continues into it — a nonexistent
 /// element id included — or resolves into the span (the span heading itself
 /// included: on a write it is the span). `None` when the path is outside
-/// the span.
-pub(crate) fn span_write_refusal(body: &str, path: &[&str]) -> Option<String> {
+/// the span, or when the target kind owns no managed span at all
+/// ([`SpanOwnership::Unowned`]).
+pub(crate) fn span_write_refusal(body: &str, path: &[&str], span: SpanOwnership) -> Option<String> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     let (span_start, span_end) = crate::comment::comments_span(body)?;
     let continues = continues_into_comments_span(body, path, span_start);
     let resolves_inside =
@@ -373,11 +377,49 @@ pub(crate) fn span_write_refusal(body: &str, path: &[&str]) -> Option<String> {
     (continues || resolves_inside).then(|| span_door_message(path))
 }
 
+/// Whether an address-resolution read runs over a target kind that can
+/// own the managed `## Comments` span. The span is a managed-entity
+/// concept — docs, live issues, and archived records own one; plain
+/// Markdown carries no managed content, so a user section named
+/// `Comments` there is ordinary text and stays addressable (the address
+/// door has no subject on that kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanOwnership {
+    /// The target kind owns managed spans: the address door applies.
+    Managed,
+    /// The target kind owns no managed content: the door is skipped.
+    Unowned,
+}
+
+impl SpanOwnership {
+    /// The span ownership of a resolved target kind: docs, live issues,
+    /// and archived records own the managed `## Comments` span; plain
+    /// Markdown owns no managed content, so its user sections named
+    /// `Comments` stay addressable (the doors have no subject on that
+    /// kind).
+    #[must_use]
+    pub const fn for_kind(kind: crate::target::TargetKind) -> Self {
+        if matches!(kind, crate::target::TargetKind::PlainMarkdown) {
+            Self::Unowned
+        } else {
+            Self::Managed
+        }
+    }
+}
+
 /// The span-door refusal message for an address-resolution path that names
 /// the managed `## Comments` heading and continues into it, or resolves
 /// strictly below it. Reads of the span heading itself stay served, so the
-/// heading-only path never refuses here.
-pub(crate) fn span_address_refusal(body: &str, path: &[&str]) -> Option<String> {
+/// heading-only path never refuses here. `None` when the target kind owns
+/// no managed span at all ([`SpanOwnership::Unowned`]).
+pub(crate) fn span_address_refusal(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Option<String> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     let (span_start, span_end) = crate::comment::comments_span(body)?;
     let continues = continues_into_comments_span(body, path, span_start);
     let resolves_below =
@@ -389,11 +431,12 @@ pub(crate) fn span_address_refusal(body: &str, path: &[&str]) -> Option<String> 
 /// `## Comments` span. Fires for any path that names the span heading and
 /// continues — a nonexistent element id included — and for any path whose
 /// resolved section starts inside the span. Reads keep their own path and
-/// stay served; only the mutating seam is guarded. The clamp
+/// stay served; only the mutating seam is guarded. The typed (element) ops
+/// apply to managed kinds only, so the door stays armed here. The clamp
 /// [`tail_clamped_end`] is for content sections whose range includes the
 /// tail children, never for a target inside the tail.
 fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(), ParseError> {
-    if let Some(message) = span_write_refusal(body, path) {
+    if let Some(message) = span_write_refusal(body, path, SpanOwnership::Managed) {
         return Err(ParseError::EditFailed { op, message });
     }
     Ok(())
@@ -402,9 +445,14 @@ fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(),
 /// Refuse an address-resolution path that reaches into the managed
 /// `## Comments` span (the read form of the span door). Used by the
 /// section/table scanners; the slice resolver applies the same check over
-/// the target's text.
-pub(crate) fn reject_span_address(body: &str, path: &[&str]) -> Result<(), ParseError> {
-    if let Some(message) = span_address_refusal(body, path) {
+/// the target's text. Skipped entirely for a target kind that owns no
+/// managed span ([`SpanOwnership::Unowned`]).
+pub(crate) fn reject_span_address(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Result<(), ParseError> {
+    if let Some(message) = span_address_refusal(body, path, span) {
         return Err(ParseError::EditFailed {
             op: "read",
             message,
@@ -472,7 +520,7 @@ pub(crate) fn insert_block_into_section(
 ///
 /// [`ParseError::SectionNotFound`] when `path` (including an empty path)
 /// matches no section.
-pub fn section_read(body: &str, path: &[&str]) -> Result<String, ParseError> {
+pub fn section_read(body: &str, path: &[&str], span: SpanOwnership) -> Result<String, ParseError> {
     // The default (empty) path targets the doc root — the
     // whole body content, from the first heading down.
     if path.is_empty() {
@@ -480,15 +528,23 @@ pub fn section_read(body: &str, path: &[&str]) -> Result<String, ParseError> {
     }
     // A path continuing into the managed `## Comments` span is refused at
     // the boundary with the address door; the span heading itself stays
-    // served, as one protected leaf.
-    reject_span_address(body, path)?;
+    // served, as one protected leaf. Target kinds that own no managed
+    // span skip the door (`SpanOwnership::Unowned`).
+    reject_span_address(body, path, span)?;
     let section = require_section(body, path)?;
-    // The span heading's section runs to the shared span end — the
-    // terminator heading, or the body end — never the truncating
-    // heading-tree range a body heading line would compute.
-    let end = crate::comment::comments_span(body)
-        .filter(|(span_start, _)| *span_start == section.start)
-        .map_or(section.end, |(_, span_end)| span_end);
+    // The managed span heading's section runs to the shared span end —
+    // the terminator heading, or the body end — never the truncating
+    // heading-tree range a body heading line would compute. A plain
+    // Markdown target owns no managed span; the scan would match the
+    // user's `## Comments` heading and swallow every following sibling,
+    // so the extension applies to managed kinds only.
+    let end = if span == SpanOwnership::Managed {
+        crate::comment::comments_span(body)
+            .filter(|(span_start, _)| *span_start == section.start)
+            .map_or(section.end, |(_, span_end)| span_end)
+    } else {
+        section.end
+    };
     Ok(body[section.start..end].to_string())
 }
 
@@ -1124,11 +1180,16 @@ fn require_table(body: &str, section_path: &[&str]) -> Result<Table, ParseError>
 ///
 /// - [`ParseError::SectionNotFound`] when `section_path` matches nothing.
 /// - [`ParseError::TableNotFound`] when the section contains no table.
-pub fn table_rows(body: &str, section_path: &[&str]) -> Result<Vec<Vec<String>>, ParseError> {
+pub fn table_rows(
+    body: &str,
+    section_path: &[&str],
+    span: SpanOwnership,
+) -> Result<Vec<Vec<String>>, ParseError> {
     // The read face of the table scanner takes the same span door as the
     // section scanner: a path reaching into the managed `## Comments`
-    // span is refused at the boundary.
-    reject_span_address(body, section_path)?;
+    // span is refused at the boundary — except on target kinds that own
+    // no managed span (`SpanOwnership::Unowned`).
+    reject_span_address(body, section_path, span)?;
     let table = require_table(body, section_path)?;
     let mut rows = Vec::with_capacity(table.rows.len() + 1);
     rows.push(table.header);

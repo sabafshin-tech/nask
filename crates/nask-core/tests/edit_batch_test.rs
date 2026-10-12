@@ -853,6 +853,45 @@ fn plain_markdown_keeps_existing_lint_findings_but_rejects_new_ones() {
 }
 
 #[test]
+fn plain_markdown_details_damage_refuses_like_the_control() {
+    // A user `## Comments` heading on a plain target is ordinary content:
+    // an edit introducing a stray `</details>` (or an unclosed
+    // `<details>`) under it must refuse with the fold-integrity error,
+    // exactly like the byte-identical edit on the control without the
+    // heading. The bare-span tolerance is managed-kind only.
+    for (label, text, line) in [
+        ("probe", "# Details Probe\n\n## Comments\n\nuser text\n", 5),
+        ("control", "# Details Control\n\nuser text\n", 3),
+    ] {
+        for (shape, payload) in [
+            ("stray closer", "user text\n</details>"),
+            ("unclosed opener", "user text\n<details>"),
+        ] {
+            let snapshot = plain_snapshot(text);
+            let error = apply_batch(
+                &snapshot,
+                &batch(
+                    &snapshot,
+                    vec![EditOperation::update(
+                        EditTarget::Lines {
+                            start: line,
+                            end: line,
+                        },
+                        payload,
+                    )],
+                ),
+            )
+            .expect_err(&format!("{label} {shape}: damage must be refused"));
+            let message = error.to_string();
+            assert!(
+                message.contains("damage"),
+                "{label} {shape}: the fold-integrity error must name the damage: {message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn typed_batch_applies_section_delete_and_warns_on_the_conformance_delta() {
     // Deleting a required section introduces a conformance Error — a
     // demoted artifact finding, not a structural failure — so the write

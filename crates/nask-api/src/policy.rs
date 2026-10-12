@@ -419,10 +419,10 @@ pub const EDIT_OP_POLICY: &[PolicyRow] = &[
     row("supersedes_remove", PolicyClass::Mandatory),
     row("deps_add", PolicyClass::Mandatory),
     row("deps_remove", PolicyClass::Mandatory),
-    row("comment_add", PolicyClass::OptionalHonoured),
-    // `comment_update` replaces an existing comment's body — the
-    // whole-object/write class (mandatory).
-    row("comment_update", PolicyClass::Mandatory),
+    // The comment-write pair (`comment_add` / `comment_update`) is NOT an
+    // edit-wire op: comment content is written through the `comments`
+    // tool alone, whose surface row carries the mode-dependent class.
+    // The ops remain internal seams for the tool and the CLI porcelain.
     // `line_insert`: an anchored insert is relaxed, the line-number form
     // is a coordinate splice (mode-dependent). `line_replace` /
     // `line_remove` stay mandatory.
@@ -520,12 +520,20 @@ pub struct CliOpLink {
 /// The porcelain → op links for the CLI rows whose class is not covered
 /// by a `PARITY` pair or an MCP surface row.
 ///
-/// The append/insert family travels through the porcelain verbs
-/// (`nask doc comment add` ⇄ `comment_add`), and the mode-dependent adds
+/// The append/insert family travels through the porcelain verbs and
+/// links to its op rows (e.g. `nask doc callout add` ⇄ `callout_add`);
+/// the mode-dependent adds
 /// (`doc codeblock add`, `doc details add`, `doc line insert`) link to
 /// their op rows. The mode-dependent CLI links carry the op row's
 /// `ModeDependent` class as their surface class (their forms are covered
 /// by [`MODE_DEPENDENT_SPLITS`] on the op rows).
+///
+/// The comment-add porcelain leaves (`doc/comment/add`,
+/// `issue/comment/add`) are deliberately NOT linked: the comment-write
+/// ops left the `edit` wire (comment content is written through the
+/// `comments` tool alone), so there is no op row to bind — the leaf
+/// rows' class stands as the mutability data and `check_wiring` still
+/// cross-checks it against the exposed `--expect-version` field.
 ///
 /// Leaves whose class has an independent signal — `doc/rename` (a
 /// mandatory lifecycle op whose MCP pair [`MCP_POLICY`] row is
@@ -538,10 +546,6 @@ pub const CLI_OP_LINKS: &[CliOpLink] = &[
     CliOpLink {
         cli: "doc/callout/add",
         op: "callout_add",
-    },
-    CliOpLink {
-        cli: "doc/comment/add",
-        op: "comment_add",
     },
     CliOpLink {
         cli: "doc/item/add",
@@ -566,10 +570,6 @@ pub const CLI_OP_LINKS: &[CliOpLink] = &[
     CliOpLink {
         cli: "doc/wikilink/add",
         op: "wikilink_add",
-    },
-    CliOpLink {
-        cli: "issue/comment/add",
-        op: "comment_add",
     },
     CliOpLink {
         cli: "issue/related/add",
@@ -1052,8 +1052,10 @@ mod tests {
     fn edit_op_class_resolves_the_table_and_rejects_unknown_tags() {
         assert_eq!(
             edit_op_class("comment_add"),
-            Some(PolicyClass::OptionalHonoured)
+            None,
+            "the comment-write pair retired from the edit wire"
         );
+        assert_eq!(edit_op_class("comment_update"), None);
         assert_eq!(
             edit_op_class("frontmatter_set"),
             Some(PolicyClass::Mandatory)
@@ -1143,7 +1145,7 @@ mod tests {
     fn a_cli_link_class_disagreement_drifts() {
         let link = CLI_OP_LINKS
             .iter()
-            .find(|link| link.cli == "doc/comment/add")
+            .find(|link| link.cli == "doc/callout/add")
             .expect("the link is declared");
         assert!(
             check_cli_link(
@@ -1156,9 +1158,9 @@ mod tests {
         );
         let drifts = check_cli_link(link, PolicyClass::Mandatory, PolicyClass::OptionalHonoured);
         assert_eq!(drifts.len(), 1, "the disagreement drifts: {drifts:?}");
-        assert_eq!(drifts[0].surface, "doc/comment/add");
+        assert_eq!(drifts[0].surface, "doc/callout/add");
         assert!(
-            drifts[0].detail.contains("comment_add"),
+            drifts[0].detail.contains("callout_add"),
             "the drift names the op row: {}",
             drifts[0].detail
         );

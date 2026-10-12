@@ -44,7 +44,8 @@ lint](../config/conformance.md).
 fenced-YAML) are tool-managed and protected: editing or removing
 managed content, or the managed frontmatter fields (`id`, `type`,
 `title`, `created`, `updated`), rejects loudly. Mutate them through the
-element ops (`related_add`, `comment_add`, ...) instead. The auto
+element ops (`related_add`, ...) or the `comments` tool for the
+`## Comments` thread. The auto
 `## Table of Contents` and decimal heading numbering are per-type
 opt-in toggles under `doc_sections:`.
 

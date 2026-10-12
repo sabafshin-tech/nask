@@ -632,12 +632,9 @@ async fn comments_show_selects_one_comment_and_gates_correctly() -> anyhow::Resu
 
     let mut version = read_version(&client, &id).await?;
     let big = "x".repeat(2_400);
-    let added = call_edit_elements(
+    let added = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": big }]),
-        false,
+        json!({"target": &id, "op": "add", "body": big, "expect_version": version}),
     )
     .await?;
     assert!(!added.is_error.unwrap_or(false), "{}", first_text(&added));
@@ -645,12 +642,15 @@ async fn comments_show_selects_one_comment_and_gates_correctly() -> anyhow::Resu
         .as_str()
         .expect("version")
         .to_string();
-    let replied = call_edit_elements(
+    let replied = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "reply body", "reply_to": "c1" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "reply body",
+            "reply_to": "c1",
+            "expect_version": version,
+        }),
     )
     .await?;
     assert!(
@@ -676,10 +676,14 @@ async fn comments_show_selects_one_comment_and_gates_correctly() -> anyhow::Resu
     );
     let payload = selected.structured_content.clone().expect("structured");
     let comments = payload["comments"].as_array().expect("comments");
-    assert_eq!(comments.len(), 1, "one selected comment: {payload}");
+    // The index carries the selection and its reply entry, identity and
+    // attribution only (the body rides `comment`).
+    assert_eq!(comments.len(), 2, "selected index: {payload}");
     assert_eq!(comments[0]["id"], "c1");
-    assert_eq!(comments[0]["replies"][0]["id"], "c1-r1");
-    // The single-comment arm mirrors the selection.
+    assert_eq!(comments[0].get("reply_to"), None, "{payload}");
+    assert_eq!(comments[1]["id"], "c1-r1");
+    assert_eq!(comments[1]["reply_to"], "c1", "{payload}");
+    // The single-comment arm mirrors the selection verbatim.
     assert_eq!(payload["comment"]["id"], "c1", "{payload}");
     assert_eq!(payload["op"], "show", "{payload}");
 
@@ -1242,6 +1246,46 @@ async fn read_tool_accepts_issue_plain_and_archived_targets() -> anyhow::Result<
     let archived_json = archived_read.structured_content.expect("archived read");
     assert_eq!(archived_json["target"], "archived");
     assert_eq!(archived_json["id"], issue_id);
+
+    // The archived record serves the extended views through the same
+    // canonical resolution: `section` over its rendered form, `links`
+    // over its graph node (the archived pseudo-path), with the orphan
+    // status really computed (the record links nothing).
+    let archived_section = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "section", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(
+        !archived_section.is_error.unwrap_or(false),
+        "section serves an archived record: {}",
+        first_text(&archived_section)
+    );
+    let archived_section_json = archived_section
+        .structured_content
+        .expect("archived section");
+    assert_eq!(archived_section_json["view"], "section");
+    assert_eq!(archived_section_json["id"], issue_id);
+    let archived_links = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "links"}))),
+        )
+        .await?;
+    assert!(
+        !archived_links.is_error.unwrap_or(false),
+        "links serves an archived record: {}",
+        first_text(&archived_links)
+    );
+    let archived_links_json = archived_links.structured_content.expect("archived links");
+    assert_eq!(archived_links_json["view"], "links");
+    assert_eq!(archived_links_json["id"], issue_id);
+    assert_eq!(
+        archived_links_json["orphans"], true,
+        "{archived_links_json}"
+    );
 
     teardown(server_handle, client).await;
     Ok(())
@@ -4533,8 +4577,8 @@ async fn edit_line_op_stale_version_precedes_missing_anchor_error() -> anyhow::R
 
 #[tokio::test]
 async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
-    // The comment mutation routes through the
-    // unified `edit` tool's `comment_add` element op; the READ stays.
+    // The comment mutation routes through the `comments` tool's `add`
+    // op (the one door for comment content).
     let root = temp_vault_with_actor("comments", "mcp-commenter");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
@@ -4560,35 +4604,37 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     // Deterministic author for the comment (the chain's NASK_ACTOR
     // stage; the same pattern as issue_subtask_set's test).
 
-    // Comment mutators require the caller version. Capture
-    // it after create and pass it on every comment add.
+    // Comment mutators travel through the `comments` tool (the one door
+    // for comment content). Capture the token after create and pass it
+    // on every comment add.
     let mut version = read_version(&client, &id).await?;
-    let added = call_edit_elements(
+    let added = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "First question" }]),
-        false,
+        json!({"target": &id, "op": "add", "body": "First question", "expect_version": version}),
     )
     .await?;
     assert!(!added.is_error.unwrap_or(false), "{}", first_text(&added));
     let added_json = added.structured_content.expect("structured content");
-    assert!(
-        added_json["elements"][0]["details"][0]
-            .as_str()
-            .expect("phrase")
-            .contains("comment c1 added by mcp-commenter"),
-        "{:?}",
-        added_json["elements"][0]["details"]
+    assert_eq!(added_json["comment"]["id"], "c1", "{added_json}");
+    assert_eq!(
+        added_json["comment"]["body"], "First question",
+        "{added_json}"
+    );
+    assert_eq!(
+        added_json["comment"]["author"], "mcp-commenter",
+        "{added_json}"
     );
     version = added_json["version"].as_str().expect("version").to_string();
 
-    let replied = call_edit_elements(
+    let replied = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "Good answer", "reply_to": "c1" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "Good answer",
+            "reply_to": "c1",
+            "expect_version": version,
+        }),
     )
     .await?;
     assert!(
@@ -4597,14 +4643,7 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
         first_text(&replied)
     );
     let replied_json = replied.structured_content.expect("structured content");
-    assert!(
-        replied_json["elements"][0]["details"][0]
-            .as_str()
-            .expect("phrase")
-            .contains("comment c1-r1 (reply to c1) added by mcp-commenter"),
-        "{:?}",
-        replied_json["elements"][0]["details"]
-    );
+    assert_eq!(replied_json["comment"]["id"], "c1-r1", "{replied_json}");
     version = replied_json["version"]
         .as_str()
         .expect("version")
@@ -4619,15 +4658,36 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let list_json = listed.structured_content.expect("structured content");
     let comments = list_json["comments"].as_array().expect("comments array");
-    assert_eq!(comments.len(), 1);
+    // The index is flat and index-only: one entry per comment (replies
+    // carry their parent link), bodies excluded.
+    assert_eq!(comments.len(), 2);
     assert_eq!(comments[0]["id"], "c1");
-    assert_eq!(comments[0]["body"], "First question");
     assert_eq!(comments[0]["author"], "mcp-commenter");
-    let reply_list = comments[0]["replies"].as_array().expect("replies");
-    assert_eq!(reply_list.len(), 1);
-    assert_eq!(reply_list[0]["id"], "c1-r1");
-    assert_eq!(reply_list[0]["body"], "Good answer");
+    assert_eq!(comments[0].get("body"), None, "{list_json}");
+    assert_eq!(comments[1]["id"], "c1-r1");
+    assert_eq!(comments[1]["reply_to"], "c1", "{list_json}");
+    assert_eq!(list_json["total"], 2, "{list_json}");
+    assert_eq!(list_json["limit"], 20, "the wire default caps the window");
     assert_eq!(list_json["version"], version);
+
+    // Bodies read back through `show`.
+    let shown = call_comments(
+        &client,
+        json!({"target": &id, "op": "show", "comment_id": "c1"}),
+    )
+    .await?;
+    let shown_json = shown.structured_content.expect("structured content");
+    assert_eq!(
+        shown_json["comment"]["body"], "First question",
+        "{shown_json}"
+    );
+    let reply_shown = call_comments(
+        &client,
+        json!({"target": &id, "op": "show", "comment_id": "c1-r1"}),
+    )
+    .await?;
+    let reply_json = reply_shown.structured_content.expect("structured content");
+    assert_eq!(reply_json["comment"]["body"], "Good answer", "{reply_json}");
 
     // The file carries the canonical anchored-markdown section: the element
     // headings, the attribution line with the author, and the reply as a
@@ -4645,15 +4705,8 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
         "author from the chain: {file}"
     );
 
-    // An empty body is a loud, per-op rejection.
-    let empty = call_edit_elements(
-        &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "   " }]),
-        false,
-    )
-    .await?;
+    // An empty body is a loud rejection through the comments tool.
+    let empty = call_comments(&client, json!({"target": &id, "op": "add", "body": "   "})).await?;
     assert!(empty.is_error.unwrap_or(false), "empty body must fail");
     assert!(
         first_text(&empty).contains("empty"),
@@ -4662,12 +4715,9 @@ async fn doc_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     );
 
     // A reply to a nested reply is rejected (one level deep).
-    let nested = call_edit_elements(
+    let nested = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "too deep", "reply_to": "c1-r1" }]),
-        false,
+        json!({"target": &id, "op": "add", "body": "too deep", "reply_to": "c1-r1"}),
     )
     .await?;
     assert!(nested.is_error.unwrap_or(false), "nested reply must fail");
@@ -5011,7 +5061,7 @@ async fn doc_section_mutators_reject_missing_and_stale_versions_before_target() 
 
 // Element wrappers: each tool (item_add,
 // callout_add, link_add/edit/remove, wikilink_add/edit/remove,
-// codeblock_add/edit/remove, details_add/edit/remove, comment_add,
+// codeblock_add/edit/remove, details_add/edit/remove,
 // frontmatter_set/set_json/remove, category_set) MUST require a
 // caller `version`; a missing token is a JSON-Schema validation
 // error and a stale token is a tool-level error before any write.
@@ -5533,14 +5583,16 @@ async fn doc_comment_add_rejects_stale_version() -> anyhow::Result<()> {
         .expect("doc id")
         .to_string();
 
-    // A stale token must reject with the per-op verdict shape carrying
-    // both tokens (the folded route of the retired preflight).
-    let stale = call_edit_elements(
+    // A stale token must reject through the comments seam's mutation
+    // gate, carrying both tokens.
+    let stale = call_comments(
         &client,
-        &id,
-        "stale-token",
-        json!([{ "op": "comment_add", "body": "too late" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "too late",
+            "expect_version": "stale-token",
+        }),
     )
     .await?;
     assert!(stale.is_error.unwrap_or(false), "stale must fail");
@@ -5552,12 +5604,9 @@ async fn doc_comment_add_rejects_stale_version() -> anyhow::Result<()> {
 
     // The fresh route lands.
     let version = read_version(&client, &id).await?;
-    let ok = call_edit_elements(
+    let ok = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "on time" }]),
-        false,
+        json!({"target": &id, "op": "add", "body": "on time", "expect_version": version}),
     )
     .await?;
     assert!(!ok.is_error.unwrap_or(false), "{}", first_text(&ok));
@@ -8546,8 +8595,8 @@ async fn issue_update_subtask_op_on_archived_issue_refreshes_structured_state() 
 
 /// The subtask op on an ARCHIVED issue mutates the archive record
 /// directly — the caller-supplied version token must be validated
-/// BEFORE that write, exactly like the issue-side `comment_add` op's
-/// archived path. A stale token surfaces `isError` with stale +
+/// BEFORE that write, exactly like the `comments` tool's archived add
+/// path. A stale token surfaces `isError` with stale +
 /// re-read guidance and never appends a corrected record.
 #[tokio::test]
 async fn issue_update_subtask_op_on_archived_issue_rejects_stale_version() -> anyhow::Result<()> {
@@ -8722,14 +8771,16 @@ async fn issue_and_link_mutators_return_read_back_version() -> anyhow::Result<()
         "issue_update must return the read-back version: {updated_json}"
     );
 
-    // comment_add element op on the issue.
+    // The comments add op on the issue.
     let version = mcp_issue_version(&client, &id).await;
-    let comment = call_edit_elements(
+    let comment = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "version check" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "version check",
+            "expect_version": version,
+        }),
     )
     .await?;
     assert!(
@@ -12585,10 +12636,12 @@ async fn retired_query_pair_deleted_and_unroutable() -> anyhow::Result<()> {
 }
 
 /// The view matrix over the ONE `read` tool. The
-/// views on a doc (default = full); issue targets read at full, serve
-/// `meta` (identity + raw frontmatter inventory), and reject the four
-/// doc-scoped views loudly; every doc-view payload carries its `view`
-/// discriminator and version token.
+/// views on a doc (default = full); issue targets read at full and
+/// serve `meta` (identity + raw frontmatter inventory), `section`, and
+/// `links` through the same canonical resolution the doc serves; `table`
+/// fails on content, never on kind; `toc` refuses with its recorded
+/// reason only; every view payload carries its `view` discriminator and
+/// (where the view serves one) the version token.
 #[tokio::test]
 async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
     let (server_handle, client) =
@@ -12754,8 +12807,9 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
 
     // Issue targets: full reads work unchanged (the numbered surface);
     // `meta` serves the issue's identity and raw frontmatter inventory;
-    // the four doc-scoped views reject loudly, naming the resolved kind
-    // and the working alternatives.
+    // `section` and `links` serve the issue through the same canonical
+    // resolution the doc serves; `table` fails on content (no table),
+    // never on kind; `toc` refuses with its recorded reason only.
     let issue = client
         .call_tool(
             CallToolRequestParams::new("issue_create")
@@ -12799,30 +12853,84 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
         issue_meta_json.get("category").is_none(),
         "the issue meta payload carries no category: {issue_meta_json}"
     );
-    for view in ["section", "table", "toc", "links"] {
-        let rejected = client
-            .call_tool(
-                CallToolRequestParams::new("read")
-                    .with_arguments(args(&json!({"target": issue_id, "view": view}))),
-            )
-            .await?;
-        assert!(
-            rejected.is_error.unwrap_or(false),
-            "view {view} must reject an issue target: {}",
-            first_text(&rejected)
-        );
-        let message = first_text(&rejected);
-        assert!(
-            message.contains("doc targets only") && message.contains(view),
-            "the rejection names the constraint and the view: {message}"
-        );
-        assert!(
-            message.contains("`list`")
-                && message.contains("all: true")
-                && message.contains("issue show"),
-            "the rejection names the working alternatives: {message}"
-        );
-    }
+    // section: the issue's rendered text is the canonical scanning
+    // surface — the managed History section is addressable.
+    let issue_section = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "section", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(
+        !issue_section.is_error.unwrap_or(false),
+        "section serves an issue target: {}",
+        first_text(&issue_section)
+    );
+    let issue_section_json = issue_section.structured_content.expect("issue section");
+    assert_eq!(issue_section_json["view"], "section");
+    assert_eq!(issue_section_json["id"], issue_id);
+    assert!(
+        issue_section_json["version"]
+            .as_str()
+            .is_some_and(|version| version.starts_with("sha256:")),
+        "{issue_section_json}"
+    );
+    // links: the issue is a graph node; its neighborhood serves.
+    let issue_links = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "links"}))),
+        )
+        .await?;
+    assert!(
+        !issue_links.is_error.unwrap_or(false),
+        "links serves an issue target: {}",
+        first_text(&issue_links)
+    );
+    let issue_links_json = issue_links.structured_content.expect("issue links");
+    assert_eq!(issue_links_json["view"], "links");
+    assert_eq!(issue_links_json["id"], issue_id);
+    assert_eq!(issue_links_json["title"], "Viewed issue");
+    assert_eq!(issue_links_json["orphans"], true, "{issue_links_json}");
+    // table: the kind gate no longer fires — the content does (no table
+    // in the History section), so the error names the table, not the
+    // kind.
+    let issue_table = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "table", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(issue_table.is_error.unwrap_or(false));
+    let table_message = first_text(&issue_table);
+    assert!(
+        !table_message.contains("doc targets only"),
+        "the table view does not kind-refuse an issue: {table_message}"
+    );
+    assert!(
+        table_message.to_lowercase().contains("table"),
+        "the error names the missing table: {table_message}"
+    );
+    // toc: the boundary and its reason only — no alternatives menu.
+    let toc_refused = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "toc"}))),
+        )
+        .await?;
+    assert!(toc_refused.is_error.unwrap_or(false));
+    let toc_message = first_text(&toc_refused);
+    assert!(
+        toc_message.contains("the toc view serves doc targets only")
+            && toc_message.contains("no auto-TOC subject"),
+        "the toc refusal states the boundary and its reason: {toc_message}"
+    );
+    assert!(
+        !toc_message.contains("`list`") && !toc_message.contains("issue show"),
+        "the toc refusal carries no alternatives menu: {toc_message}"
+    );
 
     // Per-view param misuse is loud (view=meta with a full-only param).
     let misuse = client
@@ -14591,32 +14699,29 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
 
     let version = mcp_issue_version(&client, &id).await;
 
-    let added = call_edit_elements(
+    let added = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "First question" }]),
-        false,
+        json!({"target": &id, "op": "add", "body": "First question", "expect_version": version}),
     )
     .await?;
     assert!(!added.is_error.unwrap_or(false), "{}", first_text(&added));
     let added_json = added.structured_content.expect("structured content");
-    assert!(
-        added_json["elements"][0]["details"][0]
-            .as_str()
-            .expect("phrase")
-            .contains("comment c1 added by mcp-commenter"),
-        "{:?}",
-        added_json["elements"][0]["details"]
+    assert_eq!(added_json["comment"]["id"], "c1", "{added_json}");
+    assert_eq!(
+        added_json["comment"]["author"], "mcp-commenter",
+        "{added_json}"
     );
     let version = added_json["version"].as_str().expect("version").to_string();
 
-    let replied = call_edit_elements(
+    let replied = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "Good answer", "reply_to": "c1" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "Good answer",
+            "reply_to": "c1",
+            "expect_version": version,
+        }),
     )
     .await?;
     assert!(
@@ -14625,14 +14730,7 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
         first_text(&replied)
     );
     let replied_json = replied.structured_content.expect("structured content");
-    assert!(
-        replied_json["elements"][0]["details"][0]
-            .as_str()
-            .expect("phrase")
-            .contains("comment c1-r1 (reply to c1) added by mcp-commenter"),
-        "{:?}",
-        replied_json["elements"][0]["details"]
-    );
+    assert_eq!(replied_json["comment"]["id"], "c1-r1", "{replied_json}");
 
     let listed = client
         .call_tool(
@@ -14643,13 +14741,28 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
     assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
     let list_json = listed.structured_content.expect("structured content");
     let comments = list_json["comments"].as_array().expect("comments array");
-    assert_eq!(comments.len(), 1);
+    // Flat index-only listing: one entry per comment, bodies excluded.
+    assert_eq!(comments.len(), 2);
     assert_eq!(comments[0]["id"], "c1");
-    assert_eq!(comments[0]["body"], "First question");
-    let reply_list = comments[0]["replies"].as_array().expect("replies");
-    assert_eq!(reply_list.len(), 1);
-    assert_eq!(reply_list[0]["id"], "c1-r1");
-    assert_eq!(reply_list[0]["body"], "Good answer");
+    assert_eq!(comments[0].get("body"), None, "{list_json}");
+    assert_eq!(comments[1]["id"], "c1-r1");
+    assert_eq!(comments[1]["reply_to"], "c1", "{list_json}");
+
+    // Bodies read back through `show`.
+    let shown = call_comments(
+        &client,
+        json!({"target": &id, "op": "show", "comment_id": "c1"}),
+    )
+    .await?;
+    let shown_json = shown.structured_content.expect("structured content");
+    assert_eq!(
+        shown_json["comment"]["body"], "First question",
+        "{shown_json}"
+    );
+    assert_eq!(
+        shown_json["comment"]["replies"][0]["body"], "Good answer",
+        "{shown_json}"
+    );
 
     // The file carries the threaded fenced-YAML block after ## History,
     // plus the explicit comment-added history entry.
@@ -14669,12 +14782,15 @@ async fn issue_comment_add_list_roundtrip_with_reply() -> anyhow::Result<()> {
 
     // Reply to a missing comment errors cleanly.
     let version = mcp_issue_version(&client, &id).await;
-    let bad = call_edit_elements(
+    let bad = call_comments(
         &client,
-        &id,
-        &version,
-        json!([{ "op": "comment_add", "body": "x", "reply_to": "c9" }]),
-        false,
+        json!({
+            "target": &id,
+            "op": "add",
+            "body": "x",
+            "reply_to": "c9",
+            "expect_version": version,
+        }),
     )
     .await?;
     assert!(bad.is_error.unwrap_or(false), "c9 must not resolve");
@@ -15537,10 +15653,10 @@ async fn concurrent_same_doc_section_adds_reject_stale_snapshots() -> anyhow::Re
     Ok(())
 }
 
-/// Five concurrent `doc_comment_add` calls on the same doc must produce
-/// five distinct comment ids (c1..c5) and five distinct History entries —
-/// a stale-snapshot race re-appends from the old body and duplicates ids
-/// / drops entries. The History +N duplicate
+/// Five concurrent `comments {op: add}` calls on the same doc must
+/// produce five distinct comment ids (c1..c5) and five distinct History
+/// entries — a stale-snapshot race re-appends from the old body and
+/// duplicates ids / drops entries. The History +N duplicate
 /// same-second entries) case: the contract requires a fresh
 /// caller `version` per mutation — concurrent writers serialize at the
 /// lock but only the first wins the snapshot. The agent pattern is
@@ -15555,12 +15671,9 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
     ) -> anyhow::Result<rmcp::model::CallToolResult> {
         let mut version = read_version(client, id).await?;
         for _ in 0..5 {
-            let result = call_edit_elements(
+            let result = call_comments(
                 client,
-                id,
-                &version,
-                json!([{ "op": "comment_add", "body": body }]),
-                false,
+                json!({"target": id, "op": "add", "body": body, "expect_version": version}),
             )
             .await?;
             if !result.is_error.unwrap_or(false) {
@@ -15568,7 +15681,7 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
             }
             version = read_version(client, id).await?;
         }
-        anyhow::bail!("comment_add never landed for body={body:?}")
+        anyhow::bail!("comments add never landed for body={body:?}")
     }
 
     let root = temp_vault("same-doc-comments");
@@ -15702,6 +15815,44 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
         }
     }
 
+    /// The comment-write racer: `comments {op: add}` with the same
+    /// stale-retry pattern (the comment tool's own token gate).
+    async fn comment_add_with_retry(
+        client: &Client,
+        id: &str,
+        body: &str,
+    ) -> anyhow::Result<rmcp::model::CallToolResult> {
+        const MAX_ATTEMPTS: u32 = 20;
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+        let started = std::time::Instant::now();
+        let mut version = read_version(client, id).await?;
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let result = call_comments(
+                client,
+                json!({"target": id, "op": "add", "body": body, "expect_version": version}),
+            )
+            .await?;
+            if !result.is_error.unwrap_or(false) {
+                return Ok(result);
+            }
+            let rejection = first_text(&result);
+            let stale = rejection.contains("you sent") && rejection.contains("current is");
+            if !stale {
+                anyhow::bail!("comments add rejected after {attempts} attempt(s): {rejection}");
+            }
+            if attempts >= MAX_ATTEMPTS || started.elapsed() >= DEADLINE {
+                anyhow::bail!(
+                    "comments add still stale after {attempts} attempts in {:?}: {rejection}",
+                    started.elapsed()
+                );
+            }
+            version = read_version(client, id).await?;
+            tokio::task::yield_now().await;
+        }
+    }
+
     let root = temp_vault("same-doc-mixed");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
@@ -15749,11 +15900,7 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
                 "path": ["Mixed race", "Summary"]
             }),
         ),
-        edit_element_with_retry(
-            &client,
-            &raced_id,
-            json!({"op": "comment_add", "body": "raced comment"}),
-        ),
+        comment_add_with_retry(&client, &raced_id, "raced comment"),
         edit_element_with_retry(
             &client,
             &id,
@@ -16533,6 +16680,18 @@ async fn call_edit_elements(
     Ok(result)
 }
 
+/// Call the `comments` tool (the one door for comment content) with the
+/// given arguments.
+async fn call_comments(
+    client: &Client,
+    arguments: serde_json::Value,
+) -> anyhow::Result<rmcp::model::CallToolResult> {
+    let result = client
+        .call_tool(CallToolRequestParams::new("comments").with_arguments(args(&arguments)))
+        .await?;
+    Ok(result)
+}
+
 /// The four folded
 /// mutation tools are gone from the registry AND from the parity/gating
 /// tables — removed names asserted ABSENT (the parity floor update).
@@ -16570,8 +16729,8 @@ fn frontmatter_family_tools_removed_from_surface() {
 /// The ten folded
 /// mutation tools are gone from the registry AND from the parity/gating
 /// tables — removed names asserted ABSENT (the parity floor update);
-/// the folded ops are REACHABLE through `edit` (one per family member:
-/// related/supersedes on BOTH entities, comment add on both).
+/// the relationship ops are REACHABLE through `edit` (related/supersedes
+/// on BOTH entities) and the comment pair through `comments`.
 #[test]
 fn relationships_family_tools_removed_and_ops_reachable() {
     const FOLDED: &[&str] = &[
@@ -16607,7 +16766,9 @@ fn relationships_family_tools_removed_and_ops_reachable() {
             "{name} must be gone from TOOL_ANNOTATIONS after the fold"
         );
     }
-    // The 5 new op tags are reachable through the `edit` union.
+    // The 4 relationship op tags are reachable through the `edit` union;
+    // the comment pair is NOT an edit-wire op — comment writes travel
+    // through the `comments` tool alone.
     let edit_tool = tools.iter().find(|tool| tool.name == "edit").unwrap();
     let schema_value = serde_json::to_value(&edit_tool.input_schema).expect("schema serializes");
     let mut tags = Vec::new();
@@ -16617,11 +16778,33 @@ fn relationships_family_tools_removed_and_ops_reachable() {
         "related_remove",
         "supersedes_add",
         "supersedes_remove",
-        "comment_add",
     ] {
         assert!(
             tags.iter().any(|existing| existing == tag),
             "{tag} must be an extractable discriminator of the edit union"
+        );
+    }
+    for retired in ["comment_add", "comment_update"] {
+        assert!(
+            !tags.iter().any(|existing| existing == retired),
+            "{retired} retired from the edit union"
+        );
+    }
+    // The comment writes are reachable through the `comments` tool's op
+    // enum (served as the referenced `CommentOp` union).
+    let comments_tool = tools.iter().find(|tool| tool.name == "comments").unwrap();
+    let comments_schema =
+        serde_json::to_value(&comments_tool.input_schema).expect("schema serializes");
+    let comment_ops: Vec<String> = comments_schema["$defs"]["CommentOp"]["oneOf"]
+        .as_array()
+        .expect("the op union is served")
+        .iter()
+        .filter_map(|arm| arm["const"].as_str().map(str::to_string))
+        .collect();
+    for op in ["list", "show", "add", "update"] {
+        assert!(
+            comment_ops.iter().any(|value| value == op),
+            "`{op}` must be a comments op: {comment_ops:?}"
         );
     }
     // The list reads fold into `elements` —
@@ -17290,8 +17473,8 @@ async fn edit_tool_names_the_bad_op_in_a_dense_batch() -> anyhow::Result<()> {
         .filter(|index| *index != 7)
         .map(|index| json!({"op": "frontmatter_set", "field": format!("f{index}"), "value": "v"}))
         .collect();
-    // The fresh-eyes pain, verbatim: comment_add takes `body`, not `text`.
-    ops.insert(7, json!({"op": "comment_add", "text": "oops"}));
+    // The fresh-eyes pain, verbatim: `item_add` takes `item`, not `text`.
+    ops.insert(7, json!({"op": "item_add", "text": "oops"}));
 
     let rejected = bounded_call(
         "edit_tool_names_the_bad_op_in_a_dense_batch/edit",
@@ -17320,15 +17503,12 @@ async fn edit_tool_names_the_bad_op_in_a_dense_batch() -> anyhow::Result<()> {
         if index == 7 {
             assert_eq!(verdict["ok"], json!(false));
             let reason = verdict["reason"].as_str().expect("reason");
-            assert!(reason.contains("comment_add"), "names the op: {reason}");
+            assert!(reason.contains("item_add"), "names the op: {reason}");
             assert!(
-                reason.contains("text"),
+                reason.contains("unknown field `text`"),
                 "names the offending field: {reason}"
             );
-            assert!(
-                reason.contains("body"),
-                "names the expected field: {reason}"
-            );
+            assert!(reason.contains("path"), "names an expected field: {reason}");
             assert!(
                 reason.contains("nask://reference/op"),
                 "points at the shape reference: {reason}"
@@ -20385,7 +20565,10 @@ async fn comments_tool_lists_shows_adds_and_updates_on_docs_and_issues() -> anyh
         assert_eq!(info["op"], "update");
         assert_eq!(info["comment"]["id"], "c1");
         assert_eq!(info["comment"]["body"], "Revised");
-        assert_eq!(info["comments"].as_array().map(Vec::len), Some(1));
+        // The refreshed index carries both entries (the top-level comment
+        // and its reply), bodies excluded.
+        assert_eq!(info["comments"].as_array().map(Vec::len), Some(2));
+        assert_eq!(info["comments"][1]["reply_to"], "c1", "{info}");
 
         // A stale token rejects loudly.
         let stale = client

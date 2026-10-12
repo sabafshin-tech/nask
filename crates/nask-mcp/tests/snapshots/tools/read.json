@@ -43,22 +43,22 @@
           },
           {
             "const": "section",
-            "description": "One section's markdown by heading path (children included).\nAccepted parameters: `section` (optional — an empty path reads\nthe whole body).",
+            "description": "One section's markdown by heading path (children included) over\nthe target's canonical text. Serves docs, live and archived\nissues, and plain Markdown. Accepted parameters: `section`\n(optional — an empty path reads the whole body).",
             "type": "string"
           },
           {
             "const": "table",
-            "description": "The first GFM table of a section: header cells plus data rows.\nAccepted parameters: `section` (required), `rows`.",
+            "description": "The first GFM table of a section: header cells plus data rows.\nServes docs, live and archived issues, and plain Markdown.\nAccepted parameters: `section` (required), `rows`.",
             "type": "string"
           },
           {
             "const": "toc",
-            "description": "The auto `## Table of Contents` view. Accepted parameters: none.",
+            "description": "The auto `## Table of Contents` view — doc targets only (a\nnon-doc target has no auto-TOC subject). Accepted parameters:\nnone.",
             "type": "string"
           },
           {
             "const": "links",
-            "description": "The wikilink graph view of one doc. Accepted parameters: none.",
+            "description": "The link neighborhood view of one graph node: docs, live and\narchived issues; a target outside the graph's node space (one\nnode per Markdown file under `docs/` and `issues/`) is refused.\nAccepted parameters: none.",
             "type": "string"
           },
           {
@@ -205,7 +205,7 @@
       "view": {
         "$ref": "#/$defs/ReadView",
         "default": "full",
-        "description": "Which view to render: `full` (the default — the numbered read of\nany target, leading with the canonical section map), `map` (the\nsection map only — bounded structure, no body), `slice` (the map\nplus one targeted slice by `section` or `range`), `meta` (doc and\nlive-issue metadata), the doc-scoped views\n`section`/`table`/`toc`/`links`, `integrity` (the\nlink-integrity report of a file target), `neighbors` (the typed\nN-hop neighborhood of any resolvable target), `path` (the\nshortest typed path to `to`), `overview` (the deterministic\nwhole-vault summary — the `target` param is ignored), or\n`commits` (the git commits linked to an issue by commit-message\nreferences — `target` is an issue id). Each view\nvalue's description lists the parameters it accepts; a parameter\nthat does not apply to the chosen view is rejected loudly."
+        "description": "Which view to render: `full` (the default — the numbered read of\nany target, leading with the canonical section map), `map` (the\nsection map only — bounded structure, no body), `slice` (the map\nplus one targeted slice by `section` or `range`), `meta` (doc and\nlive-issue metadata), `section`/`table` (doc, live-issue,\narchived, and plain-Markdown targets), `toc` (doc targets only —\na non-doc target has no auto-TOC subject), `links` (the link\nneighborhood of a graph node — doc, live-issue, archived),\n`integrity` (the link-integrity report of a file target),\n`neighbors` (the typed N-hop neighborhood of any resolvable\ntarget), `path` (the shortest typed path to `to`), `overview`\n(the deterministic whole-vault summary — the `target` param is\nignored), or `commits` (the git commits linked to an issue by\ncommit-message references — `target` is an issue id). Each view\nvalue's description lists the parameters it accepts; a parameter\nthat does not apply to the chosen view is rejected loudly."
       }
     },
     "required": [

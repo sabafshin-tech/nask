@@ -116,7 +116,8 @@ op = "details_remove"
 
 # The relationships mutation family routes through `edit` on BOTH
 # entities — the doc/issue mirror pairs share one op tag, the entity
-# rides the batch `target` arg. The read lists (doc/issue_related_list,
+# rides the batch `target` arg. The comment write pair left the `edit`
+# wire and routes through `comments`; the read lists (doc/issue_related_list,
 # doc/issue_supersedes_list, doc/issue_comment_list) have their own rows.
 [map.doc_related_add]
 tool = "edit"
@@ -150,13 +151,15 @@ op = "supersedes_remove"
 tool = "edit"
 op = "supersedes_remove"
 
+# The comment-write pair routes through `comments` — the family's only
+# door; the entity rides the `target` arg.
 [map.doc_comment_add]
-tool = "edit"
-op = "comment_add"
+tool = "comments"
+op = "add"
 
 [map.issue_comment_add]
-tool = "edit"
-op = "comment_add"
+tool = "comments"
+op = "add"
 
 # The line-surgery trio routes through `edit` as delegated element ops
 # on the unified line seam.

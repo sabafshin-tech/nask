@@ -777,7 +777,7 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &params.id)?;
             if json {
-                print_json(&doc_detail(&doc));
+                print_json(&doc_detail(&doc)?);
             } else {
                 print!("{}", doc.doc.to_markdown());
                 // Print the SHA-256 token.
@@ -2411,17 +2411,24 @@ fn cmd_doc_comment(command: DocCommentCommands) -> anyhow::Result<()> {
             Ok(())
         }
         DocCommentCommands::List { params } => {
-            let P::DocRefParams { id } = params;
+            let P::DocCommentListParams { id, limit, offset } = params;
             let vault = vault_from_cwd()?;
-            let doc = doc::read_doc(&vault, &id)?;
-            let parsed = comment::comments(&doc.doc.body)?;
-            if parsed.is_empty() {
-                println!("{}: no comments", doc.field_str("id").unwrap_or_default());
-            } else {
-                print_comment_thread(&parsed);
-            }
-            // Print the SHA-256 token.
-            println!("version: {}", doc.version());
+            // The listing routes through the ONE comments seam so the
+            // CLI and the wire cannot drift on window semantics or the
+            // index-only shape (bodies are read back through
+            // `comment show`).
+            let result = nask_core::unified::comments(
+                &vault,
+                &id,
+                nask_core::unified::CommentOp::List,
+                None,
+                None,
+                None,
+                None,
+                limit,
+                offset,
+            )?;
+            print_comment_index(&result);
             Ok(())
         }
         DocCommentCommands::Show { params } => {
@@ -2471,12 +2478,54 @@ fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow
         None,
         None,
         None,
+        None,
+        0,
     )?;
     let comment = result
         .comment
         .context("the selected comment is missing from the listing")?;
     print_comment_thread(std::slice::from_ref(&comment));
     Ok(())
+}
+
+/// Print an index-only comment listing: `id author at` per entry (a
+/// reply carries its `(reply to <parent>)` marker), the applied window
+/// beside the thread's entry count, and the version token. Bodies are not
+/// carried — `comment show` reads one back.
+fn print_comment_index(result: &nask_core::unified::CommentsResult) {
+    if result.comments.is_empty() {
+        match result.total {
+            Some(total) if total > 0 => {
+                println!(
+                    "{}: no comments in this window (thread: {total})",
+                    result.id
+                );
+            }
+            _ => println!("{}: no comments", result.id),
+        }
+    } else {
+        for entry in &result.comments {
+            match &entry.reply_to {
+                Some(parent) => println!(
+                    "{} {} {} (reply to {parent})",
+                    entry.id, entry.author, entry.at
+                ),
+                None => println!("{} {} {}", entry.id, entry.author, entry.at),
+            }
+        }
+    }
+    if let Some(total) = result.total {
+        let limit = result
+            .limit
+            .map_or_else(|| "all".to_string(), |limit| limit.to_string());
+        println!(
+            "showing {} of {total} comment(s) (limit: {limit}, offset: {})",
+            result.comments.len(),
+            result.offset.unwrap_or(0),
+        );
+    }
+    // Print the SHA-256 token.
+    println!("version: {}", result.version);
 }
 
 /// Print a comment thread: `id author at` per entry, body indented
@@ -2938,7 +2987,11 @@ fn cmd_doc_section(command: DocSectionCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &id)?;
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            let section = edit_ops::section_read(&doc.doc.body, &path_refs)?;
+            let section = edit_ops::section_read(
+                &doc.doc.body,
+                &path_refs,
+                edit_ops::SpanOwnership::Managed,
+            )?;
             print!("{section}");
             // Print the SHA-256 token so a human or scraper can pipe it
             // into a subsequent mutating call without re-reading.
@@ -3028,7 +3081,8 @@ fn cmd_doc_table(command: DocTableCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &id)?;
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            let rows = edit_ops::table_rows(&doc.doc.body, &path_refs)?;
+            let rows =
+                edit_ops::table_rows(&doc.doc.body, &path_refs, edit_ops::SpanOwnership::Managed)?;
             print_table(&rows);
             // Print the SHA-256 token.
             println!("version: {}", doc.version());
@@ -4089,17 +4143,19 @@ fn doc_summary(doc: &doc::Doc) -> DocSummary {
 /// `doc show --json` never renders an empty title for a title-less doc.
 /// The `expect_version` is the SHA-256 token of the doc's current bytes
 /// so the caller can thread it into a subsequent mutating call without
-/// re-reading.
-fn doc_detail(doc: &doc::Doc) -> DocDetail {
-    DocDetail {
+/// re-reading. The threaded comments ride the same `DocComment` shape
+/// the issue side serves.
+fn doc_detail(doc: &doc::Doc) -> anyhow::Result<DocDetail> {
+    Ok(DocDetail {
         id: doc.field_str("id").unwrap_or_default(),
         path: doc.path.display().to_string(),
         doc_type: doc.field_str("type").unwrap_or_else(|| "doc".into()),
         title: doc::display_title(doc),
         status: doc.field_str("status"),
         body: doc.doc.body.clone(),
+        comments: comment::comments(&doc.doc.body)?,
         version: doc.version(),
-    }
+    })
 }
 
 /// The MCP `IssueSummary` shape, with hierarchy fields computed from the
@@ -5757,14 +5813,22 @@ fn cmd_issue_comment(command: IssueCommentCommands) -> anyhow::Result<()> {
             Ok(())
         }
         IssueCommentCommands::List { params } => {
-            let P::IssueRefParams { id } = params;
+            let P::IssueCommentListParams { id, limit, offset } = params;
             let vault = vault_from_cwd()?;
-            let issue = issue::read_issue(&vault, &id)?;
-            if issue.comments.is_empty() {
-                println!("{}: no comments", issue.id);
-            } else {
-                print_comment_thread(&issue.comments);
-            }
+            // The same ONE comments seam as `doc comment list`: one
+            // window contract, one index-only shape across transports.
+            let result = nask_core::unified::comments(
+                &vault,
+                &id,
+                nask_core::unified::CommentOp::List,
+                None,
+                None,
+                None,
+                None,
+                limit,
+                offset,
+            )?;
+            print_comment_index(&result);
             Ok(())
         }
         IssueCommentCommands::Show { params } => {

@@ -122,16 +122,20 @@ pub enum ElementOp {
     /// frontmatter (and the target's inverse `blocks` when it still
     /// resolves). Runs ALONE like `deps_add`.
     DepsRemove(DepsRemoveOp),
-    /// Append a comment (or nested reply) to the batch target's managed
+    /// Append a comment (or nested reply) to the target's managed
     /// `## Comments` — a doc body section OR an issue's struct-threaded
-    /// comments. The issue side funnels through the same core function,
-    /// so validation matches the doc side exactly.
+    /// comments. NOT an `edit` wire op: comment writes travel through the
+    /// `comments` tool (`op: add`) and the `doc|issue comment add`
+    /// porcelain, which both route through this seam — one door per job.
+    #[serde(skip_serializing, skip_deserializing)]
     CommentAdd(CommentAddOp),
-    /// Replace an existing comment's body on the batch target's managed
+    /// Replace an existing comment's body on the target's managed
     /// `## Comments` — a doc body section OR an issue's struct-threaded
     /// comments (live or archived). The comment's id, author, and
     /// creation time are preserved; an issue records the edit in its
-    /// history.
+    /// history. NOT an `edit` wire op: the `comments` tool's `update` op
+    /// owns the write.
+    #[serde(skip_serializing, skip_deserializing)]
     CommentUpdate(CommentUpdateOp),
     /// Insert line(s) after (or, with `before`, before) a target line
     /// of the batch target's text — doc or issue. The address is
@@ -2704,8 +2708,9 @@ mod tests {
         let members = schema["oneOf"].as_array().expect("oneOf at top level");
         assert_eq!(
             members.len(),
-            34,
-            "thirty-four fold variants: the comment pair adds comment_add/comment_update"
+            32,
+            "thirty-two fold variants: the comment pair is not an edit-wire op — \
+             comment writes travel through the `comments` tool"
         );
         for member in members {
             let tag = &member["properties"]["op"]["const"];
@@ -2749,6 +2754,21 @@ mod tests {
             assert!(
                 tags.contains(&expected),
                 "missing const tag {expected}: {tags:?}"
+            );
+        }
+        // The retired comment pair does not surface on the wire; the
+        // ops remain internal seams for the `comments` tool.
+        for retired in ["comment_add", "comment_update"] {
+            assert!(
+                !tags.contains(&retired),
+                "retired wire op {retired} must not surface: {tags:?}"
+            );
+            assert!(
+                serde_json::from_value::<ElementOp>(serde_json::json!({
+                    "op": retired, "body": "b"
+                }))
+                .is_err(),
+                "the retired op {retired} must reject deserialization"
             );
         }
     }

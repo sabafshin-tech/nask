@@ -199,7 +199,8 @@ Usage: nask doc comment <COMMAND>
 Commands:
   add   Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids
         c1-r1, c1-r2, ...)
-  list  List the doc's comments, threaded (author and RFC3339 timestamp per entry)
+  list  List the doc's comment index (id, author and RFC3339 timestamp per entry; bodies read back
+        through `comment show`)
   show  Show one comment by its id; a top-level comment prints threaded with its reply subtree
   help  Print this message or the help of the given subcommand(s)
 
@@ -239,15 +240,25 @@ Options:
           Print version
 
 ===== nask doc comment list =====
-List the doc's comments, threaded (author and RFC3339 timestamp per entry)
+List the doc's comment index (id, author and RFC3339 timestamp per entry; bodies read back through
+`comment show`)
 
-Usage: nask doc comment list <ID>
+Usage: nask doc comment list [OPTIONS] <ID>
 
 Arguments:
   <ID>
           Doc id, file stem, or path under docs/
 
 Options:
+      --limit <LIMIT>
+          Maximum index entries returned, replies included (default: all; 0 is rejected loudly). The
+          wire face's default is the shared page cap
+
+      --offset <OFFSET>
+          Skip this many index entries (replies included) before applying `--limit` (default 0)
+
+          [default: 0]
+
   -h, --help
           Print help
 
@@ -537,7 +548,8 @@ Usage: nask issue comment <COMMAND>
 Commands:
   add   Append a comment (ids c1, c2, ...); --reply-to nests a reply under a top-level comment (ids
         c1-r1, c1-r2, ...)
-  list  List the issue's comments, threaded (author and RFC3339 timestamp per entry)
+  list  List the issue's comment index (id, author and RFC3339 timestamp per entry; bodies read back
+        through `comment show`)
   show  Show one comment by its id; a top-level comment prints threaded with its reply subtree
   help  Print this message or the help of the given subcommand(s)
 
@@ -577,15 +589,25 @@ Options:
           Print version
 
 ===== nask issue comment list =====
-List the issue's comments, threaded (author and RFC3339 timestamp per entry)
+List the issue's comment index (id, author and RFC3339 timestamp per entry; bodies read back through
+`comment show`)
 
-Usage: nask issue comment list <ID>
+Usage: nask issue comment list [OPTIONS] <ID>
 
 Arguments:
   <ID>
           Issue id
 
 Options:
+      --limit <LIMIT>
+          Maximum index entries returned, replies included (default: all; 0 is rejected loudly). The
+          wire face's default is the shared page cap
+
+      --offset <OFFSET>
+          Skip this many index entries (replies included) before applying `--limit` (default 0)
+
+          [default: 0]
+
   -h, --help
           Print help
 

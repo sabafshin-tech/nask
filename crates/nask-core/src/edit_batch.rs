@@ -296,7 +296,12 @@ impl Snapshot {
             .map_err(|error| SnapshotError::Source(error.to_string()))?
             .1;
         let body_offset = text.len() - body_start.len();
-        let sections = build_sections(body_start, body_offset, text);
+        let sections = build_sections(
+            body_start,
+            body_offset,
+            text,
+            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        );
         // The ONE line-model splitter.
         let ranges = crate::line_edit::byte_ranges(text);
         let lines = ranges
@@ -1998,10 +2003,14 @@ fn resolve_target(snapshot: &Snapshot, edit: &EditOperation) -> Result<(usize, u
             // span is refused at the boundary with the span door — the
             // span is a tool-owned thread, not part of the document
             // section model, and its heading is a write target only in
-            // the write-sense (it is still the span).
+            // the write-sense (it is still the span). Target kinds that
+            // own no managed span (plain Markdown) skip the door.
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            if let Some(message) = crate::edit_ops::span_write_refusal(snapshot.text(), &path_refs)
-            {
+            if let Some(message) = crate::edit_ops::span_write_refusal(
+                snapshot.text(),
+                &path_refs,
+                crate::edit_ops::SpanOwnership::for_kind(snapshot.kind()),
+            ) {
                 return Err(OpFailure {
                     reason: message,
                     suggestion: SPAN_DOOR_SUGGESTION.to_string(),
@@ -2418,7 +2427,10 @@ pub(crate) struct ProducedTextAddressing<'a> {
 /// the output parses, the managed-tail fold integrity holds, the
 /// conservation guard passes, and the markdown delta is collected. The
 /// delta returns as findings for the payload; the strict write mode
-/// refuses on a non-empty delta instead.
+/// refuses on a non-empty delta instead. The markdown delta is collected
+/// under the target's span ownership: a kind that owns no managed span
+/// (plain Markdown) lints its user `## Comments` region as ordinary
+/// content, so findings introduced there are seen and reported.
 pub(crate) fn validate_produced_text(
     target: &Target,
     before: &str,
@@ -2428,18 +2440,21 @@ pub(crate) fn validate_produced_text(
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
     validate_source(target, text)?;
-    lint_output_checked(before, text, rules, mode, addressing).map_err(SnapshotError::Source)
+    let span = crate::edit_ops::SpanOwnership::for_kind(target.kind());
+    lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
 }
 
 /// The markdown-output gate shared by the edit seams and the formatter:
 /// fold integrity and the produced-text conservation guard are hard in
 /// every mode; the newly introduced markdown findings are returned —
 /// the strict mode refuses them, the default mode demotes them to the
-/// payload's warnings.
+/// payload's warnings. `span` scopes the comments-span mask: only a
+/// managed span masks its `## Comments` region from the rules.
 fn lint_output_checked(
     before: &str,
     text: &str,
     rules: &crate::lint::MarkdownRules,
+    span: crate::edit_ops::SpanOwnership,
     mode: crate::conformance::ConformanceWrites,
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, String> {
@@ -2449,7 +2464,7 @@ fn lint_output_checked(
     // or an opener whose closer never arrives) is rejected as an ERROR,
     // not accepted with a post-write warning. Pre-existing damage stays
     // tolerated by the same baseline rule.
-    let new_damage = crate::fold::new_details_damage(before, text);
+    let new_damage = crate::fold::new_details_damage(before, text, span);
     if new_damage > 0 {
         return Err(format!(
             "edited output would damage the managed tail: {new_damage} new `</details>` \
@@ -2460,9 +2475,15 @@ fn lint_output_checked(
     // The produced-text conservation guard: the transform must not drop
     // content it was not asked to remove (attribution: replaced spans and
     // explicitly addressed sections).
-    crate::conservation::check_produced_text(before, text, addressing.spans, addressing.titles)?;
-    let baseline = crate::lint::lint_markdown(before, rules);
-    let findings = crate::lint::lint_markdown(text, rules);
+    crate::conservation::check_produced_text(
+        before,
+        text,
+        addressing.spans,
+        addressing.titles,
+        span,
+    )?;
+    let baseline = crate::lint::lint_markdown_scoped(before, rules, span);
+    let findings = crate::lint::lint_markdown_scoped(text, rules, span);
     let findings = new_lint_findings(&baseline, &findings);
     if findings.is_empty() {
         return Ok(findings);
@@ -2490,11 +2511,13 @@ pub(crate) fn lint_output_with_rules(
     before: &str,
     text: &str,
     rules: &crate::lint::MarkdownRules,
+    span: crate::edit_ops::SpanOwnership,
 ) -> Result<(), String> {
     lint_output_checked(
         before,
         text,
         rules,
+        span,
         crate::conformance::ConformanceWrites::Block,
         &ProducedTextAddressing {
             spans: &[],
@@ -2821,7 +2844,17 @@ fn normalize_line_references(message: &str) -> String {
     normalized
 }
 
-fn build_sections(body: &str, body_offset: usize, text: &str) -> Vec<SnapshotSection> {
+/// Build the snapshot's section model: the document heading tree with
+/// the managed comments span scoped out for target kinds that can own
+/// one (the span is a tool-owned thread, not document structure). A
+/// plain target owns no span — a user section named `Comments` there is
+/// ordinary content — so its raw heading tree stands unchanged.
+fn build_sections(
+    body: &str,
+    body_offset: usize,
+    text: &str,
+    span: crate::edit_ops::SpanOwnership,
+) -> Vec<SnapshotSection> {
     fn visit(
         headings: &[parse::Heading],
         parent: &[String],
@@ -2849,13 +2882,12 @@ fn build_sections(body: &str, body_offset: usize, text: &str) -> Vec<SnapshotSec
     }
     let lines = crate::line_edit::byte_ranges(text);
     let mut sections = Vec::new();
-    visit(
-        &crate::fold::span_scoped_headings(body),
-        &[],
-        body_offset,
-        &lines,
-        &mut sections,
-    );
+    let headings = if span == crate::edit_ops::SpanOwnership::Unowned {
+        crate::parse::headings(body)
+    } else {
+        crate::fold::span_scoped_headings(body)
+    };
+    visit(&headings, &[], body_offset, &lines, &mut sections);
     sections
 }
 

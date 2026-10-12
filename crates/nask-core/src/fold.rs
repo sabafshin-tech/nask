@@ -61,6 +61,7 @@
 use std::fmt::Write as _;
 
 use crate::details;
+use crate::edit_ops::SpanOwnership;
 use crate::target::{ManagedSection, TargetKind};
 
 /// The canonical `<summary>` guidance for a managed section, with the
@@ -789,12 +790,16 @@ pub fn new_unclosed_details_blocks(before: &str, after: &str) -> usize {
 /// delta before. Details structure inside a BARE `## Comments` span is
 /// legal verbatim body content — the fold layer left the section bare
 /// rather than delete a byte — so it never counts as introduced damage;
-/// a folded Comments block's span stays fully guarded.
+/// a folded Comments block's span stays fully guarded. The bare-span
+/// tolerance is scoped to span ownership (`Managed`): a kind that owns no
+/// managed span (plain Markdown) has no verbatim thread, so a user
+/// `## Comments` region there counts damage like any other content.
 #[must_use]
-pub fn new_details_damage(before: &str, after: &str) -> usize {
-    stray_closers_outside_bare_span(after).saturating_sub(stray_closers_outside_bare_span(before))
-        + unclosed_blocks_outside_bare_span(after)
-            .saturating_sub(unclosed_blocks_outside_bare_span(before))
+pub fn new_details_damage(before: &str, after: &str, span: SpanOwnership) -> usize {
+    stray_closers_outside_bare_span(after, span)
+        .saturating_sub(stray_closers_outside_bare_span(before, span))
+        + unclosed_blocks_outside_bare_span(after, span)
+            .saturating_sub(unclosed_blocks_outside_bare_span(before, span))
 }
 
 /// The managed `## Comments` span of `text` when its section is BARE — no
@@ -802,8 +807,12 @@ pub fn new_details_damage(before: &str, after: &str) -> usize {
 /// carry a literal `</details>` line or an unpaired `<details>` tag in a
 /// verbatim body (the render-time wrapper scan refused to fold it, and the
 /// fold layer preserves every byte). A folded block's span stays fully
-/// guarded.
-fn bare_comments_span(text: &str) -> Option<(usize, usize)> {
+/// guarded. `None` for a kind that owns no managed span
+/// ([`SpanOwnership::Unowned`]): the exemption has no subject there.
+fn bare_comments_span(text: &str, span: SpanOwnership) -> Option<(usize, usize)> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     if folded_managed_sections(text)
         .iter()
         .any(|folded| folded.section == ManagedSection::Comments)
@@ -815,9 +824,9 @@ fn bare_comments_span(text: &str) -> Option<(usize, usize)> {
 
 /// Stray closers outside a bare Comments span. Details damage inside one is
 /// legal verbatim body content, never introduced fold damage.
-fn stray_closers_outside_bare_span(text: &str) -> usize {
+fn stray_closers_outside_bare_span(text: &str, span: SpanOwnership) -> usize {
     let strays = details::details_blocks(text).stray_closes;
-    let Some((span_start, span_end)) = bare_comments_span(text) else {
+    let Some((span_start, span_end)) = bare_comments_span(text, span) else {
         return strays.len();
     };
     let ranges = crate::line_edit::byte_ranges(text);
@@ -832,9 +841,9 @@ fn stray_closers_outside_bare_span(text: &str) -> usize {
 
 /// Unclosed details blocks outside a bare Comments span — the same rule as
 /// [`stray_closers_outside_bare_span`].
-fn unclosed_blocks_outside_bare_span(text: &str) -> usize {
+fn unclosed_blocks_outside_bare_span(text: &str, span: SpanOwnership) -> usize {
     let blocks = details::details_blocks(text).blocks;
-    let Some((span_start, span_end)) = bare_comments_span(text) else {
+    let Some((span_start, span_end)) = bare_comments_span(text, span) else {
         return blocks.iter().filter(|block| !block.closed).count();
     };
     blocks

@@ -556,7 +556,11 @@ impl UnifiedEditResult {
     pub fn with_verify(mut self, text: &str) -> Self {
         if self.match_kind.is_approximate() {
             let rules = crate::lint::MarkdownRules::default();
-            let findings = crate::lint::lint_markdown(text, &rules);
+            let findings = crate::lint::lint_markdown_scoped(
+                text,
+                &rules,
+                crate::edit_ops::SpanOwnership::for_kind(self.target),
+            );
             self.verify = findings.iter().map(VerifyFinding::from_finding).collect();
         }
         self
@@ -606,8 +610,9 @@ impl UnifiedEditResult {
         };
         self.reparse_ok = crate::parse::parse_frontmatter(text).is_ok();
         let rules = crate::lint::MarkdownRules::default();
-        let baseline = crate::lint::lint_markdown(before, &rules);
-        let findings = crate::lint::lint_markdown(text, &rules);
+        let span = crate::edit_ops::SpanOwnership::for_kind(self.target);
+        let baseline = crate::lint::lint_markdown_scoped(before, &rules, span);
+        let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
         self.new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
         match crate::graph::build_vault_graph(vault) {
             Ok(graph) => {
@@ -1048,12 +1053,19 @@ fn slice_view(
         // A span-continuing section path is refused FIRST: the map's
         // leaf-resolution heuristics must never serve a path below the
         // managed `## Comments` span (the span is a tool-owned thread,
-        // not part of the document section model).
+        // not part of the document section model). The door is keyed on
+        // the resolved kind's span ownership: plain Markdown owns no
+        // managed span, so its user sections named `Comments` stay
+        // addressable.
         let target = crate::target::resolve(vault, reference)?;
         let snapshot = crate::edit_batch::Snapshot::read(vault, &target)
             .map_err(UnifiedReadError::Snapshot)?;
         let refs: Vec<&str> = options.section.iter().map(String::as_str).collect();
-        if let Some(message) = crate::edit_ops::span_address_refusal(snapshot.text(), &refs) {
+        if let Some(message) = crate::edit_ops::span_address_refusal(
+            snapshot.text(),
+            &refs,
+            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        ) {
             return Err(ReadViewError::Invalid {
                 view: ReadView::Slice,
                 message,
@@ -1227,8 +1239,9 @@ pub fn paginate<T>(
 // (`full`, the default), the map/slice/traversal views, and the
 // structured views that absorb the retired doc_read family —
 // `doc_category_get` and the frontmatter
-// get/list pair fold into `meta`). `meta` serves doc and live-issue
-// targets; `section`/`table`/`toc`/`links` stay doc-scoped.
+// get/list pair fold into `meta`). Each view's served target kinds are
+// declared once in [`ReadView::served_kinds`] — the kind gate reads that
+// declaration, never this prose.
 // ---------------------------------------------------------------------------
 
 /// The view of a [`read_view`] call (the `read` tool's `view` parameter).
@@ -1281,16 +1294,23 @@ pub enum ReadView {
     /// and (for research-note docs) the category. Accepted parameters:
     /// none.
     Meta,
-    /// One section's markdown by heading path (children included).
-    /// Accepted parameters: `section` (optional — an empty path reads
-    /// the whole body).
+    /// One section's markdown by heading path (children included) over
+    /// the target's canonical text. Serves docs, live and archived
+    /// issues, and plain Markdown. Accepted parameters: `section`
+    /// (optional — an empty path reads the whole body).
     Section,
     /// The first GFM table of a section: header cells plus data rows.
+    /// Serves docs, live and archived issues, and plain Markdown.
     /// Accepted parameters: `section` (required), `rows`.
     Table,
-    /// The auto `## Table of Contents` view. Accepted parameters: none.
+    /// The auto `## Table of Contents` view — doc targets only (a
+    /// non-doc target has no auto-TOC subject). Accepted parameters:
+    /// none.
     Toc,
-    /// The wikilink graph view of one doc. Accepted parameters: none.
+    /// The link neighborhood view of one graph node: docs, live and
+    /// archived issues; a target outside the graph's node space (one
+    /// node per Markdown file under `docs/` and `issues/`) is refused.
+    /// Accepted parameters: none.
     Links,
     /// The link-integrity report of one file target (docs, issues,
     /// plain Markdown; archived records reject). Accepted parameters:
@@ -1338,6 +1358,64 @@ impl ReadView {
             Self::Path => "path",
             Self::Overview => "overview",
             Self::Commits => "commits",
+        }
+    }
+
+    /// Every variant, in wire order — the registry the per-view kind
+    /// declaration is walked over. Adding a variant updates this array,
+    /// and [`Self::served_kinds`] (an exhaustive match) refuses to
+    /// compile without a kind decision, so a new view cannot land
+    /// undeclared.
+    pub const ALL: [Self; 15] = [
+        Self::Full,
+        Self::Map,
+        Self::Slice,
+        Self::Markdown,
+        Self::Version,
+        Self::Meta,
+        Self::Section,
+        Self::Table,
+        Self::Toc,
+        Self::Links,
+        Self::Integrity,
+        Self::Neighbors,
+        Self::Path,
+        Self::Overview,
+        Self::Commits,
+    ];
+
+    /// The per-view target-kind declaration: the kinds a kind-limited
+    /// view serves, in wire order. `None` marks a kind-blind view — one
+    /// that serves every kind or gates on another axis (whole-vault,
+    /// file-scoped, traversal, issue-scoped). The kind gate and the
+    /// registry walk read this ONE declaration, so a served set cannot
+    /// drift between the gate and the tests.
+    #[must_use]
+    pub const fn served_kinds(self) -> Option<&'static [TargetKind]> {
+        match self {
+            Self::Meta => Some(&[TargetKind::ImportedDoc, TargetKind::LiveIssue]),
+            Self::Section | Self::Table => Some(&[
+                TargetKind::ImportedDoc,
+                TargetKind::LiveIssue,
+                TargetKind::ArchivedIssue,
+                TargetKind::PlainMarkdown,
+            ]),
+            Self::Toc => Some(&[TargetKind::ImportedDoc]),
+            Self::Links => Some(&[
+                TargetKind::ImportedDoc,
+                TargetKind::LiveIssue,
+                TargetKind::ArchivedIssue,
+            ]),
+            Self::Full
+            | Self::Map
+            | Self::Slice
+            | Self::Markdown
+            | Self::Version
+            | Self::Integrity
+            | Self::Neighbors
+            | Self::Path
+            | Self::Overview
+            | Self::Commits => None,
         }
     }
 }
@@ -1416,13 +1494,16 @@ pub enum ReadViewResult {
     /// Doc or live-issue metadata + frontmatter inventory + category
     /// (research-note docs only).
     Meta(DocMetaResult),
-    /// One section's markdown (doc targets).
+    /// One section's markdown over the target's canonical text (docs,
+    /// live and archived issues, plain Markdown).
     Section(DocSectionResult),
-    /// The first GFM table of a section (doc targets).
+    /// The first GFM table of a section (docs, live and archived
+    /// issues, plain Markdown).
     Table(DocTableResult),
     /// The auto table of contents (doc targets).
     Toc(DocTocResult),
-    /// The wikilink graph view (doc targets).
+    /// The link neighborhood of one graph node (docs, live and archived
+    /// issues).
     Links(DocLinksResult),
     /// The link-integrity report (file targets — docs, issues, plain
     /// Markdown; archived records reject).
@@ -1594,29 +1675,34 @@ pub struct DocFrontmatterEntry {
 }
 
 /// Result of the `section` view: one section's markdown (heading +
-/// content, children included), read by the shared section scanner.
+/// content, children included), read by the shared section scanner over
+/// the target's canonical text (docs, live and archived issues, plain
+/// Markdown).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocSectionResult {
-    /// Frontmatter `id` of the doc.
-    pub id: String,
+    /// The target's id; absent for plain Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The section markdown (heading + content, children included).
     pub content: String,
-    /// SHA-256 version token of the doc's current bytes.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
 /// Result of the `table` view: the first GFM table in the section,
-/// header cells plus data rows (cells trimmed, escaped pipes resolved).
+/// header cells plus data rows (cells trimmed, escaped pipes resolved),
+/// read by the shared table scanner over the target's canonical text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTableResult {
-    /// Frontmatter `id` of the doc.
-    pub id: String,
+    /// The target's id; absent for plain Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Header cells of the first table in the section.
     pub header: Vec<String>,
     /// Data rows (header excluded), each cell count matching the
     /// header; sliced by `rows` when the call carried a range.
     pub rows: Vec<Vec<String>>,
-    /// SHA-256 version token of the doc's current bytes.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
@@ -1655,26 +1741,27 @@ pub struct DocTocResult {
     pub version: String,
 }
 
-/// Result of the `links` view: the wikilink graph around one doc.
+/// Result of the `links` view: the link neighborhood of one graph node
+/// (docs, live and archived issues), over the vault graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocLinksResult {
-    /// Frontmatter `id` of the doc.
+    /// The target's id.
     pub id: String,
-    /// The display title of the doc (frontmatter → first H1 → stem).
+    /// The display title of the target (frontmatter → first H1 → stem
+    /// for docs; the issue title for live and archived issues).
     pub title: String,
-    /// Resolved node paths the doc links to (deduplicated, sorted).
+    /// Resolved node paths the node links to (deduplicated, sorted).
     pub forward: Vec<String>,
-    /// Node paths (other than the doc itself) that link to it
+    /// Node paths (other than the node itself) that link to it
     /// (deduplicated, sorted).
     pub backlinks: Vec<String>,
-    /// Whether the doc has no links at all — no outbound links and no
+    /// Whether the node has no links at all — no outbound links and no
     /// inbound links.
     pub orphans: bool,
-    /// The doc's own link targets that resolve to no node, as written
+    /// The node's own link targets that resolve to no node, as written
     /// (deduplicated, sorted).
     pub dangling: Vec<String>,
-    /// SHA-256 version token of the doc's current bytes — every
-    /// doc-scoped view serves it.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
@@ -1758,7 +1845,7 @@ pub enum ReadViewError {
     /// The traversal views' loud errors (depth bounds, unknown roots).
     #[error(transparent)]
     Traversal(#[from] crate::graph::TraversalError),
-    /// A doc-scoped view's doc resolution or read failed.
+    /// A doc-backed view's doc resolution or read failed.
     #[error(transparent)]
     Doc(#[from] crate::doc::DocError),
     /// A live-issue `meta` read failed (resolve → parse).
@@ -1776,8 +1863,8 @@ pub enum ReadViewError {
     #[error(transparent)]
     GitLinks(#[from] crate::git_links::GitLinksError),
     /// A view-specific parameter misuse: a param outside its view, a
-    /// bad data-row range, or a doc-scoped view aimed at a non-doc
-    /// target. Always loud, never a silent ignore.
+    /// bad data-row range, or a view aimed at a target kind it does not
+    /// serve. Always loud, never a silent ignore.
     #[error("read view `{view}`: {message}")]
     Invalid {
         /// The view the call named.
@@ -1790,9 +1877,9 @@ pub enum ReadViewError {
 /// The view-switched read: resolve the target once, then render the
 /// requested view over the existing readers — the numbered read seam for
 /// `full`, `doc::read_doc` plus the shared scanners for the structured
-/// views. `meta` serves doc and live-issue targets; the four doc-scoped
-/// views (`section`/`table`/`toc`/`links`) reject non-doc targets
-/// loudly, naming the working alternatives.
+/// views. Each view's served target kinds are declared once in
+/// [`ReadView::served_kinds`]; the kind gate rejects a target kind the
+/// view does not serve loudly, naming the working alternatives.
 ///
 /// # Errors
 ///
@@ -1803,11 +1890,12 @@ pub enum ReadViewError {
 /// [`ReadViewError::Issue`] for a live-issue `meta` read failure;
 /// [`ReadViewError::GitLinks`] for a `commits` view git-walk failure;
 /// [`ReadViewError::Invalid`] for per-view parameter misuse (including
-/// doc-scoped views aimed at issue/archived/plain targets).
+/// a view aimed at a target kind it does not serve).
 ///
-/// The version-returning views (`full`, `map`, `slice`, `meta`, the
-/// four doc-scoped views, `integrity`, and the `file_unchanged` stub)
-/// serve the target's current token; the graph-traversal views
+/// The version-returning views (`full`, `map`, `slice`, `meta`,
+/// `section`, `table`, `toc`, `links`, `integrity`, and the
+/// `file_unchanged` stub) serve the target's current token; the
+/// graph-traversal views
 /// (`neighbors`, `path`) and the `commits` view serve none, and the
 /// `overview` payload's `version` is a graph fingerprint rather than the
 /// target's content version.
@@ -1976,9 +2064,10 @@ fn read_view_inner(
     }
 
     // The structured views: resolve for the kind gate, then render
-    // (`meta` additionally serves live issues; the other four stay
-    // doc-scoped). The integrity view is FILE-scoped (docs, issues,
-    // plain Markdown) — it resolves its own target before the gate.
+    // (`meta` additionally serves live issues; each view's served kinds
+    // are declared in `ReadView::served_kinds`). The integrity view is
+    // FILE-scoped (docs, issues, plain Markdown) — it resolves its own
+    // target before the gate.
     if view == ReadView::Integrity {
         ensure_absent(view, options.range.is_none(), "`range`")?;
         ensure_absent(view, !options.all, "`all`")?;
@@ -2030,11 +2119,16 @@ fn read_view_inner(
     }
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
-    let meta_on_issue = view == ReadView::Meta && kind == TargetKind::LiveIssue;
-    if kind != TargetKind::ImportedDoc && !meta_on_issue {
+    // The per-view kind gate, driven by the ONE per-view kind
+    // declaration (`ReadView::served_kinds`): kind-blind views never
+    // reach this branch, `section`/`table` serve every kind, and the
+    // kind-limited views refuse with their own recorded reason.
+    if let Some(served) = view.served_kinds()
+        && !served.contains(&kind)
+    {
         return Err(ReadViewError::Invalid {
             view,
-            message: doc_scope_rejection(view, kind),
+            message: doc_scope_rejection(view, kind, reference),
         });
     }
     match view {
@@ -2067,7 +2161,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            section_view(vault, reference, &options.section).map(ReadViewResult::Section)
+            section_view(vault, reference, &target, &options.section).map(ReadViewResult::Section)
         }
         ReadView::Table => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2075,7 +2169,8 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            table_view(vault, reference, &options.section, options.rows).map(ReadViewResult::Table)
+            table_view(vault, reference, &target, &options.section, options.rows)
+                .map(ReadViewResult::Table)
         }
         ReadView::Toc => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2095,7 +2190,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            links_view(vault, reference).map(ReadViewResult::Links)
+            links_view(vault, reference, &target).map(ReadViewResult::Links)
         }
     }
 }
@@ -2166,22 +2261,41 @@ fn commits_view(
     })
 }
 
-fn doc_scope_rejection(view: ReadView, kind: TargetKind) -> String {
-    let scope = if view == ReadView::Meta {
-        "the meta view serves doc and live issue targets"
-    } else {
-        "this view applies to doc targets only"
-    };
-    let alternatives = match kind {
-        TargetKind::LiveIssue => {
-            "for issue targets use a `list` query, `read` with `all: true`, or the CLI `issue show`"
+/// The kind refusal for a view that does not serve the resolved target
+/// kind (`meta` serves doc and live issues; `toc` is doc-only; `links`
+/// serves the graph's node kinds). `toc` states the boundary and its
+/// reason only: the auto-TOC facility is doc-type machinery, and no other
+/// view substitutes for it — never a map pointer or a menu. The `links`
+/// refusal is node-space, not kind: the graph holds one node per Markdown
+/// file under `docs/` and `issues/`.
+fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> String {
+    match view {
+        ReadView::Meta => {
+            let alternatives = match kind {
+                TargetKind::LiveIssue => {
+                    "for issue targets use a `list` query, `read` with `all: true`, or the CLI \
+                     `issue show`"
+                }
+                TargetKind::ArchivedIssue => {
+                    "for archived issues use `read` with `all: true` or the CLI `issue show`"
+                }
+                _ => "the full view reads any target",
+            };
+            format!(
+                "the meta view serves doc and live issue targets; the resolved target kind is \
+                 {kind:?} — {alternatives}"
+            )
         }
-        TargetKind::ArchivedIssue => {
-            "for archived issues use `read` with `all: true` or the CLI `issue show`"
-        }
-        _ => "the full view reads any target",
-    };
-    format!("{scope}; the resolved target kind is {kind:?} — {alternatives}")
+        ReadView::Links => format!(
+            "the links view serves the vault's link graph — one node per Markdown file under \
+             `docs/` and `issues/` (archived records hydrate as nodes too); `{reference}` is \
+             plain Markdown, not a graph node, so it has no link neighborhood"
+        ),
+        _ => "the toc view serves doc targets only — the auto `## Table of Contents` facility \
+              is doc-type machinery (per-type `doc_sections:` toggles), and a non-doc target \
+              has no auto-TOC subject"
+            .to_string(),
+    }
 }
 
 /// Render the `meta` view: doc or live-issue metadata + the merged
@@ -2273,36 +2387,106 @@ fn issue_frontmatter_fields(text: &str) -> Result<Vec<DocFrontmatterEntry>, Read
         .collect())
 }
 
+/// The canonical text an address-resolution view scans, plus its
+/// identity and version: the parsed body for a doc, the rendered issue
+/// for a live or archived issue, the raw text for plain Markdown — ONE
+/// resolution shared by `section` and `table` (the three-way match
+/// `markdown_view` already uses), never a per-kind copy.
+struct CanonicalText {
+    /// The target's id; `None` for plain Markdown.
+    id: Option<String>,
+    /// The canonical text the heading path addresses.
+    text: String,
+    /// SHA-256 version token of the target's canonical form.
+    version: String,
+}
+
+/// Resolve the canonical text of a resolved target (docs: the parsed
+/// body; live and archived issues: the rendered issue; plain Markdown:
+/// the raw text).
+fn canonical_text(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    target: &Target,
+) -> Result<CanonicalText, ReadViewError> {
+    match target.kind() {
+        TargetKind::ImportedDoc => {
+            let doc = crate::doc::read_doc(vault, reference)?;
+            Ok(CanonicalText {
+                id: doc.field_str("id"),
+                text: doc.doc.body.clone(),
+                version: doc.version(),
+            })
+        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            Ok(CanonicalText {
+                id: Some(issue.id.clone()),
+                text: crate::issue::render_issue(&issue),
+                version: issue.version(),
+            })
+        }
+        TargetKind::PlainMarkdown => {
+            let text = std::fs::read_to_string(target.path())?;
+            let version = crate::edit_batch::version_for(&text);
+            Ok(CanonicalText {
+                id: None,
+                text,
+                version,
+            })
+        }
+    }
+}
+
 /// Render the `section` view over the shared section scanner (empty
-/// paths and unmatched paths error there — the retired contract).
+/// paths and unmatched paths error there — the retired contract). The
+/// scanner runs over the target's canonical text, so docs (the parsed
+/// body), live and archived issues (the rendered issue), and plain
+/// Markdown all serve. A path reaching into the managed `## Comments`
+/// span refuses before not-found resolution — the read form of the span
+/// door, the boundary with one door (`comments` op `show`) — on the
+/// kinds that own a managed span.
 fn section_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
     section: &[String],
 ) -> Result<DocSectionResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
+    let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let content = crate::edit_ops::section_read(&doc.doc.body, &path)?;
+    let content = crate::edit_ops::section_read(
+        &canonical.text,
+        &path,
+        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+    )?;
     Ok(DocSectionResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: canonical.id,
         content,
-        version: doc.version(),
+        version: canonical.version,
     })
 }
 
 /// Render the `table` view over the shared table scanner, then slice
 /// the data rows when the call carried a range (1-based, inclusive,
 /// below the header; `hi` past the last row clamps, `lo` beyond the
-/// rows is an out-of-bounds error naming the count).
+/// rows is an out-of-bounds error naming the count). The scanner runs
+/// over the target's canonical text (one resolution, shared with
+/// `section`), and the span door refuses before not-found resolution on
+/// the kinds that own a managed span.
 fn table_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
     section: &[String],
     rows: Option<(usize, usize)>,
 ) -> Result<DocTableResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
+    let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let all = crate::edit_ops::table_rows(&doc.doc.body, &path)?;
+    let all = crate::edit_ops::table_rows(
+        &canonical.text,
+        &path,
+        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+    )?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
     let data: Vec<Vec<String>> = iterator.collect();
@@ -2333,10 +2517,10 @@ fn table_view(
         }
     };
     Ok(DocTableResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: canonical.id,
         header,
         rows: sliced,
-        version: doc.version(),
+        version: canonical.version,
     })
 }
 
@@ -2384,29 +2568,60 @@ fn toc_view(vault: &crate::vault::Vault, reference: &str) -> Result<DocTocResult
 /// Render the `links` view over the vault graph (the retired graph-view
 /// computation, unchanged; node paths are vault-relative). The graph
 /// comes from the version-keyed cache — a read surface, so
-/// the policy-governed cached build serves it.
+/// the policy-governed cached build serves it. The node key is
+/// kind-generalized ([`path_key`] for live files,
+/// [`crate::graph::archived_node_path`] for archived records) and the
+/// version token is the kind's own canonical token (the three-way match
+/// `markdown_view` uses), so live and archived issues serve their link
+/// neighborhood too.
 fn links_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
 ) -> Result<DocLinksResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
     let cached = crate::graph::build_vault_graph_cached(vault)?;
     let graph = cached.graph;
-    let path = doc
-        .path
-        .strip_prefix(&vault.root)
-        .unwrap_or(&doc.path)
-        .display()
-        .to_string();
-    Ok(DocLinksResult {
-        id: doc.field_str("id").unwrap_or_default(),
-        title: crate::doc::display_title(&doc),
-        forward: graph.forward_links(&path),
-        backlinks: graph.backlinks(&path),
-        orphans: graph.is_orphan(&path),
-        dangling: graph.dangling_links(&path),
-        version: doc.version(),
-    })
+    match target.kind() {
+        TargetKind::ArchivedIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            let path = crate::graph::archived_node_path(vault, &issue.id);
+            Ok(DocLinksResult {
+                id: issue.id.clone(),
+                title: issue.title.clone(),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: issue.version(),
+            })
+        }
+        TargetKind::LiveIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            let path = path_key(vault, target.path());
+            Ok(DocLinksResult {
+                id: issue.id.clone(),
+                title: issue.title.clone(),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: issue.version(),
+            })
+        }
+        _ => {
+            let doc = crate::doc::read_doc(vault, reference)?;
+            let path = path_key(vault, &doc.path);
+            Ok(DocLinksResult {
+                id: doc.field_str("id").unwrap_or_default(),
+                title: crate::doc::display_title(&doc),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: doc.version(),
+            })
+        }
+    }
 }
 
 /// The graph node key of a resolved target: the vault-relative path, or
@@ -3532,7 +3747,11 @@ fn edit_elements_issue(
                 .into_iter()
                 .find_map(|path| {
                     let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-                    crate::edit_ops::span_write_refusal(&before_text, &refs)
+                    crate::edit_ops::span_write_refusal(
+                        &before_text,
+                        &refs,
+                        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+                    )
                 })
                 .map(|message| (index, message))
         })
@@ -3556,7 +3775,7 @@ fn edit_elements_issue(
                                 op.tag()
                             ),
                             "edit the live issue instead; archived records keep the \
-                             relationships, line, and comment ops"
+                             relationships and line ops"
                                 .to_string(),
                         )
                     } else {
@@ -3565,8 +3784,8 @@ fn edit_elements_issue(
                                 "{} does not apply to issue targets: issue-side edits \
                                  cover links, wikilinks, body content (sections, tables, \
                                  items, callouts, code blocks, details), lines, related, \
-                                 supersedes, deps, and comments; frontmatter and category \
-                                 stay doc-only",
+                                 supersedes, and deps; comment writes stay with the \
+                                 `comments` tool; frontmatter and category stay doc-only",
                                 op.tag()
                             ),
                             "edit a doc target with this op, or use issue_update for \
@@ -5544,9 +5763,53 @@ impl CommentOp {
     }
 }
 
+/// One index entry of a comment listing: the comment's identity,
+/// attribution, and its parent link — the body reads back through
+/// [`CommentOp::Show`], so a listing stays bounded regardless of comment
+/// length.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct CommentIndexEntry {
+    /// Short id unique within the target (`c1`, `c2`; replies `c1-r1`).
+    pub id: String,
+    /// The resolved author identity.
+    pub author: String,
+    /// RFC3339 timestamp of the comment.
+    pub at: String,
+    /// The parent top-level comment id when this entry is a reply;
+    /// absent for a top-level comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+}
+
+/// The flat index projection of a parsed thread: one entry per comment in
+/// thread order (each top-level entry followed by its replies), identity
+/// and attribution only — never a body. The flat entry list matches the
+/// managed marker's count convention (replies included), so list windows
+/// and counts agree with the fold summary.
+fn comment_index(comments: &[crate::comment::DocComment]) -> Vec<CommentIndexEntry> {
+    comments
+        .iter()
+        .flat_map(|comment| {
+            std::iter::once(CommentIndexEntry {
+                id: comment.id.clone(),
+                author: comment.author.clone(),
+                at: comment.at.clone(),
+                reply_to: None,
+            })
+            .chain(comment.replies.iter().map(|reply| CommentIndexEntry {
+                id: reply.id.clone(),
+                author: reply.author.clone(),
+                at: reply.at.clone(),
+                reply_to: Some(comment.id.clone()),
+            }))
+        })
+        .collect()
+}
+
 /// Result of a [`comments`] call: the target identity, the op that ran,
-/// the current version token, the thread (or the single selected comment
-/// for `show`), and — for the mutating ops — the affected comment.
+/// the current version token, the index-only thread listing (windowed for
+/// `list`), and — for the single-comment ops — the affected comment
+/// verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct CommentsResult {
     /// The target's id (frontmatter/issue id).
@@ -5558,10 +5821,27 @@ pub struct CommentsResult {
     /// The version token of the state after the call (the token a
     /// subsequent mutation binds with).
     pub version: String,
-    /// The thread in document order (`list`), or the single selected
-    /// comment (`show`).
-    pub comments: Vec<crate::comment::DocComment>,
-    /// The affected comment for `add` / `update`.
+    /// The thread's index in document order — one entry per comment
+    /// (top-level comments and their replies, replies carrying
+    /// `reply_to`), identity and attribution only (the body reads back
+    /// through `show`). Windowed for `list`, the `show` selection's
+    /// entries (with its replies) for `show`, the refreshed thread index
+    /// for the mutating ops.
+    pub comments: Vec<CommentIndexEntry>,
+    /// The listing window's cap (`list` only): at most `limit` entries
+    /// after skipping `offset`; omitted when the call ran uncapped. The
+    /// other ops apply no window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// The number of leading entries the window skipped (`list` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    /// The thread's entry count before the window (`list` only; replies
+    /// included, the managed marker's convention).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    /// The selected (`show`) or affected (`add` / `update`) comment,
+    /// verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<crate::comment::DocComment>,
     /// Whether a mutating op changed the target.
@@ -5602,6 +5882,10 @@ pub enum CommentsError {
     /// The mutating op's versioned write failed.
     #[error(transparent)]
     Edit(#[from] UnifiedEditError),
+    /// The listing window's `limit` was zero (the shared paginate seam,
+    /// validated on every op).
+    #[error(transparent)]
+    Paginate(#[from] PaginateError),
     /// A required argument for the chosen op is missing.
     #[error("comments op `{op}`: {message}")]
     Missing {
@@ -5614,10 +5898,12 @@ pub enum CommentsError {
 
 /// The ONE comments surface for docs and issues: enumerate the thread,
 /// fetch one comment by id, append a comment, or replace an existing
-/// comment's body. Enumeration and get-by-id read the resolved entity's
-/// comment list; the mutating ops route through the shared element-op
-/// seam (the same versioned write, author chain, and entity routing the
-/// `edit` tool uses).
+/// comment's body. Enumeration serves an index-only listing through the
+/// shared [`paginate`] window (identity and attribution per entry,
+/// replies nested, bodies NOT carried — a body reads back through
+/// `show`); the mutating ops route through the shared element-op seam
+/// (the same versioned write, author chain, and entity routing the `edit`
+/// tool uses).
 ///
 /// `show` selects one comment by its id: a top-level comment with its
 /// reply subtree, or a reply by its own id (replies nest one level
@@ -5634,8 +5920,15 @@ pub enum CommentsError {
 /// selected id; [`CommentsError::Doc`] / [`CommentsError::Issue`] /
 /// [`CommentsError::Comment`] for entity reads and thread parses;
 /// [`CommentsError::Edit`] for a rejected or stale mutation;
+/// [`CommentsError::Paginate`] for `limit: 0`;
 /// [`CommentsError::Missing`] when `add`/`update` lack their required
 /// arguments.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one flat seam mirrors the op payload both transports forward — its dispatch is \
+              four short arms over a shared preamble; splitting would duplicate the arms"
+)]
 pub fn comments(
     vault: &crate::vault::Vault,
     reference: &str,
@@ -5644,10 +5937,36 @@ pub fn comments(
     body: Option<&str>,
     reply_to: Option<&str>,
     expect_version: Option<&str>,
+    limit: Option<usize>,
+    offset: usize,
 ) -> Result<CommentsResult, CommentsError> {
-    let read_thread = |selected: Option<&str>| read_comment_thread(vault, reference, op, selected);
+    // The window is validated for every op: a zero `limit` is loud misuse
+    // even on the single-comment ops, which carry no window (the
+    // `elements` convention).
+    if limit.is_some_and(|limit| limit == 0) {
+        return Err(CommentsError::Paginate(PaginateError::LimitZero));
+    }
     match op {
-        CommentOp::List => read_thread(None),
+        CommentOp::List => {
+            let thread = read_comment_thread(vault, reference)?;
+            // The window counts every entry (top-level comments and
+            // replies) — the managed marker's count convention.
+            let entries = comment_index(&thread.comments);
+            let total = entries.len();
+            let windowed = paginate(entries, limit, offset)?;
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: thread.version,
+                comments: windowed,
+                limit,
+                offset: Some(offset),
+                total: Some(total),
+                comment: None,
+                changed: false,
+            })
+        }
         CommentOp::Show => {
             let Some(comment_id) = comment_id else {
                 return Err(CommentsError::Missing {
@@ -5655,9 +5974,21 @@ pub fn comments(
                     message: "pass `comment_id` naming the comment to fetch".to_string(),
                 });
             };
-            let mut result = read_thread(Some(comment_id))?;
-            result.comment = result.comments.first().cloned();
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let selected = select_comment(&thread.comments, comment_id, reference)?;
+            let comment = selected.first().cloned();
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: thread.version,
+                comments: comment_index(&selected),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: false,
+            })
         }
         CommentOp::Add => {
             let Some(body) = body else {
@@ -5666,7 +5997,7 @@ pub fn comments(
                     message: "pass `body` with the comment text".to_string(),
                 });
             };
-            let before = comment_ids(&read_thread(None)?.comments);
+            let before = comment_ids(&read_comment_thread(vault, reference)?.comments);
             let op_arg = ElementOp::CommentAdd(crate::element_ops::CommentAddOp {
                 body: body.to_string(),
                 reply_to: reply_to.map(str::to_string),
@@ -5679,11 +6010,20 @@ pub fn comments(
                 false,
                 false,
             )?;
-            let mut result = read_thread(None)?;
-            result.comment = find_by_id(&result.comments, |id| !before.iter().any(|b| b == id));
-            result.version = outcome.result.version;
-            result.changed = outcome.result.changed;
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let comment = find_by_id(&thread.comments, |id| !before.iter().any(|b| b == id));
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: outcome.result.version,
+                comments: comment_index(&thread.comments),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: outcome.result.changed,
+            })
         }
         CommentOp::Update => {
             let Some(comment_id) = comment_id else {
@@ -5710,26 +6050,42 @@ pub fn comments(
                 false,
                 false,
             )?;
-            let mut result = read_thread(None)?;
-            result.comment = find_by_id(&result.comments, |id| id == comment_id);
-            result.version = outcome.result.version;
-            result.changed = outcome.result.changed;
-            Ok(result)
+            let thread = read_comment_thread(vault, reference)?;
+            let comment = find_by_id(&thread.comments, |id| id == comment_id);
+            Ok(CommentsResult {
+                id: thread.id,
+                target: thread.target,
+                op,
+                version: outcome.result.version,
+                comments: comment_index(&thread.comments),
+                limit: None,
+                offset: None,
+                total: None,
+                comment,
+                changed: outcome.result.changed,
+            })
         }
     }
 }
 
-/// Read the resolved target's comment thread (optionally narrowed to one
-/// selected comment id) and assemble the [`CommentsResult`] for `op`.
+/// One resolved comment thread: the target identity, its kind, the
+/// current version token, and the parsed comment tree — before any index
+/// projection or window.
+struct CommentThread {
+    id: String,
+    target: TargetKind,
+    version: String,
+    comments: Vec<crate::comment::DocComment>,
+}
+
+/// Read the resolved target's comment thread.
 ///
 /// One disk read per call: docs scan their body's managed `## Comments`
 /// section, issues (live or archived) carry the materialized thread.
 fn read_comment_thread(
     vault: &crate::vault::Vault,
     reference: &str,
-    op: CommentOp,
-    selected: Option<&str>,
-) -> Result<CommentsResult, CommentsError> {
+) -> Result<CommentThread, CommentsError> {
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
     if kind == TargetKind::PlainMarkdown {
@@ -5750,18 +6106,11 @@ fn read_comment_thread(
         }
         TargetKind::PlainMarkdown => unreachable!("rejected above"),
     };
-    let comments = match selected {
-        Some(selected) => select_comment(&comments, selected, reference)?,
-        None => comments,
-    };
-    Ok(CommentsResult {
+    Ok(CommentThread {
         id,
         target: kind,
-        op,
         version,
         comments,
-        comment: None,
-        changed: false,
     })
 }
 

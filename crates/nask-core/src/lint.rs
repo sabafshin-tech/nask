@@ -14,7 +14,8 @@
 //! in lockstep with the mise-pinned CLI in `mise.toml`) is linked with
 //! `default-features = false` so the heavy native stack (tokio,
 //! tower-lsp, notify) is excluded; MSRV 1.94 is below nask's 1.97. The
-//! public lint surface is [`MarkdownRules`] + [`lint_markdown`]: rules are
+//! public lint surface is [`MarkdownRules`] +
+//! [`lint_markdown`] / [`lint_markdown_scoped`]: rules are
 //! built via `rumdl::rules::all_rules` + `filter_rules`, and each rule's
 //! `check` runs against a `LintContext` built from the document text.
 //!
@@ -69,6 +70,7 @@ pub use crate::lint_block::{
 
 use crate::conformance::{self, ConformanceConfig};
 use crate::doc_sections::{DocSectionsConfig, Section};
+use crate::edit_ops::SpanOwnership;
 use crate::graph::{Graph, is_external_url, normalize_target};
 use crate::parse::{Document, extract_markdown_links, extract_wikilinks};
 use crate::schema;
@@ -695,7 +697,15 @@ pub fn path_is_excluded(
 /// because a line of spaces is itself a markdownlint finding (MD009
 /// trailing spaces); MD012's multiple-blank-lines rule is off in the
 /// curated default set.
-fn mask_comments_span(text: &str) -> Option<String> {
+///
+/// The mask is scoped to span ownership: a kind that owns no managed
+/// span ([`SpanOwnership::Unowned`], plain Markdown) carries no
+/// tool-owned thread, so a user `## Comments` heading there is ordinary
+/// content that stays unmasked.
+fn mask_comments_span(text: &str, span: SpanOwnership) -> Option<String> {
+    if span == SpanOwnership::Unowned {
+        return None;
+    }
     let (start, end) = crate::comment::comments_span(text)?;
     let content_start = text[start..end]
         .find('\n')
@@ -714,13 +724,29 @@ fn mask_comments_span(text: &str) -> Option<String> {
     Some(masked)
 }
 
-/// Run the markdown rules over a document's text, with the comments
-/// span's content masked first (see `mask_comments_span`): the span is a
-/// tool-owned comment thread, never markdown structure, and line numbers
-/// elsewhere do not move under the mask.
+/// Run the markdown rules over a document's text, with the managed
+/// comments span's content masked first (see `mask_comments_span`): the
+/// span is a tool-owned comment thread, never markdown structure, and
+/// line numbers elsewhere do not move under the mask. This is the
+/// managed scope (docs, live issues, archived records); a target kind
+/// that owns no managed span lints through [`lint_markdown_scoped`] with
+/// [`SpanOwnership::Unowned`] instead.
 #[must_use]
 pub fn lint_markdown(text: &str, rules: &MarkdownRules) -> Vec<Finding> {
-    let masked = mask_comments_span(text);
+    lint_markdown_scoped(text, rules, SpanOwnership::Managed)
+}
+
+/// Run the markdown rules under a target's span ownership. Only a managed
+/// span masks: a plain-Markdown target owns no managed content, so its
+/// user `## Comments` heading is ordinary text and a finding introduced
+/// under it stays visible to the write gate.
+#[must_use]
+pub fn lint_markdown_scoped(
+    text: &str,
+    rules: &MarkdownRules,
+    span: SpanOwnership,
+) -> Vec<Finding> {
+    let masked = mask_comments_span(text, span);
     let ctx = LintContext::new(masked.as_deref().unwrap_or(text), rules.flavor, None);
     let mut findings = Vec::new();
     for rule in &rules.rules {

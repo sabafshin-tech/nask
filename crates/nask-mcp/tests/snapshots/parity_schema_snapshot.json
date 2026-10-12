@@ -54,6 +54,8 @@
         "body",
         "reply_to",
         "expect_version",
+        "limit",
+        "offset",
         "full_payload"
       ],
       "required": [

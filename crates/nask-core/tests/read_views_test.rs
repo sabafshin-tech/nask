@@ -12,10 +12,13 @@
 //! - Every view-switched payload is rendered OVER the existing readers
 //!   (the numbered read seam, `edit_ops::section_read`/`table_rows`,
 //!   `heading::toc_*`, `graph::build_vault_graph`) — no re-implementations.
-//! - `meta` serves doc and live-issue targets; the four doc-scoped views
-//!   (`section`/`table`/`toc`/`links`) reject non-doc targets LOUDLY,
-//!   naming the view, the resolved kind, and the working alternatives
-//!   (the `elements` unsupported-combo convention). Per-view params
+//! - `meta` serves doc and live-issue targets; the kind-limited views
+//!   refuse loudly per their recorded reason: `toc` is doc-only (no
+//!   auto-TOC subject), and `links` refuses a target outside the graph's
+//!   node space (one node per Markdown file under `docs/` and `issues/`).
+//!   `section`/`table` serve docs, live and archived issues, and plain
+//!   Markdown through one canonical-text resolution; `links` serves
+//!   docs, live and archived issues. Per-view params
 //!   reject misuse loudly instead of being silently ignored.
 #![expect(
     clippy::unwrap_used,
@@ -266,7 +269,7 @@ fn section_view_returns_section_markdown_and_rejects_missing_paths() {
         nask_core::unified::ReadViewResult::Section(section) => section,
         other => panic!("section view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "NASK-rrrr00");
+    assert_eq!(out.id.as_deref(), Some("NASK-rrrr00"));
     // Children are included (### Nested under ## Alpha): the section
     // runs from its heading to the next same-or-higher heading.
     assert_eq!(
@@ -319,7 +322,7 @@ fn table_view_returns_header_rows_and_slices_rows_loudly() {
         nask_core::unified::ReadViewResult::Table(table) => table,
         other => panic!("table view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "NASK-rrrr00");
+    assert_eq!(out.id.as_deref(), Some("NASK-rrrr00"));
     assert_eq!(out.header, vec!["Name", "Qty"]);
     assert_eq!(out.rows, vec![vec!["alpha", "1"], vec!["beta", "2"]]);
     assert!(out.version.starts_with("sha256:"), "{}", out.version);
@@ -461,64 +464,372 @@ fn links_view_returns_the_graph_fields() {
 }
 
 // ---------------------------------------------------------------------------
-// Doc-only views reject non-doc targets loudly (the retired family was
-// doc-scoped; `read` keeps serving every target at view=full)
+// The per-view kind matrix: `section`/`table` serve every kind,
+// `links` serves the graph's node kinds, `toc` and `meta` are
+// kind-limited with a recorded reason per view.
+// ---------------------------------------------------------------------------
+
+/// An issue carrying sections and a table (the canonical-text fixture
+/// for the extended views).
+fn issue_with_sections(vault: &Vault, title: &str) -> nask_core::issue::Issue {
+    let mut issue = create_issue(vault, title);
+    issue.body = "## Alpha\n\nAlpha body.\n\n### Nested\n\nNested body.\n\n## Data\n\n\
+                  | Name | Qty |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |\n"
+        .to_string();
+    nask_core::issue::write_issue(vault, &issue).expect("write issue body");
+    issue
+}
+
+/// Close and archive a specific issue (the fixture's own, not a fresh
+/// one), returning the archived id.
+fn archive_issue(vault: &Vault, mut issue: nask_core::issue::Issue) -> String {
+    issue
+        .close("archived for test", "2026-08-04T10:00:00Z", false)
+        .expect("close issue");
+    nask_core::issue::write_issue(vault, &issue).expect("write closed issue");
+    issue.id
+}
+
+#[test]
+fn section_and_table_serve_live_issues_through_one_canonical_resolution() {
+    let vault = temp_vault("serve-issue");
+    let issue = issue_with_sections(&vault, "Tracked");
+
+    // section: the rendered issue is the canonical text; the path
+    // addresses its headings like any document.
+    let options = ReadViewOptions {
+        section: vec!["Alpha".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, &issue.id, ReadView::Section, &options).expect("section") {
+        nask_core::unified::ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id.as_deref(), Some(issue.id.as_str()));
+    assert!(out.content.contains("Alpha body."), "{}", out.content);
+    assert!(
+        out.content.contains("Nested body."),
+        "children ride along: {}",
+        out.content
+    );
+    // The version token is the issue's own canonical token.
+    let live = nask_core::issue::read_issue(&vault, &issue.id).expect("re-read");
+    assert_eq!(out.version, live.version());
+
+    // table: the same resolution, structured rows out.
+    let options = ReadViewOptions {
+        section: vec!["Data".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, &issue.id, ReadView::Table, &options).expect("table") {
+        nask_core::unified::ReadViewResult::Table(table) => table,
+        other => panic!("table payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id.as_deref(), Some(issue.id.as_str()));
+    assert_eq!(out.header, vec!["Name", "Qty"]);
+    assert_eq!(out.rows, vec![vec!["alpha", "1"], vec!["beta", "2"]]);
+
+    // A path matching no section still errors loudly on an issue.
+    let options = ReadViewOptions {
+        section: vec!["Nope".to_string()],
+        ..ReadViewOptions::default()
+    };
+    assert!(read_view(&vault, &issue.id, ReadView::Section, &options).is_err());
+}
+
+#[test]
+fn section_and_table_serve_archived_records_and_plain_markdown() {
+    let vault = temp_vault("serve-archived-plain");
+    let issue = issue_with_sections(&vault, "Tracked");
+    let issue_id = issue.id.clone();
+    let archived = archive_issue(&vault, issue);
+    write_doc(
+        &vault,
+        "notes/plain.md",
+        "# Plain\n\n## Alpha\n\nplain alpha\n\n## Data\n\n| Name | Qty |\n| --- | --- |\n| p | 9 |\n",
+    );
+
+    // The archived record: its rendered form is the canonical text.
+    let options = ReadViewOptions {
+        section: vec!["Alpha".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, &archived, ReadView::Section, &options).expect("section") {
+        nask_core::unified::ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id.as_deref(), Some(archived.as_str()));
+    assert!(out.content.contains("Alpha body."), "{}", out.content);
+
+    let options = ReadViewOptions {
+        section: vec!["Data".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, &archived, ReadView::Table, &options).expect("table") {
+        nask_core::unified::ReadViewResult::Table(table) => table,
+        other => panic!("table payload expected, got {other:?}"),
+    };
+    assert_eq!(out.rows, vec![vec!["alpha", "1"], vec!["beta", "2"]]);
+
+    // Plain Markdown: the raw text is the canonical text; no id rides
+    // the payload (a plain target has none).
+    let options = ReadViewOptions {
+        section: vec!["Alpha".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, "notes/plain.md", ReadView::Section, &options)
+        .expect("plain section")
+    {
+        nask_core::unified::ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, None, "plain Markdown carries no id");
+    assert_eq!(out.content, "## Alpha\n\nplain alpha\n\n");
+    assert!(out.version.starts_with("sha256:"), "{}", out.version);
+
+    let options = ReadViewOptions {
+        section: vec!["Data".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let out = match read_view(&vault, "notes/plain.md", ReadView::Table, &options)
+        .expect("plain table")
+    {
+        nask_core::unified::ReadViewResult::Table(table) => table,
+        other => panic!("table payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, None);
+    assert_eq!(out.rows, vec![vec!["p", "9"]]);
+
+    // The issue itself stays addressable after archiving only through
+    // the archive record (the live file compacted away).
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue_id).is_err(),
+        "the fixture's live file compacted into the archive"
+    );
+}
+
+#[test]
+fn links_view_serves_a_live_issue_neighborhood() {
+    let vault = temp_vault("links-issue");
+    let issue = issue_with_sections(&vault, "Tracked");
+    write_doc(
+        &vault,
+        "docs/links-to-issue.md",
+        &format!(
+            "---\nid: NASK-llll00\ntype: doc\ntitle: Links To Issue\ncreated: \
+             \"2026-08-20T10:00:00Z\"\nupdated: \"2026-08-20T10:00:00Z\"\n---\n\n# Links To \
+             Issue\n\n[[{}]]\n",
+            issue.id
+        ),
+    );
+
+    let out = match read_view(
+        &vault,
+        &issue.id,
+        ReadView::Links,
+        &ReadViewOptions::default(),
+    )
+    .expect("links view")
+    {
+        nask_core::unified::ReadViewResult::Links(links) => links,
+        other => panic!("links payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, issue.id);
+    assert_eq!(out.title, "Tracked");
+    // The doc links to the issue: the issue's backlinks carry it, and
+    // the issue links nothing — identical values to the graph fns over
+    // the same node path.
+    let graph = nask_core::graph::build_vault_graph(&vault).expect("graph");
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).expect("issue path");
+    let path = issue_path
+        .strip_prefix(&vault.root)
+        .unwrap_or(&issue_path)
+        .display()
+        .to_string();
+    assert_eq!(out.forward, graph.forward_links(&path));
+    assert_eq!(out.backlinks, vec!["docs/links-to-issue.md"]);
+    assert_eq!(out.backlinks, graph.backlinks(&path));
+    assert!(!out.orphans, "the issue has an inbound link");
+    assert_eq!(out.orphans, graph.is_orphan(&path));
+    let live = nask_core::issue::read_issue(&vault, &issue.id).expect("re-read");
+    assert_eq!(out.version, live.version());
+}
+
+#[test]
+fn links_view_serves_an_archived_record_and_reports_its_real_orphan_status() {
+    let vault = temp_vault("links-archived");
+    let issue = issue_with_sections(&vault, "Tracked");
+    let archived = archive_issue(&vault, issue);
+
+    // The archived record links to a doc (an in-body markdown link) —
+    // the node key is the archived pseudo-path.
+    let mut record = nask_core::archive::read_archived(&vault, &archived)
+        .expect("archive read")
+        .expect("record present");
+    record.body = "## Alpha\n\nSee [the doc](../docs/views.md).\n".to_string();
+    nask_core::archive::write_archived(&vault, &record).expect("archive write");
+
+    let out = match read_view(
+        &vault,
+        &archived,
+        ReadView::Links,
+        &ReadViewOptions::default(),
+    )
+    .expect("links view")
+    {
+        nask_core::unified::ReadViewResult::Links(links) => links,
+        other => panic!("links payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, archived);
+    assert_eq!(out.title, "Tracked");
+    let graph = nask_core::graph::build_vault_graph(&vault).expect("graph");
+    let node = nask_core::graph::archived_node_path(&vault, &archived);
+    assert_eq!(out.forward, graph.forward_links(&node));
+    assert_eq!(out.backlinks, graph.backlinks(&node));
+    assert_eq!(out.dangling, graph.dangling_links(&node));
+    // The archived node's orphan status is really computed (the
+    // live-nodes-only search reported a blanket `false`).
+    assert!(!out.orphans, "the archived record links out");
+    assert_eq!(out.orphans, graph.is_orphan(&node));
+    let record = nask_core::archive::read_archived(&vault, &archived)
+        .expect("archive re-read")
+        .expect("record present");
+    assert_eq!(out.version, record.version());
+
+    // The fix under test: an archived node with no links is a real
+    // orphan (the live-nodes-only search reported a blanket `false` and
+    // the view would have served a wrong status).
+    let bare = archive_issue(&vault, issue_with_sections(&vault, "Bare"));
+    let graph = nask_core::graph::build_vault_graph(&vault).expect("graph");
+    assert!(
+        graph.is_orphan(&nask_core::graph::archived_node_path(&vault, &bare)),
+        "an archived node with no links is a real orphan"
+    );
+    // And a linkless live node still reports orphan (the live path is
+    // unchanged by the fix).
+    let live_bare = create_issue(&vault, "Live bare");
+    let graph = nask_core::graph::build_vault_graph(&vault).expect("graph");
+    let live_path =
+        nask_core::issue::find_issue_path(&vault, &live_bare.id).expect("live issue path");
+    let live_key = live_path
+        .strip_prefix(&vault.root)
+        .unwrap_or(&live_path)
+        .display()
+        .to_string();
+    assert!(
+        graph.is_orphan(&live_key),
+        "a linkless live node is an orphan"
+    );
+}
+
+#[test]
+fn kind_limited_views_refuse_per_their_recorded_reason() {
+    let vault = temp_vault("per-view-kinds");
+    write_doc(&vault, "docs/views.md", &views_doc());
+    let issue = create_issue(&vault, "Tracked");
+    let archived = archive_an_issue(&vault, "Archived");
+    write_doc(&vault, "notes/plain.md", "# Plain\n\ntext\n");
+
+    // `toc` on live issues, archived records, and plain Markdown: the
+    // boundary and its reason only — no alternatives menu.
+    for target in [&issue.id, &archived, &"notes/plain.md".to_string()] {
+        let error = read_view(&vault, target, ReadView::Toc, &ReadViewOptions::default())
+            .expect_err("toc is doc-only");
+        let message = error.to_string();
+        assert!(
+            message.contains("the toc view serves doc targets only")
+                && message.contains("no auto-TOC subject"),
+            "the toc refusal states the boundary and its reason: {message}"
+        );
+        assert!(
+            !message.contains("`list`") && !message.contains("issue show"),
+            "the toc refusal carries no alternatives menu: {message}"
+        );
+    }
+
+    // `links` on plain Markdown: the refusal reason is node space, not
+    // kind.
+    let error = read_view(
+        &vault,
+        "notes/plain.md",
+        ReadView::Links,
+        &ReadViewOptions::default(),
+    )
+    .expect_err("plain Markdown is not a graph node");
+    let message = error.to_string();
+    assert!(
+        message.contains("one node per Markdown file under `docs/` and `issues/`")
+            && message.contains("plain Markdown, not a graph node"),
+        "the links refusal states the node space: {message}"
+    );
+
+    // `meta`: unchanged scope (doc and live issue), unchanged message.
+    for (target, kind) in [
+        (&archived, "ArchivedIssue"),
+        (&"notes/plain.md".to_string(), "PlainMarkdown"),
+    ] {
+        let error = read_view(&vault, target, ReadView::Meta, &ReadViewOptions::default())
+            .expect_err("meta is doc and live-issue scoped");
+        let message = error.to_string();
+        assert!(
+            message.contains("the meta view serves doc and live issue targets")
+                && message.contains(kind),
+            "the meta refusal keeps its message: {message}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The registry walk: every view declares its served kinds (or is
+// deliberately kind-blind), and the declaration IS the gate's source
 // ---------------------------------------------------------------------------
 
 #[test]
-fn doc_only_views_reject_issue_archived_and_plain_targets_loudly() {
-    let vault = temp_vault("rejects");
-    write_doc(&vault, "docs/views.md", &views_doc());
-    let issue = create_issue(&vault, "Tracked");
-    let archived = archive_an_issue(&vault, &issue.id);
-    write_doc(&vault, "notes/plain.md", "# Plain\n\ntext\n");
+fn every_read_view_declares_its_served_kinds() {
+    use nask_core::target::TargetKind;
+    use nask_core::target::TargetKind::{ArchivedIssue, ImportedDoc, LiveIssue, PlainMarkdown};
 
-    let doc_scoped = [
-        ReadView::Section,
-        ReadView::Table,
-        ReadView::Toc,
-        ReadView::Links,
+    // The recorded matrix, per view: `Some(kinds)` for the kind-limited
+    // views (wire order), `None` for the kind-blind ones.
+    let expected: [(ReadView, Option<Vec<TargetKind>>); 15] = [
+        (ReadView::Full, None),
+        (ReadView::Map, None),
+        (ReadView::Slice, None),
+        (ReadView::Markdown, None),
+        (ReadView::Version, None),
+        (ReadView::Meta, Some(vec![ImportedDoc, LiveIssue])),
+        (
+            ReadView::Section,
+            Some(vec![ImportedDoc, LiveIssue, ArchivedIssue, PlainMarkdown]),
+        ),
+        (
+            ReadView::Table,
+            Some(vec![ImportedDoc, LiveIssue, ArchivedIssue, PlainMarkdown]),
+        ),
+        (ReadView::Toc, Some(vec![ImportedDoc])),
+        (
+            ReadView::Links,
+            Some(vec![ImportedDoc, LiveIssue, ArchivedIssue]),
+        ),
+        (ReadView::Integrity, None),
+        (ReadView::Neighbors, None),
+        (ReadView::Path, None),
+        (ReadView::Overview, None),
+        (ReadView::Commits, None),
     ];
-    // A live issue: the four doc-scoped views reject, and the rejection
-    // names the working alternatives (a `list` query, `read` with
-    // `all: true`, the CLI `issue show`).
-    for view in doc_scoped {
-        let error = read_view(&vault, &issue.id, view, &ReadViewOptions::default())
-            .expect_err("doc-scoped views reject live issues");
-        let message = error.to_string();
-        assert!(
-            message.contains("LiveIssue") && message.contains("doc"),
-            "the rejection names the view constraint and the resolved kind: {message}"
+    assert_eq!(
+        ReadView::ALL.len(),
+        expected.len(),
+        "the registry walk covers every variant"
+    );
+    for (index, (view, wanted)) in expected.iter().enumerate() {
+        assert_eq!(view, &ReadView::ALL[index], "the walk is in wire order");
+        assert_eq!(
+            view.served_kinds(),
+            wanted.as_deref(),
+            "the served-kind declaration for {}",
+            view.wire_name()
         );
-        assert!(
-            message.contains("`list`")
-                && message.contains("all: true")
-                && message.contains("issue show"),
-            "the rejection names the working alternatives: {message}"
-        );
-    }
-    // Archived records and plain Markdown: the four doc-scoped views AND
-    // `meta` reject (live issues only in this scope).
-    let all_doc_scoped = [
-        ReadView::Meta,
-        ReadView::Section,
-        ReadView::Table,
-        ReadView::Toc,
-        ReadView::Links,
-    ];
-    for (target, kind) in [
-        (archived, "ArchivedIssue"),
-        ("notes/plain.md".to_string(), "PlainMarkdown"),
-    ] {
-        for view in all_doc_scoped {
-            let error = read_view(&vault, &target, view, &ReadViewOptions::default())
-                .expect_err("doc-scoped views reject non-doc targets");
-            let message = error.to_string();
-            assert!(
-                message.contains(kind) && message.contains("doc"),
-                "the rejection names the view constraint and the resolved kind: {message}"
-            );
-        }
     }
 }
 

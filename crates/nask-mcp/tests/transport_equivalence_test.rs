@@ -1254,7 +1254,8 @@ async fn policy_mandatory_stale_token_is_the_failed_class_with_the_current_token
 }
 
 /// Token-optional, NO token: the append class applies on both
-/// transports without a token, and the resulting vaults are equivalent.
+/// transports (CLI `doc comment add` ⇄ MCP `comments {op: add}`), and
+/// the resulting vaults are equivalent.
 #[tokio::test]
 async fn policy_token_optional_append_applies_without_a_token_on_both_transports() {
     let pair = policy_pair("policy-relaxed");
@@ -1274,19 +1275,208 @@ async fn policy_token_optional_append_applies_without_a_token_on_both_transports
 
     let (server_handle, client) = spawn(Vault::discover(&pair.mcp_vault).expect("discover")).await;
     call_ok(
-        "relaxed comment_add",
+        "relaxed comments add",
         &client,
-        "edit",
+        "comments",
         json!({
             "target": "policy-doc",
-            "operations": [{"op": "comment_add", "body": "relaxed comment"}],
+            "op": "add",
+            "body": "relaxed comment",
         }),
     )
     .await
-    .expect("the tokenless relaxed op applies on MCP");
+    .expect("the tokenless relaxed append applies on MCP");
     teardown(server_handle, client).await;
 
     assert_trees_equivalent(&pair, "policy_token_optional");
+}
+
+/// The comment listing window is equivalent across transports: on one
+/// shared vault, the same `limit`/`offset` window serves the same index
+/// entries through the CLI and the comments tool, a past-end window is
+/// an empty page on both, and `limit 0` rejects loudly on both.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: fixture, full index, windowed page, past-end page, and the two \
+              refusals all read against the same thread"
+)]
+#[tokio::test]
+async fn comment_listing_window_is_equivalent_across_transports() -> anyhow::Result<()> {
+    let root = temp_vault("comment-window");
+    run_cli(
+        &root,
+        &["doc", "create", "--type", "doc", "--title", "Windowed"],
+        None,
+    );
+    for n in 1..=5_u32 {
+        run_cli(
+            &root,
+            &[
+                "doc",
+                "comment",
+                "add",
+                "windowed",
+                "--body",
+                &format!("comment {n}"),
+            ],
+            None,
+        );
+    }
+    run_cli(
+        &root,
+        &[
+            "doc",
+            "comment",
+            "add",
+            "windowed",
+            "--body",
+            "a reply",
+            "--reply-to",
+            "c1",
+        ],
+        None,
+    );
+
+    // The CLI listing is an index: `id author at` per entry, the window
+    // line, and the version footer.
+    let index_ids = |listing: &str| -> Vec<String> {
+        listing
+            .lines()
+            .filter(|line| line.starts_with('c'))
+            .map(|line| {
+                line.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+
+    let full = run_cli(&root, &["doc", "comment", "list", "windowed"], None);
+    assert_eq!(
+        index_ids(&full),
+        ["c1", "c1-r1", "c2", "c3", "c4", "c5"],
+        "the full CLI index in thread order: {full}"
+    );
+    assert!(
+        full.contains("showing 6 of 6 comment(s)"),
+        "the CLI window line states the count: {full}"
+    );
+
+    let (server_handle, client) = spawn(Vault::discover(&root)?).await;
+
+    // The same vault through the comments tool: the same entries.
+    let mcp_full = call_ok(
+        "mcp comments list",
+        &client,
+        "comments",
+        json!({"target": "windowed", "op": "list", "limit": 20, "offset": 0}),
+    )
+    .await?;
+    let mcp_full_ids = mcp_index_ids(&mcp_full);
+    assert_eq!(
+        mcp_full_ids,
+        index_ids(&full),
+        "both transports serve the same index"
+    );
+    assert_eq!(mcp_full["total"], json!(6));
+
+    // The same window (limit 2, offset 1) serves the same page.
+    let cli_window = run_cli(
+        &root,
+        &[
+            "doc", "comment", "list", "windowed", "--limit", "2", "--offset", "1",
+        ],
+        None,
+    );
+    let mcp_window = call_ok(
+        "mcp comments window",
+        &client,
+        "comments",
+        json!({"target": "windowed", "op": "list", "limit": 2, "offset": 1}),
+    )
+    .await?;
+    assert_eq!(
+        mcp_index_ids(&mcp_window),
+        index_ids(&cli_window),
+        "the window serves the same page on both transports"
+    );
+    assert_eq!(
+        index_ids(&cli_window),
+        ["c1-r1", "c2"],
+        "the page skips one entry then caps at two: {cli_window}"
+    );
+    assert!(
+        cli_window.contains("showing 2 of 6 comment(s) (limit: 2, offset: 1)"),
+        "the CLI window line carries the cap and the skip: {cli_window}"
+    );
+    assert_eq!(mcp_window["limit"], json!(2));
+    assert_eq!(mcp_window["offset"], json!(1));
+    assert_eq!(mcp_window["total"], json!(6));
+
+    // A past-end window is an empty page on both — not an error.
+    let cli_past = run_cli(
+        &root,
+        &["doc", "comment", "list", "windowed", "--offset", "9"],
+        None,
+    );
+    assert!(
+        cli_past.contains("no comments in this window (thread: 6)"),
+        "the CLI empty window names the thread: {cli_past}"
+    );
+    let mcp_past = call_ok(
+        "mcp comments past end",
+        &client,
+        "comments",
+        json!({"target": "windowed", "op": "list", "limit": 20, "offset": 9}),
+    )
+    .await?;
+    assert_eq!(mcp_past["comments"], json!([]), "{mcp_past}");
+    assert_eq!(mcp_past["total"], json!(6), "{mcp_past}");
+
+    // `limit 0` rejects loudly on both transports.
+    let (code, stderr) = run_cli_raw(
+        &root,
+        &["doc", "comment", "list", "windowed", "--limit", "0"],
+    );
+    assert_eq!(code, Some(2), "the CLI limit-0 refusal: {stderr}");
+    assert!(
+        stderr.contains("limit must be >= 1"),
+        "the CLI refusal names the contract: {stderr}"
+    );
+    let refused = bounded_call(
+        "mcp comments limit 0",
+        &client,
+        CallToolRequestParams::new("comments").with_arguments(args(&json!({
+            "target": "windowed",
+            "op": "list",
+            "limit": 0
+        }))),
+    )
+    .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "the MCP limit-0 refusal is an error result"
+    );
+    assert!(
+        first_text(&refused).contains("limit must be >= 1"),
+        "the MCP refusal names the same contract: {}",
+        first_text(&refused)
+    );
+    teardown(server_handle, client).await;
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// Extracted index ids from a `comments` listing result.
+fn mcp_index_ids(result: &Value) -> Vec<String> {
+    result["comments"]
+        .as_array()
+        .expect("comments array")
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// Anchor-only opt-out, NO token: applies on both transports; a

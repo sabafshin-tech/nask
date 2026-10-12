@@ -2,12 +2,18 @@
 .el .ds Aq '
 .TH NASK-ISSUE-COMMENT-LIST 1  "nask 0.1.0" "Nask Manual"
 .SH NAME
-nask\-issue\-comment\-list \- List the issue\*(Aqs comments, threaded (author and RFC3339 timestamp per entry)
+nask\-issue\-comment\-list \- List the issue\*(Aqs comment index (id, author and RFC3339 timestamp per entry; bodies read back through `comment show`)
 .SH SYNOPSIS
-\fBnask issue comment list\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
+\fBnask issue comment list\fR [\fB\-\-limit\fR] [\fB\-\-offset\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIID\fR>
 .SH DESCRIPTION
-List the issue\*(Aqs comments, threaded (author and RFC3339 timestamp per entry)
+List the issue\*(Aqs comment index (id, author and RFC3339 timestamp per entry; bodies read back through `comment show`)
 .SH OPTIONS
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR
+Maximum index entries returned, replies included (default: all; 0 is rejected loudly). The wire face\*(Aqs default is the shared page cap
+.TP
+\fB\-\-offset\fR \fI<OFFSET>\fR [default: 0]
+Skip this many index entries (replies included) before applying `\-\-limit` (default 0)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

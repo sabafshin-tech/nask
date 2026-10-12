@@ -792,6 +792,19 @@ fn fold_unfold_preserves_missing_final_newline() {
 }
 
 #[test]
+fn fold_unfold_survives_a_fence_final_comment_body() {
+    // A comment body ending at a bare fence line (no trailing newline) is
+    // legal verbatim content; the fold layer may leave the section bare
+    // rather than wrap content a closer could swallow. The fold/unfold
+    // scans must treat the final fence as an open block and stay total —
+    // this shape previously aborted the process in the block scanner.
+    let body = "## Body\n\ncontent\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nx\n```";
+    let folded = nask_core::fold::fold_managed_tail(body);
+    let unfolded = nask_core::fold::unfold_managed_tail(&folded);
+    assert_eq!(unfolded, body, "the unfold scan restores the logical body");
+}
+
+#[test]
 fn fold_unfold_preserves_crlf_line_endings() {
     let body = "## Body\r\n\r\ncontent\r\n\r\n## History\r\n\r\n- old\r\n";
     let folded = nask_core::fold::fold_managed_tail(body);
@@ -835,6 +848,41 @@ fn fold_leaves_related_and_subtasks_unwrapped() {
     // The tail block wraps History; Related/Subtasks not wrapped.
     assert_eq!(folded.matches("## Related").count(), 1, "{folded}");
     assert_eq!(folded.matches("## Subtasks").count(), 1, "{folded}");
+}
+
+#[test]
+fn details_damage_is_scoped_to_span_ownership() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    // A plain target's user `## Comments` region is ordinary content: a
+    // mutation introducing a stray `</details>` or an unclosed
+    // `<details>` under it counts as fold damage.
+    let before = "# Details Probe\n\n## Comments\n\nuser text\n";
+    let stray = "# Details Probe\n\n## Comments\n\nuser text\n</details>\n";
+    let unclosed = "# Details Probe\n\n## Comments\n\nuser text\n<details>\n";
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, stray, SpanOwnership::Unowned),
+        1,
+        "a plain target counts the stray closer"
+    );
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, unclosed, SpanOwnership::Unowned),
+        1,
+        "a plain target counts the unclosed opener"
+    );
+
+    // The managed bare-span tolerance is preserved: the same deltas inside
+    // a bare managed `## Comments` span are legal verbatim body content.
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, stray, SpanOwnership::Managed),
+        0,
+        "the managed bare span tolerates details-shaped body content"
+    );
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, unclosed, SpanOwnership::Managed),
+        0,
+        "the managed bare span tolerates an unpaired opener"
+    );
 }
 
 #[test]

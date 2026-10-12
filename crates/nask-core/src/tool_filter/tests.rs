@@ -455,8 +455,8 @@ fn retired_routes_cover_the_block_family() {
 #[test]
 fn retired_routes_cover_the_relationships_family() {
     // The relationships mutation family folds into `edit` on BOTH
-    // entities; the related/supersedes/comment list reads fold into
-    // `elements`.
+    // entities; the comment writes fold into `comments`; the
+    // related/supersedes list reads fold into `elements`.
     for name in [
         "doc_related_add",
         "doc_related_remove",
@@ -466,13 +466,18 @@ fn retired_routes_cover_the_relationships_family() {
         "doc_supersedes_remove",
         "issue_supersedes_add",
         "issue_supersedes_remove",
-        "doc_comment_add",
-        "issue_comment_add",
     ] {
         assert_eq!(
             retired_tool_route(name),
             Some("edit"),
             "{name} folded into edit"
+        );
+    }
+    for name in ["doc_comment_add", "issue_comment_add"] {
+        assert_eq!(
+            retired_tool_route(name),
+            Some("comments"),
+            "{name} folds into the comments tool (comment writes travel through it)"
         );
     }
 }
@@ -686,8 +691,14 @@ fn normalize_substitutes_every_relationships_family_name() {
     let (normalized, notes) = normalize_gating_config(config);
     assert_eq!(
         normalized.deny,
-        Some(vec!["edit".to_string(); names.len()]),
-        "every retired name substitutes to its successor"
+        Some(
+            ["edit"; 8]
+                .into_iter()
+                .chain(["comments"; 2])
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        ),
+        "every retired name substitutes to its successor (the comment pair to `comments`)"
     );
     assert_eq!(notes.len(), names.len(), "one note per name: {notes:?}");
 }

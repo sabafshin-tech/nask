@@ -248,8 +248,10 @@ edit <target> --expect-version -` composes. Every version-returning mode (`full`
 `markdown`, `integrity`) serves the current version token; `edit` compares it against the target's
 current content, and a stale token rejects loudly. `neighbors` and `path` are traversal views and
 serve NO version (their payloads carry the graph shape only). The `meta` view serves docs and live
-issues; the four doc-scoped views (`section`, `table`, `toc`, `links`) apply to doc targets only.
-These are MCP-face views of the `read` tool (this CLI face covers the file-target modes).
+issues; `section` and `table` serve docs, live and archived issues, and plain Markdown; `links`
+serves the graph's node kinds (doc, live and archived issue); `toc` serves doc targets only (a
+non-doc target has no auto-TOC subject). These are MCP-face views of the `read` tool (this CLI face
+covers the file-target modes).
 
 Usage: nask read [OPTIONS] <TARGET>
 

@@ -373,6 +373,44 @@ fn codeblocks_reports_unterminated_fences_as_open() {
 }
 
 #[test]
+fn a_bare_fence_line_at_eof_is_an_open_block_with_empty_content() {
+    // A text whose final bytes are an unpaired bare fence line (no info
+    // string, nothing after it) must scan as an open block with empty
+    // content: the lone opener line is never its own closing fence, so no
+    // content slice may invert on this legal shape.
+    for opener in ["```", "~~~", "````", "~~~~"] {
+        for trailing in ["", "\n"] {
+            let doc = format!("# T\n\ntext\n{opener}{trailing}");
+            let blocks = codeblocks(&doc);
+            assert_eq!(blocks.len(), 1, "{doc:?}");
+            let block = &blocks[0];
+            assert_eq!(block.start, doc.find(opener).expect("opener"), "{doc:?}");
+            assert_eq!(block.end, doc.len(), "the open block runs to EOF: {doc:?}");
+            assert!(!block.closed, "a bare fence at EOF is open: {doc:?}");
+            assert_eq!(block.content, "", "empty content: {doc:?}");
+            assert_eq!(block.start_line, 4, "{doc:?}");
+            assert_eq!(block.end_line, 4, "{doc:?}");
+        }
+    }
+
+    // An opener with an info string at EOF is the same open shape.
+    let doc = "# T\n\ntext\n```rust";
+    let blocks = codeblocks(doc);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].lang, "rust");
+    assert!(!blocks[0].closed);
+    assert_eq!(blocks[0].content, "");
+
+    // A bare opener PAIRED by a closer at EOF stays closed with empty
+    // content (the well-formed neighbour of the shape above).
+    let doc = "# T\n\ntext\n```\n```";
+    let blocks = codeblocks(doc);
+    assert_eq!(blocks.len(), 1);
+    assert!(blocks[0].closed, "the paired bare fence is closed");
+    assert_eq!(blocks[0].content, "");
+}
+
+#[test]
 fn codeblocks_ignores_indented_code_blocks() {
     let doc = "    indented\n\n```rust\na\n```\n";
     let blocks = codeblocks(doc);

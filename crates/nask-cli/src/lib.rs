@@ -122,10 +122,12 @@ pub enum Commands {
     /// compares it against the target's current content, and a stale
     /// token rejects loudly. `neighbors` and `path` are traversal views
     /// and serve NO version (their payloads carry the graph shape only).
-    /// The `meta` view serves docs and live issues; the four doc-scoped
-    /// views (`section`, `table`, `toc`, `links`) apply to doc targets
-    /// only. These are MCP-face views of the `read` tool (this CLI face
-    /// covers the file-target modes).
+    /// The `meta` view serves docs and live issues; `section` and
+    /// `table` serve docs, live and archived issues, and plain
+    /// Markdown; `links` serves the graph's node kinds (doc, live and
+    /// archived issue); `toc` serves doc targets only (a non-doc target
+    /// has no auto-TOC subject). These are MCP-face views of the `read`
+    /// tool (this CLI face covers the file-target modes).
     //
     // Stays CLI-local (see params.rs / mcp ReadArgs) — field help texts
     // differ per frontend by design.
@@ -1363,7 +1365,9 @@ pub enum DocCategoryCommands {
 }
 
 /// Threaded doc comments (`## Comments`, append-only in v1): add a
-/// top-level comment or a nested reply, and list the thread.
+/// top-level comment or a nested reply, and list the thread (an
+/// index-only, windowed listing; bodies read back through `comment
+/// show`).
 #[derive(Subcommand)]
 pub enum DocCommentCommands {
     /// Append a comment (ids c1, c2, ...); --reply-to nests a reply under
@@ -1373,12 +1377,12 @@ pub enum DocCommentCommands {
         #[command(flatten)]
         params: nask_core::params::DocCommentAddParams,
     },
-    /// List the doc's comments, threaded (author and RFC3339 timestamp
-    /// per entry)
+    /// List the doc's comment index (id, author and RFC3339 timestamp
+    /// per entry; bodies read back through `comment show`)
     List {
-        /// The op parameters (id).
+        /// The op parameters (id, window).
         #[command(flatten)]
-        params: nask_core::params::DocRefParams,
+        params: nask_core::params::DocCommentListParams,
     },
     /// Show one comment by its id; a top-level comment prints threaded
     /// with its reply subtree
@@ -2190,12 +2194,12 @@ pub enum IssueCommentCommands {
         #[command(flatten)]
         params: nask_core::params::IssueCommentAddParams,
     },
-    /// List the issue's comments, threaded (author and RFC3339 timestamp
-    /// per entry)
+    /// List the issue's comment index (id, author and RFC3339 timestamp
+    /// per entry; bodies read back through `comment show`)
     List {
-        /// The op parameters (id).
+        /// The op parameters (id, window).
         #[command(flatten)]
-        params: nask_core::params::IssueRefParams,
+        params: nask_core::params::IssueCommentListParams,
     },
     /// Show one comment by its id; a top-level comment prints threaded
     /// with its reply subtree

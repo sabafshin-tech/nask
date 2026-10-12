@@ -16,10 +16,10 @@ surgery, and tokens](nask://guide/editing).
 | `markdown` | the cooked read: the canonical document text (the version preimage) — frontmatter and folds included, no map, line numbers, caps, or markers | none |
 | `version` | the bare version-token fetch: `{view, id, version}` at constant cost, no body — live docs and issues, archived ids, and plain Markdown | none |
 | `meta` | doc or live-issue metadata, every frontmatter field in source order, and the research category | none |
-| `section` | one section's Markdown by heading path (children included) | `section` (optional; an empty path reads the whole body) |
-| `table` | the first GFM table of a section: header cells plus data rows | `section` (required), `rows` |
-| `toc` | the auto `## Table of Contents` entries and their presence | none |
-| `links` | the wikilink graph view: forward links, backlinks, orphans, dangling | none |
+| `section` | one section's Markdown by heading path (children included) over the target's canonical text — docs, live and archived issues, plain Markdown | `section` (optional; an empty path reads the whole body) |
+| `table` | the first GFM table of a section: header cells plus data rows — docs, live and archived issues, plain Markdown | `section` (required), `rows` |
+| `toc` | the auto `## Table of Contents` entries and their presence — doc targets only (a non-doc target has no auto-TOC subject) | none |
+| `links` | the link neighborhood of one graph node: forward links, backlinks, orphans, dangling — docs, live and archived issues | none |
 | `integrity` | every wikilink and internal link classified resolved, self, archived, unresolved, or trash | none |
 | `neighbors` | the typed N-hop neighborhood, depth-, edge-, and direction-filtered | `depth`, `edge`, `direction` |
 | `path` | the shortest typed path to another target | `to` (required), `edge` |
@@ -27,9 +27,19 @@ surgery, and tokens](nask://guide/editing).
 | `commits` | the git commits linked to an issue by commit-message references, newest first, with the walk's truncation flag | none |
 
 `full` and `slice` lead with the canonical section map unless
-`map_free` drops it for a smaller payload. The doc-scoped views
-(`section`, `table`, `toc`, `links`) reject non-doc targets loudly,
-naming the working alternatives; `meta` serves docs and live issues.
+`map_free` drops it for a smaller payload. `section` and `table` serve
+docs, live and archived issues, and plain Markdown — the heading path
+addresses the target's canonical text (the parsed body for a doc, the
+rendered issue for a live or archived issue, the raw text for plain
+Markdown). A path naming the managed `## Comments` span and continuing
+refuses before not-found resolution, with the boundary and one door
+(`comments` op `show` with `comment_id`); the span heading itself stays
+served. `links` serves the graph's nodes — one node per Markdown file
+under `docs/` and `issues/`, archived records included — so docs, live
+and archived issues serve; a target outside that node space is refused
+with that reason. `toc` serves doc targets only: the auto `## Table of
+Contents` facility is doc-type machinery, so a non-doc target has no
+auto-TOC subject. `meta` serves docs and live issues.
 `commits` is issue-scoped: the target is an issue id, live or archived.
 
 The frontmatter edges have two read shapes: `meta` serves the edge

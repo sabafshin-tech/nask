@@ -4040,12 +4040,35 @@ fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
     assert!(added.result.changed);
     let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
     assert!(text.contains("Comments (1 entry)"), "{text}");
-    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
-        "{listed:?}"
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("intro\n\n## Body heading\n\noutro"),
+        "{shown:?}"
     );
     let second = unified::edit_elements(
         &vault,
@@ -4062,14 +4085,174 @@ fn comment_add_with_a_heading_body_keeps_the_fold_count_and_reads_back() {
     assert!(second.result.changed);
     let text = fs::read_to_string(vault.docs_dir().join("headings.md")).unwrap();
     assert_eq!(text.matches("## Body heading").count(), 1, "{text}");
-    let listed = unified::comments(&vault, "headings", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "headings",
+        CommentOp::Show,
+        Some("c2"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Body heading\n\noutro",
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("second"),
+        "{shown:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// comments {op: list} — the index-only, windowed listing
+// ---------------------------------------------------------------------------
+
+/// A doc with five top-level comments (`c1` carries one reply).
+fn doc_with_long_thread() -> String {
+    let mut thread = String::new();
+    for index in 1..=5 {
+        let entry = format!(
+            "- id: c{index}\n  author: alice\n  at: \"2026-08-20T1{index}:00:00Z\"\n  \
+             body: Body {index}.\n"
+        );
+        thread.push_str(&entry);
+        if index == 1 {
+            thread.push_str(
+                "  replies:\n    - id: c1-r1\n      author: bob\n      \
+                 at: \"2026-08-20T11:30:00Z\"\n      body: Reply one.\n",
+            );
+        }
+    }
+    format!(
+        "---\nid: NASK-tttt01\ntype: doc\ntitle: Thread\ncreated: now\nupdated: now\n---\n\n\
+         # Thread\n\n## Comments\n\n```yaml\n{thread}```\n"
+    )
+}
+
+#[test]
+fn comment_list_is_an_index_only_windowed_listing() {
+    let vault = temp_vault("list-window");
+    write_doc(&vault, "thread", &doc_with_long_thread());
+
+    // The listing is index-only: identity and attribution per top-level
+    // entry (replies nest as index entries too) — never bodies. The
+    // uncapped default echoes the pre-window top-level count.
+    let listed = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
+    assert_eq!(listed.op, CommentOp::List);
+    assert_eq!(listed.total, Some(6), "{listed:?}");
+    assert_eq!(listed.limit, None, "uncapped: {listed:?}");
+    assert_eq!(listed.offset, Some(0), "{listed:?}");
+    assert_eq!(listed.comments.len(), 6, "{listed:?}");
+    assert_eq!(listed.comments[0].id, "c1");
+    assert_eq!(listed.comments[0].author, "alice");
+    assert_eq!(listed.comments[0].at, "2026-08-20T11:00:00Z");
+    assert_eq!(listed.comments[0].reply_to, None, "{listed:?}");
+    // The reply follows its parent and carries the parent link.
+    assert_eq!(listed.comments[1].id, "c1-r1", "{listed:?}");
+    assert_eq!(
+        listed.comments[1].reply_to.as_deref(),
+        Some("c1"),
         "{listed:?}"
     );
-    assert_eq!(listed.comments[1].body, "second", "{listed:?}");
+
+    // The window: skip one, keep two — counted over every entry.
+    let windowed = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(2),
+        1,
+    )
+    .expect("windowed list");
+    assert_eq!(windowed.limit, Some(2), "{windowed:?}");
+    assert_eq!(windowed.offset, Some(1), "{windowed:?}");
+    assert_eq!(windowed.total, Some(6), "{windowed:?}");
+    let ids: Vec<&str> = windowed
+        .comments
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, ["c1-r1", "c2"], "{windowed:?}");
+
+    // An offset past the end yields an empty page; the count still reports.
+    let past = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(2),
+        99,
+    )
+    .expect("past-the-end page");
+    assert!(past.comments.is_empty(), "{past:?}");
+    assert_eq!(past.total, Some(6), "{past:?}");
+
+    // `limit: 0` is the shared loud paginate misuse, on every op.
+    let error = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        Some(0),
+        0,
+    )
+    .expect_err("a zero limit rejects");
+    assert!(error.to_string().contains("limit must be >= 1"), "{error}");
+
+    // The body reads back verbatim through `show` — the read-one path.
+    let shown = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c3"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("Body 3."),
+        "{shown:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -4094,18 +4277,25 @@ fn comment_show_selects_a_top_level_comment_with_its_reply_subtree() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("show selects one comment");
-    assert_eq!(shown.comments.len(), 1, "one selected comment: {shown:?}");
+    assert_eq!(shown.comments.len(), 2, "selected index: {shown:?}");
     assert_eq!(shown.comments[0].id, "c1");
-    assert_eq!(shown.comments[0].body, "Top note.");
-    assert_eq!(shown.comments[0].replies.len(), 1, "{shown:?}");
-    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
-    // The single-comment arm mirrors the selection for direct consumers.
+    assert_eq!(shown.comments[0].reply_to, None, "{shown:?}");
+    assert_eq!(shown.comments[1].id, "c1-r1", "{shown:?}");
     assert_eq!(
-        shown.comment.as_ref().map(|entry| entry.id.as_str()),
-        Some("c1")
+        shown.comments[1].reply_to.as_deref(),
+        Some("c1"),
+        "{shown:?}"
     );
+    // The single-comment arm carries the verbatim comment for direct
+    // consumers (the listing index carries no body).
+    let selected = shown.comment.as_ref().expect("the selected comment");
+    assert_eq!(selected.id, "c1");
+    assert_eq!(selected.body, "Top note.");
+    assert_eq!(selected.replies.len(), 1, "{selected:?}");
     assert!(shown.version.starts_with("sha256:"));
     assert_eq!(shown.id, "NASK-tttt00");
     fs::remove_dir_all(&vault.root).ok();
@@ -4123,12 +4313,15 @@ fn comment_show_selects_a_reply_by_its_own_id_with_empty_replies() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("a reply selects by its own id");
     assert_eq!(shown.comments.len(), 1, "{shown:?}");
     assert_eq!(shown.comments[0].id, "c1-r1");
-    assert_eq!(shown.comments[0].body, "First reply.");
-    assert!(shown.comments[0].replies.is_empty(), "{shown:?}");
+    let selected = shown.comment.as_ref().expect("the selected reply");
+    assert_eq!(selected.body, "First reply.");
+    assert!(selected.replies.is_empty(), "{shown:?}");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -4144,6 +4337,8 @@ fn comment_show_unknown_id_rejects_loudly_naming_target_id_and_count() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect_err("an unknown comment id must reject loudly");
     let message = error.to_string();
@@ -4176,10 +4371,17 @@ fn comment_show_selects_live_and_archived_issue_comments() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("live show");
     assert_eq!(shown.comments[0].id, "c1");
-    assert_eq!(shown.comments[0].replies[0].id, "c1-r1");
+    assert_eq!(shown.comments[1].id, "c1-r1", "{shown:?}");
+    assert_eq!(
+        shown.comments[1].reply_to.as_deref(),
+        Some("c1"),
+        "{shown:?}"
+    );
     assert_eq!(shown.target, TargetKind::LiveIssue);
 
     // The archived record selects the same way.
@@ -4192,10 +4394,15 @@ fn comment_show_selects_live_and_archived_issue_comments() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("archived show");
     assert_eq!(shown.comments[0].id, "c1-r1");
-    assert_eq!(shown.comments[0].body, "Reply.");
+    assert_eq!(
+        shown.comment.as_ref().map(|entry| entry.body.as_str()),
+        Some("Reply.")
+    );
     assert_eq!(shown.target, TargetKind::ArchivedIssue);
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -4222,10 +4429,91 @@ fn comment_add_with_an_unpaired_fence_body_lands_and_reads_back() {
     )
     .expect("an unpaired fence in a comment body must not be refused");
     assert!(added.result.changed);
-    let listed = unified::comments(&vault, "unpaired", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "unpaired",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "unpaired",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn comment_add_with_a_fence_final_body_lands_on_docs_and_issues() {
+    // The body ends AT a bare fence line (nothing after it): the
+    // verbatim-body render path must land the write on both managed
+    // kinds — this shape previously aborted the process in the block
+    // scanner.
+    let vault = temp_vault("comment-fence-final");
+    write_doc(&vault, "fence-final", &doc_text());
+    let issue = create_issue(&vault, "Fence final");
+    let issue_version = nask_core::issue::read_issue(&vault, &issue.id)
+        .expect("read issue")
+        .version();
+    let body = "x\n```";
+
+    for (label, target, version) in [
+        (
+            "doc",
+            "fence-final".to_string(),
+            read_doc_version(&vault, "fence-final"),
+        ),
+        ("issue", issue.id, issue_version),
+    ] {
+        let added = unified::edit_elements(
+            &vault,
+            &target,
+            &version,
+            &[ElementOp::CommentAdd(CommentAddOp {
+                body: body.into(),
+                reply_to: None,
+            })],
+            false,
+            false,
+        )
+        .unwrap_or_else(|error| panic!("{label}: a fence-final body must land: {error}"));
+        assert!(added.result.changed, "{label}");
+        let shown = unified::comments(
+            &vault,
+            &target,
+            CommentOp::Show,
+            Some("c1"),
+            None,
+            None,
+            None,
+            None,
+            0,
+        )
+        .expect("show");
+        assert_eq!(
+            shown.comment.as_ref().map(|comment| comment.body.as_str()),
+            Some(body),
+            "{label}: the body reads back verbatim"
+        );
+    }
 }
 
 #[test]
@@ -4389,10 +4677,36 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
         block < comments,
         "the block lands before the managed tail: {text}"
     );
-    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, "hello", "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("hello"),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -4401,6 +4715,7 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
     reason = "one scenario: every typed op against the same span fixture plus its content-section control"
 )]
 fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
+    use nask_core::edit_ops::SpanOwnership;
     use nask_core::element_ops::{CalloutAddOp, ItemAddOp};
 
     let vault = temp_vault("span-target-refusals");
@@ -4514,11 +4829,22 @@ fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     // it is simply inside a span the view does not address.
     let text = fs::read_to_string(&path).unwrap();
     let body = nask_core::parse::Document::parse(&text).unwrap().body;
-    let served = nask_core::edit_ops::section_read(&body, &["Comments"])
+    let served = nask_core::edit_ops::section_read(&body, &["Comments"], SpanOwnership::Managed)
         .expect("the span heading itself stays served");
-    assert!(served.contains("### comment-c1"), "{served}");
-    let err = nask_core::edit_ops::section_read(&body, &["Comments", "comment-c1"])
-        .expect_err("a span-continuing path is refused");
+    // The managed span-heading read runs to the shared span end (EOF
+    // here), never a truncating heading-tree range.
+    let span_start = body.find("## Comments").expect("span heading");
+    assert_eq!(
+        served,
+        body[span_start..],
+        "the span-heading read runs to the span end"
+    );
+    let err = nask_core::edit_ops::section_read(
+        &body,
+        &["Comments", "comment-c1"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("a span-continuing path is refused");
     let message = err.to_string();
     assert!(
         message.contains("cannot address the managed `## Comments` span"),
@@ -4543,7 +4869,9 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
         "span",
         &version,
         &[ElementOp::CommentAdd(CommentAddOp {
-            body: "hello".into(),
+            // A level-2 heading line inside the verbatim body: the span
+            // still ends at the shared terminator, never at this line.
+            body: "hello\n\n## Hazard\n\nhazard body".into(),
             reply_to: None,
         })],
         false,
@@ -4563,10 +4891,12 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
     // The span heading itself stays served, as one protected leaf.
     let served = read_view(&vault, "span", ReadView::Section, &options(&["Comments"]))
         .expect("the span heading itself is served");
-    assert!(
-        format!("{served:?}").contains("### comment-c1"),
-        "{served:?}"
-    );
+    let rendered = format!("{served:?}");
+    assert!(rendered.contains("### comment-c1"), "{served:?}");
+    // The span-heading read runs to the shared span end, past the
+    // `## Hazard` heading line inside the comment body — a truncating
+    // heading-tree range would stop there.
+    assert!(rendered.contains("hazard body"), "{served:?}");
 
     // A path naming the span heading and continuing is refused with the
     // address door — a nonexistent element id included, never
@@ -4621,6 +4951,203 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
     // A legal content section stays addressable.
     read_view(&vault, "span", ReadView::Section, &options(&["Details"]))
         .expect("a content section stays addressable");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_span_door_fires_on_issue_targets_in_the_read_form() {
+    use nask_core::element_ops::CommentAddOp;
+    use nask_core::unified::read_view;
+
+    let vault = temp_vault("span-address-door-issue");
+    // Live issue with one comment: its rendered form carries the managed
+    // `## Comments` span (the same span authority as docs).
+    let mut issue = create_issue(&vault, "Span door");
+    issue.body = "## Alpha\n\ncontent\n".to_string();
+    nask_core::issue::write_issue(&vault, &issue).expect("write body");
+    let version = nask_core::issue::read_issue(&vault, &issue.id)
+        .expect("read")
+        .version();
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+    let archived = archive_an_issue(&vault, &issue.id);
+
+    let options = |section: &[&str]| ReadViewOptions {
+        section: section
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
+        ..ReadViewOptions::default()
+    };
+
+    for (target, label) in [(&issue.id, "live"), (&archived, "archived")] {
+        // The span heading itself stays served, as one protected leaf.
+        let served = read_view(&vault, target, ReadView::Section, &options(&["Comments"]))
+            .unwrap_or_else(|error| panic!("{label}: the span heading itself is served: {error}"));
+        assert!(
+            format!("{served:?}").contains("### comment-c1"),
+            "{label}: {served:?}"
+        );
+
+        // A path naming the span heading and continuing refuses before
+        // not-found resolution — a nonexistent element id included.
+        for section in [["Comments", "c1"], ["Comments", "comment-nope"]] {
+            let error =
+                read_view(&vault, target, ReadView::Section, &options(&section)).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("cannot address the managed `## Comments` span"),
+                "{label} {section:?}: {message}"
+            );
+            assert!(
+                message.contains("op `show` with comment_id"),
+                "{label} {section:?}: the one door is named: {message}"
+            );
+            assert!(
+                !message.contains("addressable sections") && !message.contains("not found"),
+                "{label} {section:?}: the refusal precedes not-found resolution: {message}"
+            );
+        }
+
+        // The table scanner takes the same door.
+        let error = read_view(
+            &vault,
+            target,
+            ReadView::Table,
+            &options(&["Comments", "comment-nope"]),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot address the managed `## Comments` span"),
+            "{label}: {error}"
+        );
+
+        // A legal content section stays addressable on the issue.
+        read_view(&vault, target, ReadView::Section, &options(&["Alpha"])).unwrap_or_else(
+            |error| panic!("{label}: a content section stays addressable: {error}"),
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn plain_markdown_serves_its_user_comments_section_in_read_views() {
+    use nask_core::unified::read_view;
+
+    // A plain target owns no managed span, so a user section named
+    // `Comments` is ordinary content: every address-resolution view
+    // serves its paths — nested headings included — instead of taking
+    // the managed-span address door, and `section` serves exactly the
+    // user section even when a sibling follows (the span-end extension
+    // is managed-kind only).
+    let vault = temp_vault("plain-user-comments");
+    let path = vault.root.join("notes/user-comments.md");
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    fs::write(
+        &path,
+        "# User Comments File\n\n## Comments\n\n### Sub\n\nuser body line\n\n\
+         | Name | Qty |\n| --- | --- |\n| p | 9 |\n\n\
+         ## After Section\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+    )
+    .unwrap();
+
+    let options = |section: &[&str]| ReadViewOptions {
+        section: section
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
+        ..ReadViewOptions::default()
+    };
+
+    // `section`: the nested heading path serves, and the heading-only
+    // path serves the whole user section (no protected-leaf reading).
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Section,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("a plain user `Comments` section is addressable")
+    {
+        ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert_eq!(served.id, None, "plain Markdown carries no id");
+    assert!(
+        served.content.contains("user body line"),
+        "{}",
+        served.content
+    );
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Section,
+        &options(&["Comments"]),
+    )
+    .expect("the user section heading itself serves")
+    {
+        ReadViewResult::Section(section) => section,
+        other => panic!("section payload expected, got {other:?}"),
+    };
+    assert!(served.content.contains("### Sub"), "{}", served.content);
+    // Exactly the user section: the sibling `## After Section` and its
+    // table stay outside — the span-end extension is managed-kind only.
+    let text = fs::read_to_string(&path).unwrap();
+    let user_start = text.find("## Comments").expect("user heading");
+    let sibling_start = text.find("## After Section").expect("sibling heading");
+    assert_eq!(
+        served.content,
+        text[user_start..sibling_start],
+        "`section` serves exactly the user section"
+    );
+
+    // `table`: the nested path reaches the table inside the user
+    // section.
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Table,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("the user section's table is addressable")
+    {
+        ReadViewResult::Table(table) => table,
+        other => panic!("table payload expected, got {other:?}"),
+    };
+    assert_eq!(served.rows, vec![vec!["p", "9"]]);
+
+    // `slice`: the same span-continuing path serves a numbered slice.
+    let served = match read_view(
+        &vault,
+        "notes/user-comments.md",
+        ReadView::Slice,
+        &options(&["Comments", "Sub"]),
+    )
+    .expect("the user section slices")
+    {
+        ReadViewResult::Slice(slice) => slice,
+        other => panic!("slice payload expected, got {other:?}"),
+    };
+    assert!(
+        served
+            .lines
+            .iter()
+            .any(|line| line.text.contains("user body line")),
+        "{served:?}"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -4761,6 +5288,44 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
         before,
         "refused splices write zero bytes"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn plain_markdown_accepts_a_section_splice_into_its_user_comments_section() {
+    use nask_core::unified::UnifiedEditRequest;
+
+    // The write-form door is keyed on span ownership too: a plain
+    // target owns no managed span, so a section splice into a user
+    // `## Comments` section applies instead of taking the write door.
+    let vault = temp_vault("plain-user-comments-write");
+    let path = vault.root.join("notes/user-comments.md");
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    let body = "# User Comments File\n\n## Comments\n\n### Sub\n\nuser body line\n";
+    fs::write(&path, body).unwrap();
+    let version = nask_core::edit_batch::version_for(body);
+
+    let result = unified::edit(
+        &vault,
+        &UnifiedEditRequest {
+            target: "notes/user-comments.md".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::section(
+                vec![
+                    "User Comments File".to_string(),
+                    "Comments".to_string(),
+                    "Sub".to_string(),
+                ],
+                "replaced user text".to_string(),
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("a plain user `Comments` section is writable");
+    assert!(result.changed);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("replaced user text"), "{after}");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -5030,11 +5595,53 @@ fn comment_add_after_post_wrapper_prose_leaves_it_once() {
         2,
         "the wrapper's own closer is not absorbed: {text}"
     );
-    let listed = unified::comments(&vault, "residue", CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
-    assert_eq!(listed.comments[0].body, "AAA\n\nPROSE-TAIL", "{listed:?}");
-    assert_eq!(listed.comments[1].body, "BBB", "{listed:?}");
+    let first = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show c1");
+    assert_eq!(
+        first.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("AAA\n\nPROSE-TAIL"),
+        "{first:?}"
+    );
+    let second = unified::comments(
+        &vault,
+        "residue",
+        CommentOp::Show,
+        Some("c2"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show c2");
+    assert_eq!(
+        second.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("BBB"),
+        "{second:?}"
+    );
 }
 
 #[test]
@@ -5070,15 +5677,43 @@ fn issue_comment_add_with_a_heading_body_round_trips() {
     let text = fs::read_to_string(&read.path).unwrap();
     assert!(text.contains("Comments (1 entry)"), "{text}");
     assert_eq!(text.matches("## Routing").count(), 1, "{text}");
-    let listed = unified::comments(&vault, &issue.id, CommentOp::List, None, None, None, None)
-        .expect("list");
+    let listed = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
     assert_eq!(
-        listed.comments[0].body, "intro\n\n## Routing\n\noutro",
-        "{listed:?}"
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some("intro\n\n## Routing\n\noutro"),
+        "{shown:?}"
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the literal-line body, its read-back through both the show and the \
+              index channel, and the zero-residue control all need the same fixture"
+)]
 #[test]
 fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
     // A literal `</details>` line is legal verbatim body content. The fold
@@ -5122,10 +5757,28 @@ fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("list");
     assert_eq!(listed.comments.len(), 1, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
 
     // A second write keeps the line exactly once.
     let second = unified::edit_elements(
@@ -5155,10 +5808,28 @@ fn comment_add_with_a_literal_details_line_body_lands_and_reads_back() {
         None,
         None,
         None,
+        None,
+        0,
     )
     .expect("list");
     assert_eq!(listed.comments.len(), 2, "{listed:?}");
-    assert_eq!(listed.comments[0].body, body, "{listed:?}");
+    let shown = unified::comments(
+        &vault,
+        "details-body",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show");
+    assert_eq!(
+        shown.comment.as_ref().map(|comment| comment.body.as_str()),
+        Some(body),
+        "{shown:?}"
+    );
 }
 
 #[test]

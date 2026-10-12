@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 77545.0,
+      "measured": 76826.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19387.0,
+      "measured": 19207.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -44,7 +44,7 @@
       "expected_note": "conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
     },
     "mean_c": {
-      "measured": 0.4885917771293266,
+      "measured": 0.4907719640921223,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
@@ -169,7 +169,7 @@
       ],
       "expect_tool": "doc_frontmatter_set",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "frontmatter-remove",
@@ -181,7 +181,7 @@
       ],
       "expect_tool": "doc_frontmatter_remove",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "codeblock-add",
@@ -193,7 +193,7 @@
       ],
       "expect_tool": "doc_codeblock_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "codeblock-edit",
@@ -205,7 +205,7 @@
       ],
       "expect_tool": "doc_codeblock_edit",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "codeblock-remove",
@@ -217,7 +217,7 @@
       ],
       "expect_tool": "doc_codeblock_remove",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "callout-add",
@@ -229,7 +229,7 @@
       ],
       "expect_tool": "doc_callout_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "details-add",
@@ -241,7 +241,7 @@
       ],
       "expect_tool": "doc_details_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "table-row-insert",
@@ -253,7 +253,7 @@
       ],
       "expect_tool": "doc_table_insert_row",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "table-column-insert",
@@ -265,7 +265,7 @@
       ],
       "expect_tool": "doc_table_insert_column",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "toc-compute",
@@ -289,7 +289,7 @@
       ],
       "expect_tool": "doc_line_insert",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "line-replace",
@@ -301,7 +301,7 @@
       ],
       "expect_tool": "doc_line_replace",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "section-delete",
@@ -313,7 +313,7 @@
       ],
       "expect_tool": "doc_section_delete",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "section-move",
@@ -325,7 +325,7 @@
       ],
       "expect_tool": "doc_section_move",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "wikilink-add",
@@ -337,7 +337,7 @@
       ],
       "expect_tool": "doc_wikilink_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "wikilink-remove",
@@ -349,7 +349,7 @@
       ],
       "expect_tool": "doc_wikilink_remove",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "link-list-trio",
@@ -397,7 +397,7 @@
       ],
       "expect_tool": "doc_link_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "related-add",
@@ -409,7 +409,7 @@
       ],
       "expect_tool": "doc_related_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "supersedes-add",
@@ -421,7 +421,7 @@
       ],
       "expect_tool": "doc_supersedes_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 32
     },
     {
       "id": "doc-comment-add",
@@ -429,11 +429,11 @@
       "family": "relations",
       "outcome": "UNIQUE",
       "winners": [
-        "edit/comment_add"
+        "comments/add"
       ],
       "expect_tool": "doc_comment_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 4
     },
     {
       "id": "issue-create",
@@ -465,11 +465,11 @@
       "family": "issues",
       "outcome": "UNIQUE",
       "winners": [
-        "edit/comment_add"
+        "comments/add"
       ],
       "expect_tool": "issue_comment_add",
       "relaxed": false,
-      "candidates": 34
+      "candidates": 4
     },
     {
       "id": "subtask-set",

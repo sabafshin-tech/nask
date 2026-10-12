@@ -582,14 +582,16 @@ pub struct ReadArgs {
     /// any target, leading with the canonical section map), `map` (the
     /// section map only — bounded structure, no body), `slice` (the map
     /// plus one targeted slice by `section` or `range`), `meta` (doc and
-    /// live-issue metadata), the doc-scoped views
-    /// `section`/`table`/`toc`/`links`, `integrity` (the
-    /// link-integrity report of a file target), `neighbors` (the typed
-    /// N-hop neighborhood of any resolvable target), `path` (the
-    /// shortest typed path to `to`), `overview` (the deterministic
-    /// whole-vault summary — the `target` param is ignored), or
-    /// `commits` (the git commits linked to an issue by commit-message
-    /// references — `target` is an issue id). Each view
+    /// live-issue metadata), `section`/`table` (doc, live-issue,
+    /// archived, and plain-Markdown targets), `toc` (doc targets only —
+    /// a non-doc target has no auto-TOC subject), `links` (the link
+    /// neighborhood of a graph node — doc, live-issue, archived),
+    /// `integrity` (the link-integrity report of a file target),
+    /// `neighbors` (the typed N-hop neighborhood of any resolvable
+    /// target), `path` (the shortest typed path to `to`), `overview`
+    /// (the deterministic whole-vault summary — the `target` param is
+    /// ignored), or `commits` (the git commits linked to an issue by
+    /// commit-message references — `target` is an issue id). Each view
     /// value's description lists the parameters it accepts; a parameter
     /// that does not apply to the chosen view is rejected loudly.
     #[serde(default)]
@@ -665,8 +667,10 @@ pub struct EditArgs {
     /// batch's target. On issues: live issues accept the link and
     /// wikilink ops, the body-content ops (sections, tables, items,
     /// callouts, code blocks, details), the relationships ops (related,
-    /// supersedes, deps), the line ops, and `comment_add`; archived
-    /// issues keep the relationships, line, and comment ops. The
+    /// supersedes, deps), and the line ops; archived issues keep the
+    /// relationships and line ops. Comment content is written through
+    /// the `comments` tool alone (`op: add` appends, `op: update`
+    /// replaces a body). The
     /// dependency pair (`deps_add`/`deps_remove`) is issue-to-issue and
     /// rejects doc targets. Frontmatter and category stay doc-only;
     /// `## Related` stays with `related_add`,
@@ -780,6 +784,33 @@ where
     }
 }
 
+/// The retired comment-write op tag a raw operation carries, if any: the
+/// comment pair left the `edit` wire — the `comments` tool is the one
+/// door for comment writes.
+fn retired_comment_op(raw: &serde_json::Value) -> Option<&'static str> {
+    match raw.get("op").and_then(serde_json::Value::as_str) {
+        Some("comment_add") => Some("comment_add"),
+        Some("comment_update") => Some("comment_update"),
+        _ => None,
+    }
+}
+
+/// The successor suggestion for a retired comment-write op: the ONE
+/// `comments` tool op that owns the capability (no interior whitespace
+/// runs — the wire strings carry none).
+fn retired_comment_suggestion(tag: &str) -> String {
+    if tag == "comment_add" {
+        "comments {op: add, body, reply_to?} appends a comment — the comments tool is \
+         the one door for comment writes"
+            .to_string()
+    } else {
+        "comments {op: update, comment_id, body, expect_version} replaces a comment body \
+         (fetch it first with op: show) — the comments tool is the one door for comment \
+         writes"
+            .to_string()
+    }
+}
+
 /// One converted `operations` element: a typed element op or
 /// a coordinate splice already lowered to the core unified operation.
 enum ConvertedOp {
@@ -848,6 +879,21 @@ fn convert_raw_op(
                 return serde_json::from_value::<SearchReplaceArgs>(raw.clone())
                     .map(ConvertedOp::SearchReplace)
                     .map_err(|error| op_shape_verdict(index, raw, &error));
+            }
+            // The retired comment pair: comment content is written
+            // through the `comments` tool alone; the edit wire carries no
+            // comment op. The rejection names the op and its successor in
+            // the house shape (boundary, then the one correct door).
+            if let Some(retired) = retired_comment_op(raw) {
+                return Err(nask_core::edit_batch::OpVerdict::fail(
+                    index,
+                    nask_core::edit_batch::EditKind::Update,
+                    format!(
+                        "{retired} retired from the edit tool — comment content is written \
+                         through the `comments` tool alone"
+                    ),
+                    retired_comment_suggestion(retired),
+                ));
             }
             serde_json::from_value::<nask_core::element_ops::ElementOp>(raw.clone())
                 .map(ConvertedOp::Element)
@@ -1264,28 +1310,28 @@ mod edit_operations_tests {
     /// untouched.
     #[test]
     fn proper_array_parses_unchanged() {
-        let operations = parse_operations(&json!([{"op": "comment_add", "body": "hi"}]))
+        let operations = parse_operations(&json!([{"op": "item_add", "item": "i", "path": []}]))
             .expect("a proper array deserializes");
         assert_eq!(operations.len(), 1);
-        assert_eq!(operations[0]["op"], "comment_add");
+        assert_eq!(operations[0]["op"], "item_add");
     }
 
     /// Secondary defense: a JSON-encoded STRING of an array decodes to
     /// the same operations.
     #[test]
     fn string_encoded_array_decodes() {
-        let encoded = json!([{"op": "comment_add", "body": "hi"}]).to_string();
+        let encoded = json!([{"op": "item_add", "item": "i", "path": []}]).to_string();
         let operations =
             parse_operations(&json!(encoded)).expect("a JSON-encoded array decodes to operations");
         assert_eq!(operations.len(), 1);
-        assert_eq!(operations[0]["op"], "comment_add");
+        assert_eq!(operations[0]["op"], "item_add");
     }
 
     /// A lone op object is NOT tolerated — the rejection stays the
     /// sequence-oriented message clients observe.
     #[test]
     fn single_object_keeps_the_sequence_error() {
-        let error = parse_operations(&json!({"op": "comment_add", "body": "hi"}))
+        let error = parse_operations(&json!({"op": "item_add", "item": "i"}))
             .expect_err("a lone object is not a sequence");
         assert!(
             error.contains("invalid type: map, expected a sequence"),

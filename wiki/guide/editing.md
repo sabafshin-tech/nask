@@ -37,7 +37,8 @@ structured inventories (`view: related`, `view: subtask`).
 coordinate splices (insert/update/replace/delete by 1-based line range
 or root-anchored section path) and typed element ops — frontmatter,
 category, links, wikilinks, sections, tables, items, callouts,
-codeblocks, details, lines, related, supersedes, deps, comments. Ops
+codeblocks, details, lines, related, supersedes, deps.
+Ops
 validate before any write; a rejected batch is one JSON envelope
 (`{"applied": false, "error": ..., "ops": [<per-op verdicts>],
 "version": ...}`) naming each failing op by index, token, field, and
@@ -48,11 +49,10 @@ The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops
 (`link_edit`/`link_remove`, the codeblock/details edit/remove pair,
 `table_insert_column`, index-mode adds), the set/remove family,
-`delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`,
-`comment_update`, and
+`delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`, and
 `search_replace` are token-mandatory (an absent token rejects with the
 typed `precondition_required` outcome). The append/insert classes
-(`comment_add`, `item_add`, `callout_add`, `related_add`, `link_add`,
+(`item_add`, `callout_add`, `related_add`, `link_add`,
 `wikilink_add`, `table_insert_row`, `section_add`, append-mode
 `codeblock_add`/`details_add`, anchored `line_insert`) are token-optional
 — without a token the write proceeds safely on its own bytes, and a
@@ -127,8 +127,8 @@ nested one level deep), and `op: update` with a `comment_id` and a new
 `body` replaces an existing comment's text. Ids are `c1`, `c2`, ...;
 replies are `c1-r1`, `c1-r2`, .... The CLI keeps `nask doc comment` /
 `nask issue comment` porcelain for `list`, `show`, and `add` over the
-same core seam; `update` is wire-only. The same ops are available to
-`edit` as the `comment_add` and `comment_update` element ops.
+same core seam; `update` is wire-only. The comments tool is the family's
+only door: `edit` carries no comment-write element ops.
 
 ## Rename a file stem
 
