@@ -22,7 +22,7 @@ nask://guide resource):
    resolution (candidates listed) is the recovery, not a failure.
 
 Query with search (the full grammar is the nask://reference/query-dsl resource);
-list and list_elements for structured listings. Every tool failure is
+list and elements for structured listings. Every tool failure is
 one JSON envelope ({"applied": false, ...}) naming what to fix.
 
 Comments and history entries attribute to the git-identity chain

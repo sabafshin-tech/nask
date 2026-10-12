@@ -28,8 +28,8 @@ proof, not a capability. When managed content is hidden (a
 History/Comments tail or managed frontmatter fields), the payload's
 `hidden` manifest names each hidden span and `hidden_hint` points at
 the two ways to get it: re-read with `all: true`, or use the comments
-tool for the comment thread and `list_elements` for the other
-structured inventories.
+tool for the comment thread and the `elements` tool for the other
+structured inventories (`view: related`, `view: subtask`).
 
 ## Edit batches
 

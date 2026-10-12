@@ -454,13 +454,13 @@ impl Snapshot {
         let note = degenerate_read_note(&self.text, total);
         // The manifest names its own recovery — one
         // payload-level pointer naming the `all` flag, the comments
-        // tool for the thread, and `list_elements` for the other
+        // tool for the thread, and the `elements` tool for the other
         // structured inventories, present exactly when content is hidden.
         let hidden_hint = (!hidden_ranges.is_empty()).then(|| {
             "hidden managed content is served on demand: re-read with all: true to \
              include these lines (each flagged protected), or use the comments tool \
-             for the comment thread and list_elements for the other structured \
-             inventories (related, subtasks)"
+             for the comment thread and the elements tool for the other structured \
+             inventories (view: related, view: subtask)"
                 .to_string()
         });
         Ok(NumberedRead {
@@ -794,7 +794,8 @@ pub struct NumberedRead {
     /// Payload-level pointer to the escape hatches that serve the
     /// hidden managed surface: when `hidden` is non-empty this names
     /// `all: true` (re-read with the managed lines included, flagged
-    /// `protected`) and `list_elements` (the structured inventories) —
+    /// `protected`) and the structured inventories' reads (the comments
+    /// tool; the `elements` tool's `related`/`subtask` views) —
     /// so an agent that sees less than it expected is told how to get
     /// it. Absent from the wire when nothing is hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]

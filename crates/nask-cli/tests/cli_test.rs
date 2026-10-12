@@ -22720,7 +22720,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
     fs::write(
         &yaml,
         format!(
-            "{existing}\ntools:\n  deny: [doc_frontmatter_set, doc_line_insert, doc_line_replace, doc_line_remove, doc_query, issue_query, doc_codeblock_list, doc_related_list, issue_subtask_list, doc_read, doc_toc, doc_section_read, doc_table_rows, doc_links, doc_category_get, doc_frontmatter_get, doc_frontmatter_list, doc_list, issue_list, issue_subtask_set]\n"
+            "{existing}\ntools:\n  deny: [doc_frontmatter_set, doc_line_insert, doc_line_replace, doc_line_remove, doc_query, issue_query, doc_codeblock_list, doc_related_list, issue_subtask_list, doc_read, doc_toc, doc_section_read, doc_table_rows, doc_links, doc_category_get, doc_frontmatter_get, doc_frontmatter_list, doc_list, issue_list, issue_subtask_set, list_elements]\n"
         ),
     )
     .unwrap();
@@ -22774,6 +22774,7 @@ fn doctor_fix_normalizes_stale_gating_names() {
         "doc_list",
         "issue_list",
         "issue_subtask_set",
+        "list_elements",
     ] {
         assert!(
             fix_out.contains(retired),
@@ -22817,7 +22818,8 @@ fn doctor_fix_normalizes_stale_gating_names() {
             && !rewritten.contains("doc_links")
             && !rewritten.contains("doc_category_get")
             && !rewritten.contains("doc_frontmatter_get")
-            && !rewritten.contains("doc_frontmatter_list"),
+            && !rewritten.contains("doc_frontmatter_list")
+            && !rewritten.contains("list_elements"),
         "stale names gone from config: {rewritten}"
     );
 

@@ -208,11 +208,14 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["issue", "deps", "add"],
     &["issue", "deps", "remove"],
     &["issue", "comment", "add"],
-    // The single-comment fetch porcelain (`comment show`) is the CLI face
-    // of the `list_elements` `item_id` selector; both families stay
-    // together (the parity walk asserts CLI-tree equality).
+    // The comment porcelain (`comment list` and `comment show`) folds
+    // into the ONE `comments` tool on the MCP side (`op: list|show`);
+    // the leaves stay CLI-only porcelain over the same core seam (the
+    // parity walk asserts CLI-tree equality).
     &["doc", "comment", "show"],
     &["issue", "comment", "show"],
+    &["doc", "comment", "list"],
+    &["issue", "comment", "list"],
     // Line-surgery mutations fold into the unified `edit` tool as element
     // ops (routing through the same unified line seam in core); the human
     // porcelain verbs stay CLI-only leaves.
@@ -226,14 +229,18 @@ pub const CLI_ONLY: &[&[&str]] = &[
     `nask doc query` / `nask issue query`. */
     &["doc", "query"],
     &["issue", "query"],
-    /* The 12 element LIST reads fold into the ONE
-    `list_elements(target, element, section?)` tool on the MCP side;
-    the human porcelain verbs stay CLI-only leaves over the same core
-    scanners (`nask doc codeblock list`, `nask issue subtask list`,
-    and their 10 siblings). */
+    /* The element LIST reads: the seven kind leaves (a doc's
+    codeblock/details/link/wikilink/related and an issue's
+    related/subtask) fold into the ONE `elements(target, view,
+    section?)` tool on the MCP side, its `view` value the route
+    discriminator; the supersede pair and `issue deps list` name
+    `read view=meta` as their canonical op (the edge frontmatter
+    inventory). The comment list leaves sit with the comment porcelain
+    above; every leaf here stays a CLI-only porcelain verb over the
+    same core scanners (`nask doc codeblock list`, `nask issue subtask
+    list`, and their siblings). */
     &["doc", "codeblock", "list"],
     &["doc", "details", "list"],
-    &["doc", "comment", "list"],
     &["doc", "link", "list"],
     &["doc", "wikilink", "list"],
     &["doc", "related", "list"],
@@ -241,7 +248,6 @@ pub const CLI_ONLY: &[&[&str]] = &[
     &["issue", "related", "list"],
     &["issue", "supersedes", "list"],
     &["issue", "deps", "list"],
-    &["issue", "comment", "list"],
     &["issue", "subtask", "list"],
     /* The doc-read family folds into the unified `read` tool's `view`
     enum on the MCP side (category and frontmatter get/list land in
@@ -273,16 +279,19 @@ pub const CLI_ONLY: &[&[&str]] = &[
 
 /// MCP tools without a CLI leaf (protocol-level conveniences).
 ///
-/// `elements`: its MCP-side ONE tool covers the CLI-side ELEVEN
-/// porcelain verbs (the list family folded above into `CLI_ONLY`), so
-/// there is no single CLI leaf to map it to — the human-first CLI keeps
-/// its per-element verb grammar over the same core scanners. `list` is
-/// the same shape: its MCP-side ONE tool covers the CLI-side `doc list` /
-/// `issue list` / `issue ready` porcelain leaves (folded above into
-/// `CLI_ONLY`), kind-discriminated on the wire. The wire window is wider
-/// than either listing CLI face by design: `offset` (all kinds) and the
-/// doc kind's `limit` are wire-only, and the wire's `limit` defaults to
-/// 20 where the CLI issue face's `--limit` defaults to all. The wire's
+/// `elements`: its MCP-side ONE tool is the names-only fold of seven
+/// CLI-side porcelain leaves (all `CLI_ONLY` above) — a doc's
+/// `codeblock list`, `details list`, `link list`, `wikilink list`, and
+/// `related list`; an issue's `related list` and `subtask list` — so
+/// there is no single CLI leaf to map it to. The fold is names-only:
+/// the CLI keeps its per-view verb grammar over the same core scanners,
+/// and no argument parity is claimed. `list` is the same shape: its
+/// MCP-side ONE tool covers the CLI-side `doc list` / `issue list` /
+/// `issue ready` porcelain leaves (folded above into `CLI_ONLY`),
+/// kind-discriminated on the wire. The wire window is wider than either
+/// listing CLI face by design: `offset` (all kinds) and the doc kind's
+/// `limit` are wire-only, and the wire's `limit` defaults to 20 where
+/// the CLI issue face's `--limit` defaults to all. The wire's
 /// `kind: ready` arm is the derived ready listing — the same predicate
 /// and semantics as the CLI `nask issue ready` leaf, each side covered
 /// by its own behavioural test.

@@ -183,11 +183,15 @@ op = "docs"
 tool = "search"
 op = "issues"
 
-# The 11 element list reads route through the ONE `elements` tool
-# via the `view` enum param. The view value IS the route
-# discriminator; the entity-specific names collapse onto it
-# (related/supersedes/comment serve BOTH entities — the entity rides
-# the `target` arg, resolved by the target resolver).
+# The 12 element list reads route per capability: the seven kind
+# leaves route through the ONE `elements` tool via the `view` enum
+# param (the view value IS the route discriminator); the comment pair
+# routes through `comments` (its list op); the supersede pair and
+# `issue_deps_list` route through `read` (`view=meta` is their
+# canonical op — the edge frontmatter inventory). The entity-specific
+# names collapse onto their discriminator (related serves BOTH
+# entities — the entity rides the `target` arg, resolved by the
+# target resolver).
 [map.doc_codeblock_list]
 tool = "elements"
 op = "codeblock"
@@ -212,25 +216,33 @@ op = "related"
 tool = "elements"
 op = "related"
 
-[map.doc_supersedes_list]
-tool = "elements"
-op = "supersedes"
-
-[map.issue_supersedes_list]
-tool = "elements"
-op = "supersedes"
-
-[map.doc_comment_list]
-tool = "elements"
-op = "comment"
-
-[map.issue_comment_list]
-tool = "elements"
-op = "comment"
-
 [map.issue_subtask_list]
 tool = "elements"
 op = "subtask"
+
+[map.doc_comment_list]
+tool = "comments"
+op = "list"
+
+[map.issue_comment_list]
+tool = "comments"
+op = "list"
+
+[map.doc_supersedes_list]
+tool = "read"
+op = "meta"
+
+[map.issue_supersedes_list]
+tool = "read"
+op = "meta"
+
+# `issue deps list`'s canonical op: read(view=meta) — the issue's
+# blocked_by/blocks frontmatter values. The typed-edge traversal
+# (read view=neighbors/path with edge=blocked_by|blocks) is the
+# graph-shaped alternative for the same edges.
+[map.issue_deps_list]
+tool = "read"
+op = "meta"
 
 # The doc_read family routes through the ONE `read` tool via the `view`
 # enum param. The view value IS the route discriminator; category and

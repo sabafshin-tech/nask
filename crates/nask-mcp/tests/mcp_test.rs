@@ -962,8 +962,8 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
         "managed frontmatter fields hidden by default: {read}"
     );
     // The payload names its own recovery — the `hidden_hint`
-    // pointer names the `all: true` reveal and the `list_elements`
-    // structured path whenever content is hidden.
+    // pointer names the `all: true` reveal and the structured reads
+    // whenever content is hidden.
     let hint = read["hidden_hint"]
         .as_str()
         .expect("the hidden surface carries its reveal pointer");
@@ -972,7 +972,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
         "the pointer names the all flag: {hint}"
     );
     assert!(
-        hint.contains("list_elements"),
+        hint.contains("the elements tool"),
         "the pointer names the structured path: {hint}"
     );
     let owner = lines

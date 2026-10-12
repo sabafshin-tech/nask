@@ -39,10 +39,12 @@ The listing is per-file resilient: unparseable files ride an `errors`
 list instead of failing the call, and not-yet-imported docs are
 reported separately as `unimported`.
 
-`list_elements` lists one element kind of any doc or issue target:
-comments, codeblocks, details, links, wikilinks, related entries,
-supersedes edges, dependency edges, or subtasks. Each kind returns the
-durable inventory with the indexes the edit ops address.
+`elements` reads one view of any doc or issue target: `map` lists the
+views the resolved target serves, and `codeblock`, `details`, `link`,
+`wikilink`, `related`, and `subtask` return the durable inventory with
+the indexes the edit ops address. The listing takes a `limit`/`offset`
+window (default 20; `limit: 0` rejects loudly) and reports the
+pre-window `total`.
 
 ## Index staleness
 

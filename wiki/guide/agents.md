@@ -16,7 +16,7 @@ server's capabilities through the discovery handshake.
 ## Tools, resources, prompts
 
 - **Tools** are the actions: `read`, `edit`, `doc_*`, `issue_*`,
-  `search`, `list`, `list_elements`, `comments`, `delete`, `restore`,
+  `search`, `list`, `elements`, `comments`, `delete`, `restore`,
   `validate`, `vault_info`, and the rest of the registry.
 - **Resources** are read-only context by URI: the guide and reference
   pages, the effective schema (`nask://schema`), and rendered templates

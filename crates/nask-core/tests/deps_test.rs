@@ -465,9 +465,7 @@ fn deps_view_retired_and_read_serves_the_edge_frontmatter() {
         &vault,
         &doc_id,
         &nask_core::doc::read_doc(&vault, &doc_id).unwrap().version(),
-        &[ElementOp::DepsAdd(DepsAddOp {
-            target: blocker.id,
-        })],
+        &[ElementOp::DepsAdd(DepsAddOp { target: blocker.id })],
         false,
         false,
     )
