@@ -802,7 +802,15 @@ fn build_block(
     // The opener fence's own column does NOT raise the bound: a closer may
     // sit below it as long as it is within the container's three-column
     // allowance.
-    let closed = closing_fence_column(last_line, fence_char, fence_len, chain).is_some();
+    //
+    // A span whose whole text is the opener line alone (a bare fence at
+    // end-of-text, nothing after it) carries no closing fence: the lone
+    // opener line must not be read as its own closer, or `closing_start`
+    // lands before `content_start` and the content slice inverts. Such a
+    // block is open with empty content — a closer line always follows the
+    // opener on a later line.
+    let closed = block_text.contains('\n')
+        && closing_fence_column(last_line, fence_char, fence_len, chain).is_some();
     let closing_start = if closed { end - last_line.len() } else { end };
     let content = if depth == 0 {
         doc[content_start..closing_start].to_string()

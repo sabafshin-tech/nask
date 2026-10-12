@@ -4462,6 +4462,61 @@ fn comment_add_with_an_unpaired_fence_body_lands_and_reads_back() {
 }
 
 #[test]
+fn comment_add_with_a_fence_final_body_lands_on_docs_and_issues() {
+    // The body ends AT a bare fence line (nothing after it): the
+    // verbatim-body render path must land the write on both managed
+    // kinds — this shape previously aborted the process in the block
+    // scanner.
+    let vault = temp_vault("comment-fence-final");
+    write_doc(&vault, "fence-final", &doc_text());
+    let issue = create_issue(&vault, "Fence final");
+    let issue_version = nask_core::issue::read_issue(&vault, &issue.id)
+        .expect("read issue")
+        .version();
+    let body = "x\n```";
+
+    for (label, target, version) in [
+        (
+            "doc",
+            "fence-final".to_string(),
+            read_doc_version(&vault, "fence-final"),
+        ),
+        ("issue", issue.id, issue_version),
+    ] {
+        let added = unified::edit_elements(
+            &vault,
+            &target,
+            &version,
+            &[ElementOp::CommentAdd(CommentAddOp {
+                body: body.into(),
+                reply_to: None,
+            })],
+            false,
+            false,
+        )
+        .unwrap_or_else(|error| panic!("{label}: a fence-final body must land: {error}"));
+        assert!(added.result.changed, "{label}");
+        let shown = unified::comments(
+            &vault,
+            &target,
+            CommentOp::Show,
+            Some("c1"),
+            None,
+            None,
+            None,
+            None,
+            0,
+        )
+        .expect("show");
+        assert_eq!(
+            shown.comment.as_ref().map(|comment| comment.body.as_str()),
+            Some(body),
+            "{label}: the body reads back verbatim"
+        );
+    }
+}
+
+#[test]
 fn an_identical_crlf_comment_update_is_a_byte_stable_no_op() {
     // The accepted CRLF document class: a no-op read/write round-trip is
     // byte-identical — no history entry, no `updated` bump, no version

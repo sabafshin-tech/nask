@@ -54,6 +54,37 @@ fn seed_vault(name: &str) -> Vault {
 }
 
 #[test]
+fn a_file_ending_at_a_bare_fence_line_does_not_abort_the_lint_run() {
+    // A text whose final bytes are an unpaired bare fence line (no
+    // trailing newline): the block scanner must treat it as an open block
+    // — the run returns with findings, and the process never aborts on
+    // inverted slice bounds. The shape is legal input (any file may end
+    // at a bare fence).
+    let vault = init_vault("bare-fence-eof");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("bare-fence.md");
+    std::fs::write(&path, "# T\n\ntext\n```").unwrap();
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: std::slice::from_ref(&path),
+            findings_only: false,
+        },
+    )
+    .expect("the lint run survives a bare fence at EOF");
+    assert_eq!(run.validated, 1);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path.ends_with("bare-fence.md"))
+        .expect("report for the bare-fence file");
+    assert!(
+        report.blocks.iter().any(|block| !block.pass),
+        "the unterminated fence is reported as a block failure: {report:?}"
+    );
+}
+
+#[test]
 fn whole_vault_run_reports_violations_and_findings() {
     // Schema violations and lint findings ride ONE report: the violation
     // list is the schema channel, `findings` the per-file lint channel

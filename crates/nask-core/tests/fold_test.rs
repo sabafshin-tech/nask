@@ -792,6 +792,19 @@ fn fold_unfold_preserves_missing_final_newline() {
 }
 
 #[test]
+fn fold_unfold_survives_a_fence_final_comment_body() {
+    // A comment body ending at a bare fence line (no trailing newline) is
+    // legal verbatim content; the fold layer may leave the section bare
+    // rather than wrap content a closer could swallow. The fold/unfold
+    // scans must treat the final fence as an open block and stay total —
+    // this shape previously aborted the process in the block scanner.
+    let body = "## Body\n\ncontent\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nx\n```";
+    let folded = nask_core::fold::fold_managed_tail(body);
+    let unfolded = nask_core::fold::unfold_managed_tail(&folded);
+    assert_eq!(unfolded, body, "the unfold scan restores the logical body");
+}
+
+#[test]
 fn fold_unfold_preserves_crlf_line_endings() {
     let body = "## Body\r\n\r\ncontent\r\n\r\n## History\r\n\r\n- old\r\n";
     let folded = nask_core::fold::fold_managed_tail(body);
