@@ -455,18 +455,30 @@ impl Graph {
     /// Whether `path` has no links at all — no outbound links (not even
     /// dangling ones) and no inbound links. Both wikilinks and standard
     /// markdown links are considered. A node that links only to itself is
-    /// not an orphan.
+    /// not an orphan. Live nodes and closed-archived nodes are both
+    /// searched (the archived pseudo-path is a node too), so an archived
+    /// target reports its real status rather than a blanket `false`.
     #[must_use]
     pub fn is_orphan(&self, path: &str) -> bool {
-        let Some(node) = self.nodes.iter().find(|node| node.path == path) else {
+        // The node has no outbound links, so it cannot be the source of
+        // a self-edge; the index entry for `path` (if any) comes from
+        // OTHER nodes — no self-filter needed.
+        let bare = |path: &str, outbound_empty: bool| {
+            outbound_empty && self.backlinks.get(path).is_none_or(std::vec::Vec::is_empty)
+        };
+        if let Some(node) = self.nodes.iter().find(|node| node.path == path) {
+            return bare(
+                &node.path,
+                node.links.is_empty() && node.markdown_links.is_empty(),
+            );
+        }
+        let Some(node) = self.archived.iter().find(|node| node.path == path) else {
             return false;
         };
-        node.links.is_empty()
-            && node.markdown_links.is_empty()
-            // The node has no outbound links, so it cannot be the source of
-            // a self-edge; the index entry for `path` (if any) comes from
-            // OTHER nodes — no self-filter needed.
-            && self.backlinks.get(&node.path).is_none_or(std::vec::Vec::is_empty)
+        bare(
+            &node.path,
+            node.links.is_empty() && node.markdown_links.is_empty(),
+        )
     }
 
     /// Paths of nodes with no outbound links and no inbound links, in

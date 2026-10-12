@@ -1247,6 +1247,46 @@ async fn read_tool_accepts_issue_plain_and_archived_targets() -> anyhow::Result<
     assert_eq!(archived_json["target"], "archived");
     assert_eq!(archived_json["id"], issue_id);
 
+    // The archived record serves the extended views through the same
+    // canonical resolution: `section` over its rendered form, `links`
+    // over its graph node (the archived pseudo-path), with the orphan
+    // status really computed (the record links nothing).
+    let archived_section = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "section", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(
+        !archived_section.is_error.unwrap_or(false),
+        "section serves an archived record: {}",
+        first_text(&archived_section)
+    );
+    let archived_section_json = archived_section
+        .structured_content
+        .expect("archived section");
+    assert_eq!(archived_section_json["view"], "section");
+    assert_eq!(archived_section_json["id"], issue_id);
+    let archived_links = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "links"}))),
+        )
+        .await?;
+    assert!(
+        !archived_links.is_error.unwrap_or(false),
+        "links serves an archived record: {}",
+        first_text(&archived_links)
+    );
+    let archived_links_json = archived_links.structured_content.expect("archived links");
+    assert_eq!(archived_links_json["view"], "links");
+    assert_eq!(archived_links_json["id"], issue_id);
+    assert_eq!(
+        archived_links_json["orphans"], true,
+        "{archived_links_json}"
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -12596,10 +12636,12 @@ async fn retired_query_pair_deleted_and_unroutable() -> anyhow::Result<()> {
 }
 
 /// The view matrix over the ONE `read` tool. The
-/// views on a doc (default = full); issue targets read at full, serve
-/// `meta` (identity + raw frontmatter inventory), and reject the four
-/// doc-scoped views loudly; every doc-view payload carries its `view`
-/// discriminator and version token.
+/// views on a doc (default = full); issue targets read at full and
+/// serve `meta` (identity + raw frontmatter inventory), `section`, and
+/// `links` through the same canonical resolution the doc serves; `table`
+/// fails on content, never on kind; `toc` refuses with its recorded
+/// reason only; every view payload carries its `view` discriminator and
+/// (where the view serves one) the version token.
 #[tokio::test]
 async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
     let (server_handle, client) =
@@ -12765,8 +12807,9 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
 
     // Issue targets: full reads work unchanged (the numbered surface);
     // `meta` serves the issue's identity and raw frontmatter inventory;
-    // the four doc-scoped views reject loudly, naming the resolved kind
-    // and the working alternatives.
+    // `section` and `links` serve the issue through the same canonical
+    // resolution the doc serves; `table` fails on content (no table),
+    // never on kind; `toc` refuses with its recorded reason only.
     let issue = client
         .call_tool(
             CallToolRequestParams::new("issue_create")
@@ -12810,30 +12853,84 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
         issue_meta_json.get("category").is_none(),
         "the issue meta payload carries no category: {issue_meta_json}"
     );
-    for view in ["section", "table", "toc", "links"] {
-        let rejected = client
-            .call_tool(
-                CallToolRequestParams::new("read")
-                    .with_arguments(args(&json!({"target": issue_id, "view": view}))),
-            )
-            .await?;
-        assert!(
-            rejected.is_error.unwrap_or(false),
-            "view {view} must reject an issue target: {}",
-            first_text(&rejected)
-        );
-        let message = first_text(&rejected);
-        assert!(
-            message.contains("doc targets only") && message.contains(view),
-            "the rejection names the constraint and the view: {message}"
-        );
-        assert!(
-            message.contains("`list`")
-                && message.contains("all: true")
-                && message.contains("issue show"),
-            "the rejection names the working alternatives: {message}"
-        );
-    }
+    // section: the issue's rendered text is the canonical scanning
+    // surface — the managed History section is addressable.
+    let issue_section = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "section", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(
+        !issue_section.is_error.unwrap_or(false),
+        "section serves an issue target: {}",
+        first_text(&issue_section)
+    );
+    let issue_section_json = issue_section.structured_content.expect("issue section");
+    assert_eq!(issue_section_json["view"], "section");
+    assert_eq!(issue_section_json["id"], issue_id);
+    assert!(
+        issue_section_json["version"]
+            .as_str()
+            .is_some_and(|version| version.starts_with("sha256:")),
+        "{issue_section_json}"
+    );
+    // links: the issue is a graph node; its neighborhood serves.
+    let issue_links = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "links"}))),
+        )
+        .await?;
+    assert!(
+        !issue_links.is_error.unwrap_or(false),
+        "links serves an issue target: {}",
+        first_text(&issue_links)
+    );
+    let issue_links_json = issue_links.structured_content.expect("issue links");
+    assert_eq!(issue_links_json["view"], "links");
+    assert_eq!(issue_links_json["id"], issue_id);
+    assert_eq!(issue_links_json["title"], "Viewed issue");
+    assert_eq!(issue_links_json["orphans"], true, "{issue_links_json}");
+    // table: the kind gate no longer fires — the content does (no table
+    // in the History section), so the error names the table, not the
+    // kind.
+    let issue_table = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": issue_id, "view": "table", "section": ["History"]
+            }))),
+        )
+        .await?;
+    assert!(issue_table.is_error.unwrap_or(false));
+    let table_message = first_text(&issue_table);
+    assert!(
+        !table_message.contains("doc targets only"),
+        "the table view does not kind-refuse an issue: {table_message}"
+    );
+    assert!(
+        table_message.to_lowercase().contains("table"),
+        "the error names the missing table: {table_message}"
+    );
+    // toc: the boundary and its reason only — no alternatives menu.
+    let toc_refused = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": issue_id, "view": "toc"}))),
+        )
+        .await?;
+    assert!(toc_refused.is_error.unwrap_or(false));
+    let toc_message = first_text(&toc_refused);
+    assert!(
+        toc_message.contains("the toc view serves doc targets only")
+            && toc_message.contains("no auto-TOC subject"),
+        "the toc refusal states the boundary and its reason: {toc_message}"
+    );
+    assert!(
+        !toc_message.contains("`list`") && !toc_message.contains("issue show"),
+        "the toc refusal carries no alternatives menu: {toc_message}"
+    );
 
     // Per-view param misuse is loud (view=meta with a full-only param).
     let misuse = client
@@ -16694,16 +16791,19 @@ fn relationships_family_tools_removed_and_ops_reachable() {
         );
     }
     // The comment writes are reachable through the `comments` tool's op
-    // enum.
+    // enum (served as the referenced `CommentOp` union).
     let comments_tool = tools.iter().find(|tool| tool.name == "comments").unwrap();
     let comments_schema =
         serde_json::to_value(&comments_tool.input_schema).expect("schema serializes");
-    let comment_ops = comments_schema["properties"]["op"]["enum"]
+    let comment_ops: Vec<String> = comments_schema["$defs"]["CommentOp"]["oneOf"]
         .as_array()
-        .expect("the op enum is served");
+        .expect("the op union is served")
+        .iter()
+        .filter_map(|arm| arm["const"].as_str().map(str::to_string))
+        .collect();
     for op in ["list", "show", "add", "update"] {
         assert!(
-            comment_ops.iter().any(|value| value.as_str() == Some(op)),
+            comment_ops.iter().any(|value| value == op),
             "`{op}` must be a comments op: {comment_ops:?}"
         );
     }

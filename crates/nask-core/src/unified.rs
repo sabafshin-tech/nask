@@ -1281,16 +1281,23 @@ pub enum ReadView {
     /// and (for research-note docs) the category. Accepted parameters:
     /// none.
     Meta,
-    /// One section's markdown by heading path (children included).
-    /// Accepted parameters: `section` (optional — an empty path reads
-    /// the whole body).
+    /// One section's markdown by heading path (children included) over
+    /// the target's canonical text. Serves docs, live and archived
+    /// issues, and plain Markdown. Accepted parameters: `section`
+    /// (optional — an empty path reads the whole body).
     Section,
     /// The first GFM table of a section: header cells plus data rows.
+    /// Serves docs, live and archived issues, and plain Markdown.
     /// Accepted parameters: `section` (required), `rows`.
     Table,
-    /// The auto `## Table of Contents` view. Accepted parameters: none.
+    /// The auto `## Table of Contents` view — doc targets only (a
+    /// non-doc target has no auto-TOC subject). Accepted parameters:
+    /// none.
     Toc,
-    /// The wikilink graph view of one doc. Accepted parameters: none.
+    /// The link neighborhood view of one graph node: docs, live and
+    /// archived issues; a target outside the graph's node space (one
+    /// node per Markdown file under `docs/` and `issues/`) is refused.
+    /// Accepted parameters: none.
     Links,
     /// The link-integrity report of one file target (docs, issues,
     /// plain Markdown; archived records reject). Accepted parameters:
@@ -1338,6 +1345,64 @@ impl ReadView {
             Self::Path => "path",
             Self::Overview => "overview",
             Self::Commits => "commits",
+        }
+    }
+
+    /// Every variant, in wire order — the registry the per-view kind
+    /// declaration is walked over. Adding a variant updates this array,
+    /// and [`Self::served_kinds`] (an exhaustive match) refuses to
+    /// compile without a kind decision, so a new view cannot land
+    /// undeclared.
+    pub const ALL: [Self; 15] = [
+        Self::Full,
+        Self::Map,
+        Self::Slice,
+        Self::Markdown,
+        Self::Version,
+        Self::Meta,
+        Self::Section,
+        Self::Table,
+        Self::Toc,
+        Self::Links,
+        Self::Integrity,
+        Self::Neighbors,
+        Self::Path,
+        Self::Overview,
+        Self::Commits,
+    ];
+
+    /// The per-view target-kind declaration: the kinds a kind-limited
+    /// view serves, in wire order. `None` marks a kind-blind view — one
+    /// that serves every kind or gates on another axis (whole-vault,
+    /// file-scoped, traversal, issue-scoped). The kind gate and the
+    /// registry walk read this ONE declaration, so a served set cannot
+    /// drift between the gate and the tests.
+    #[must_use]
+    pub const fn served_kinds(self) -> Option<&'static [TargetKind]> {
+        match self {
+            Self::Meta => Some(&[TargetKind::ImportedDoc, TargetKind::LiveIssue]),
+            Self::Section | Self::Table => Some(&[
+                TargetKind::ImportedDoc,
+                TargetKind::LiveIssue,
+                TargetKind::ArchivedIssue,
+                TargetKind::PlainMarkdown,
+            ]),
+            Self::Toc => Some(&[TargetKind::ImportedDoc]),
+            Self::Links => Some(&[
+                TargetKind::ImportedDoc,
+                TargetKind::LiveIssue,
+                TargetKind::ArchivedIssue,
+            ]),
+            Self::Full
+            | Self::Map
+            | Self::Slice
+            | Self::Markdown
+            | Self::Version
+            | Self::Integrity
+            | Self::Neighbors
+            | Self::Path
+            | Self::Overview
+            | Self::Commits => None,
         }
     }
 }
@@ -1416,13 +1481,16 @@ pub enum ReadViewResult {
     /// Doc or live-issue metadata + frontmatter inventory + category
     /// (research-note docs only).
     Meta(DocMetaResult),
-    /// One section's markdown (doc targets).
+    /// One section's markdown over the target's canonical text (docs,
+    /// live and archived issues, plain Markdown).
     Section(DocSectionResult),
-    /// The first GFM table of a section (doc targets).
+    /// The first GFM table of a section (docs, live and archived
+    /// issues, plain Markdown).
     Table(DocTableResult),
     /// The auto table of contents (doc targets).
     Toc(DocTocResult),
-    /// The wikilink graph view (doc targets).
+    /// The link neighborhood of one graph node (docs, live and archived
+    /// issues).
     Links(DocLinksResult),
     /// The link-integrity report (file targets — docs, issues, plain
     /// Markdown; archived records reject).
@@ -1594,29 +1662,34 @@ pub struct DocFrontmatterEntry {
 }
 
 /// Result of the `section` view: one section's markdown (heading +
-/// content, children included), read by the shared section scanner.
+/// content, children included), read by the shared section scanner over
+/// the target's canonical text (docs, live and archived issues, plain
+/// Markdown).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocSectionResult {
-    /// Frontmatter `id` of the doc.
-    pub id: String,
+    /// The target's id; absent for plain Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The section markdown (heading + content, children included).
     pub content: String,
-    /// SHA-256 version token of the doc's current bytes.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
 /// Result of the `table` view: the first GFM table in the section,
-/// header cells plus data rows (cells trimmed, escaped pipes resolved).
+/// header cells plus data rows (cells trimmed, escaped pipes resolved),
+/// read by the shared table scanner over the target's canonical text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTableResult {
-    /// Frontmatter `id` of the doc.
-    pub id: String,
+    /// The target's id; absent for plain Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Header cells of the first table in the section.
     pub header: Vec<String>,
     /// Data rows (header excluded), each cell count matching the
     /// header; sliced by `rows` when the call carried a range.
     pub rows: Vec<Vec<String>>,
-    /// SHA-256 version token of the doc's current bytes.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
@@ -1655,26 +1728,27 @@ pub struct DocTocResult {
     pub version: String,
 }
 
-/// Result of the `links` view: the wikilink graph around one doc.
+/// Result of the `links` view: the link neighborhood of one graph node
+/// (docs, live and archived issues), over the vault graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocLinksResult {
-    /// Frontmatter `id` of the doc.
+    /// The target's id.
     pub id: String,
-    /// The display title of the doc (frontmatter → first H1 → stem).
+    /// The display title of the target (frontmatter → first H1 → stem
+    /// for docs; the issue title for live and archived issues).
     pub title: String,
-    /// Resolved node paths the doc links to (deduplicated, sorted).
+    /// Resolved node paths the node links to (deduplicated, sorted).
     pub forward: Vec<String>,
-    /// Node paths (other than the doc itself) that link to it
+    /// Node paths (other than the node itself) that link to it
     /// (deduplicated, sorted).
     pub backlinks: Vec<String>,
-    /// Whether the doc has no links at all — no outbound links and no
+    /// Whether the node has no links at all — no outbound links and no
     /// inbound links.
     pub orphans: bool,
-    /// The doc's own link targets that resolve to no node, as written
+    /// The node's own link targets that resolve to no node, as written
     /// (deduplicated, sorted).
     pub dangling: Vec<String>,
-    /// SHA-256 version token of the doc's current bytes — every
-    /// doc-scoped view serves it.
+    /// SHA-256 version token of the target's canonical form.
     pub version: String,
 }
 
@@ -2030,11 +2104,16 @@ fn read_view_inner(
     }
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
-    let meta_on_issue = view == ReadView::Meta && kind == TargetKind::LiveIssue;
-    if kind != TargetKind::ImportedDoc && !meta_on_issue {
+    // The per-view kind gate, driven by the ONE per-view kind
+    // declaration (`ReadView::served_kinds`): kind-blind views never
+    // reach this branch, `section`/`table` serve every kind, and the
+    // kind-limited views refuse with their own recorded reason.
+    if let Some(served) = view.served_kinds()
+        && !served.contains(&kind)
+    {
         return Err(ReadViewError::Invalid {
             view,
-            message: doc_scope_rejection(view, kind),
+            message: doc_scope_rejection(view, kind, reference),
         });
     }
     match view {
@@ -2067,7 +2146,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            section_view(vault, reference, &options.section).map(ReadViewResult::Section)
+            section_view(vault, reference, &target, &options.section).map(ReadViewResult::Section)
         }
         ReadView::Table => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2075,7 +2154,8 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            table_view(vault, reference, &options.section, options.rows).map(ReadViewResult::Table)
+            table_view(vault, reference, &target, &options.section, options.rows)
+                .map(ReadViewResult::Table)
         }
         ReadView::Toc => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2095,7 +2175,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            links_view(vault, reference).map(ReadViewResult::Links)
+            links_view(vault, reference, &target).map(ReadViewResult::Links)
         }
     }
 }
@@ -2166,22 +2246,41 @@ fn commits_view(
     })
 }
 
-fn doc_scope_rejection(view: ReadView, kind: TargetKind) -> String {
-    let scope = if view == ReadView::Meta {
-        "the meta view serves doc and live issue targets"
-    } else {
-        "this view applies to doc targets only"
-    };
-    let alternatives = match kind {
-        TargetKind::LiveIssue => {
-            "for issue targets use a `list` query, `read` with `all: true`, or the CLI `issue show`"
+/// The kind refusal for a view that does not serve the resolved target
+/// kind (`meta` serves doc and live issues; `toc` is doc-only; `links`
+/// serves the graph's node kinds). `toc` states the boundary and its
+/// reason only: the auto-TOC facility is doc-type machinery, and no other
+/// view substitutes for it — never a map pointer or a menu. The `links`
+/// refusal is node-space, not kind: the graph holds one node per Markdown
+/// file under `docs/` and `issues/`.
+fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> String {
+    match view {
+        ReadView::Meta => {
+            let alternatives = match kind {
+                TargetKind::LiveIssue => {
+                    "for issue targets use a `list` query, `read` with `all: true`, or the CLI \
+                     `issue show`"
+                }
+                TargetKind::ArchivedIssue => {
+                    "for archived issues use `read` with `all: true` or the CLI `issue show`"
+                }
+                _ => "the full view reads any target",
+            };
+            format!(
+                "the meta view serves doc and live issue targets; the resolved target kind is \
+                 {kind:?} — {alternatives}"
+            )
         }
-        TargetKind::ArchivedIssue => {
-            "for archived issues use `read` with `all: true` or the CLI `issue show`"
-        }
-        _ => "the full view reads any target",
-    };
-    format!("{scope}; the resolved target kind is {kind:?} — {alternatives}")
+        ReadView::Links => format!(
+            "the links view serves the vault's link graph — one node per Markdown file under \
+             `docs/` and `issues/` (archived records hydrate as nodes too); `{reference}` is \
+             plain Markdown, not a graph node, so it has no link neighborhood"
+        ),
+        _ => "the toc view serves doc targets only — the auto `## Table of Contents` facility \
+              is doc-type machinery (per-type `doc_sections:` toggles), and a non-doc target \
+              has no auto-TOC subject"
+            .to_string(),
+    }
 }
 
 /// Render the `meta` view: doc or live-issue metadata + the merged
@@ -2273,36 +2372,96 @@ fn issue_frontmatter_fields(text: &str) -> Result<Vec<DocFrontmatterEntry>, Read
         .collect())
 }
 
+/// The canonical text an address-resolution view scans, plus its
+/// identity and version: the parsed body for a doc, the rendered issue
+/// for a live or archived issue, the raw text for plain Markdown — ONE
+/// resolution shared by `section` and `table` (the three-way match
+/// `markdown_view` already uses), never a per-kind copy.
+struct CanonicalText {
+    /// The target's id; `None` for plain Markdown.
+    id: Option<String>,
+    /// The canonical text the heading path addresses.
+    text: String,
+    /// SHA-256 version token of the target's canonical form.
+    version: String,
+}
+
+/// Resolve the canonical text of a resolved target (docs: the parsed
+/// body; live and archived issues: the rendered issue; plain Markdown:
+/// the raw text).
+fn canonical_text(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    target: &Target,
+) -> Result<CanonicalText, ReadViewError> {
+    match target.kind() {
+        TargetKind::ImportedDoc => {
+            let doc = crate::doc::read_doc(vault, reference)?;
+            Ok(CanonicalText {
+                id: doc.field_str("id"),
+                text: doc.doc.body.clone(),
+                version: doc.version(),
+            })
+        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            Ok(CanonicalText {
+                id: Some(issue.id.clone()),
+                text: crate::issue::render_issue(&issue),
+                version: issue.version(),
+            })
+        }
+        TargetKind::PlainMarkdown => {
+            let text = std::fs::read_to_string(target.path())?;
+            let version = crate::edit_batch::version_for(&text);
+            Ok(CanonicalText {
+                id: None,
+                text,
+                version,
+            })
+        }
+    }
+}
+
 /// Render the `section` view over the shared section scanner (empty
-/// paths and unmatched paths error there — the retired contract).
+/// paths and unmatched paths error there — the retired contract). The
+/// scanner runs over the target's canonical text, so docs (the parsed
+/// body), live and archived issues (the rendered issue), and plain
+/// Markdown all serve. A path reaching into the managed `## Comments`
+/// span refuses before not-found resolution — the read form of the span
+/// door, the boundary with one door (`comments` op `show`).
 fn section_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
     section: &[String],
 ) -> Result<DocSectionResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
+    let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let content = crate::edit_ops::section_read(&doc.doc.body, &path)?;
+    let content = crate::edit_ops::section_read(&canonical.text, &path)?;
     Ok(DocSectionResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: canonical.id,
         content,
-        version: doc.version(),
+        version: canonical.version,
     })
 }
 
 /// Render the `table` view over the shared table scanner, then slice
 /// the data rows when the call carried a range (1-based, inclusive,
 /// below the header; `hi` past the last row clamps, `lo` beyond the
-/// rows is an out-of-bounds error naming the count).
+/// rows is an out-of-bounds error naming the count). The scanner runs
+/// over the target's canonical text (one resolution, shared with
+/// `section`), and the span door refuses before not-found resolution.
 fn table_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
     section: &[String],
     rows: Option<(usize, usize)>,
 ) -> Result<DocTableResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
+    let canonical = canonical_text(vault, reference, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
-    let all = crate::edit_ops::table_rows(&doc.doc.body, &path)?;
+    let all = crate::edit_ops::table_rows(&canonical.text, &path)?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
     let data: Vec<Vec<String>> = iterator.collect();
@@ -2333,10 +2492,10 @@ fn table_view(
         }
     };
     Ok(DocTableResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: canonical.id,
         header,
         rows: sliced,
-        version: doc.version(),
+        version: canonical.version,
     })
 }
 
@@ -2384,29 +2543,60 @@ fn toc_view(vault: &crate::vault::Vault, reference: &str) -> Result<DocTocResult
 /// Render the `links` view over the vault graph (the retired graph-view
 /// computation, unchanged; node paths are vault-relative). The graph
 /// comes from the version-keyed cache — a read surface, so
-/// the policy-governed cached build serves it.
+/// the policy-governed cached build serves it. The node key is
+/// kind-generalized ([`path_key`] for live files,
+/// [`crate::graph::archived_node_path`] for archived records) and the
+/// version token is the kind's own canonical token (the three-way match
+/// `markdown_view` uses), so live and archived issues serve their link
+/// neighborhood too.
 fn links_view(
     vault: &crate::vault::Vault,
     reference: &str,
+    target: &Target,
 ) -> Result<DocLinksResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
     let cached = crate::graph::build_vault_graph_cached(vault)?;
     let graph = cached.graph;
-    let path = doc
-        .path
-        .strip_prefix(&vault.root)
-        .unwrap_or(&doc.path)
-        .display()
-        .to_string();
-    Ok(DocLinksResult {
-        id: doc.field_str("id").unwrap_or_default(),
-        title: crate::doc::display_title(&doc),
-        forward: graph.forward_links(&path),
-        backlinks: graph.backlinks(&path),
-        orphans: graph.is_orphan(&path),
-        dangling: graph.dangling_links(&path),
-        version: doc.version(),
-    })
+    match target.kind() {
+        TargetKind::ArchivedIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            let path = crate::graph::archived_node_path(vault, &issue.id);
+            Ok(DocLinksResult {
+                id: issue.id.clone(),
+                title: issue.title.clone(),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: issue.version(),
+            })
+        }
+        TargetKind::LiveIssue => {
+            let issue = crate::issue::read_issue(vault, reference)?;
+            let path = path_key(vault, target.path());
+            Ok(DocLinksResult {
+                id: issue.id.clone(),
+                title: issue.title.clone(),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: issue.version(),
+            })
+        }
+        _ => {
+            let doc = crate::doc::read_doc(vault, reference)?;
+            let path = path_key(vault, &doc.path);
+            Ok(DocLinksResult {
+                id: doc.field_str("id").unwrap_or_default(),
+                title: crate::doc::display_title(&doc),
+                forward: graph.forward_links(&path),
+                backlinks: graph.backlinks(&path),
+                orphans: graph.is_orphan(&path),
+                dangling: graph.dangling_links(&path),
+                version: doc.version(),
+            })
+        }
+    }
 }
 
 /// The graph node key of a resolved target: the vault-relative path, or

@@ -4884,6 +4884,95 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
 }
 
 #[test]
+fn the_span_door_fires_on_issue_targets_in_the_read_form() {
+    use nask_core::element_ops::CommentAddOp;
+    use nask_core::unified::read_view;
+
+    let vault = temp_vault("span-address-door-issue");
+    // Live issue with one comment: its rendered form carries the managed
+    // `## Comments` span (the same span authority as docs).
+    let mut issue = create_issue(&vault, "Span door");
+    issue.body = "## Alpha\n\ncontent\n".to_string();
+    nask_core::issue::write_issue(&vault, &issue).expect("write body");
+    let version = nask_core::issue::read_issue(&vault, &issue.id)
+        .expect("read")
+        .version();
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "hello".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("comment");
+    assert!(added.result.changed);
+    let archived = archive_an_issue(&vault, &issue.id);
+
+    let options = |section: &[&str]| ReadViewOptions {
+        section: section
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
+        ..ReadViewOptions::default()
+    };
+
+    for (target, label) in [(&issue.id, "live"), (&archived, "archived")] {
+        // The span heading itself stays served, as one protected leaf.
+        let served = read_view(&vault, target, ReadView::Section, &options(&["Comments"]))
+            .unwrap_or_else(|error| panic!("{label}: the span heading itself is served: {error}"));
+        assert!(
+            format!("{served:?}").contains("### comment-c1"),
+            "{label}: {served:?}"
+        );
+
+        // A path naming the span heading and continuing refuses before
+        // not-found resolution — a nonexistent element id included.
+        for section in [["Comments", "c1"], ["Comments", "comment-nope"]] {
+            let error =
+                read_view(&vault, target, ReadView::Section, &options(&section)).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("cannot address the managed `## Comments` span"),
+                "{label} {section:?}: {message}"
+            );
+            assert!(
+                message.contains("op `show` with comment_id"),
+                "{label} {section:?}: the one door is named: {message}"
+            );
+            assert!(
+                !message.contains("addressable sections") && !message.contains("not found"),
+                "{label} {section:?}: the refusal precedes not-found resolution: {message}"
+            );
+        }
+
+        // The table scanner takes the same door.
+        let error = read_view(
+            &vault,
+            target,
+            ReadView::Table,
+            &options(&["Comments", "comment-nope"]),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot address the managed `## Comments` span"),
+            "{label}: {error}"
+        );
+
+        // A legal content section stays addressable on the issue.
+        read_view(&vault, target, ReadView::Section, &options(&["Alpha"])).unwrap_or_else(
+            |error| panic!("{label}: a content section stays addressable: {error}"),
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: section-path doors, the span-heading write, and the protected-range clause on one fixture"

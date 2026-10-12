@@ -582,14 +582,16 @@ pub struct ReadArgs {
     /// any target, leading with the canonical section map), `map` (the
     /// section map only — bounded structure, no body), `slice` (the map
     /// plus one targeted slice by `section` or `range`), `meta` (doc and
-    /// live-issue metadata), the doc-scoped views
-    /// `section`/`table`/`toc`/`links`, `integrity` (the
-    /// link-integrity report of a file target), `neighbors` (the typed
-    /// N-hop neighborhood of any resolvable target), `path` (the
-    /// shortest typed path to `to`), `overview` (the deterministic
-    /// whole-vault summary — the `target` param is ignored), or
-    /// `commits` (the git commits linked to an issue by commit-message
-    /// references — `target` is an issue id). Each view
+    /// live-issue metadata), `section`/`table` (doc, live-issue,
+    /// archived, and plain-Markdown targets), `toc` (doc targets only —
+    /// a non-doc target has no auto-TOC subject), `links` (the link
+    /// neighborhood of a graph node — doc, live-issue, archived),
+    /// `integrity` (the link-integrity report of a file target),
+    /// `neighbors` (the typed N-hop neighborhood of any resolvable
+    /// target), `path` (the shortest typed path to `to`), `overview`
+    /// (the deterministic whole-vault summary — the `target` param is
+    /// ignored), or `commits` (the git commits linked to an issue by
+    /// commit-message references — `target` is an issue id). Each view
     /// value's description lists the parameters it accepts; a parameter
     /// that does not apply to the chosen view is rejected loudly.
     #[serde(default)]
