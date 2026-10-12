@@ -383,8 +383,8 @@ pub struct DocWikilinkListParams {
 // Comments
 // ---------------------------------------------------------------------------
 
-/// CLI parameters of `nask doc comment add` (the MCP face is the `comment_add` element op of the
-/// unified `edit` tool).
+/// CLI parameters of `nask doc comment add` (the MCP face is
+/// `comments` with `op: add`; replies nest via `reply_to`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct DocCommentAddParams {
@@ -407,8 +407,8 @@ pub struct DocCommentAddParams {
     pub reply_to: Option<String>,
 }
 
-/// CLI parameters of `nask issue comment add` (the MCP face is the `comment_add` element op of the
-/// unified `edit` tool).
+/// CLI parameters of `nask issue comment add` (the MCP face is
+/// `comments` with `op: add`; replies nest via `reply_to`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct IssueCommentAddParams {
