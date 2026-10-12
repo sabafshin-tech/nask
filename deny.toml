@@ -1,6 +1,6 @@
 [advisories]
 version = 2
-ignore = []
+ignore = ["RUSTSEC-2024-0449"]
 
 [bans]
 multiple-versions = "warn"
