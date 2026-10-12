@@ -556,7 +556,11 @@ impl UnifiedEditResult {
     pub fn with_verify(mut self, text: &str) -> Self {
         if self.match_kind.is_approximate() {
             let rules = crate::lint::MarkdownRules::default();
-            let findings = crate::lint::lint_markdown(text, &rules);
+            let findings = crate::lint::lint_markdown_scoped(
+                text,
+                &rules,
+                crate::edit_ops::SpanOwnership::for_kind(self.target),
+            );
             self.verify = findings.iter().map(VerifyFinding::from_finding).collect();
         }
         self
@@ -606,8 +610,9 @@ impl UnifiedEditResult {
         };
         self.reparse_ok = crate::parse::parse_frontmatter(text).is_ok();
         let rules = crate::lint::MarkdownRules::default();
-        let baseline = crate::lint::lint_markdown(before, &rules);
-        let findings = crate::lint::lint_markdown(text, &rules);
+        let span = crate::edit_ops::SpanOwnership::for_kind(self.target);
+        let baseline = crate::lint::lint_markdown_scoped(before, &rules, span);
+        let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
         self.new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
         match crate::graph::build_vault_graph(vault) {
             Ok(graph) => {

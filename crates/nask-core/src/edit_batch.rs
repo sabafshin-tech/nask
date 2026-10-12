@@ -2427,7 +2427,10 @@ pub(crate) struct ProducedTextAddressing<'a> {
 /// the output parses, the managed-tail fold integrity holds, the
 /// conservation guard passes, and the markdown delta is collected. The
 /// delta returns as findings for the payload; the strict write mode
-/// refuses on a non-empty delta instead.
+/// refuses on a non-empty delta instead. The markdown delta is collected
+/// under the target's span ownership: a kind that owns no managed span
+/// (plain Markdown) lints its user `## Comments` region as ordinary
+/// content, so findings introduced there are seen and reported.
 pub(crate) fn validate_produced_text(
     target: &Target,
     before: &str,
@@ -2437,18 +2440,21 @@ pub(crate) fn validate_produced_text(
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
     validate_source(target, text)?;
-    lint_output_checked(before, text, rules, mode, addressing).map_err(SnapshotError::Source)
+    let span = crate::edit_ops::SpanOwnership::for_kind(target.kind());
+    lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
 }
 
 /// The markdown-output gate shared by the edit seams and the formatter:
 /// fold integrity and the produced-text conservation guard are hard in
 /// every mode; the newly introduced markdown findings are returned —
 /// the strict mode refuses them, the default mode demotes them to the
-/// payload's warnings.
+/// payload's warnings. `span` scopes the comments-span mask: only a
+/// managed span masks its `## Comments` region from the rules.
 fn lint_output_checked(
     before: &str,
     text: &str,
     rules: &crate::lint::MarkdownRules,
+    span: crate::edit_ops::SpanOwnership,
     mode: crate::conformance::ConformanceWrites,
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, String> {
@@ -2470,8 +2476,8 @@ fn lint_output_checked(
     // content it was not asked to remove (attribution: replaced spans and
     // explicitly addressed sections).
     crate::conservation::check_produced_text(before, text, addressing.spans, addressing.titles)?;
-    let baseline = crate::lint::lint_markdown(before, rules);
-    let findings = crate::lint::lint_markdown(text, rules);
+    let baseline = crate::lint::lint_markdown_scoped(before, rules, span);
+    let findings = crate::lint::lint_markdown_scoped(text, rules, span);
     let findings = new_lint_findings(&baseline, &findings);
     if findings.is_empty() {
         return Ok(findings);
@@ -2499,11 +2505,13 @@ pub(crate) fn lint_output_with_rules(
     before: &str,
     text: &str,
     rules: &crate::lint::MarkdownRules,
+    span: crate::edit_ops::SpanOwnership,
 ) -> Result<(), String> {
     lint_output_checked(
         before,
         text,
         rules,
+        span,
         crate::conformance::ConformanceWrites::Block,
         &ProducedTextAddressing {
             spans: &[],

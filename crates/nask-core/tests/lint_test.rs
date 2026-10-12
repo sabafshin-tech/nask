@@ -13,8 +13,8 @@
 )]
 
 use nask_core::lint::{
-    Finding, MarkdownRules, Severity, lint_markdown, parse_rumdl_config, parse_rumdl_global,
-    validate_blocks, validate_blocks_in_mode,
+    Finding, MarkdownRules, Severity, lint_markdown, lint_markdown_scoped, parse_rumdl_config,
+    parse_rumdl_global, validate_blocks, validate_blocks_in_mode,
 };
 use nask_core::lint_block::{BlockError, BlockFinding, BlockParserMode, parse_blocks_mode};
 
@@ -1062,6 +1062,30 @@ fn markdown_rules_ignore_the_comments_span() {
     assert!(
         findings.is_empty(),
         "span content is masked from markdown rules: {findings:?}"
+    );
+}
+
+#[test]
+fn the_comments_span_mask_is_scoped_to_span_ownership() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    // A plain target owns no managed span, so its user `## Comments`
+    // heading is ordinary content: a finding introduced under it stays
+    // visible to the write gate.
+    let rules = MarkdownRules::default();
+    let text = "# Notes\n\n## Comments\n\nuser text\n## No Blank Before\n";
+    let scoped = lint_markdown_scoped(text, &rules, SpanOwnership::Unowned);
+    assert!(
+        scoped.iter().any(|finding| finding.rule == "MD022"),
+        "the plain scope lints the user section: {scoped:?}"
+    );
+
+    // The managed scope keeps masking the span region: the same heading
+    // line is hazard content there and produces no finding.
+    let masked = lint_markdown(text, &rules);
+    assert!(
+        masked.iter().all(|finding| finding.rule != "MD022"),
+        "the managed mask still suppresses the span content: {masked:?}"
     );
 }
 

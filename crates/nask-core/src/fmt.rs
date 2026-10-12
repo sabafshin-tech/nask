@@ -414,8 +414,13 @@ fn validate_output(
 
     // 2. No new findings versus the pre-fix baseline: the shared
     //    markdown delta gate (rumdl findings + managed-tail damage)...
-    edit_batch::lint_output_with_rules(before, after, input.rules)
-        .map_err(|error| format!("the fix pass is not clean: {error}"))?;
+    edit_batch::lint_output_with_rules(
+        before,
+        after,
+        input.rules,
+        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+    )
+    .map_err(|error| format!("the fix pass is not clean: {error}"))?;
     // ...extended to the nask-native findings.
     let baseline = lint::native_findings(input, path, before);
     let current = lint::native_findings(input, path, after);
