@@ -2464,7 +2464,7 @@ fn lint_output_checked(
     // or an opener whose closer never arrives) is rejected as an ERROR,
     // not accepted with a post-write warning. Pre-existing damage stays
     // tolerated by the same baseline rule.
-    let new_damage = crate::fold::new_details_damage(before, text);
+    let new_damage = crate::fold::new_details_damage(before, text, span);
     if new_damage > 0 {
         return Err(format!(
             "edited output would damage the managed tail: {new_damage} new `</details>` \

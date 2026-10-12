@@ -851,6 +851,41 @@ fn fold_leaves_related_and_subtasks_unwrapped() {
 }
 
 #[test]
+fn details_damage_is_scoped_to_span_ownership() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    // A plain target's user `## Comments` region is ordinary content: a
+    // mutation introducing a stray `</details>` or an unclosed
+    // `<details>` under it counts as fold damage.
+    let before = "# Details Probe\n\n## Comments\n\nuser text\n";
+    let stray = "# Details Probe\n\n## Comments\n\nuser text\n</details>\n";
+    let unclosed = "# Details Probe\n\n## Comments\n\nuser text\n<details>\n";
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, stray, SpanOwnership::Unowned),
+        1,
+        "a plain target counts the stray closer"
+    );
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, unclosed, SpanOwnership::Unowned),
+        1,
+        "a plain target counts the unclosed opener"
+    );
+
+    // The managed bare-span tolerance is preserved: the same deltas inside
+    // a bare managed `## Comments` span are legal verbatim body content.
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, stray, SpanOwnership::Managed),
+        0,
+        "the managed bare span tolerates details-shaped body content"
+    );
+    assert_eq!(
+        nask_core::fold::new_details_damage(before, unclosed, SpanOwnership::Managed),
+        0,
+        "the managed bare span tolerates an unpaired opener"
+    );
+}
+
+#[test]
 fn fold_managed_tail_drops_stray_closer_inside_managed_section() {
     // The unfolded shape of a damaged tail — a folded History, an
     // orphaned entry and a stray `</details>`. Folding must drop the
