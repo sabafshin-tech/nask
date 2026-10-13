@@ -37,9 +37,11 @@
 //! before extraction — links inside code samples are not extracted — and a
 //! managed `## Comments` span is masked too: a comment body is raw markdown
 //! under element headings, and its links are comment content, never graph
-//! edges. Span ownership mirrors the resolver's kind — a nask doc under the
-//! configured docs root, a live or archived issue — so a plain Markdown
-//! file's user `## Comments` section keeps its links in the graph.
+//! edges. Span ownership mirrors the resolver — a nask doc under the
+//! configured docs root, a live or archived issue, and never a path the
+//! resolver refuses or calls plain (a `templates`-tree file included) — so
+//! a plain Markdown file's user `## Comments` section keeps its links in
+//! the graph.
 //!
 //! # Standard markdown links
 //!
@@ -1851,8 +1853,9 @@ fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> Grap
 /// no managed span or carries none. The ownership test is the graph-side
 /// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc
 /// under the docs root, a live issue under the issues root) owns a
-/// tool-written thread, so a plain Markdown file's user `## Comments`
-/// section is ordinary content and its links stay in the graph. Pure in
+/// tool-written thread, so a file the resolver refuses or calls plain —
+/// a `templates`-tree path, plain Markdown — keeps its user `## Comments`
+/// links in the graph. Pure in
 /// `(path, text, roots)`: the full build and the per-file incremental
 /// cells must agree byte-for-byte, and a `paths:` change alters the
 /// scanned set, so the cache version moves with it.
@@ -1873,13 +1876,22 @@ fn mask_managed_comments_span(
 /// Whether a file owns a managed `## Comments` span: it parses as a
 /// managed entity — a live issue under the issues root (the resolver's
 /// own test) or a nask doc under the docs root (frontmatter carrying the
-/// doc marker fields). The doc side is the schema-free field-presence
-/// half of the doc conformance check; the full check needs the vault
-/// schema, which this pure seam cannot reach (a recorded residual: a
-/// marker-complete file that only fails schema validation is masked, the
-/// deliberate approximation boundary).
+/// doc marker fields) — and its path is one the resolver serves at all:
+/// a file under a `templates` component is refused by the resolver's
+/// storage-path guard, so no tool-written thread can exist there and its
+/// user `## Comments` content stays ordinary.
+///
+/// The doc side reads the doc classification rule's field half
+/// ([`crate::doc::nask_doc_problem`]) against the compiled built-in
+/// manifest; the vault's `doc_types:` overrides are outside this pure
+/// seam (`.nask/nask.yaml` is not in the cache fingerprint), so a
+/// marker-complete file that only fails schema validation is masked —
+/// the deliberate approximation boundary.
 #[must_use]
 fn manages_comments_span(path: &str, text: &str, docs_root: &str, issue_root: &str) -> bool {
+    if under_templates_tree(path) {
+        return false;
+    }
     (under_root(path, issue_root) && crate::issue::parse_issue(path, text).is_ok())
         || (under_root(path, docs_root) && frontmatter_has_doc_markers(text))
 }
@@ -1894,27 +1906,85 @@ fn under_root(path: &str, root: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether a scan-key path carries a `templates` path component — the
+/// visible storage tree the resolver refuses as a target path: its
+/// storage guard rejects every `templates` component and its doc/issue
+/// registry walks skip the tree, so no tool-written thread can exist
+/// under it. Components are `/`-separated, the [`scan_vault`] key
+/// convention.
+#[must_use]
+fn under_templates_tree(path: &str) -> bool {
+    path.split('/').any(|component| component == "templates")
+}
+
 /// Whether a file's frontmatter carries the nask-doc marker fields: the
-/// mandatory `type` and `title` plus the tool-maintained auto fields
-/// (`id`, `created`, `updated`), each a non-empty string. A file without
-/// them is not nask-shaped — it is a plain file, and its user sections
-/// stay content. `title` rides the same schema-free field-presence rule
-/// the doc conformance check applies (a type manifest declaring `title`
-/// optional is the recorded residual: its title-less docs classify plain
-/// here).
+/// mandatory `type` plus the tool-maintained auto fields (`id`,
+/// `created`, `updated`) and `title` where the declared type requires
+/// it, each a non-empty string. A file without them is not nask-shaped —
+/// it is a plain file, and its user sections stay content.
+///
+/// The `title` requirement mirrors the doc classification rule
+/// ([`crate::doc::nask_doc_problem`]'s field half) against the compiled
+/// built-in manifest: the built-in `raw` caliber declares `title`
+/// optional, so a title-less raw doc classifies as nask-shaped exactly
+/// as the resolver serves it; an unknown declared type stays
+/// title-required. The vault's `doc_types:` overrides are unreachable
+/// from this seam (`.nask/nask.yaml` is not in the cache fingerprint):
+/// an override that flips a built-in type's `title` kind classifies by
+/// the built-in answer here — the recorded residual a future
+/// schema-aware seam changes deliberately.
 #[must_use]
 fn frontmatter_has_doc_markers(text: &str) -> bool {
     let (frontmatter, _) = split_frontmatter(text).unwrap_or(("", text));
     let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter) else {
         return false;
     };
-    ["type", "title", "id", "created", "updated"]
+    let present = |key: &str| {
+        yaml.get(Value::String(key.to_string()))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !["type", "id", "created", "updated"]
         .iter()
-        .all(|key| {
-            yaml.get(Value::String((*key).to_string()))
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
+        .all(|key| present(key))
+    {
+        return false;
+    }
+    if present("title") {
+        return true;
+    }
+    let declared = yaml
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    !builtin_title_required(declared)
+}
+
+/// Whether the compiled built-in manifest requires `title` for
+/// `declared` — the doc classification rule's expression
+/// ([`crate::doc::nask_doc_problem`]'s field half) applied to the
+/// built-in manifest alone: an unknown declared type stays
+/// title-required.
+#[must_use]
+fn builtin_title_required(declared: &str) -> bool {
+    cached_builtin_schema()
+        .doc_types
+        .get(declared)
+        .is_none_or(|doc_type| {
+            doc_type
+                .fields
+                .get("title")
+                .is_none_or(|spec| spec.kind == crate::schema::FieldKind::Mandatory)
         })
+}
+
+/// The compiled built-in manifest, parsed once for this process: the
+/// marker test's schema authority (the vault's `doc_types:` overrides
+/// are not reachable from this seam).
+fn cached_builtin_schema() -> &'static crate::schema::DocSchema {
+    static SCHEMA: LazyLock<crate::schema::DocSchema> =
+        LazyLock::new(crate::schema::builtin_schema);
+    &SCHEMA
 }
 
 /// The text with a span's bytes space-masked: every byte inside

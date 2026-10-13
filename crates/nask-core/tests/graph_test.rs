@@ -24,6 +24,7 @@ use nask_core::graph::{
 };
 use nask_core::issue;
 use nask_core::issue::IssueStatus;
+use nask_core::target;
 use nask_core::vault::{PathsConfig, Vault};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -4768,14 +4769,186 @@ fn marker_bearing_files_the_resolver_calls_plain_stay_unmasked() {
 }
 
 #[test]
+fn a_titleless_raw_doc_masks_its_managed_span() {
+    // The built-in `raw` caliber declares `title` optional, so a
+    // title-less raw doc is a conformant managed doc — the resolver
+    // serves it and the comments tool writes its thread. Its span must
+    // mask exactly like any other doc's.
+    let dir = temp_dir("span-mask-titleless-raw");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let raw_path = dir.join("docs/raw-notes.md");
+    fs::write(
+        &raw_path,
+        format!(
+            "---\ntype: raw\nid: TEST-r4w001\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Raw Notes\n\n{section}"
+        ),
+    )
+    .unwrap();
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &raw_path).unwrap().is_none(),
+        "the fixture is a conformant title-less raw doc"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/raw-notes.md").is_empty(),
+        "the title-less raw doc's span links stay out: {:?}",
+        graph.forward_links("docs/raw-notes.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/raw-notes.md".to_string()),
+        "no backlink from the title-less raw doc: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_titled_raw_doc_still_masks_its_managed_span() {
+    // The marker-complete raw form (the import caliber backfills a
+    // title): masked like every other managed doc's span.
+    let dir = temp_dir("span-mask-titled-raw");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    fs::write(
+        dir.join("docs/titled-raw.md"),
+        format!(
+            "---\ntype: raw\nid: TEST-r4w002\ntitle: Titled Raw\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Titled Raw\n\n{section}"
+        ),
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/titled-raw.md").is_empty(),
+        "the titled raw doc's span links stay out: {:?}",
+        graph.forward_links("docs/titled-raw.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/titled-raw.md".to_string()),
+        "no backlink from the titled raw doc: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_marker_complete_file_under_the_templates_tree_stays_unmasked() {
+    // `templates` is a resolver storage tree: the resolver refuses the
+    // path outright (its storage-path guard rejects the component) and
+    // its registry walks skip the tree, so no tool-written thread can
+    // exist under it. The file's `## Comments` content is the user's,
+    // and its links stay in the graph — the recorded boundary for the
+    // class (the doc listing and validate still enumerate the conformant
+    // file as a doc).
+    let dir = temp_dir("span-mask-templates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let tpl_path = dir.join("docs/templates/tpl.md");
+    fs::create_dir_all(dir.join("docs/templates")).unwrap();
+    fs::write(
+        &tpl_path,
+        format!(
+            "---\ntype: doc\nid: TEST-tpl001\ntitle: Template\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Template\n\n{section}"
+        ),
+    )
+    .unwrap();
+    assert!(
+        target::resolve(&vault, "docs/templates/tpl.md").is_err(),
+        "the resolver refuses a templates-tree path outright"
+    );
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &tpl_path).unwrap().is_none(),
+        "the doc-side surfaces still classify the file as a conformant doc"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.forward_links("docs/templates/tpl.md"),
+        vec![beta.clone()],
+        "the templates file's user-Comments link is a real edge"
+    );
+    assert!(
+        graph
+            .backlinks(&beta)
+            .contains(&"docs/templates/tpl.md".to_string()),
+        "the user-Comments link backlinks the target: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_recorded_builtin_only_residual_leaves_a_title_optional_override_unmasked() {
+    // RECORDED RESIDUAL (deliberate): the seam reads the compiled
+    // built-in manifest, and the vault's `doc_types:` overrides are not
+    // in the cache fingerprint (`.nask/nask.yaml`), so an override that
+    // flips a built-in type's `title` kind classifies by the built-in
+    // answer here: the resolver serves this vault's title-less doc and
+    // the comments tool writes its thread, while the graph leaves its
+    // span unmasked — the symmetric half of the approximation boundary.
+    // A schema-aware seam (with the config in the version) changes this
+    // deliberately.
+    let dir = temp_dir("span-mask-title-optional-override");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: optional\n",
+    )
+    .unwrap();
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let doc_path = dir.join("docs/titleless.md");
+    fs::write(
+        &doc_path,
+        format!(
+            "---\nid: TEST-t1t001\ntype: doc\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Titleless\n\n{section}"
+        ),
+    )
+    .unwrap();
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &doc_path).unwrap().is_none(),
+        "the override manifest serves the title-less doc (the residual's premise)"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.forward_links("docs/titleless.md"),
+        vec![beta],
+        "the recorded residual leaves the span unmasked: the built-in answer wins here"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_recorded_schema_free_residual_keeps_masking_a_marker_complete_unknown_type() {
-    // RECORDED RESIDUAL (deliberate): the seam is schema-free — it cannot
-    // reach the vault schema, and `.nask/nask.yaml` is not in the cache
-    // fingerprint — so a file carrying the full doc marker set (type plus
-    // the auto fields and a title) is masked even when its declared type
-    // is unknown to the schema and the resolver reports PlainMarkdown.
-    // This test pins the recorded boundary; a future schema-aware seam
-    // changes it deliberately.
+    // RECORDED RESIDUAL (deliberate): the seam reads the compiled
+    // built-in manifest only — it cannot reach the vault's `doc_types:`
+    // overrides, and `.nask/nask.yaml` is not in the cache fingerprint —
+    // so a file carrying the full doc marker set (type plus the auto
+    // fields and a title) is masked even when its declared type is
+    // unknown to the built-in schema and the resolver reports
+    // PlainMarkdown. This test pins the recorded boundary; a future
+    // schema-aware seam changes it deliberately.
     let dir = temp_dir("span-mask-residual");
     let vault = Vault::init(&dir, "TEST").unwrap();
     let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
