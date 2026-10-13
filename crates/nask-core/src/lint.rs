@@ -1128,13 +1128,23 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // aggregate. The result set is byte-identical (dangling_links IS the
     // per-source projection of the same dangling relation).
     let display = display_path(vault, path);
+    // The native link checks read the same span-masked text the graph
+    // extraction reads: the managed comments span is tool-owned comment
+    // content, so no link inside it is a document link (WIKILINK,
+    // MARKDOWN-LINK, AMBIGUOUS-WIKILINK and SELF-LINK share the scope by
+    // construction). The mask preserves every byte offset outside the
+    // span, so each finding keeps the original text's line and column.
+    let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
+    let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
+    let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
+    let link_text = masked.as_deref().unwrap_or(text);
     let dangling: std::collections::BTreeSet<String> =
         graph.dangling_links(&display).into_iter().collect();
-    for link in extract_wikilinks(text) {
+    for link in extract_wikilinks(link_text) {
         if !dangling.contains(&link.target) {
             continue;
         }
-        let (line, column) = line_col(text, link.start);
+        let (line, column) = line_col(link_text, link.start);
         let deleted = input
             .trashed
             .iter()
@@ -1166,7 +1176,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // lint warns when a disambiguation decision was made implicitly.
     // Severity from `conformance.stem_ambiguity` (warn by default).
     if let Some(severity) = input.conformance.stem_ambiguity.as_lint_severity() {
-        ambiguous_wikilink_findings(text, graph, severity, &mut findings);
+        ambiguous_wikilink_findings(link_text, graph, severity, &mut findings);
     }
 
     // MARKDOWN-LINK: internal markdown-link destinations resolve STRICTLY
@@ -1183,17 +1193,15 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // errors carrying the corrected source-relative path (report-only, never
     // an autofix). A destination naming a deleted issue keeps the distinct
     // trash-archive wording.
-    let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
-    let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
     let roots = crate::link_form::ContentRoots::new(&docs_root, &issues_root);
     let resolve_exact =
         |_source: &str, candidate: &str| graph.resolve_exact_path(candidate).map(str::to_string);
     let resolve_stem = |stem: &str| graph.resolve_unique_stem(stem).map(str::to_string);
-    for link in extract_markdown_links(text) {
+    for link in extract_markdown_links(link_text) {
         if is_external_url(&link.uri) || link.uri.starts_with('#') {
             continue;
         }
-        let (line, column) = line_col(text, link.start);
+        let (line, column) = line_col(link_text, link.start);
         if input
             .trashed
             .iter()
@@ -1271,14 +1279,14 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // is configurable (`conformance.link_self`, warn by default). Both
     // link forms are checked: wikilinks and markdown links.
     if let Some(severity) = input.conformance.link_self.as_lint_severity() {
-        let wikis = extract_wikilinks(text).into_iter().map(|link| {
+        let wikis = extract_wikilinks(link_text).into_iter().map(|link| {
             (
                 link.start,
                 link.target.clone(),
                 format!("[[{}]]", link.target),
             )
         });
-        let markdown = extract_markdown_links(text).into_iter().map(|link| {
+        let markdown = extract_markdown_links(link_text).into_iter().map(|link| {
             (
                 link.start,
                 link.uri.clone(),
@@ -1289,7 +1297,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
             if graph.resolve_target(&target) != Some(display.as_str()) {
                 continue;
             }
-            let (line, column) = line_col(text, offset);
+            let (line, column) = line_col(link_text, offset);
             findings.push(Finding {
                 rule: "SELF-LINK".to_string(),
                 severity,
