@@ -15,14 +15,16 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use nask_core::comment::comment_add;
 use nask_core::doc;
 use nask_core::graph::{
     ArchivedNode, Graph, GraphNode, Wikilink, build_graph, build_vault_graph,
     build_vault_graph_cached, extract_markdown_links, extract_wikilinks, is_external_url,
-    scan_vault, target_resolves, vault_link_targets,
+    scan_vault, target_resolves, vault_link_targets, vault_relative_path,
 };
 use nask_core::issue;
 use nask_core::issue::IssueStatus;
+use nask_core::target;
 use nask_core::vault::{PathsConfig, Vault};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -4443,5 +4445,536 @@ fn neighbors_on_an_archived_id_follows_configured_issues_root() {
         }
         other => panic!("expected the neighbors view, got {other:?}"),
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Managed comments-span scoping: the link-graph half of the v2 span row.
+// A comment body is raw markdown under `### comment-<id>` headings; its
+// links are comment content, never graph edges. The span mask is scoped to
+// span ownership: only a managed entity (a nask doc, a live or archived
+// issue) owns a tool-written thread — a plain file's user `## Comments`
+// section is ordinary content and its links stay in the graph.
+// ---------------------------------------------------------------------------
+
+const SPAN_AUTHOR: &str = "Alice <alice@example.com>";
+const SPAN_AT: &str = "2026-10-12T20:13:32Z";
+
+/// A tool-written managed doc: real `create_doc` frontmatter and body, then
+/// a real v2 comments section carrying `comment_body` as a top-level
+/// comment. Returns the doc's vault-relative path.
+fn managed_doc_with_comment(vault: &Vault, title: &str, body: &str, comment_body: &str) -> String {
+    let created = doc::create_doc(vault, "doc", title, Some(body)).unwrap();
+    let section = comment_add("", comment_body, SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let text = fs::read_to_string(&created.path).unwrap();
+    fs::write(&created.path, format!("{text}\n{section}")).unwrap();
+    vault_relative_path(vault, &created.path)
+}
+
+/// A closed-archive snapshot record carrying `body` verbatim.
+fn archived_issue(id: &str, body: &str) -> issue::Issue {
+    issue::Issue {
+        id: id.to_string(),
+        title: "Archived span probe".to_string(),
+        r#type: "task".to_string(),
+        parent: None,
+        status: IssueStatus::Closed,
+        priority: issue::Priority::PriorityUnassigned,
+        labels: Vec::new(),
+        created_at: "2026-10-01T00:00:00Z".to_string(),
+        updated_at: "2026-10-12T00:00:00Z".to_string(),
+        body: body.to_string(),
+        history: Vec::new(),
+        subtasks: Vec::new(),
+        related_issues: Vec::new(),
+        supersedes: Vec::new(),
+        superseded_by: Vec::new(),
+        blocked_by: Vec::new(),
+        blocks: Vec::new(),
+        comments: Vec::new(),
+        project: None,
+        slug: String::new(),
+        linked_commits: None,
+        extra: serde_yaml::Mapping::new(),
+    }
+}
+
+#[test]
+fn a_link_inside_the_managed_comments_span_is_not_extracted() {
+    let dir = temp_dir("span-mask-out");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let alpha = managed_doc_with_comment(
+        &vault,
+        "Alpha Doc",
+        "# Alpha Doc\n",
+        "See [[beta-doc]] and [[ghost-doc]] for details.",
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == alpha)
+        .expect("alpha node present");
+    assert!(
+        node.links.is_empty(),
+        "span links must not be extracted: {:?}",
+        node.links
+    );
+    assert!(
+        graph.forward_links(&alpha).is_empty(),
+        "a comment-body link is not an out-edge: {:?}",
+        graph.forward_links(&alpha)
+    );
+    assert!(
+        graph.backlinks(&beta).is_empty(),
+        "a comment-body link is not a backlink: {:?}",
+        graph.backlinks(&beta)
+    );
+    assert!(
+        graph.dangling_links(&alpha).is_empty(),
+        "a comment-body link cannot dangle: {:?}",
+        graph.dangling_links(&alpha)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_plain_files_user_comments_links_stay_in_the_graph() {
+    let dir = temp_dir("span-mask-plain");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    // A plain file owns no managed span: its user `## Comments` section is
+    // ordinary content.
+    fs::write(
+        dir.join("docs/notes.md"),
+        "# Notes\n\n## Comments\n\nUser text with [[beta-doc]].\n",
+    )
+    .unwrap();
+    // A non-conformant file (frontmatter without the doc marker fields) is
+    // plain too — the mask must not be kind-blind.
+    fs::write(
+        dir.join("docs/partial.md"),
+        "---\ntitle: Partial notes\n---\n\n# Partial\n\n## Comments\n\nMore user text with [[beta-doc]].\n",
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    for plain in ["docs/notes.md", "docs/partial.md"] {
+        assert_eq!(
+            graph.forward_links(plain),
+            vec![beta.clone()],
+            "a plain file's user-Comments link is a real edge: {plain}"
+        );
+        assert!(
+            graph.backlinks(&beta).contains(&plain.to_string()),
+            "the user-Comments link backlinks the target: {plain}"
+        );
+        assert!(
+            graph.dangling_links(plain).is_empty(),
+            "the user-Comments link resolves: {plain}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn cached_alignment_matches_the_full_build_for_a_masked_file() {
+    let vault = scratch_vault("span-mask-align");
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let alpha = managed_doc_with_comment(&vault, "Alpha Doc", "# Alpha Doc\n", "See [[beta-doc]].");
+    build_vault_graph_cached(&vault).unwrap();
+
+    // Mutate the span in place: the alignment re-parses the changed file
+    // only, and the cell must agree with a full rebuild of the same bytes.
+    let alpha_path = vault.root.join(&alpha);
+    let text = fs::read_to_string(&alpha_path).unwrap();
+    let mutated = text.replace("See [[beta-doc]].", "See [[beta-doc]] and [[ghost-doc]].");
+    assert_ne!(text, mutated, "the fixture must carry the link to mutate");
+    fs::write(&alpha_path, mutated).unwrap();
+    let incremental = build_vault_graph_cached(&vault).unwrap();
+    let fresh = build_vault_graph(&vault).unwrap();
+
+    assert_eq!(
+        incremental.nodes(),
+        fresh.nodes(),
+        "the incremental cell and the full build must agree byte-for-byte"
+    );
+    let node = incremental
+        .nodes()
+        .iter()
+        .find(|node| node.path == alpha)
+        .expect("alpha node present");
+    assert!(node.links.is_empty(), "span links masked: {:?}", node.links);
+    assert!(
+        incremental.forward_links(&alpha).is_empty() && incremental.backlinks(&beta).is_empty(),
+        "no edge from the span after an alignment"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_integrity_report_excludes_span_links() {
+    let dir = temp_dir("span-mask-integrity");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let alpha = managed_doc_with_comment(
+        &vault,
+        "Alpha Doc",
+        "# Alpha Doc\n\nSee [the beta](beta-doc.md).\n",
+        "See [[beta-doc]] and [[ghost-doc]] for details.",
+    );
+
+    let report = link_integrity(&vault, Some(&alpha)).unwrap();
+    assert_eq!(
+        report.summary.total, 1,
+        "only the document link is reported: {:?}",
+        report.entries
+    );
+    assert_eq!(report.entries[0].target, "beta-doc.md");
+    assert_eq!(report.entries[0].source, alpha);
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| entry.target != "beta-doc" && entry.target != "ghost-doc"),
+        "span links are not document links: {:?}",
+        report.entries
+    );
+    assert_eq!(report.summary.resolved, 1);
+    assert_eq!(report.summary.unresolved, 0);
+    assert_eq!(
+        report.entries[0].resolved_to.as_deref(),
+        Some(beta.as_str())
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn archived_records_extract_no_links_from_the_comments_span() {
+    let dir = temp_dir("span-mask-archived");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("issues/.archive")).unwrap();
+    let issue = archived_issue(
+        "TEST-arch01",
+        "Body with [[beta-doc]].\n\n## Comments\n\n### comment-c1\n\n\
+         Alice <alice@example.com>, 2026-10-12T20:13:32Z\n\n\
+         See [[beta-doc]] and [[ghost-doc]] in the thread.\n",
+    );
+    let line = serde_json::to_string(&issue).unwrap();
+    fs::write(
+        dir.join("issues/.archive/closed.jsonl"),
+        format!("{line}\n"),
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .archived()
+        .iter()
+        .find(|node| node.id == issue.id)
+        .expect("archived node hydrated");
+    let targets: Vec<&str> = node.links.iter().map(|link| link.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        vec!["beta-doc"],
+        "only the description link extracts; the span links stay out"
+    );
+    assert!(node.markdown_links.is_empty());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn marker_bearing_files_the_resolver_calls_plain_stay_unmasked() {
+    // The mask's ownership test mirrors the resolver's kind, not the
+    // frontmatter's shape: a managed span exists only in a nask doc under
+    // the docs root or a live issue under the issues root. A file the
+    // resolver calls PlainMarkdown keeps its user `## Comments` links in
+    // the graph, whatever markers its frontmatter carries.
+    let dir = temp_dir("span-mask-keying-plain");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = |body: &str| {
+        comment_add("", body, SPAN_AUTHOR, SPAN_AT, None)
+            .unwrap()
+            .text
+    };
+
+    // `type` only — no auto fields, not the doc shape.
+    fs::write(
+        dir.join("docs/type-only.md"),
+        format!(
+            "---\ntype: notes\n---\n\n# Type Only\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // Doc markers without `title` — fails the field-presence check.
+    fs::write(
+        dir.join("docs/missing-title.md"),
+        format!(
+            "---\ntype: doc\nid: TEST-n0tit1\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Missing Title\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // Doc markers under the issues root — not the docs tree.
+    fs::create_dir_all(dir.join("issues")).unwrap();
+    fs::write(
+        dir.join("issues/doc-markers.md"),
+        format!(
+            "---\ntype: doc\nid: TEST-1ss00d\ntitle: Markers\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Markers\n\n{}",
+            section("See [[beta-doc]].")
+        ),
+    )
+    .unwrap();
+    // A full issue shape under the docs root: `parse_issue` succeeds, but
+    // the resolver's live-issue test is "under the issues root AND
+    // parses".
+    let issue_shaped = format!(
+        "---\nid: TEST-1ss001\ntitle: Issue shaped\ntype: task\nstatus: open\ncreated_at: 2026-10-01T00:00:00Z\nupdated_at: 2026-10-01T00:00:00Z\n---\n\n# Issue shaped\n\nBody.\n\n## History\n\n- 2026-10-01T00:00:00Z created\n\n{}",
+        section("See [[beta-doc]].")
+    );
+    assert!(
+        issue::parse_issue("docs/issue-shaped.md", &issue_shaped).is_ok(),
+        "the fixture must be issue-shaped"
+    );
+    fs::write(dir.join("docs/issue-shaped.md"), &issue_shaped).unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    for plain in [
+        "docs/type-only.md",
+        "docs/missing-title.md",
+        "issues/doc-markers.md",
+        "docs/issue-shaped.md",
+    ] {
+        assert_eq!(
+            graph.forward_links(plain),
+            vec![beta.clone()],
+            "a plain file's user-Comments link is a real edge: {plain}"
+        );
+        assert!(
+            graph.backlinks(&beta).contains(&plain.to_string()),
+            "the user-Comments link backlinks the target: {plain}"
+        );
+        assert!(
+            graph.dangling_links(plain).is_empty(),
+            "the user-Comments link resolves: {plain}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_titleless_raw_doc_masks_its_managed_span() {
+    // The built-in `raw` caliber declares `title` optional, so a
+    // title-less raw doc is a conformant managed doc — the resolver
+    // serves it and the comments tool writes its thread. Its span must
+    // mask exactly like any other doc's.
+    let dir = temp_dir("span-mask-titleless-raw");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let raw_path = dir.join("docs/raw-notes.md");
+    fs::write(
+        &raw_path,
+        format!(
+            "---\ntype: raw\nid: TEST-r4w001\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Raw Notes\n\n{section}"
+        ),
+    )
+    .unwrap();
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &raw_path).unwrap().is_none(),
+        "the fixture is a conformant title-less raw doc"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/raw-notes.md").is_empty(),
+        "the title-less raw doc's span links stay out: {:?}",
+        graph.forward_links("docs/raw-notes.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/raw-notes.md".to_string()),
+        "no backlink from the title-less raw doc: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_titled_raw_doc_still_masks_its_managed_span() {
+    // The marker-complete raw form (the import caliber backfills a
+    // title): masked like every other managed doc's span.
+    let dir = temp_dir("span-mask-titled-raw");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    fs::write(
+        dir.join("docs/titled-raw.md"),
+        format!(
+            "---\ntype: raw\nid: TEST-r4w002\ntitle: Titled Raw\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Titled Raw\n\n{section}"
+        ),
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/titled-raw.md").is_empty(),
+        "the titled raw doc's span links stay out: {:?}",
+        graph.forward_links("docs/titled-raw.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/titled-raw.md".to_string()),
+        "no backlink from the titled raw doc: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_marker_complete_file_under_the_templates_tree_stays_unmasked() {
+    // `templates` is a resolver storage tree: the resolver refuses the
+    // path outright (its storage-path guard rejects the component) and
+    // its registry walks skip the tree, so no tool-written thread can
+    // exist under it. The file's `## Comments` content is the user's,
+    // and its links stay in the graph — the recorded boundary for the
+    // class (the doc listing and validate still enumerate the conformant
+    // file as a doc).
+    let dir = temp_dir("span-mask-templates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let tpl_path = dir.join("docs/templates/tpl.md");
+    fs::create_dir_all(dir.join("docs/templates")).unwrap();
+    fs::write(
+        &tpl_path,
+        format!(
+            "---\ntype: doc\nid: TEST-tpl001\ntitle: Template\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Template\n\n{section}"
+        ),
+    )
+    .unwrap();
+    assert!(
+        target::resolve(&vault, "docs/templates/tpl.md").is_err(),
+        "the resolver refuses a templates-tree path outright"
+    );
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &tpl_path).unwrap().is_none(),
+        "the doc-side surfaces still classify the file as a conformant doc"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.forward_links("docs/templates/tpl.md"),
+        vec![beta.clone()],
+        "the templates file's user-Comments link is a real edge"
+    );
+    assert!(
+        graph
+            .backlinks(&beta)
+            .contains(&"docs/templates/tpl.md".to_string()),
+        "the user-Comments link backlinks the target: {:?}",
+        graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_recorded_builtin_only_residual_leaves_a_title_optional_override_unmasked() {
+    // RECORDED RESIDUAL (deliberate): the seam reads the compiled
+    // built-in manifest, and the vault's `doc_types:` overrides are not
+    // in the cache fingerprint (`.nask/nask.yaml`), so an override that
+    // flips a built-in type's `title` kind classifies by the built-in
+    // answer here: the resolver serves this vault's title-less doc and
+    // the comments tool writes its thread, while the graph leaves its
+    // span unmasked — the symmetric half of the approximation boundary.
+    // A schema-aware seam (with the config in the version) changes this
+    // deliberately.
+    let dir = temp_dir("span-mask-title-optional-override");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: optional\n",
+    )
+    .unwrap();
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let doc_path = dir.join("docs/titleless.md");
+    fs::write(
+        &doc_path,
+        format!(
+            "---\nid: TEST-t1t001\ntype: doc\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Titleless\n\n{section}"
+        ),
+    )
+    .unwrap();
+    let schema = doc::load_schema(&vault).unwrap();
+    assert!(
+        doc::nask_doc_problem(&schema, &doc_path).unwrap().is_none(),
+        "the override manifest serves the title-less doc (the residual's premise)"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.forward_links("docs/titleless.md"),
+        vec![beta],
+        "the recorded residual leaves the span unmasked: the built-in answer wins here"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_recorded_schema_free_residual_keeps_masking_a_marker_complete_unknown_type() {
+    // RECORDED RESIDUAL (deliberate): the seam reads the compiled
+    // built-in manifest only — it cannot reach the vault's `doc_types:`
+    // overrides, and `.nask/nask.yaml` is not in the cache fingerprint —
+    // so a file carrying the full doc marker set (type plus the auto
+    // fields and a title) is masked even when its declared type is
+    // unknown to the built-in schema and the resolver reports
+    // PlainMarkdown. This test pins the recorded boundary; a future
+    // schema-aware seam changes it deliberately.
+    let dir = temp_dir("span-mask-residual");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let section = comment_add("", "See [[beta-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    fs::write(
+        dir.join("docs/unknown-type.md"),
+        format!(
+            "---\ntype: meeting-notes\nid: TEST-m33t01\ntitle: Unknown Type\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Unknown Type\n\n{section}"
+        ),
+    )
+    .unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.forward_links("docs/unknown-type.md").is_empty(),
+        "the recorded residual keeps the marker-complete file masked: {:?}",
+        graph.forward_links("docs/unknown-type.md")
+    );
+    assert!(
+        !graph
+            .backlinks(&beta)
+            .contains(&"docs/unknown-type.md".to_string()),
+        "no backlink from the recorded residual: {:?}",
+        graph.backlinks(&beta)
+    );
     fs::remove_dir_all(&dir).ok();
 }

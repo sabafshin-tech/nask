@@ -34,7 +34,14 @@
 //!
 //! Stem matches are ambiguous when two files share a stem; the first node in
 //! path-sorted order wins. Fenced and indented code blocks are stripped
-//! before extraction — links inside code samples are not extracted.
+//! before extraction — links inside code samples are not extracted — and a
+//! managed `## Comments` span is masked too: a comment body is raw markdown
+//! under element headings, and its links are comment content, never graph
+//! edges. Span ownership mirrors the resolver — a nask doc under the
+//! configured docs root, a live or archived issue, and never a path the
+//! resolver refuses or calls plain (a `templates`-tree file included) — so
+//! a plain Markdown file's user `## Comments` section keeps its links in
+//! the graph.
 //!
 //! # Standard markdown links
 //!
@@ -211,14 +218,21 @@ impl ArchivedNode {
     /// is config-derived ([`archived_node_path`]), so a
     /// custom `paths.issues` layout shows its archive under the
     /// configured tree.
+    ///
+    /// The record is an issue by definition, so a `## Comments` span in
+    /// its body is managed comment content: the span is masked before
+    /// extraction and its links stay out of the graph.
     #[must_use]
     pub fn from_issue(vault: &Vault, issue: &Issue) -> Self {
+        let masked = crate::comment::comments_span(&issue.body)
+            .map(|(start, end)| mask_span_content(&issue.body, start, end));
+        let body = masked.as_deref().unwrap_or(&issue.body);
         Self {
             id: issue.id.clone(),
             path: archived_node_path(vault, &issue.id),
             title: format!("{} (archived)", issue.title),
-            links: extract_wikilinks(&issue.body),
-            markdown_links: extract_markdown_links(&issue.body),
+            links: extract_wikilinks(body),
+            markdown_links: extract_markdown_links(body),
             related_issues: issue.related_issues.clone(),
             supersedes: issue.supersedes.clone(),
             blocked_by: issue.blocked_by.clone(),
@@ -1722,7 +1736,7 @@ fn build_graph_with_roots(
 ) -> Graph {
     let mut nodes: Vec<GraphNode> = files
         .iter()
-        .map(|(path, text)| graph_node(path, text))
+        .map(|(path, text)| graph_node(path, text, &docs_root, &issue_root))
         .collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
     assemble(nodes, Vec::new(), docs_root, issue_root)
@@ -1809,21 +1823,189 @@ fn derive_backlinks(
 
 /// The [`GraphNode`] for one file — the single node-builder the full
 /// build and the per-file incremental cells share, so both
-/// paths produce byte-identical nodes for the same `(path, text)`.
+/// paths produce byte-identical nodes for the same `(path, text)` and
+/// content roots.
+///
+/// A managed `## Comments` span is masked before extraction: a comment
+/// body is raw markdown under element headings, and its links are comment
+/// content, never graph edges. The mask preserves byte offsets, so the
+/// positions the extraction reports for every other link stay valid in
+/// the original text.
 #[must_use]
-fn graph_node(path: &str, text: &str) -> GraphNode {
+fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> GraphNode {
+    let masked = mask_managed_comments_span(path, text, docs_root, issue_root);
+    let body = masked.as_deref().unwrap_or(text);
     GraphNode {
         path: path.to_string(),
         id: extract_id(text),
         title: extract_title(path, text),
-        links: extract_wikilinks(text),
-        markdown_links: extract_markdown_links(text),
+        links: extract_wikilinks(body),
+        markdown_links: extract_markdown_links(body),
         related_issues: extract_frontmatter_list(text, "related_issues"),
         supersedes: extract_frontmatter_list(text, "supersedes"),
         blocked_by: extract_frontmatter_list(text, "blocked_by"),
         blocks: extract_frontmatter_list(text, "blocks"),
         status: extract_frontmatter_str(text, "status"),
     }
+}
+
+/// The comments-span mask of one scanned file, `None` when the file owns
+/// no managed span or carries none. The ownership test is the graph-side
+/// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc
+/// under the docs root, a live issue under the issues root) owns a
+/// tool-written thread, so a file the resolver refuses or calls plain —
+/// a `templates`-tree path, plain Markdown — keeps its user `## Comments`
+/// links in the graph. Pure in
+/// `(path, text, roots)`: the full build and the per-file incremental
+/// cells must agree byte-for-byte, and a `paths:` change alters the
+/// scanned set, so the cache version moves with it.
+#[must_use]
+fn mask_managed_comments_span(
+    path: &str,
+    text: &str,
+    docs_root: &str,
+    issue_root: &str,
+) -> Option<String> {
+    if !manages_comments_span(path, text, docs_root, issue_root) {
+        return None;
+    }
+    let (start, end) = crate::comment::comments_span(text)?;
+    Some(mask_span_content(text, start, end))
+}
+
+/// Whether a file owns a managed `## Comments` span: it parses as a
+/// managed entity — a live issue under the issues root (the resolver's
+/// own test) or a nask doc under the docs root (frontmatter carrying the
+/// doc marker fields) — and its path is one the resolver serves at all:
+/// a file under a `templates` component is refused by the resolver's
+/// storage-path guard, so no tool-written thread can exist there and its
+/// user `## Comments` content stays ordinary.
+///
+/// The doc side reads the doc classification rule's field half
+/// ([`crate::doc::nask_doc_problem`]) against the compiled built-in
+/// manifest; the vault's `doc_types:` overrides are outside this pure
+/// seam (`.nask/nask.yaml` is not in the cache fingerprint), so a
+/// marker-complete file that only fails schema validation is masked —
+/// the deliberate approximation boundary.
+#[must_use]
+fn manages_comments_span(path: &str, text: &str, docs_root: &str, issue_root: &str) -> bool {
+    if under_templates_tree(path) {
+        return false;
+    }
+    (under_root(path, issue_root) && crate::issue::parse_issue(path, text).is_ok())
+        || (under_root(path, docs_root) && frontmatter_has_doc_markers(text))
+}
+
+/// Whether a node path lies under a content root — the `/`-separated key
+/// convention [`scan_vault`] builds (a root configured outside the vault
+/// is an absolute path there too), with the separator guard so a sibling
+/// directory sharing a prefix (`issues-old/`) never matches.
+#[must_use]
+fn under_root(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether a scan-key path carries a `templates` path component — the
+/// visible storage tree the resolver refuses as a target path: its
+/// storage guard rejects every `templates` component and its doc/issue
+/// registry walks skip the tree, so no tool-written thread can exist
+/// under it. Components are `/`-separated, the [`scan_vault`] key
+/// convention.
+#[must_use]
+fn under_templates_tree(path: &str) -> bool {
+    path.split('/').any(|component| component == "templates")
+}
+
+/// Whether a file's frontmatter carries the nask-doc marker fields: the
+/// mandatory `type` plus the tool-maintained auto fields (`id`,
+/// `created`, `updated`) and `title` where the declared type requires
+/// it, each a non-empty string. A file without them is not nask-shaped —
+/// it is a plain file, and its user sections stay content.
+///
+/// The `title` requirement mirrors the doc classification rule
+/// ([`crate::doc::nask_doc_problem`]'s field half) against the compiled
+/// built-in manifest: the built-in `raw` caliber declares `title`
+/// optional, so a title-less raw doc classifies as nask-shaped exactly
+/// as the resolver serves it; an unknown declared type stays
+/// title-required. The vault's `doc_types:` overrides are unreachable
+/// from this seam (`.nask/nask.yaml` is not in the cache fingerprint):
+/// an override that flips a built-in type's `title` kind classifies by
+/// the built-in answer here — the recorded residual a future
+/// schema-aware seam changes deliberately.
+#[must_use]
+fn frontmatter_has_doc_markers(text: &str) -> bool {
+    let (frontmatter, _) = split_frontmatter(text).unwrap_or(("", text));
+    let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter) else {
+        return false;
+    };
+    let present = |key: &str| {
+        yaml.get(Value::String(key.to_string()))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !["type", "id", "created", "updated"]
+        .iter()
+        .all(|key| present(key))
+    {
+        return false;
+    }
+    if present("title") {
+        return true;
+    }
+    let declared = yaml
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    !builtin_title_required(declared)
+}
+
+/// Whether the compiled built-in manifest requires `title` for
+/// `declared` — the doc classification rule's expression
+/// ([`crate::doc::nask_doc_problem`]'s field half) applied to the
+/// built-in manifest alone: an unknown declared type stays
+/// title-required.
+#[must_use]
+fn builtin_title_required(declared: &str) -> bool {
+    cached_builtin_schema()
+        .doc_types
+        .get(declared)
+        .is_none_or(|doc_type| {
+            doc_type
+                .fields
+                .get("title")
+                .is_none_or(|spec| spec.kind == crate::schema::FieldKind::Mandatory)
+        })
+}
+
+/// The compiled built-in manifest, parsed once for this process: the
+/// marker test's schema authority (the vault's `doc_types:` overrides
+/// are not reachable from this seam).
+fn cached_builtin_schema() -> &'static crate::schema::DocSchema {
+    static SCHEMA: LazyLock<crate::schema::DocSchema> =
+        LazyLock::new(crate::schema::builtin_schema);
+    &SCHEMA
+}
+
+/// The text with a span's bytes space-masked: every byte inside
+/// `start..end` except newlines becomes a space, so byte offsets and line
+/// numbers outside the span are unchanged (the mask shape
+/// [`crate::parse::strip_code`] and [`crate::parse::strip_html_comments`]
+/// use). Extraction over the masked text sees no link inside the span,
+/// while every offset it does report still maps to the original text.
+#[must_use]
+fn mask_span_content(text: &str, start: usize, end: usize) -> String {
+    let mut masked = String::with_capacity(text.len());
+    masked.push_str(&text[..start]);
+    for character in text[start..end].chars() {
+        if matches!(character, '\n' | '\r') {
+            masked.push(character);
+        } else {
+            masked.extend(std::iter::repeat_n(' ', character.len_utf8()));
+        }
+    }
+    masked.push_str(&text[end..]);
+    masked
 }
 
 /// A frontmatter string-list field of one file's content (absent or
@@ -2568,6 +2750,10 @@ fn align_vault_graph(
         );
     }
 
+    // The content roots are re-validated and read ONCE per alignment:
+    // both the re-parsed cells' span ownership and the assembled graph
+    // key on them.
+    let (docs_root, issue_root) = content_roots(vault)?;
     // Re-parse the set (deduplicated by path).
     let mut cells = prior.cells.clone();
     for (path, stat) in reparse {
@@ -2585,7 +2771,7 @@ fn align_vault_graph(
             Err(error) => return Err(error.into()),
         };
         graph_read_probe_bump();
-        let node = graph_node(&path.to_string_lossy(), &text);
+        let node = graph_node(&path.to_string_lossy(), &text, &docs_root, &issue_root);
         cells.insert(
             path.clone(),
             FileCell {
@@ -2609,7 +2795,6 @@ fn align_vault_graph(
             .map(|record| ArchivedNode::from_issue(vault, &record))
             .collect()
     };
-    let (docs_root, issue_root) = content_roots(vault)?;
     let graph = Arc::new(assemble(nodes, archived, docs_root, issue_root));
 
     let dir_mtimes = state

@@ -2640,6 +2640,83 @@ fn rename_rewrites_an_inbound_link_whose_label_carries_a_masked_bracket() {
 }
 
 #[test]
+fn rename_rewrites_outside_links_but_never_the_managed_comments_span() {
+    // A comment body is verbatim content: the rename's inbound rewrite
+    // edits links in the document region only. A file inbound through an
+    // outside link keeps its span link byte-identical — the same
+    // treatment a span-only-link file gets (which is not inbound at all,
+    // so it is never planned) — independent of the file's other content.
+    let vault = init_vault("rename-span-verbatim");
+    let target = write_doc_at(&vault, "docs/renameme.md", "NASK-ren003", "Rename Me", None);
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[renameme]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+
+    let outside = write_doc_at(
+        &vault,
+        "docs/inbound-outside.md",
+        "NASK-inb004",
+        "Inbound Outside",
+        Some("[[renameme]]"),
+    );
+    let text = fs::read_to_string(&outside).unwrap();
+    fs::write(&outside, format!("{text}\n{section}")).unwrap();
+
+    let span_only = write_doc_at(
+        &vault,
+        "docs/inbound-span-only.md",
+        "NASK-inb005",
+        "Inbound Span Only",
+        None,
+    );
+    let text = fs::read_to_string(&span_only).unwrap();
+    fs::write(&span_only, format!("{text}\n{section}")).unwrap();
+    let span_only_before = fs::read_to_string(&span_only).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "renamed",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("renamed.md"));
+
+    let outside_text = fs::read_to_string(&outside).unwrap();
+    assert!(
+        outside_text.contains("- [[renamed]]"),
+        "the outside link is rewritten: {outside_text}"
+    );
+    assert!(
+        outside_text.contains("See [[renameme]] for details."),
+        "the span link stays verbatim: {outside_text}"
+    );
+    assert_eq!(
+        fs::read_to_string(&span_only).unwrap(),
+        span_only_before,
+        "a span-only-link file is never rewritten"
+    );
+
+    // The rewritten outside link resolves; the span link was never a
+    // graph edge, so it is untouched and out of the graph.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("docs/renamed.md")
+            .contains(&"docs/inbound-outside.md".to_string()),
+        "the rewritten outside link resolves: {:?}",
+        graph.backlinks("docs/renamed.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn category_move_rewrites_inbound_links_to_the_moved_files_destination() {
     // The category move relocates the file and updates its frontmatter, so
     // it must rewrite inbound links too — otherwise the stored vault-root
