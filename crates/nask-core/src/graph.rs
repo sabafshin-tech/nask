@@ -1855,12 +1855,14 @@ fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> Grap
 /// under the docs root, a live issue under the issues root) owns a
 /// tool-written thread, so a file the resolver refuses or calls plain —
 /// a `templates`-tree path, plain Markdown — keeps its user `## Comments`
-/// links in the graph. Pure in
+/// links in the graph. The native lint's link checks read this same mask,
+/// so the graph and the lint scope the span through one classification.
+/// Pure in
 /// `(path, text, roots)`: the full build and the per-file incremental
 /// cells must agree byte-for-byte, and a `paths:` change alters the
 /// scanned set, so the cache version moves with it.
 #[must_use]
-fn mask_managed_comments_span(
+pub(crate) fn mask_managed_comments_span(
     path: &str,
     text: &str,
     docs_root: &str,

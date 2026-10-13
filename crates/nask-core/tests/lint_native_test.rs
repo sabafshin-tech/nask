@@ -1449,6 +1449,142 @@ fn malformed_v2_element_sequence_behind_a_body_heading_is_flagged() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A managed doc whose comment body carries the in-span link forms, plus
+/// an outside-span control link of each kind. The vault-root-form target
+/// resolves at the vault root, so an extracted in-span link would
+/// classify as the legacy root form.
+fn span_link_vault(name: &str) -> Vault {
+    let vault = init_vault(name);
+    let adr = vault.root.join("docs/adr/adr-span.md");
+    fs::create_dir_all(adr.parent().unwrap()).unwrap();
+    fs::write(
+        &adr,
+        "---\nid: TEST-adr-span\ntitle: Adr Span\ntype: doc\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Adr Span\n",
+    )
+    .unwrap();
+    let probe = vault.docs_dir().join("probe.md");
+    fs::write(
+        &probe,
+        "---\nid: TEST-probe\ntitle: Probe\ntype: doc\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Probe\n\n## Summary\n\nOutside links: [outside dead](gone.md) and [[both-ghost]].\n\n## Comments\n\n### comment-c1\n\nAlice <a@example.com>, 2026-10-12T20:13:32Z\n\nBody links: [root form](docs/adr/adr-span.md), [dead](docs/nope.md), [[both-ghost]], and [[in-span-ghost]].\n",
+    )
+    .unwrap();
+    vault
+}
+
+/// The comments span is tool-owned comment content: no link inside it is a
+/// document link. The markdown-link check must read the span-masked text
+/// exactly as the graph extraction does (one ownership seam): both in-span
+/// link forms disappear, the outside-span link keeps its finding at its
+/// own position.
+#[test]
+fn native_markdown_links_ignore_the_managed_comments_span() {
+    let vault = span_link_vault("span-link-markdown");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let markdown: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "MARKDOWN-LINK")
+        .collect();
+    assert_eq!(
+        markdown.len(),
+        1,
+        "only the outside-span markdown link is a document link: {markdown:#?}"
+    );
+    assert!(
+        markdown[0].message.contains("gone.md"),
+        "{}",
+        markdown[0].message
+    );
+    assert_eq!(
+        markdown[0].line, 13,
+        "the outside link keeps its own line under the mask"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The WIKILINK rule reads the graph's per-source dangling set, which
+/// already excludes span links; the raw-text extraction must not
+/// resurrect them when the same target also dangles from outside the span
+/// (the exposure), and a span-only dangling link must stay out too.
+#[test]
+fn native_wikilinks_ignore_the_managed_comments_span() {
+    let vault = span_link_vault("span-link-wikilink");
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("probe.md"))
+        .expect("probe report");
+    let wikilinks: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "WIKILINK")
+        .collect();
+    assert_eq!(
+        wikilinks.len(),
+        1,
+        "only the outside-span wikilink dangles from this source: {wikilinks:#?}"
+    );
+    assert!(
+        wikilinks[0].message.contains("both-ghost"),
+        "{}",
+        wikilinks[0].message
+    );
+    assert_eq!(
+        wikilinks[0].line, 13,
+        "the outside link keeps its own line under the mask"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A plain file owns no managed span (the resolver serves it as plain
+/// Markdown), so its user `## Comments` section is ordinary content: the
+/// native link checks must keep flagging its links. The classification is
+/// kind-correct, never a blanket heading-name mask.
+#[test]
+fn native_link_checks_still_flag_a_plain_files_comments_links() {
+    let vault = init_vault("span-link-plain");
+    let notes = vault.docs_dir().join("notes.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &notes,
+        "---\ntitle: Notes\n---\n\n# Notes\n\n## Comments\n\nPlain text with [dead](gone.md) and [[plain-ghost]].\n",
+    )
+    .unwrap();
+
+    let reports = lint_vault(&vault);
+    let report = reports
+        .iter()
+        .find(|r| r.path.ends_with("notes.md"))
+        .expect("notes report");
+    let markdown: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "MARKDOWN-LINK")
+        .collect();
+    assert!(
+        markdown
+            .iter()
+            .any(|f| f.message.contains("gone.md") && f.line == 9),
+        "a plain file's user-Comments markdown link stays flagged: {markdown:#?}"
+    );
+    let wikilinks: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "WIKILINK")
+        .collect();
+    assert!(
+        wikilinks
+            .iter()
+            .any(|f| f.message.contains("plain-ghost") && f.line == 9),
+        "a plain file's user-Comments wikilink stays flagged: {wikilinks:#?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Details-block lint (collapsible sections): structural validation plus
 // the summary convention (severity `details_summary`, warn by default).
