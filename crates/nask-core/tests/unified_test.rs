@@ -40,7 +40,10 @@ fn temp_vault(name: &str) -> Vault {
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&root);
-    Vault::init(&root, "NASK").expect("vault init")
+    let vault = Vault::init(&root, "NASK").expect("vault init");
+    nask_core::test_support::set_vault_author(&root, "unified-tester")
+        .expect("pin the scratch vault author");
+    vault
 }
 
 fn write_doc(vault: &Vault, stem: &str, text: &str) -> PathBuf {

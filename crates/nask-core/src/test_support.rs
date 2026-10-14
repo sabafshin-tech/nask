@@ -12,6 +12,11 @@
 //! behind and a panicking test still cleans up during unwind. A killed
 //! process can outlive the registration; `scripts/gate.sh` prunes aged entries
 //! of the root before its test step as the backstop.
+//!
+//! The module also supplies [`set_vault_author`] for fixtures that drive
+//! author-resolving writes: it pins the vault's `author:` config so the
+//! documented author chain resolves deterministically without the host's
+//! git identity.
 
 use std::cell::RefCell;
 use std::fs;
@@ -95,6 +100,35 @@ thread_local! {
 /// Register `path` for removal when the current test thread exits.
 fn register(path: PathBuf) {
     SCRATCH.with(|scratch| scratch.borrow_mut().push(Cleanup { path }));
+}
+
+/// Pin the vault's `author:` config at `root` to `author`.
+///
+/// The production author chain (`NASK_ACTOR` env → vault `author:` → git
+/// identity) is untouched; this helper supplies the chain's second stage so
+/// a fixture resolves deterministically on any host. Fixtures that drive
+/// author-resolving writes (comment adds, subtask sets) call it explicitly,
+/// because a scratch vault must never depend on the host's global git
+/// identity. A process-global `NASK_ACTOR` is deliberately not an option:
+/// tests in one binary run on parallel threads, and the variable would leak
+/// across cases. An existing `author:` value is replaced.
+///
+/// # Errors
+///
+/// The underlying I/O error when `<root>/.nask/nask.yaml` cannot be read or
+/// written.
+pub fn set_vault_author(root: &Path, author: &str) -> std::io::Result<()> {
+    let path = root.join(".nask").join("nask.yaml");
+    let mut text = fs::read_to_string(&path)?;
+    let pinned = format!("author: \"{author}\"");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match lines.iter().position(|line| line.starts_with("author:")) {
+        Some(index) => lines[index] = pinned,
+        None => lines.push(pinned),
+    }
+    text = lines.join("\n");
+    text.push('\n');
+    fs::write(&path, text)
 }
 
 #[cfg(test)]

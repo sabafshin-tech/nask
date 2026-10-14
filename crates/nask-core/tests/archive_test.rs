@@ -32,7 +32,10 @@ fn temp_vault(name: &str) -> Vault {
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    Vault::init(&dir, "NASK").unwrap()
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    nask_core::test_support::set_vault_author(&dir, "archive-tester")
+        .expect("pin the scratch vault author");
+    vault
 }
 
 /// Replace the vault's nask.yaml with a minimal config plus the given
