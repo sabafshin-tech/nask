@@ -26,7 +26,10 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 
 fn init_vault(name: &str) -> Vault {
     let dir = temp_dir(name);
-    Vault::init(&dir, "NASK").unwrap()
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    nask_core::test_support::set_vault_author(&dir, "doc-format-tester")
+        .expect("pin the scratch vault author");
+    vault
 }
 
 /// Overwrite `.nask/nask.yaml` with a minimal `version`/`prefix`/`status_fsm`
