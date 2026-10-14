@@ -153,12 +153,15 @@ impl ClientHandler for TestClient2026 {
 }
 
 /// Create a fresh temp vault (`.nask/` skeleton only; `docs/` appears on
-/// first write).
+/// first write). The `author:` config is pinned so author-resolving writes
+/// never depend on the host's git identity.
 fn temp_vault(name: &str) -> std::path::PathBuf {
     let dir =
         nask_core::test_support::scratch_path(format!("nask-mcp-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     Vault::init(&dir, "TEST").expect("vault init");
+    nask_core::test_support::set_vault_author(&dir, "mcp-tester")
+        .expect("pin the scratch vault author");
     dir
 }
 
@@ -174,31 +177,19 @@ fn enable_fsm(root: &std::path::Path) {
     fs::write(&path, text).unwrap();
 }
 
-/// The server/vault-level actor-override seam: like
-/// [`temp_vault`], but pins a deterministic `author:` into the vault's
-/// `.nask/nask.yaml`. The production `author::resolve` chain
-/// (`NASK_ACTOR` env → vault `author:` → git identity) is untouched —
-/// the fixture supplies the SECOND stage explicitly, so MCP tests never
-/// mutate process env (`set_var`/temp-env) to control the actor, every
-/// test resolves the same actor regardless of parallel scheduling, and
-/// the `NASK_AGENT`/`NASK_ON_BEHALF_OF` env slot stays available in
+/// The server/vault-level actor-override seam: like [`temp_vault`], but
+/// re-pins a deterministic `author:` into the vault's `.nask/nask.yaml`.
+/// The production `author::resolve` chain (`NASK_ACTOR` env → vault
+/// `author:` → git identity) is untouched — the fixture supplies the
+/// SECOND stage explicitly, so MCP tests never mutate process env
+/// (`set_var`/temp-env) to control the actor, every test resolves the
+/// same actor regardless of parallel scheduling, and the
+/// `NASK_AGENT`/`NASK_ON_BEHALF_OF` env slot stays available in
 /// production.
 fn temp_vault_with_actor(name: &str, actor: &str) -> std::path::PathBuf {
     let dir = temp_vault(name);
-    set_vault_author(&dir, actor);
+    nask_core::test_support::set_vault_author(&dir, actor).expect("pin the vault author");
     dir
-}
-
-/// Write `author: "<actor>"` into `<dir>/.nask/nask.yaml` (the same
-/// fixture shape `author_test.rs` uses; `nask.yaml` accepts extra keys,
-/// `Vault::init` re-init keeps stored config — the author survives the
-/// `spawn_server` re-init).
-fn set_vault_author(dir: &std::path::Path, actor: &str) {
-    use std::fmt::Write as _;
-    let nask_yaml = dir.join(".nask").join("nask.yaml");
-    let mut text = fs::read_to_string(&nask_yaml).expect("read nask.yaml");
-    let _ = writeln!(text, "author: \"{actor}\"");
-    fs::write(&nask_yaml, text).expect("write nask.yaml");
 }
 
 /// Spawn the server over an in-memory duplex pair and connect a test client.

@@ -59,6 +59,8 @@ fn temp_vault(name: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     Vault::init(&dir, "TEST").expect("vault init");
+    nask_core::test_support::set_vault_author(&dir, "http-tester")
+        .expect("pin the scratch vault author");
     dir
 }
 

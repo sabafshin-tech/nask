@@ -203,6 +203,8 @@ fn temp_vault(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp dir");
     Vault::init(&dir, "TEST").expect("vault init");
+    nask_core::test_support::set_vault_author(&dir, "equivalence-tester")
+        .expect("pin the scratch vault author");
     dir
 }
 

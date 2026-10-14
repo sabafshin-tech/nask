@@ -6327,6 +6327,9 @@ mod element_seam_tests {
     use crate::unified::{UnifiedEditError, edit_elements};
     use crate::vault::Vault;
 
+    /// Scratch vault with one seeded doc. The `author:` config is pinned so
+    /// the element-seam fixtures never resolve an identity through the
+    /// host's git config.
     fn seeded_vault(name: &str) -> Vault {
         let dir = crate::test_support::scratch_path(format!(
             "nask-element-seam-{name}-{}",
@@ -6334,6 +6337,8 @@ mod element_seam_tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let vault = Vault::init(&dir, "TEST").expect("vault init");
+        crate::test_support::set_vault_author(&dir, "element-seam")
+            .expect("pin the scratch vault author");
         let created =
             crate::doc::create_doc_with_fields(&vault, "doc", "Seam target", None, None, &[])
                 .expect("seed doc");

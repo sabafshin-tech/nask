@@ -476,6 +476,8 @@ fn stdio_smoke_folded_relationship_ops() {
         nask_core::test_support::scratch_path(format!("nask-mcp-smoke-s4-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     nask_core::vault::Vault::init(&dir, "TEST").expect("init vault");
+    nask_core::test_support::set_vault_author(&dir, "stdio-tester")
+        .expect("pin the scratch vault author");
 
     let mut child = Command::new(nask_bin())
         .arg("mcp")
