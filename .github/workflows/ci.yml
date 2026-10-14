@@ -62,4 +62,4 @@ jobs:
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
       - name: Test
         if: steps.changes.outputs.rust == 'true'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
