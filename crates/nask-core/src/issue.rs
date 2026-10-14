@@ -3796,6 +3796,12 @@ fn check_comments_section(
 ) -> Result<(), IssueError> {
     let section = &rest[heading.start..heading.end];
     let content = section.split_once('\n').map_or("", |(_, content)| content);
+    // A canonical section is fully modelled by the reader: a `yaml` fence
+    // inside a comment body is ordinary content, so the scan below judges
+    // the retired fenced-block shape only.
+    if crate::comment::is_canonical_section(content) {
+        return Ok(());
+    }
     // A section without the reader's fenced block is refused by the reader
     // itself (`Malformed`, naming the missing block) — defer to it.
     if crate::comment::yaml_fence(content).is_none() {

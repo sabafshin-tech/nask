@@ -726,6 +726,22 @@ fn decode_legacy(content: &str) -> Result<Vec<DocComment>, CommentError> {
         .map_err(|error| CommentError::Malformed(error.to_string()))
 }
 
+/// Whether the section content is the canonical element sequence: the
+/// reader's own dispatch ([`comments`]) — its first non-blank line is an
+/// element heading. A canonical section is fully modelled by the parser —
+/// a `yaml` fence inside a body is content — so the section checks run
+/// their retired legacy-block scan for the other shape only.
+///
+/// Crate-visible so the issue tail seam dispatches exactly as [`comments`]
+/// does, never on the bare presence of a `yaml` fence.
+pub(crate) fn is_canonical_section(content: &str) -> bool {
+    content
+        .split('\n')
+        .find(|line| !line.trim().is_empty())
+        .and_then(element_heading)
+        .is_some()
+}
+
 /// The byte range of the first fenced block with a `yaml` info string
 /// inside `text`.
 ///
@@ -894,8 +910,7 @@ fn check_section(body: &str, section: (usize, usize)) -> Result<(), CommentError
     let content = slice.split_once('\n').map_or("", |(_, content)| content);
     // A canonical section is fully modelled: a `yaml` fence inside a body
     // is content, and the parser has already judged the structure.
-    let first_non_blank = content.split('\n').find(|line| !line.trim().is_empty());
-    if first_non_blank.and_then(element_heading).is_some() {
+    if is_canonical_section(content) {
         return Ok(());
     }
     // A section without the reader's fenced block is refused by the reader
