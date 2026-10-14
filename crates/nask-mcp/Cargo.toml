@@ -31,7 +31,7 @@ tantivy = "0.26.2"
 [dev-dependencies]
 rmcp = { version = "3", features = ["client", "transport-streamable-http-client-reqwest"] }
 nask = { path = "../nask-cli" }
-gix = { version = "0.87.1", default-features = false, features = ["revision", "sha1", "comfort"] }
+gix = { version = "0.89.0", default-features = false, features = ["revision", "sha1", "comfort"] }
 toml = { workspace = true }
 
 [[test]]

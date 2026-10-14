@@ -32,5 +32,5 @@ tantivy = "0.26.2"
 [dev-dependencies]
 regex = "1"
 unicode-width = "0.2"
-gix = { version = "0.87.1", default-features = false, features = ["revision", "sha1", "comfort"] }
+gix = { version = "0.89.0", default-features = false, features = ["revision", "sha1", "comfort"] }
 temp-env = "0.3"

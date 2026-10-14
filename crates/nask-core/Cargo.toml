@@ -13,10 +13,10 @@ workspace = true
 [dependencies]
 clap = { workspace = true }
 chrono = { version = "0.4.45", features = ["serde"] }
-gix = { version = "0.87.1", default-features = false, features = ["revision", "sha1", "comfort"] }
+gix = { version = "0.89.0", default-features = false, features = ["revision", "sha1", "comfort"] }
 katex-rs = { workspace = true }
 merman-analysis = { workspace = true }
-minijinja = "2.21.0"
+minijinja = "3.0.0"
 pulldown-cmark = "0.13.4"
 regex = "1"
 rumdl = { workspace = true }
