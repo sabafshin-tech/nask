@@ -76,6 +76,8 @@ fn temp_vault(name: &str) -> (std::path::PathBuf, Vault) {
     ));
     let _ = fs::remove_dir_all(&dir);
     let vault = Vault::init(&dir, "TEST").expect("vault init");
+    nask_core::test_support::set_vault_author(&dir, "agent-workflow")
+        .expect("pin the scratch vault author");
     (dir, vault)
 }
 
