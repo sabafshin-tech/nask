@@ -1257,11 +1257,42 @@ fn index_document(
     }
     doc.add_text(fields.body, &document.body);
     // Schema v8: structure-aware fields, one term per value
-    // (multi-valued — a TermQuery matches any member).
-    for heading in heading_titles(&document.body) {
+    // (multi-valued — a TermQuery matches any member). The managed
+    // `## Comments` span is scoped out of the structural member fields
+    // through the shared graph/lint classification: a link inside the span
+    // is comment content and its headings — the element headings and any
+    // heading lines in comment bodies — are not document structure, while
+    // the `## Comments` heading itself stays. `body` and `code` keep the
+    // span (comment text and fenced blocks inside comment bodies stay
+    // indexed), and a plain file's user `## Comments` stays ordinary (the
+    // mask's `None`).
+    let text = document.to_markdown();
+    let display = crate::lint::display_path(vault, path);
+    let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
+    let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
+    let masked =
+        crate::graph::mask_managed_comments_span(&display, &text, &docs_root, &issues_root);
+    // The mask preserves byte length and the parsed body is the
+    // reconstructed text's suffix, so the masked body is its tail of the
+    // body's length.
+    let body_start = text.len() - document.body.len();
+    let link_source = masked
+        .as_deref()
+        .map_or(document.body.as_str(), |masked_text| {
+            &masked_text[body_start..]
+        });
+    let headings = if masked.is_some() {
+        crate::fold::span_scoped_flat_headings(&document.body)
+            .into_iter()
+            .map(|heading| heading.title)
+            .collect()
+    } else {
+        heading_titles(&document.body)
+    };
+    for heading in headings {
         doc.add_text(fields.headings, heading);
     }
-    for target in wikilink_targets(&document.body) {
+    for target in wikilink_targets(link_source) {
         doc.add_text(fields.link_targets, target);
     }
     for lang in codeblock_langs(&document.body) {

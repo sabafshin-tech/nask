@@ -1234,6 +1234,165 @@ fn search_code_matches_managed_comments_yaml_doc() {
 }
 
 #[test]
+fn search_structure_fields_ignore_the_managed_comments_span() {
+    // A managed doc's `## Comments` span is comment content: its links
+    // are not `links:` targets and its headings — the element headings
+    // and any heading lines in comment bodies — are not `heading:` terms.
+    // The `## Comments` heading itself stays, and `body`/`code` keep the
+    // span (comment text and fenced blocks inside comment bodies stay
+    // indexed).
+    let vault = init_vault("span-scope-doc");
+    write_markdown(
+        &vault.docs_dir().join("scoped.md"),
+        "id: NASK-1111\ntitle: Scoped\ntype: doc\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n",
+        "# Scoped\n\n## Real Heading\n\nOutside link: [[NASK-other]].\n\n```rust\nfn main() {}\n```\n\n## Comments\n\n### comment-c1\n\ntester <t@example.com>, 2026-10-12T20:13:32Z\n\nSpan link: [[NASK-target]].\n\n### in-body heading\n\nComment text mentions zebra.\n\n```yaml\nspan: true\n```\n",
+    );
+    index::build(&vault).unwrap();
+
+    assert!(
+        dsl_search(&vault, "links:[[NASK-target]]").is_empty(),
+        "a link inside the span must not be a `links:` target"
+    );
+    assert_eq!(
+        dsl_search(&vault, "links:[[NASK-other]]"),
+        vec!["docs/scoped.md"],
+        "an outside-span link stays a `links:` target"
+    );
+    assert!(
+        dsl_search(&vault, "heading:comment-c1").is_empty(),
+        "an element heading must not be a `heading:` term"
+    );
+    assert!(
+        dsl_search(&vault, "heading:\"in-body heading\"").is_empty(),
+        "a heading line in a comment body must not be a `heading:` term"
+    );
+    assert_eq!(
+        dsl_search(&vault, "heading:\"Real Heading\""),
+        vec!["docs/scoped.md"],
+        "a real heading stays a `heading:` term"
+    );
+    assert_eq!(
+        dsl_search(&vault, "heading:Comments"),
+        vec!["docs/scoped.md"],
+        "the `## Comments` heading itself stays"
+    );
+    assert_eq!(
+        dsl_search(&vault, "code:yaml"),
+        vec!["docs/scoped.md"],
+        "a fenced block in a comment body stays indexed"
+    );
+    assert_eq!(
+        dsl_search(&vault, "code:rust"),
+        vec!["docs/scoped.md"],
+        "the doc's own fence stays indexed"
+    );
+    assert_eq!(
+        dsl_search(&vault, "zebra"),
+        vec!["docs/scoped.md"],
+        "comment text stays searchable as full text"
+    );
+}
+
+#[test]
+fn search_structure_fields_ignore_the_managed_comments_span_on_live_issues() {
+    // The live-issue path rides the same builder as docs: the span's
+    // links and headings are scoped out of the structural member fields,
+    // while the Description and `## Comments` headings stay and
+    // `body`/`code` keep the span.
+    let vault = init_vault("span-scope-issue");
+    let mut issue = nask_core::issue::create_issue(
+        &vault,
+        "Issue Span",
+        Some("Outside link: [[NASK-other]].\n\n```rust\nfn main() {}\n```"),
+    )
+    .unwrap();
+    issue
+        .add_comment(
+            "Span link: [[NASK-target]].\n\n### in-body heading\n\nComment text mentions zebra.\n\n```python\nprint('span')\n```",
+            "tester",
+            "2026-10-12T20:13:32Z",
+            None,
+        )
+        .unwrap();
+    let path = nask_core::issue::write_issue(&vault, &issue).unwrap();
+    let relative = path
+        .strip_prefix(&vault.root)
+        .unwrap()
+        .display()
+        .to_string();
+    index::build(&vault).unwrap();
+
+    assert!(
+        dsl_search(&vault, "links:[[NASK-target]]").is_empty(),
+        "a link inside the span must not be a `links:` target: {relative}"
+    );
+    assert_eq!(
+        dsl_search(&vault, "links:[[NASK-other]]"),
+        vec![relative.clone()],
+        "an outside-span link stays a `links:` target"
+    );
+    assert!(
+        dsl_search(&vault, "heading:comment-c1").is_empty(),
+        "an element heading must not be a `heading:` term"
+    );
+    assert!(
+        dsl_search(&vault, "heading:\"in-body heading\"").is_empty(),
+        "a heading line in a comment body must not be a `heading:` term"
+    );
+    assert_eq!(
+        dsl_search(&vault, "heading:Description"),
+        vec![relative.clone()],
+        "the `## Description` heading stays"
+    );
+    assert_eq!(
+        dsl_search(&vault, "heading:Comments"),
+        vec![relative.clone()],
+        "the `## Comments` heading itself stays"
+    );
+    assert_eq!(
+        dsl_search(&vault, "code:python"),
+        vec![relative.clone()],
+        "a fenced block in a comment body stays indexed"
+    );
+    assert_eq!(
+        dsl_search(&vault, "code:rust"),
+        vec![relative.clone()],
+        "the description's own fence stays indexed"
+    );
+    assert_eq!(
+        dsl_search(&vault, "zebra"),
+        vec![relative],
+        "comment text stays searchable as full text"
+    );
+}
+
+#[test]
+fn search_links_keep_a_plain_files_user_comments_links() {
+    // A file without the nask doc markers owns no managed span: its user
+    // `## Comments` section is ordinary content, so its links and heading
+    // lines stay in the structural member fields (the classification is
+    // kind-correct, never a blanket heading-name mask).
+    let vault = init_vault("span-scope-plain");
+    write_markdown(
+        &vault.docs_dir().join("notes.md"),
+        "title: Notes\n",
+        "# Notes\n\n## Comments\n\n### user-heading\n\nPlain text with [[plain-target]].\n",
+    );
+    index::build(&vault).unwrap();
+
+    assert_eq!(
+        dsl_search(&vault, "links:[[plain-target]]"),
+        vec!["docs/notes.md"],
+        "a plain file's user-Comments link stays a `links:` target"
+    );
+    assert_eq!(
+        dsl_search(&vault, "heading:user-heading"),
+        vec!["docs/notes.md"],
+        "a plain file's user-Comments heading line stays a `heading:` term"
+    );
+}
+
+#[test]
 fn search_heading_matches_each_heading_of_multi_heading_doc() {
     // Per-heading member match: `heading:<term>` must match a doc
     // containing that heading — not only a doc whose entire space-joined

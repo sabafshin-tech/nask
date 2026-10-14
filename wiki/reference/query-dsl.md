@@ -80,6 +80,13 @@ inside a comment body is indexed the same way: a document whose managed
 `## Comments` thread carries a fenced `yaml` block is reachable via
 `code:yaml`.
 
+The managed `## Comments` span is scoped for the structural member
+fields: a link inside the span is not indexed (`links:`), and the span's
+headings — the element headings and any heading lines in comment bodies
+— are not indexed (`heading:`/`section:`); the `## Comments` heading
+itself stays. Comment text and fenced blocks inside comment bodies stay
+indexed (bare terms, `body:`, `code:`).
+
 A declared enum field is indexed as a **rank**, not as its text: the
 declaration order is the rank order (the first declared value is the
 highest), so the field is sortable as well as filterable. An issue that

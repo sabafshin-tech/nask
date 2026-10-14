@@ -57,7 +57,9 @@ resolves by exact relative path first, then by file-stem fallback, plus
 closed-archived issue ids. When a stem matches several nodes, the
 ambiguity finding fires and the first path-sorted match wins — use a
 path-qualified target to disambiguate. Links inside fenced or indented
-code blocks are not extracted.
+code blocks are not extracted. A managed `## Comments` span's links are
+comment content and stay out of the graph, while a plain file's user
+`## Comments` section keeps its links.
 
 `read`'s `neighbors` view traverses the typed graph with `depth`,
 `edge`, and `direction`; `path` takes `to` (and an optional `edge`) and
