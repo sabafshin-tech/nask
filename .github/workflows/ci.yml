@@ -1,0 +1,55 @@
+name: ci
+"on":
+  pull_request:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  pr-checks:
+    name: pr-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: changes
+        with:
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'xtask/**'
+              - 'scripts/**'
+              - 'wiki/**'
+              - 'README.md'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.clippy.toml'
+              - 'rustfmt.toml'
+              - 'deny.toml'
+              - 'mise.toml'
+              - 'mise.lock'
+      - name: Format
+        if: steps.changes.outputs.rust == 'true'
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: steps.changes.outputs.rust == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Rustdoc
+        if: steps.changes.outputs.rust == 'true'
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      - name: Test
+        if: steps.changes.outputs.rust == 'true'
+        run: cargo test --workspace --locked
