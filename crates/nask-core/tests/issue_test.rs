@@ -5011,6 +5011,106 @@ fn a_malformed_comment_block_keeps_the_readers_diagnostic() {
 }
 
 // ---------------------------------------------------------------------------
+// A `yaml`-tagged fence inside a canonical (v2) comment body is ordinary
+// body content: the reader consumes the element sequence, so the section
+// check must skip its retired legacy-block scan. The scan still judges a
+// section carrying the retired fenced block — strays around it are refused
+// exactly as before. The doc path accepts these bodies; the issue path
+// must agree (one grammar, both kinds).
+// ---------------------------------------------------------------------------
+
+/// A canonical issue whose single comment body carries a `yaml` fence.
+const V2_YAML_FENCE_ISSUE: &str = "---\nid: NASK-zz84\ntitle: V2 yaml fence body\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n## Comments\n\n### comment-c1\n\ntester <tester@example.com>, 2026-09-23T00:00:00Z\n\n```yaml\nkey: value\n```\n";
+
+#[test]
+fn a_yaml_fence_inside_a_v2_comment_body_parses_and_round_trips() {
+    let issue = parse_issue("issues/NASK-zz84.md", V2_YAML_FENCE_ISSUE)
+        .expect("a yaml fence inside a v2 comment body is ordinary body content");
+    assert_eq!(issue.comments.len(), 1);
+    assert_eq!(issue.comments[0].body, "```yaml\nkey: value\n```");
+    let rendered = render_issue(&issue);
+    let reparsed =
+        parse_issue("issues/NASK-zz84.md", &rendered).expect("the canonical render reparses");
+    assert_eq!(
+        render_issue(&reparsed),
+        rendered,
+        "the canonical shape is a render fixed point"
+    );
+    assert_eq!(
+        reparsed.comments[0].body, "```yaml\nkey: value\n```",
+        "the fence survives verbatim"
+    );
+}
+
+#[test]
+fn a_comment_body_carrying_a_yaml_fence_lands_on_the_write_path() {
+    // The issue path's end-to-end twin of the doc path's accepted fence
+    // body: the add accepts the body, and the write's render gate must not
+    // refuse the tool's own canonical output.
+    let vault = temp_vault("t6hbmk-yaml-fence-comment");
+    let created = create_issue(&vault, "Yaml fence comment", Some("Body.")).expect("create");
+    let mut issue = read_issue(&vault, &created.id).expect("read");
+    issue
+        .add_comment(
+            "```yaml\nkey: value\n```",
+            "tester",
+            "2026-09-23T00:00:00Z",
+            None,
+        )
+        .expect("the add accepts a fence body");
+    write_issue(&vault, &issue).expect("the write must land");
+
+    let reread = read_issue(&vault, &issue.id).expect("the tool's own output re-reads");
+    assert_eq!(reread.comments.len(), 1);
+    assert_eq!(reread.comments[0].body, "```yaml\nkey: value\n```");
+    let stable = fs::read_to_string(find_issue_path(&vault, &issue.id).unwrap()).unwrap();
+    write_issue(&vault, &reread).expect("a later write keeps working");
+    assert_eq!(
+        fs::read_to_string(find_issue_path(&vault, &issue.id).unwrap()).unwrap(),
+        stable,
+        "the canonical shape round-trips byte-stably"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_legacy_yaml_block_surrounded_by_strays_is_still_refused_loudly() {
+    // The retired fenced-block shape keeps its scan: content the reader
+    // does not consume has no render slot, so the parse must still refuse
+    // it rather than skip the check for every section carrying a fence.
+    let prefix = "---\nid: NASK-zz83\ntitle: Legacy yaml strays\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n- \"bug\"\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T10:00:00Z\n---\n\n## Description\n\nBody.\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n";
+    let block = "## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n";
+    let cases = [
+        (
+            "prose before the fence",
+            block.replace(
+                "## Comments\n\n",
+                "## Comments\n\nA note before the fence.\n\n",
+            ),
+        ),
+        (
+            "prose after the block",
+            format!("{block}\nProse after the block.\n"),
+        ),
+        ("second fence", format!("{block}\n```\nsecond fence\n```\n")),
+    ];
+    for (name, section) in cases {
+        let err = parse_issue("issues/NASK-zz83.md", &format!("{prefix}{section}"))
+            .expect_err("stray legacy content is refused");
+        assert!(
+            matches!(err, IssueError::Parse(_)),
+            "{name}: the refusal is a loud parse error: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("accepts only its comment elements")
+                && message.contains("legacy yaml block"),
+            "{name}: the refusal names the rule: {message}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tail completeness: every line of the managed tail must be read by a
 // region of the model — the History slice, the comments span, a managed
 // fold's own wrapper, or blank separation. A comment body line that the
