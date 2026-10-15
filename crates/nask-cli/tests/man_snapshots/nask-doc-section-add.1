@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH NASK-DOC-SECTION-ADD 1  "nask 0.1.0" "Nask Manual"
+.TH NASK-DOC-SECTION-ADD 1  "nask 0.1.0-beta.1" "Nask Manual"
 .SH NAME
 nask\-doc\-section\-add \- Add a section after the section named by the path (errors when the path matches nothing), or at the end of the document with \-\-position end. \-\-content must contain a heading; its level is normalized predictably: `after` derives the parent\*(Aqs child level (+1), and `end` matches the deepest H2+ content section (a sibling — `## Appendix` stays `## Appendix`), falling back to level 2 when none exists. The `end` section lands before the managed `## History` / `## Comments` tail, which stays last
 .SH SYNOPSIS
@@ -40,4 +40,4 @@ Doc id, file stem, or path under docs/
 [\fIPATH\fR]
 Heading path segments of the section to insert after (required with `after`; errors when the path resolves to nothing)
 .SH VERSION
-v0.1.0
+v0.1.0\-beta.1
