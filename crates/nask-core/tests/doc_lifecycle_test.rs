@@ -157,8 +157,8 @@ fn restore_doc_round_trips_content_and_prunes_trash() {
 fn restore_doc_does_not_misstrip_stems_containing_yearish_tokens() {
     // A legit stem containing `-20<digit>` (`changelog-2023-notes`) must
     // NOT be treated as a collision-stamp prefix. The stamp stripper is
-    // END-anchored to the exact `-YYYY-MM-DDTHH-MM-SSZ` shape appended by
-    // trash_target_for.
+    // END-anchored to the exact `-YYYY-MM-DDTHH-MM-SSZ` shape the trash
+    // fallback appends.
     let vault = init_vault("restore-stamp");
     let created = doc::create_doc(&vault, "doc", "Changelog 2023 Notes", None).unwrap();
     let stem = created
@@ -291,52 +291,47 @@ fn restore_into_a_taken_live_fallback_name_does_not_clobber() {
     let created = doc::create_doc(&vault, "doc", "Twin Contest", Some("twin body\n")).unwrap();
     let twin_bytes = fs::read_to_string(&created.path).unwrap();
     let id = created.field_str("id").unwrap();
-    doc::delete_doc(&vault, &id).unwrap();
 
-    let trashed_name = fs::read_dir(&trash)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|name| name != "twin-contest.md")
-        .expect("the twin carries the stamped fallback name");
-
-    // Take the restore's preferred name live with bytes of its own.
-    let live = docs.join(&trashed_name);
-    fs::write(&live, LIVE_BYTES).unwrap();
-
-    // The restore's fallback carries a fresh stamp; when a second boundary
-    // falls between the delete and the restore, the fallback lands on a
-    // free name instead — retry until the same-second case is exercised.
-    let expected = format!("{}-2.md", trashed_name.trim_end_matches(".md"));
-    let mut same_second = false;
+    // Each attempt mints the twin's trashed name (the delete) and restores
+    // it inside the same second; when the clock boundary falls between the
+    // two, the restore's fresh-stamp fallback lands on a free name instead
+    // and the twin comes back live — the next attempt re-mints its stamp,
+    // so a crossed boundary is recovered rather than retried against a
+    // fixed stamp. The live-bytes assertion runs on every attempt: that is
+    // the no-clobber guarantee under test.
+    let mut landed: Option<std::path::PathBuf> = None;
     for _attempt in 0..50 {
-        let restored = doc::restore_doc(&vault, &id).unwrap();
-        let name = restored.file_name().unwrap().to_string_lossy().into_owned();
-        if name == expected {
-            same_second = true;
-            assert_eq!(
-                fs::read_to_string(&restored).unwrap(),
-                twin_bytes,
-                "the extended name carries the twin's bytes"
-            );
-            break;
-        }
-        if name == trashed_name {
-            // The unchecked fallback renamed onto the live file.
-            break;
-        }
-        // A clock tick moved the fallback to a free name: put the twin back
-        // in the trash at its own name and retry in the new second.
-        fs::rename(&restored, trash.join(&trashed_name)).unwrap();
-    }
+        doc::delete_doc(&vault, &id).unwrap();
+        let trashed_name = fs::read_dir(&trash)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|name| name != "twin-contest.md")
+            .expect("the twin carries the stamped fallback name");
+        // Take the restore's preferred name live with bytes of its own.
+        let live = docs.join(&trashed_name);
+        fs::write(&live, LIVE_BYTES).unwrap();
 
+        let restored = doc::restore_doc(&vault, &id).unwrap();
+        assert_eq!(
+            fs::read_to_string(&live).unwrap(),
+            LIVE_BYTES,
+            "the live file must never be clobbered"
+        );
+        let expected = format!("{}-2.md", trashed_name.trim_end_matches(".md"));
+        if restored.file_name().unwrap().to_string_lossy() == expected {
+            landed = Some(restored);
+            break;
+        }
+        // The clock crossed the second boundary: the fallback landed on a
+        // free fresh-stamp name and the twin is live again. Drop the seed
+        // and re-mint on the next attempt.
+        fs::remove_file(&live).unwrap();
+    }
+    let landed = landed.expect("a same-second attempt within 50 tries");
     assert_eq!(
-        fs::read_to_string(&live).unwrap(),
-        LIVE_BYTES,
-        "the live file must never be clobbered"
-    );
-    assert!(
-        same_second,
-        "the same-second restore must land on the extended name {expected:?}"
+        fs::read_to_string(&landed).unwrap(),
+        twin_bytes,
+        "the extended name carries the twin's bytes"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

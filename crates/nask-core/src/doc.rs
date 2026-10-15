@@ -934,22 +934,26 @@ fn free_collision_target(
     Err(DocError::Exists(target))
 }
 
-/// The original stem of a trashed doc file: the `-<RFC3339-stamp>`
-/// collision suffix [`free_collision_target`] appends is stripped, and so
-/// is the `-<N>` counter a same-second pile-up adds, so
-/// `collision-2026-09-08T00-12-34Z` and
-/// `collision-2026-09-08T00-12-34Z-2` both match the caller's
+/// The original stem of a trashed doc file: a stem ending in the exact
+/// `-YYYY-MM-DDTHH-MM-SSZ` stamp shape ([`free_collision_target`]'s `:`
+/// to `-` form of [`issue::now_rfc3339`]) loses that suffix, and when the
+/// stamp strip misses, a trailing `-<digits>` counter is stripped before
+/// the stamp strip is retried on the remainder — so
+/// `collision-2026-09-08T00-12-34Z`, `collision-2026-09-08T00-12-34Z-2`
+/// and `collision-2026-09-08T00-12-34Z-17` all match the caller's
 /// `collision`.
 ///
-/// Both strips are END-anchored and match the EXACT stamp shape
-/// (`-YYYY-MM-DDTHH-MM-SSZ`, the `now_rfc3339().replace(':', "-")` form
-/// the trash path appends) and the counter strip only runs when the
-/// plain stamp strip missed, then re-runs the stamp strip on the
-/// remainder: a legit stem containing a `-20xx` yearish token
-/// (`changelog-2023-notes`) or merely ending in digits (`report-2023`)
-/// is never mis-stripped. The one false-strip shape is a genuine stem
-/// ending `-<stamp>-<digits>` (`notes-2026-01-02T03-04-05Z-1` reads as
-/// `notes`).
+/// The strip keys on the stamp SHAPE, never on provenance, so the caught
+/// set is exactly: the exact stamp suffix, and the exact stamp suffix
+/// plus a trailing digit counter. Stems outside it are untouched — a
+/// `-20xx` yearish token (`changelog-2023-notes`) or a bare trailing
+/// digit group (`report-2023`) never strips. Inside it, two stems are
+/// genuine names rather than collision namings
+/// (`report-2026-01-02T03-04-05Z` reads as `report`;
+/// `notes-2026-01-02T03-04-05Z-1` reads as `notes`): the shape cannot
+/// arrive through `create`'s slug derivation (the stamp carries uppercase
+/// `T`/`Z`), and one that arrives through an externally named file stays
+/// addressable by id.
 fn trashed_base_stem(stem: &str) -> &str {
     if let Some(base) = strip_trash_stamp(stem) {
         return base;
@@ -3843,5 +3847,11 @@ mod tests {
         assert_eq!(trashed_base_stem("report-2023"), "report-2023");
         assert_eq!(trashed_base_stem("notes-2"), "notes-2");
         assert_eq!(trashed_base_stem("plain"), "plain");
+        // The strip keys on the stamp SHAPE, never on provenance: a genuine
+        // stem ending in the exact shape loses that suffix, and a stamp
+        // plus a digit counter strips to the base (both stay addressable by
+        // id; neither shape can arrive through a slugged create).
+        assert_eq!(trashed_base_stem("report-2026-01-02T03-04-05Z"), "report");
+        assert_eq!(trashed_base_stem("notes-2026-01-02T03-04-05Z-1"), "notes");
     }
 }
