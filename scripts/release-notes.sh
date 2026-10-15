@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exit codes: 0 = entry found (written to the output file); 3 = no entry for the version; any other code = hard error.
 # --shape <file> rewrites a notes file as terse labelled deltas (the prerelease notes shape) instead of extracting;
-# a curated Highlights block is rendered unlabelled at the top.
+# a curated Highlights block is rendered unlabelled at the top, keeping its sub-headings and paragraph breaks.
 
 set -euo pipefail
 
@@ -21,17 +21,37 @@ if [[ "${1:-}" == "--shape" ]]; then
       group = $0
       sub(/^###[[:space:]]+/, "", group)
       sub(/[[:space:]]+$/, "", group)
-      if (group == "Highlights") label = "Highlights"
+      if (group == "Highlights") {
+        if (highlights != "") highlights = highlights pending
+        label = "Highlights"
+      }
       else if (group == "Features") label = "Added"
       else if (group == "Bug Fixes") label = "Fixed"
       else if (group == "Revert") label = "Removed"
       else label = "Improved"
+      pending = ""
+      heading = 1
       next
     }
-    /^##/ { label = ""; next }
-    /^[[:space:]]*$/ { next }
+    /^####/ {
+      if (label == "Highlights") {
+        highlights = highlights pending $0 "\n"
+        pending = ""
+        heading = 0
+        next
+      }
+    }
+    /^##/ { label = ""; pending = ""; heading = 1; next }
+    /^[[:space:]]*$/ {
+      if (label == "Highlights" && !heading) pending = pending "\n"
+      next
+    }
     {
-      if (label == "Highlights") highlights = highlights $0 "\n"
+      if (label == "Highlights") {
+        highlights = highlights pending $0 "\n"
+        pending = ""
+        heading = 0
+      }
       else if (label != "") text[label] = text[label] $0 "\n"
     }
     END {
