@@ -30,6 +30,12 @@ conventional_commits = true
 filter_unconventional = true
 require_conventional = false
 split_commits = false
+include_paths = [
+    "crates/nask-cli/**",
+    "crates/nask-core/**",
+    "crates/nask-api/**",
+    "crates/nask-mcp/**",
+]
 commit_preprocessors = [
     { pattern = "\\(#([0-9]+)\\)", replace = "([#$1](https://github.com/sabafshin-tech/nask/pull/$1))" },
 ]

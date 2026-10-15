@@ -57,6 +57,14 @@ entry = "shellcheck --severity=warning"
 files = '\.sh$'
 
 [[repos.hooks]]
+id = "release-notes-tests"
+name = "release-notes tests"
+language = "system"
+entry = "bash scripts/tests/release-notes.test.sh"
+files = '^scripts/(release-notes\.sh|tests/release-notes\.test\.sh)$'
+pass_filenames = false
+
+[[repos.hooks]]
 id = "rumdl"
 name = "rumdl (markdown lint)"
 language = "system"
