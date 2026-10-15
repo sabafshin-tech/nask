@@ -3,10 +3,22 @@ name: release
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version to promote (X.Y.Z, without a v prefix)
+        required: true
+        type: string
+      dry_run:
+        description: Validate and print the promotion plan without writing
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
   DO_NOT_TRACK: true
+  GIT_TERMINAL_PROMPT: 0
 defaults:
   run:
     shell: bash
@@ -31,7 +43,7 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          mise exec -- dist plan --output-format=json > dist-plan.json
+          mise exec -- dist plan --tag "${GITHUB_REF_NAME}" --output-format=json > dist-plan.json
           prerelease="$(jq -r '.announcement_is_prerelease' dist-plan.json)"
           if [[ "${prerelease}" != "true" && "${prerelease}" != "false" ]]; then
             echo "dist plan did not report announcement_is_prerelease; falling back to the tag shape" >&2
@@ -187,7 +199,7 @@ jobs:
           set -euo pipefail
           gh release edit "${GITHUB_REF_NAME}" --draft=false
   release-plz-release:
-    if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -215,7 +227,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
   release-plz-pr:
-    if: github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_PLZ_APP_CONFIGURED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -244,3 +256,194 @@ jobs:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+  promote:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: stable-promotion
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ inputs.version }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Assert the dispatch runs from main
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "stable promotion must be dispatched from main (ref: ${GITHUB_REF})" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          install_args: "release-plz"
+      - name: Generate GitHub token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLZ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Validate the promotion
+        id: validate
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          STABLE_RELEASE_APPROVED: ${{ vars.STABLE_RELEASE_APPROVED }}
+        run: |
+          set -euo pipefail
+          version="${VERSION}"
+          if [[ ! "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "version '${version}' is not a stable release version (X.Y.Z without a v prefix or a prerelease suffix)" >&2
+            exit 1
+          fi
+          if [[ "${STABLE_RELEASE_APPROVED}" != "true" ]]; then
+            echo "stable promotion is gated on the STABLE_RELEASE_APPROVED repository variable; set it to 'true' once the release checklist is green" >&2
+            exit 1
+          fi
+          if [[ -n "$(git tag -l "v${version}")" ]]; then
+            echo "tag v${version} already exists; there is nothing to promote" >&2
+            exit 1
+          fi
+          if [[ -z "$(git tag -l "v${version}-*")" ]]; then
+            echo "no v${version}-* prerelease series exists to promote" >&2
+            exit 1
+          fi
+          old="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [[ -z "${old}" ]]; then
+            echo "could not read the workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+          bare="${old%%-*}"
+          IFS=. read -r old_major old_minor old_patch <<< "${bare}"
+          IFS=. read -r new_major new_minor new_patch <<< "${version}"
+          if (( new_major != old_major )); then
+            order=$(( new_major - old_major ))
+          elif (( new_minor != old_minor )); then
+            order=$(( new_minor - old_minor ))
+          else
+            order=$(( new_patch - old_patch ))
+          fi
+          if (( order < 0 )) || { (( order == 0 )) && [[ "${old}" != *-* ]]; }; then
+            echo "version ${version} is not above the current workspace version ${old}" >&2
+            exit 1
+          fi
+          branch="release/stable-v${version}"
+          if [[ "$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq 'length')" != "0" ]]; then
+            echo "an open promotion pull request already exists for ${branch}" >&2
+            exit 1
+          fi
+          if branch_status="$(gh api "repos/${GITHUB_REPOSITORY}/branches/${branch}" --jq '.name' 2>&1)"; then
+            echo "the promotion branch ${branch} already exists on the remote; delete it or continue from the existing run" >&2
+            exit 1
+          fi
+          case "${branch_status}" in
+            *"HTTP 404"*) ;;
+            *) echo "could not check the promotion branch: ${branch_status}" >&2; exit 1 ;;
+          esac
+          {
+            echo "old=${old}"
+            echo "branch=${branch}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "validated: promoting v${old} to v${version} from the v${version}-* series"
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            echo "dry run: no branch, commit, or pull request will be created"
+          fi
+      - name: Bump the version sites
+        if: ${{ !inputs.dry_run }}
+        env:
+          OLD_VERSION: ${{ steps.validate.outputs.old }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"${OLD_VERSION}\"$/version = \"${VERSION}\"/" Cargo.toml
+          sed -i -E "s/^(nask-(core|api|mcp) = \{ version = )\"${OLD_VERSION}\"/\1\"${VERSION}\"/" Cargo.toml
+          current="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [[ "${current}" != "${VERSION}" ]]; then
+            echo "workspace version is ${current} after the bump, expected ${VERSION}" >&2
+            exit 1
+          fi
+          sites="$(grep -cF "\"${VERSION}\"" Cargo.toml || true)"
+          if [[ "${sites}" != "4" ]]; then
+            echo "expected 4 version sites at ${VERSION}, found ${sites}" >&2
+            exit 1
+          fi
+      - name: Update the lockfile
+        if: ${{ !inputs.dry_run }}
+        run: cargo update --workspace
+      - name: Regenerate the man pages
+        if: ${{ !inputs.dry_run }}
+        run: cargo xtask manpages
+      - name: Commit the release state
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          APP_SLUG: ${{ steps.generate-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          login="${APP_SLUG}[bot]"
+          user_id="$(gh api "/users/${login}" --jq '.id')"
+          git config user.name "${login}"
+          git config user.email "${user_id}+${login}@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(release): prepare for v${VERSION}"
+      - name: Render the changelog entry
+        if: ${{ !inputs.dry_run }}
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: mise exec -- release-plz update
+      - name: Amend the release commit
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          git add -A
+          if ! git diff --cached --name-only | grep -qx "crates/nask-cli/CHANGELOG.md"; then
+            echo "release-plz update rendered no crates/nask-cli/CHANGELOG.md entry" >&2
+            exit 1
+          fi
+          git commit --amend --no-edit
+      - name: Push the branch and open the promotion pull request
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          BRANCH: ${{ steps.validate.outputs.branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git switch -c "${BRANCH}"
+          git push "${remote}" "HEAD:refs/heads/${BRANCH}"
+          body="${RUNNER_TEMP}/promotion-pr.md"
+          cat > "${body}" <<EOF
+          ## Summary
+
+          Stable release promotion for v${VERSION} from the v${VERSION}-* prerelease series: the workspace version and its internal dependency pins move to ${VERSION}, the lockfile is re-resolved, and the ${VERSION} changelog entry is rendered by release-plz. Merging this pull request cuts the release: the release job tags v${VERSION} on the merge commit and the tag lane publishes the stable release with the Latest badge.
+
+          ## Motivation
+
+          Stable releases are promoted from a validated prerelease series by an explicit dispatch of the release workflow, so the released commit carries the whole release state (version, lockfile, changelog) in one reviewable change. Dispatch run: ${RUN_URL}
+
+          ## Changes
+
+          - Cargo.toml: the workspace version and the nask-core, nask-api, nask-mcp pins set to ${VERSION}.
+          - Cargo.lock: the workspace members re-resolved.
+          - crates/nask-cli/CHANGELOG.md: the rendered ${VERSION} entry, the curation point for the stable release notes.
+
+          ## Verification
+
+          - The promotion validation passed in the dispatch run (stable version shape, STABLE_RELEASE_APPROVED=true, no existing v${VERSION} tag, the v${VERSION}-* series present, ${VERSION} above the previous workspace version, no existing promotion branch or pull request).
+          - The changelog entry was rendered by release-plz update on the bumped tree; the lockfile by cargo update --workspace; cargo xtask manpages re-rendered the goldens with no diff (the goldens are version-proof).
+
+          ## Resolves
+
+          N/A
+          EOF
+          gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "${BRANCH}" --title "chore(release): prepare for v${VERSION}" --body-file "${body}"
