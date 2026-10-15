@@ -392,7 +392,7 @@ pub fn create_doc_with_fields(
     } else {
         vault.docs_dir()
     };
-    let _slug_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
     // number from the existing `docs/adr/ADR-NNNN-*` files and reject
     // duplicate titles. The number is exposed to the template as `adr` so
@@ -818,8 +818,11 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
 
 /// Soft-delete a doc: move it to `<docs_dir>/.trash/`.
 ///
-/// Returns the destination path. A name collision in the trash gets a
-/// timestamp suffix instead of being clobbered.
+/// Returns the destination path. The move holds the trash directory's
+/// flock (the destination name namespace) and then the source file's
+/// flock, and allocates a free destination name under both holds:
+/// the file's own name when free, otherwise a stamped fallback extended
+/// with a counter suffix — a collision is never a silent overwrite.
 ///
 /// The tokenless building block: the CLI surface requires the
 /// version-checked [`delete_doc_checked`].
@@ -827,21 +830,19 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
 /// # Errors
 ///
 /// [`DocError::NotFound`] when nothing matches; [`DocError::Io`] on
-/// filesystem errors.
+/// filesystem errors; [`DocError::Exists`] when every trash name
+/// candidate is taken (the last candidate is named) — never an
+/// overwrite.
 pub fn delete_doc(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
     let path = resolve_doc_path(vault, id_or_path)?;
-    let trash = vault.docs_dir().join(".trash");
-    fs::create_dir_all(&trash)?;
-    let target = trash_target_for(&path, &trash);
-    fs::rename(&path, &target)?;
-    Ok(target)
+    trash_move(vault, &path, None)
 }
 
 /// Version-checked soft-delete: the caller MUST
 /// supply the target's current version token. The token is validated
-/// before and re-validated under the per-target cross-process lock (the
-/// same bind-under-lock shape as [`doc_rename_checked`]), so a
-/// concurrent write between the token being served and this delete
+/// before and re-validated under the trash-directory and source-file
+/// flocks (the same bind-under-lock shape as [`doc_rename_checked`]), so
+/// a concurrent write between the token being served and this delete
 /// lands as a loud [`DocError::Precondition`] instead of a
 /// silently-trashed newer state.
 ///
@@ -850,7 +851,8 @@ pub fn delete_doc(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> 
 /// [`DocError::Precondition`] on an absent token (the typed
 /// `precondition_required` class) or when the token does not match the
 /// current doc; [`DocError::NotFound`] when nothing matches;
-/// [`DocError::Io`] on filesystem errors.
+/// [`DocError::Io`] on filesystem errors; [`DocError::Exists`] when every
+/// trash name candidate is taken — never an overwrite.
 pub fn delete_doc_checked(
     vault: &Vault,
     id_or_path: &str,
@@ -863,45 +865,115 @@ pub fn delete_doc_checked(
     }
     let current = read_doc(vault, id_or_path)?;
     validate_version(&current, expected_version)?;
-    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
-    let current = read_doc(vault, &current.path.display().to_string())?;
-    validate_version(&current, expected_version)?;
-    let path = current.path;
+    trash_move(vault, &current.path, Some(expected_version))
+}
+
+/// The shared trash move behind both delete variants: acquire the trash
+/// directory's flock (the destination name namespace — the directory
+/// class) and then the source file's flock, re-validate
+/// `expected_version` against the file's bytes under both holds when
+/// supplied, allocate a free destination name and rename onto it before
+/// releasing either hold. One site owns the trash keys and the naming, so
+/// every delete path shares the discipline.
+fn trash_move(
+    vault: &Vault,
+    path: &Path,
+    expected_version: Option<&str>,
+) -> Result<PathBuf, DocError> {
     let trash = vault.docs_dir().join(".trash");
+    let _trash_lock = crate::edit_batch::lock_target_path(vault, &trash)?;
+    let _file_lock = crate::edit_batch::lock_target_path(vault, path)?;
+    if let Some(expected) = expected_version {
+        let current = read_doc_file(path)?;
+        validate_version(&current, expected)?;
+    }
     fs::create_dir_all(&trash)?;
-    let target = trash_target_for(&path, &trash);
-    fs::rename(&path, &target)?;
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
+    let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
+    let target = free_collision_target(&trash, file_name, stem)?;
+    fs::rename(path, &target)?;
     Ok(target)
 }
 
-/// The trash destination for `path`: same name, or a timestamp suffix on
-/// collision (never clobbered).
-fn trash_target_for(path: &Path, trash: &Path) -> PathBuf {
-    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
-    let mut target = trash.join(file_name);
-    if target.exists() {
-        let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
-        let extension = path.extension().and_then(OsStr::to_str).unwrap_or("md");
-        let stamp = issue::now_rfc3339().replace(':', "-");
-        target = trash.join(format!("{stem}-{stamp}.{extension}"));
+/// The counter bound of the [`free_collision_target`] ladder: the
+/// stamped name, then `-2` through `-100`.
+const MAX_NAME_EXTENSIONS: usize = 100;
+
+/// The first free destination name for a file moving into `dir`:
+/// `preferred` when free; otherwise `<fallback_base>-<stamp>.<ext>`; then
+/// `<fallback_base>-<stamp>-<N>.<ext>` for N = `2..=MAX_NAME_EXTENSIONS`.
+/// The caller holds `dir`'s flock and renames onto the returned path
+/// before releasing it; exhaustion is loud — [`DocError::Exists`] with
+/// the last candidate — and is never converted into an overwrite.
+/// `<stamp>` is the [`issue::now_rfc3339`] `:`-to-`-` form.
+fn free_collision_target(
+    dir: &Path,
+    preferred: &str,
+    fallback_base: &str,
+) -> Result<PathBuf, DocError> {
+    let preferred_path = dir.join(preferred);
+    if !preferred_path.exists() {
+        return Ok(preferred_path);
     }
-    target
+    let extension = Path::new(preferred)
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or("md");
+    let stamp = issue::now_rfc3339().replace(':', "-");
+    let base = format!("{fallback_base}-{stamp}");
+    let mut target = dir.join(format!("{base}.{extension}"));
+    if !target.exists() {
+        return Ok(target);
+    }
+    for counter in 2..=MAX_NAME_EXTENSIONS {
+        target = dir.join(format!("{base}-{counter}.{extension}"));
+        if !target.exists() {
+            return Ok(target);
+        }
+    }
+    Err(DocError::Exists(target))
 }
 
-/// The original stem of a trashed doc file: the `-<RFC3339-stamp>`
-/// collision suffix that [`trash_target_for`] appends is stripped, so
-/// `collision-2026-09-08T00-12-34Z` matches the caller's `collision`.
-/// The strip is END-anchored and matches the EXACT stamp shape
-/// (`-YYYY-MM-DDTHH-MM-SSZ`, the `now_rfc3339().replace(':', "-")` form
-/// the trash path appends): a legit stem containing a `-20xx` yearish
-/// token (`changelog-2023-notes`) is never mis-stripped.
+/// The original stem of a trashed doc file: a stem ending in the exact
+/// `-YYYY-MM-DDTHH-MM-SSZ` stamp shape ([`free_collision_target`]'s `:`
+/// to `-` form of [`issue::now_rfc3339`]) loses that suffix, and when the
+/// stamp strip misses, a trailing `-<digits>` counter is stripped before
+/// the stamp strip is retried on the remainder — so
+/// `collision-2026-09-08T00-12-34Z`, `collision-2026-09-08T00-12-34Z-2`
+/// and `collision-2026-09-08T00-12-34Z-17` all match the caller's
+/// `collision`.
+///
+/// The strip keys on the stamp SHAPE, never on provenance, so the caught
+/// set is exactly: the exact stamp suffix, and the exact stamp suffix
+/// plus a trailing digit counter. Stems outside it are untouched — a
+/// `-20xx` yearish token (`changelog-2023-notes`) or a bare trailing
+/// digit group (`report-2023`) never strips. Inside it, two stems are
+/// genuine names rather than collision namings
+/// (`report-2026-01-02T03-04-05Z` reads as `report`;
+/// `notes-2026-01-02T03-04-05Z-1` reads as `notes`): the shape cannot
+/// arrive through `create`'s slug derivation (the stamp carries uppercase
+/// `T`/`Z`), and one that arrives through an externally named file stays
+/// addressable by id.
 fn trashed_base_stem(stem: &str) -> &str {
-    // The stamp suffix appended by `trash_target_for`:
-    // `-` + `YYYY-MM-DDTHH-MM-SS` + `Z` (21 chars).
-    const STAMP_LEN: usize = 21;
-    let Some(cut) = stem.len().checked_sub(STAMP_LEN) else {
+    if let Some(base) = strip_trash_stamp(stem) {
+        return base;
+    }
+    let Some((prefix, counter)) = stem.rsplit_once('-') else {
         return stem;
     };
+    if counter.is_empty() || !counter.bytes().all(|byte| byte.is_ascii_digit()) {
+        return stem;
+    }
+    strip_trash_stamp(prefix).unwrap_or(stem)
+}
+
+/// The exact-shape stamp strip behind [`trashed_base_stem`]:
+/// `Some(base)` when `stem` ends in `-YYYY-MM-DDTHH-MM-SSZ`.
+fn strip_trash_stamp(stem: &str) -> Option<&str> {
+    // The stamp suffix appended by the trash fallback:
+    // `-` + `YYYY-MM-DDTHH-MM-SS` + `Z` (21 chars).
+    const STAMP_LEN: usize = 21;
+    let cut = stem.len().checked_sub(STAMP_LEN)?;
     let suffix = &stem[cut..];
     let bytes = suffix.as_bytes();
     let digits = |from: usize, to: usize| (from..to).all(|i| bytes[i].is_ascii_digit());
@@ -918,26 +990,34 @@ fn trashed_base_stem(stem: &str) -> &str {
         && bytes[17] == b'-'
         && digits(18, 20)
         && bytes[20] == b'Z';
-    if is_stamp { &stem[..cut] } else { stem }
+    is_stamp.then(|| &stem[..cut])
 }
 
 /// Restore a trashed doc: find the matching file under
 /// `<docs_dir>/.trash/` and move it back to `docs/`. The primary address
 /// is the frontmatter `id` (unique, stable across timestamp suffixes);
-/// the fallback is the original stem (a collision suffix is stripped
-/// from the trashed file name). Ambiguity and no-match are loud errors
-/// that list the trashed candidates (with their ids) so the caller can
-/// re-address by id. The restored file keeps its name; a live-file name
-/// collision in `docs/` gets the same timestamp suffix the trash path
-/// uses (never clobbered).
+/// the fallback is the original stem (a collision suffix — the stamp and
+/// its `-<N>` counter — is stripped from the trashed file name).
+/// Ambiguity and no-match are loud errors that list the trashed
+/// candidates (with their ids) so the caller can re-address by id.
+///
+/// The scan is the check half of a check-and-move: it runs under the
+/// `docs/` and `docs/.trash` flocks (in that order — ascending lock-key
+/// strings), and the restored file lands on a verified-and-extended free
+/// name — the trashed name when free, otherwise the stamped fallback and
+/// its counter extensions — never a silent overwrite of a live file.
 ///
 /// # Errors
 ///
 /// [`DocError::NotFound`] when nothing matches (the message lists the
 /// mismatching trashed candidates); [`DocError::Io`] on filesystem
-/// errors.
+/// errors; [`DocError::Exists`] when every live name candidate is taken
+/// — never an overwrite.
 pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
-    let trash = vault.docs_dir().join(".trash");
+    let docs = vault.docs_dir();
+    let trash = docs.join(".trash");
+    let _docs_lock = crate::edit_batch::lock_target_path(vault, &docs)?;
+    let _trash_lock = crate::edit_batch::lock_target_path(vault, &trash)?;
     if !trash.is_dir() {
         return Err(DocError::NotFound(id_or_stem.to_string()));
     }
@@ -998,14 +1078,9 @@ pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError>
             }
         )));
     };
-    let docs = vault.docs_dir();
     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
-    let mut target = docs.join(file_name);
-    if target.exists() {
-        let stem = trashed_base_stem(path.file_stem().and_then(OsStr::to_str).unwrap_or("doc"));
-        let stamp = issue::now_rfc3339().replace(':', "-");
-        target = docs.join(format!("{stem}-{stamp}.md"));
-    }
+    let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
+    let target = free_collision_target(&docs, file_name, trashed_base_stem(stem))?;
     fs::rename(&path, &target)?;
     Ok(target)
 }
@@ -3742,4 +3817,41 @@ fn strip_frontmatter_placeholders(frontmatter: &mut Mapping) {
 
 fn string(value: &str) -> Value {
     Value::String(value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trashed_base_stem;
+
+    #[test]
+    fn trashed_base_stem_strips_stamp_and_counter() {
+        // The exact trash fallback shape and its counter extensions.
+        assert_eq!(
+            trashed_base_stem("collision-2026-09-08T00-12-34Z"),
+            "collision"
+        );
+        assert_eq!(
+            trashed_base_stem("collision-2026-09-08T00-12-34Z-2"),
+            "collision"
+        );
+        assert_eq!(
+            trashed_base_stem("collision-2026-09-08T00-12-34Z-17"),
+            "collision"
+        );
+        // A genuine stem is never mis-stripped: no exact stamp shape, and a
+        // trailing digit group alone is not a collision name.
+        assert_eq!(
+            trashed_base_stem("changelog-2023-notes"),
+            "changelog-2023-notes"
+        );
+        assert_eq!(trashed_base_stem("report-2023"), "report-2023");
+        assert_eq!(trashed_base_stem("notes-2"), "notes-2");
+        assert_eq!(trashed_base_stem("plain"), "plain");
+        // The strip keys on the stamp SHAPE, never on provenance: a genuine
+        // stem ending in the exact shape loses that suffix, and a stamp
+        // plus a digit counter strips to the base (both stay addressable by
+        // id; neither shape can arrive through a slugged create).
+        assert_eq!(trashed_base_stem("report-2026-01-02T03-04-05Z"), "report");
+        assert_eq!(trashed_base_stem("notes-2026-01-02T03-04-05Z-1"), "notes");
+    }
 }

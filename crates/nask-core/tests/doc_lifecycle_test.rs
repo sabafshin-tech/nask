@@ -157,8 +157,8 @@ fn restore_doc_round_trips_content_and_prunes_trash() {
 fn restore_doc_does_not_misstrip_stems_containing_yearish_tokens() {
     // A legit stem containing `-20<digit>` (`changelog-2023-notes`) must
     // NOT be treated as a collision-stamp prefix. The stamp stripper is
-    // END-anchored to the exact `-YYYY-MM-DDTHH-MM-SSZ` shape appended by
-    // trash_target_for.
+    // END-anchored to the exact `-YYYY-MM-DDTHH-MM-SSZ` shape the trash
+    // fallback appends.
     let vault = init_vault("restore-stamp");
     let created = doc::create_doc(&vault, "doc", "Changelog 2023 Notes", None).unwrap();
     let stem = created
@@ -200,6 +200,209 @@ fn restore_doc_by_id_and_refuses_unknown() {
     let err = doc::restore_doc(&vault, "no-such-doc").unwrap_err();
     assert!(matches!(err, DocError::NotFound(_)), "err: {err:?}");
     fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Three same-stem docs, one stem, three deletes back to back inside one
+/// second (the serial-loss transcript): every delete must keep its own
+/// file in `docs/.trash`, and every deleted document must be recoverable
+/// by its id.
+#[test]
+fn three_same_name_deletes_in_one_second_keep_every_record() {
+    use std::collections::HashSet;
+
+    let vault = init_vault("trash-three");
+    let mut ids: Vec<String> = Vec::new();
+    for category in ["cat-a", "cat-b", "cat-c"] {
+        let created = doc::create_doc_with(
+            &vault,
+            "research-note",
+            "Trash Probe",
+            Some("kept body\n"),
+            Some(category),
+        )
+        .unwrap();
+        assert_eq!(
+            created.path.parent().unwrap(),
+            vault.docs_dir().join("research").join(category),
+            "each same-stem doc lands in its own category"
+        );
+        ids.push(created.field_str("id").unwrap());
+    }
+
+    for id in &ids {
+        doc::delete_doc(&vault, id).unwrap();
+    }
+
+    let trash = vault.docs_dir().join(".trash");
+    let names: Vec<String> = fs::read_dir(&trash)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.len(),
+        ids.len(),
+        "every delete keeps its own trashed file: {names:?}"
+    );
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        ids.len(),
+        "distinct trashed names: {names:?}"
+    );
+
+    // Every record survives: recover each by its id, with body intact.
+    for id in &ids {
+        let restored = doc::restore_doc(&vault, id).unwrap();
+        assert!(restored.is_file(), "restored: {}", restored.display());
+        let read_back = doc::read_doc(&vault, id).unwrap();
+        assert_eq!(read_back.field_str("title").as_deref(), Some("Trash Probe"));
+        assert!(
+            read_back.doc.body.contains("kept body"),
+            "body survives the trash round trip: {}",
+            read_back.doc.body
+        );
+    }
+    assert_eq!(
+        fs::read_dir(&trash).unwrap().count(),
+        0,
+        "the trash is empty after every restore"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The restore fallback name must be verified, never renamed onto blindly:
+/// a live doc sitting on the restore's preferred name must not be
+/// clobbered — the restore extends to `<base>-<stamp>-2`.
+#[test]
+fn restore_into_a_taken_live_fallback_name_does_not_clobber() {
+    const LIVE_BYTES: &str =
+        "---\nid: NASK-live00\ntitle: 'Live Twin'\ntype: doc\n---\n\nlive original\n";
+    let vault = init_vault("restore-clobber");
+    let docs = vault.docs_dir();
+    let trash = docs.join(".trash");
+
+    // A first same-stem trash holds the trash's preferred name, so the
+    // twin below lands on the stamped fallback name.
+    let first_id = doc::create_doc(&vault, "doc", "Twin Contest", None)
+        .unwrap()
+        .field_str("id")
+        .unwrap();
+    doc::delete_doc(&vault, &first_id).unwrap();
+    let created = doc::create_doc(&vault, "doc", "Twin Contest", Some("twin body\n")).unwrap();
+    let twin_bytes = fs::read_to_string(&created.path).unwrap();
+    let id = created.field_str("id").unwrap();
+
+    // Each attempt mints the twin's trashed name (the delete) and restores
+    // it inside the same second; when the clock boundary falls between the
+    // two, the restore's fresh-stamp fallback lands on a free name instead
+    // and the twin comes back live — the next attempt re-mints its stamp,
+    // so a crossed boundary is recovered rather than retried against a
+    // fixed stamp. The live-bytes assertion runs on every attempt: that is
+    // the no-clobber guarantee under test.
+    let mut landed: Option<std::path::PathBuf> = None;
+    for _attempt in 0..50 {
+        doc::delete_doc(&vault, &id).unwrap();
+        let trashed_name = fs::read_dir(&trash)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|name| name != "twin-contest.md")
+            .expect("the twin carries the stamped fallback name");
+        // Take the restore's preferred name live with bytes of its own.
+        let live = docs.join(&trashed_name);
+        fs::write(&live, LIVE_BYTES).unwrap();
+
+        let restored = doc::restore_doc(&vault, &id).unwrap();
+        assert_eq!(
+            fs::read_to_string(&live).unwrap(),
+            LIVE_BYTES,
+            "the live file must never be clobbered"
+        );
+        let expected = format!("{}-2.md", trashed_name.trim_end_matches(".md"));
+        if restored.file_name().unwrap().to_string_lossy() == expected {
+            landed = Some(restored);
+            break;
+        }
+        // The clock crossed the second boundary: the fallback landed on a
+        // free fresh-stamp name and the twin is live again. Drop the seed
+        // and re-mint on the next attempt.
+        fs::remove_file(&live).unwrap();
+    }
+    let landed = landed.expect("a same-second attempt within 50 tries");
+    assert_eq!(
+        fs::read_to_string(&landed).unwrap(),
+        twin_bytes,
+        "the extended name carries the twin's bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// N same-stem docs deleted from N threads released by one barrier: the
+/// trash-directory lock makes check-and-extend one critical section, so
+/// every delete keeps its own file.
+#[test]
+fn concurrent_same_name_deletes_keep_every_record() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 8;
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-trash-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    let mut paths = Vec::with_capacity(CALLERS);
+    for index in 0..CALLERS {
+        let created = doc::create_doc_with(
+            &vault,
+            "research-note",
+            "Pooled Trash",
+            None,
+            Some(&format!("race-{index}")),
+        )
+        .unwrap();
+        paths.push(created.path.display().to_string());
+    }
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for path in paths {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::delete_doc(&vault, &path)
+        }));
+    }
+    let results: Vec<Result<std::path::PathBuf, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let failures: Vec<String> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err().map(ToString::to_string))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "every concurrent delete must succeed: {failures:?}"
+    );
+
+    let vault = Vault::discover(&root).expect("discover vault");
+    let names: Vec<String> = fs::read_dir(vault.docs_dir().join(".trash"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.len(),
+        CALLERS,
+        "every deleted doc keeps its own file: {names:?}"
+    );
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(distinct.len(), CALLERS, "distinct trashed names: {names:?}");
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
