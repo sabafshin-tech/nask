@@ -211,13 +211,6 @@ impl NaskServer {
             )
             .map_err(crate::tools::ToolError::rejection)?;
         }
-        // The retitle runs after the status transition so the slug
-        // uniqueness scan sees the status directory the file lands in
-        // when both change in one call.
-        if let Some(title) = args.title.as_deref() {
-            issue::set_title_checked(&self.vault, &mut issue, title, &now)
-                .map_err(crate::tools::ToolError::rejection)?;
-        }
         if let Some(priority) = args.priority {
             issue.set_priority(priority, &now);
         }
@@ -331,11 +324,24 @@ impl NaskServer {
         // per-issue lock so a concurrent writer that lands between the
         // outer preflight and the inner write surfaces as a stale-version
         // error instead of a lost update.
-        issue::write_issue_checked(
-            &self.vault,
-            &issue,
-            args.expect_version.as_deref().unwrap_or(""),
-        )
+        //
+        // The retitle runs at the write site so its slug scan sees the
+        // directory the file lands in (a same-call status move included)
+        // and the write sits inside the retitle's critical section.
+        match args.title.as_deref() {
+            Some(title) => issue::retitle_issue_checked(
+                &self.vault,
+                &mut issue,
+                title,
+                &now,
+                args.expect_version.as_deref().unwrap_or(""),
+            ),
+            None => issue::write_issue_checked(
+                &self.vault,
+                &issue,
+                args.expect_version.as_deref().unwrap_or(""),
+            ),
+        }
         .map_err(crate::tools::ToolError::rejection)?;
         let pool = list_issues_with_archive(&self.vault)?;
         let hierarchy = hierarchy::build(&pool);

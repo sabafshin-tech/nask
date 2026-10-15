@@ -14,8 +14,8 @@
 use nask_core::ids::generate_id;
 use nask_core::issue::{
     Issue, IssueError, IssueStatus, LayoutFindingKind, Priority, create_issue, create_issue_full,
-    find_issue_path, now_rfc3339, parse_issue, read_issue, render_issue, validate_issue_version,
-    write_issue, write_issue_checked,
+    find_issue_path, now_rfc3339, parse_issue, read_issue, render_issue, retitle_issue_checked,
+    validate_issue_version, write_issue, write_issue_checked,
 };
 
 /// A canonical issue fixture: no `content_hash` key (a stale key is a
@@ -1421,6 +1421,305 @@ fn concurrent_same_title_creates_never_collide_on_a_slug() {
     assert!(
         collisions.is_empty(),
         "concurrent creates shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The retitle path allocates a title-derived slug by scanning the status
+/// directory and then writing. Each caller here discovers its own vault
+/// handle and the barrier releases them together — the shape of a burst
+/// of one-operation CLI processes retitling different issues to one
+/// title — and the scan-then-write window must still be one critical
+/// section: every retitle succeeds and no two files share a slug suffix.
+#[test]
+fn concurrent_same_title_retitles_never_collide_on_a_slug() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 32;
+    let now = "2026-10-15T20:00:00Z";
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-retitle-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    // Seed one issue per caller, single-threaded, with distinct titles.
+    let vault = Vault::discover(&root).expect("discover vault");
+    let ids: Vec<String> = (0..CALLERS)
+        .map(|index| {
+            create_issue(&vault, &format!("Distinct {index}"), None)
+                .expect("seed create")
+                .id
+        })
+        .collect();
+    drop(vault);
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for id in ids {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            let mut issue = read_issue(&vault, &id).expect("read issue");
+            let token = issue.version();
+            start.wait();
+            // The core entry owns the scan-and-write critical section.
+            retitle_issue_checked(&vault, &mut issue, "Pooled", now, &token)?;
+            Ok::<String, IssueError>(id)
+        }));
+    }
+    let results: Vec<Result<String, IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "a concurrent same-title retitle must not fail: {failures:?}"
+    );
+
+    // `<PREFIX>-<6 base36>-<slug>.md`: no two files in one status
+    // directory may share a slug suffix.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent retitles shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A title-derived create and a retitle allocate slugs in the same status
+/// directory, so both must take the same path-keyed lock: with half the
+/// callers creating and half retitling to one title, every call succeeds
+/// and no two files share a slug suffix.
+#[test]
+fn concurrent_same_title_retitle_and_create_share_one_lock() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CREATORS: usize = 16;
+    const RETITLERS: usize = 16;
+    const CALLERS: usize = CREATORS + RETITLERS;
+    let now = "2026-10-15T20:00:00Z";
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-retitle-create-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    // Seed one issue per retitler, single-threaded, with distinct titles.
+    let vault = Vault::discover(&root).expect("discover vault");
+    let retitle_ids: Vec<String> = (0..RETITLERS)
+        .map(|index| {
+            create_issue(&vault, &format!("Seed {index}"), None)
+                .expect("seed create")
+                .id
+        })
+        .collect();
+    drop(vault);
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for slot in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        let id = retitle_ids.get(slot).cloned();
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            if let Some(id) = id {
+                let mut issue = read_issue(&vault, &id).expect("read issue");
+                let token = issue.version();
+                start.wait();
+                retitle_issue_checked(&vault, &mut issue, "Pooled", now, &token)?;
+            } else {
+                start.wait();
+                create_issue(&vault, "Pooled", None)?;
+            }
+            Ok::<(), IssueError>(())
+        }));
+    }
+    let results: Vec<Result<(), IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "a concurrent create/retitle burst must not fail: {failures:?}"
+    );
+
+    // `<PREFIX>-<6 base36>-<slug>.md`: no two files in one status
+    // directory may share a slug suffix.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent creates and retitles shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A retitle whose call also moves the issue's status allocates the slug
+/// in the destination status directory. The critical section keys on that
+/// post-transition directory, so concurrent moves that converge on one
+/// directory cannot share a slug suffix.
+#[test]
+fn concurrent_retitle_with_status_move_scans_the_target_directory() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 16;
+    let now = "2026-10-15T20:00:00Z";
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-retitle-move-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    // Seed: half the issues in `open`, half already in `in_progress` —
+    // different source directories, one destination (`blocked` is a legal
+    // transition target from both in the default machine).
+    let vault = Vault::discover(&root).expect("discover vault");
+    let machine = vault.status_machine().expect("status machine");
+    let mut ids = Vec::with_capacity(CALLERS);
+    for index in 0..CALLERS {
+        let mut issue =
+            create_issue(&vault, &format!("Moving {index}"), None).expect("seed create");
+        if index % 2 == 1 {
+            let token = issue.version();
+            let _warning = nask_core::close_guard::set_status(
+                &vault,
+                &mut issue,
+                IssueStatus::InProgress,
+                now,
+                &machine,
+                false,
+            )
+            .expect("seed transition");
+            write_issue_checked(&vault, &issue, &token).expect("seed write");
+        }
+        ids.push(issue.id);
+    }
+    drop(vault);
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for id in ids {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            let machine = vault.status_machine().expect("status machine");
+            let mut issue = read_issue(&vault, &id).expect("read issue");
+            let token = issue.version();
+            start.wait();
+            let _warning = nask_core::close_guard::set_status(
+                &vault,
+                &mut issue,
+                IssueStatus::Blocked,
+                now,
+                &machine,
+                false,
+            )?;
+            retitle_issue_checked(&vault, &mut issue, "Pooled", now, &token)?;
+            Ok::<(), IssueError>(())
+        }));
+    }
+    let results: Vec<Result<(), IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "a concurrent retitle-with-move must not fail: {failures:?}"
+    );
+
+    // Every issue landed in the destination directory with a distinct
+    // slug suffix.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("blocked")).expect("blocked dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent moving retitles shared a slug: {collisions:?}"
     );
     assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
     fs::remove_dir_all(&root).ok();
@@ -5370,15 +5669,13 @@ fn title_update_on_a_multiline_title_is_history_safe_and_atomic() {
         "the parsed title carries the breaks"
     );
     let token = issue.version();
-    nask_core::issue::set_title_checked(
+    match retitle_issue_checked(
         &vault,
         &mut issue,
         "Single Line Title",
         "2026-08-01T12:00:00Z",
-    )
-    .expect("the retitle is legitimate — only the old title's rendering was not");
-
-    match write_issue_checked(&vault, &issue, &token) {
+        &token,
+    ) {
         Ok(_) => {
             // Success path: the persisted file stays readable and the new
             // entry is one physical `- ` line with the breaks escaped.
