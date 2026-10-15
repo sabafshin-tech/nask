@@ -1415,7 +1415,7 @@ pub fn set_parent_checked(
 /// ([`IssueError::Io`], [`IssueError::Parse`]); a loud
 /// [`IssueError::Parse`] when no collision-free slug is found after the
 /// disambiguation bound.
-pub fn set_title_checked(
+pub(crate) fn set_title_checked(
     vault: &crate::vault::Vault,
     issue: &mut Issue,
     title: &str,
@@ -1457,6 +1457,42 @@ pub fn set_title_checked(
     let old_title = crate::line_safety::escape_line_breaks(&old_title);
     issue.record_change(now, &format!("title: {old_title} -> {new_title}"));
     Ok(())
+}
+
+/// Apply a retitle and write the issue as ONE critical section: the slug
+/// scan and the write it binds to run under the `.nask/locks/`
+/// path-keyed flock on the issue's post-transition status directory, so
+/// two concurrent retitles — or a retitle and a create — into one status
+/// directory cannot both claim the same slug suffix.
+///
+/// The caller composes the rest of its update on `issue` first and calls
+/// this LAST, in place of `set_title_checked` + `write_issue_checked`:
+/// the retitle must see the status directory the file lands in, and the
+/// write must be the issue's single final write. Lock order (the only
+/// order any path takes them): status directory → per-issue → archive.
+/// Accepted deltas vs the former composition, combined calls only: the
+/// `title: A -> B` History entry lands after the label/close entries;
+/// argument-error precedence can flip; a close+retitle scans the final
+/// status directory instead of the pre-close one.
+///
+/// # Errors
+///
+/// [`IssueError::Parse`] when the new title is empty or carries a line
+/// break, or when no collision-free slug is found after the
+/// disambiguation bound; [`IssueError::Precondition`] when
+/// `expected_version` is empty or stale; [`IssueError::Io`] when the
+/// lock or the write fails.
+pub fn retitle_issue_checked(
+    vault: &crate::vault::Vault,
+    issue: &mut Issue,
+    title: &str,
+    now: &str,
+    expected_version: &str,
+) -> Result<PathBuf, IssueError> {
+    let status_dir = issue_status_dir(vault, issue.project.as_deref(), issue.status);
+    let _slug_lock = crate::edit_batch::lock_target_path(vault, &status_dir)?;
+    set_title_checked(vault, issue, title, now)?;
+    write_issue_checked(vault, issue, expected_version)
 }
 
 /// Ensure the per-status subdirectory skeleton exists under `issues/`,
