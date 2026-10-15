@@ -1344,6 +1344,88 @@ fn create_issue_same_title_burst_forty_all_succeed_with_distinct_ids() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The create path allocates a title-derived slug by scanning the status
+/// directory and then writing. Each caller here discovers its own vault
+/// handle and the barrier releases them together — the shape of a burst of
+/// one-operation CLI processes — and the scan-then-write window must still
+/// be one critical section: every create succeeds, every id is distinct,
+/// and no two files share a slug suffix.
+#[test]
+fn concurrent_same_title_creates_never_collide_on_a_slug() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 32;
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-slug-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for _ in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            create_issue(&vault, "Pooled", None).map(|issue| issue.id)
+        }));
+    }
+    let results: Vec<Result<String, IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for result in results {
+        match result {
+            Ok(id) => ids.push(id),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "a concurrent same-title create must not fail: {failures:?}"
+    );
+    let mut distinct = ids.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), CALLERS, "ids must be distinct: {ids:?}");
+
+    // `<PREFIX>-<6 base36>-<slug>.md`: the slug suffix is unique per vault.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent creates shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn create_issue_rejects_empty_title() {
     let vault = temp_vault("empty-title");
