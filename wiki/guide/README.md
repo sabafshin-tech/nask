@@ -16,9 +16,9 @@ so external editors and formatters can reformat files freely and
 always `nask://schema`.
 
 Vault layout: `docs/` (typed docs), `issues/` (the queue, one
-subdirectory per machine-reachable status), `.nask/` (config, templates,
-archive, derived index). The vault is discovered from the working
-directory at server start.
+subdirectory per machine-reachable status, plus the archive of closed
+issues), `.nask/` (config, templates, derived index). The vault is
+discovered from the working directory at server start.
 
 ## Reading paths
 
