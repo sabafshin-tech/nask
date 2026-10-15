@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Man-page freshness gates: the committed goldens
-//! under `crates/nask-cli/tests/man_snapshots/` must byte-equal the live
-//! render from the CLI's clap tree, and the rendered shapes must stay
-//! hook-clean.
+//! under `crates/nask-cli/tests/man_snapshots/` must byte-equal the
+//! render from the CLI's clap tree — with the version field normalised
+//! to [`xtask::manpages::GOLDEN_VERSION`], so a release bump leaves them
+//! current — and the rendered shapes must stay hook-clean.
 //!
 //! Runs under `cargo test --workspace` (CI runs it). Regeneration is
 //! deliberate and never hand-edited:
@@ -59,6 +60,31 @@ fn every_cli_leaf_has_a_page() {
         files.contains(root_page.as_str()),
         "no root page (expected {root_page})"
     );
+}
+
+/// Every page-bearing command node must carry the workspace version:
+/// `nask --version` prints it, and the man render's `VERSION` section is
+/// built from it. The goldens normalise the value to
+/// [`xtask::manpages::GOLDEN_VERSION`], so the tree's version wiring is
+/// asserted here instead of through a page diff.
+#[test]
+fn every_cli_node_carries_the_workspace_version() {
+    fn walk(command: &clap::Command, label: &str) {
+        assert_eq!(
+            command.get_version(),
+            Some(env!("CARGO_PKG_VERSION")),
+            "`{label}` must carry the workspace version"
+        );
+        for subcommand in command.get_subcommands() {
+            if subcommand.is_hide_set() || subcommand.get_name() == "help" {
+                continue;
+            }
+            walk(subcommand, &format!("{label} {}", subcommand.get_name()));
+        }
+    }
+    let mut command = nask::cli_command();
+    command.build();
+    walk(&command, "nask");
 }
 
 #[test]

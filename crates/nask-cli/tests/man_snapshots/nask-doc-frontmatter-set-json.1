@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH NASK-DOC-FRONTMATTER-SET-JSON 1  "nask 0.1.0-beta.1" "Nask Manual"
+.TH NASK-DOC-FRONTMATTER-SET-JSON 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
 nask\-doc\-frontmatter\-set\-json \- Merge a JSON object into the frontmatter: every key of the object is set, nested objects become nested YAML mappings. The JSON is converted to YAML via serde (no hand\-rolled conversion), and the doc is written through the canonical path. `\-` reads the JSON from stdin
 .SH SYNOPSIS
@@ -24,4 +24,4 @@ Doc id, file stem, or path under docs/
 <\fIJSON\fR>
 A JSON object merged into the frontmatter (converted to YAML via serde — no hand\-rolled conversion; nested objects become nested mappings)
 .SH VERSION
-v0.1.0\-beta.1
+v0.0.0
