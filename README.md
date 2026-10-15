@@ -4,8 +4,7 @@ A typed, schema-enforced Markdown knowledge base for your repository. Docs and
 issues live as plain Markdown in one vault and one graph, and one binary reads
 and writes both from the command line or over MCP.
 
-> Pre-alpha `0.1.0`, unreleased. Breaking changes are expected until the first
-> beta.
+> Pre-alpha, unreleased. Breaking changes are expected until the first beta.
 
 ## What nask is
 
@@ -19,8 +18,8 @@ diff.
 | Path | Holds |
 | --- | --- |
 | `docs/` | Typed documents, one file per document |
-| `issues/` | The issue queue, one directory per status |
-| `.nask/` | Configuration, templates, the archive, and the search index |
+| `issues/` | The issue queue, one directory per status, and the archive of closed issues |
+| `.nask/` | Configuration, templates, and the search index |
 
 A document is frontmatter plus a body, and the type decides what both must
 carry:
@@ -102,8 +101,8 @@ nask search "first"
 A clean vault reports `All 2 notes validated` and exits `0`; findings are
 reported with their rule and line. `nask init` prints two notices about skipped
 `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the
-first write creates both trees, and `nask vault doctor fix` writes the skipped
-files afterwards. The vault is usable without that step.
+first write into each tree creates it, and `nask vault doctor fix` writes the
+skipped files afterwards. The vault is usable without that step.
 
 Serve the vault to an MCP client over stdio, the default:
 
