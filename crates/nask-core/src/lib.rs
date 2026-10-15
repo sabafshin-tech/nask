@@ -7,7 +7,7 @@
 //! are thin frontends over this crate — every CLI subcommand maps 1:1 to an
 //! MCP tool and vice versa. Parity is enforced by tests, not convention.
 
-/// The crate version, from `CARGO_PKG_VERSION` (workspace `0.1.0`).
+/// The crate version, from `CARGO_PKG_VERSION`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Module summaries live in each module file's `//!` docs (they are the

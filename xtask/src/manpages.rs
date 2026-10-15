@@ -21,7 +21,7 @@
 //! empty rather than faking a change date; a packaging step that wants a
 //! dated page supplies one at package time), and overrides `source` and
 //! `manual` uniformly (`nask <version>` / `Nask Manual`) — the crate
-//! default names the subcommand (`create 0.1.0`) rather than the program.
+//! default names the subcommand (`create <version>`) rather than the program.
 //!
 //! The `help` pseudo-command clap materialises during `build()` is not a
 //! nask command and gets no page — the same exclusion `clap_mangen`'s own
