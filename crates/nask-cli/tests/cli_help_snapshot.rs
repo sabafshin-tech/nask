@@ -329,7 +329,6 @@ fn mcp_help_states_the_serving_shape_without_packaging_narrative() {
 /// HEAD (`cargo install --path crates/nask-cli`) and must not claim a
 /// release carrier that does not ship yet.
 #[test]
-#[ignore = "the README is not yet populated; re-enable when its Quick start lands"]
 fn readme_quick_start_documents_the_single_binary() {
     let readme = std::fs::read_to_string(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),

@@ -1,1 +1,138 @@
 # nask
+
+A typed, schema-enforced Markdown knowledge base for your repository. Docs and
+issues live as plain Markdown in one vault and one graph, and one binary reads
+and writes both from the command line or over MCP.
+
+> Pre-alpha `0.1.0`, unreleased. Breaking changes are expected until the first
+> beta.
+
+## What nask is
+
+Nask keeps durable knowledge and tracked work in one git-native vault. Typed
+documents live under `docs/`, the issue queue under `issues/`, and a link graph
+ties the two together. Both trees are ordinary Markdown, so they commit, diff,
+and review like any other file. Integrity comes from git rather than from a
+stored hash, so reformatting a file in another editor changes nothing but the
+diff.
+
+| Path | Holds |
+| --- | --- |
+| `docs/` | Typed documents, one file per document |
+| `issues/` | The issue queue, one directory per status |
+| `.nask/` | Configuration, templates, the archive, and the search index |
+
+A document is frontmatter plus a body, and the type decides what both must
+carry:
+
+```markdown
+---
+id: "<generated>"
+type: "doc"
+title: "Retry policy for the ingest job"
+status: "draft"
+created: "2026-10-15T09:12:04Z"
+updated: "2026-10-15T09:12:04Z"
+---
+
+# Retry policy for the ingest job
+
+## Summary
+
+Ingest retries three times with exponential backoff, then parks the batch
+for review.
+```
+
+`nask vault validate` checks the file against the manifest for its type: the
+frontmatter fields, the required body sections, and the links.
+
+Repository knowledge and repository work usually live somewhere else: notes in a
+wiki, the backlog in a hosted tracker, the code in git. Keeping them apart costs
+a synchronisation step that drifts. Nask puts both trees in the repository as
+Markdown, so they inherit the history, review, and backup story the code
+already has.
+
+Nask is a tool for people first: the command line carries the larger surface,
+and the same vault is served to AI agents over MCP as a first-class second
+channel.
+
+## Highlights
+
+- Documents are typed and schema-enforced: each declares a type in its
+  frontmatter and is checked against that type's manifest, with every finding
+  reported by rule and line.
+- Issues live in the repository with statuses, priorities, labels, and a
+  parent/child hierarchy, and move through a status machine that names the
+  allowed targets when a transition is rejected.
+- Docs and issues form one graph. References resolve across both trees and are
+  validated in both directions.
+- Writes are versioned. Every edit carries a freshness token, and a stale token
+  is rejected instead of overwriting a change that landed first.
+- One binary carries both surfaces. `nask` is the command line, and `nask mcp`
+  serves the same vault to an MCP client over stdio or streamable HTTP; every
+  MCP tool has a CLI counterpart, and the CLI carries commands of its own.
+- Search is a ranked query DSL over docs and issues, with field filters
+  (`type:`, `status:`, `links:`) and scopes.
+- Each doc type ships a template skeleton, and `nask vault doctor fix` backfills
+  a required section that is missing.
+
+## Quick start
+
+Build the binary from a checkout (Rust 1.97 or newer):
+
+```console
+cargo install --path crates/nask-cli
+```
+
+Create a vault and put something in it:
+
+```console
+nask init --prefix NASK
+nask issue create --title "First issue"
+nask doc create --type doc --title "First document"
+```
+
+Validate the vault and search it:
+
+```console
+nask vault validate
+nask search "first"
+```
+
+A clean vault reports `All 2 notes validated` and exits `0`; findings are
+reported with their rule and line. `nask init` prints two notices about skipped
+`.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the
+first write creates both trees, and `nask vault doctor fix` writes the skipped
+files afterwards. The vault is usable without that step.
+
+Serve the vault to an MCP client over stdio, the default:
+
+```console
+nask mcp
+```
+
+## Documentation
+
+The guide ships with the repository under [`wiki/guide/`](wiki/guide/), and the
+binary serves the same pages as `nask://guide`:
+
+```console
+nask resource get nask://guide
+```
+
+[Getting started](wiki/guide/getting-started.md) walks the first run end to end,
+[Overview](wiki/guide/overview.md) explains the vault model, and [Using nask as
+an MCP server](wiki/guide/mcp.md) covers client wiring. The reference pages
+under `wiki/reference/` document the command tree, the query grammar, and the
+edit surface, and `wiki/config/` documents every configuration key.
+
+## Status
+
+Pre-alpha, and no compatibility promise is made before the first beta: the
+command line, the vault format, and the MCP surface can all change. There is no
+published package yet, so the binary is built from a checkout.
+
+## Licence
+
+The workspace is Apache-2.0 ([`LICENSE`](LICENSE)); `crates/nask-core` is MIT
+([`LICENSE-MIT`](LICENSE-MIT)).
