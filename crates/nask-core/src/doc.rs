@@ -376,6 +376,23 @@ pub fn create_doc_with_fields(
     if let Some(category) = &research_category {
         base_ctx.insert(string("category"), string(category));
     }
+    // The whole allocation below is a scan-then-write (the optional ADR
+    // number scan, the target-path checks, the id fallback), and the two
+    // steps must be ONE critical section: the path-keyed `.nask/locks/`
+    // flock on the directory the doc lands in is held for the rest of the
+    // create, so a second create into that directory — another thread,
+    // another one-operation CLI process, the MCP server — either observes
+    // this file or waits for it. A same-title loser still fails loudly
+    // with `Exists`, and its read-back can no longer describe the
+    // survivor.
+    let target_dir = if doc_type == "adr" {
+        vault.docs_dir().join("adr")
+    } else if let Some(category) = &research_category {
+        vault.docs_dir().join("research").join(category)
+    } else {
+        vault.docs_dir()
+    };
+    let _slug_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
     // number from the existing `docs/adr/ADR-NNNN-*` files and reject
     // duplicate titles. The number is exposed to the template as `adr` so
@@ -562,18 +579,8 @@ pub fn create_doc_with_fields(
         slug.as_str()
     };
     let mut path = match &adr_number {
-        Some(number) => vault
-            .docs_dir()
-            .join("adr")
-            .join(format!("{number}-{file_stem}.md")),
-        None => match &research_category {
-            Some(category) => vault
-                .docs_dir()
-                .join("research")
-                .join(category)
-                .join(format!("{file_stem}.md")),
-            None => vault.docs_dir().join(format!("{file_stem}.md")),
-        },
+        Some(number) => target_dir.join(format!("{number}-{file_stem}.md")),
+        None => target_dir.join(format!("{file_stem}.md")),
     };
     if path.exists() {
         // A slug collision with a DIFFERENT title must not be reported as a
@@ -595,18 +602,8 @@ pub fn create_doc_with_fields(
             return Err(DocError::Exists(path));
         }
         path = match &adr_number {
-            Some(number) => vault
-                .docs_dir()
-                .join("adr")
-                .join(format!("{number}-{id}.md")),
-            None => match &research_category {
-                Some(category) => vault
-                    .docs_dir()
-                    .join("research")
-                    .join(category)
-                    .join(format!("{id}.md")),
-                None => vault.docs_dir().join(format!("{id}.md")),
-            },
+            Some(number) => target_dir.join(format!("{number}-{id}.md")),
+            None => target_dir.join(format!("{id}.md")),
         };
         if path.exists() {
             return Err(DocError::Exists(path));
@@ -623,13 +620,7 @@ pub fn create_doc_with_fields(
         &frontmatter,
         Document::parse(&text).map(|parsed| parsed.frontmatter.unwrap_or_default()),
     )?;
-    fs::create_dir_all(match &adr_number {
-        Some(_) => vault.docs_dir().join("adr"),
-        None => match &research_category {
-            Some(category) => vault.docs_dir().join("research").join(category),
-            None => vault.docs_dir(),
-        },
-    })?;
+    fs::create_dir_all(&target_dir)?;
     // The create path writes through the shared atomic writer, so a
     // crash mid-write cannot truncate the new doc.
     crate::edit_batch::write_atomic(&path, &text)?;
