@@ -4,7 +4,7 @@ A typed, schema-enforced Markdown knowledge base for your repository. Docs and
 issues live as plain Markdown in one vault and one graph, and one binary reads
 and writes both from the command line or over MCP.
 
-> Pre-alpha, unreleased. Breaking changes are expected until the first beta.
+> nask is in beta: the first public release is `v0.1.0-beta.1`.
 
 ## What nask is
 
@@ -127,9 +127,7 @@ edit surface, and `wiki/config/` documents every configuration key.
 
 ## Status
 
-Pre-alpha, and no compatibility promise is made before the first beta: the
-command line, the vault format, and the MCP surface can all change. There is no
-published package yet, so the binary is built from a checkout.
+nask is in beta: the first public release is `v0.1.0-beta.1`. It uses 0.x versioning, and no compatibility promise is made before 1.0: the command line, the vault format, and the MCP surface can all change. There is no published package yet, so the binary is built from a checkout.
 
 ## Licence
 
