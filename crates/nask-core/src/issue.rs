@@ -999,6 +999,15 @@ pub fn create_issue_full_with_fields(
     // suffix (burst creates); an EXPLICIT --slug must be honored verbatim
     // — a collision is a loud error, never a silent rename.
     let status_dir = issue_status_dir(vault, project.as_deref(), config.initial);
+    // The allocation below is a scan-then-write, and the two steps must be
+    // ONE critical section: the path-keyed `.nask/locks/` flock on the
+    // status directory is held for the whole rest of the create, so a
+    // caller that enters the window — another thread, another one-operation
+    // CLI process, the MCP server — either observes an earlier create's
+    // file or waits for it. Reads take no lock, so only creates into this
+    // status directory serialise; a genuinely taken slug still fails
+    // loudly below.
+    let _slug_lock = crate::edit_batch::lock_target_path(vault, &status_dir)?;
     let mut final_slug = slug.clone();
     if slug_override.is_none() {
         const MAX_SLUG_DISAMBIGUATE: usize = 100;
