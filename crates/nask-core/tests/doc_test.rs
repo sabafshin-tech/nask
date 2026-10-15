@@ -310,6 +310,157 @@ fn adr_docs_land_in_docs_adr_with_sequential_numbers() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The create path allocates its target path by checking `path.exists()`
+/// and then writing, with no lock spanning the two steps. Same-title
+/// callers, each with its own vault handle, released by one barrier:
+/// exactly one create may win, every loser must fail loud with `Exists`,
+/// and the file on disk must carry the winner's id — a loser's read-back
+/// must never describe the survivor.
+#[test]
+fn concurrent_same_title_doc_creates_never_clobber() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 16;
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-create-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for _ in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::create_doc(&vault, "doc", "Pooled", None)
+        }));
+    }
+    let results: Vec<Result<doc::Doc, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let mut winners: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut exists_failures = 0usize;
+    let mut unexpected: Vec<String> = Vec::new();
+    for result in results {
+        match result {
+            Ok(doc) => {
+                let id = doc.field_str("id").expect("created doc carries an id");
+                winners.push((doc.path, id));
+            }
+            Err(DocError::Exists(_)) => exists_failures += 1,
+            Err(other) => unexpected.push(other.to_string()),
+        }
+    }
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one same-title create may win: {winners:?}"
+    );
+    assert_eq!(
+        exists_failures,
+        CALLERS - 1,
+        "every loser fails loud with Exists (unexpected: {unexpected:?})"
+    );
+    assert!(
+        unexpected.is_empty(),
+        "no other error class: {unexpected:?}"
+    );
+
+    // The one file on disk carries the winner's id.
+    let (winner_path, winner_id) = &winners[0];
+    let vault = Vault::discover(&root).expect("discover vault");
+    let on_disk = doc::read_doc(&vault, "pooled").expect("the winning file is readable");
+    assert_eq!(
+        on_disk.field_str("id").as_deref(),
+        Some(winner_id.as_str()),
+        "the on-disk file must be the winner's record, not a loser's read-back"
+    );
+    assert_eq!(&on_disk.path, winner_path);
+    let files = fs::read_dir(vault.docs_dir())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .ok()
+                .and_then(|entry| entry.path().extension().map(|ext| ext == "md"))
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(files, 1, "one file only, never a clobbered pair");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// ADR numbers derive from a directory scan (`adr_sequence`), so
+/// concurrent ADR creates must serialise on that scan: every create
+/// succeeds and every number allocated is distinct.
+#[test]
+fn concurrent_adr_creates_allocate_distinct_numbers() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 12;
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-doc-adr-race-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for index in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::create_doc(&vault, "adr", &format!("Decision {index}"), None)
+        }));
+    }
+    let results: Vec<Result<doc::Doc, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let mut numbers: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for result in results {
+        match result {
+            Ok(doc) => {
+                let name = doc
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let number = name
+                    .strip_prefix("ADR-")
+                    .and_then(|rest| rest.split_once('-').map(|(digits, _)| digits.to_string()))
+                    .expect("an ADR stem carries ADR-NNNN-slug");
+                numbers.push(number);
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "concurrent ADR creates must not fail: {failures:?}"
+    );
+    let distinct: HashSet<&String> = numbers.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        CALLERS,
+        "ADR numbers must be distinct across concurrent creates: {numbers:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn create_doc_runbook_works_with_bundled_template() {
     let vault = init_vault("bundled-runbook");
