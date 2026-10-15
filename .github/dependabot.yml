@@ -13,6 +13,13 @@ updates:
         patterns:
           - "*"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "gix"
+        versions:
+          - ">= 0.88.0"
+      - dependency-name: "minijinja"
+        versions:
+          - ">= 3.0.0"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
