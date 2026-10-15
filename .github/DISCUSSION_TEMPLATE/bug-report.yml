@@ -1,0 +1,49 @@
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. The questions below ask for what makes a bug report actionable.
+
+        If this is a security problem, do not post it here: report it privately following [SECURITY.md](https://github.com/sabafshin-tech/nask/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the actual behaviour, and paste the full output or error message, verbatim.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Walk through the exact commands and the smallest vault or input that shows the problem.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: nask version
+      description: The output of `nask --version`, or the commit you built from.
+      placeholder: "Example: v0.1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Your operating system, and how nask was installed, if you know.
+      placeholder: "Example: Ubuntu 24.04, built from a checkout"
+    validations:
+      required: false
