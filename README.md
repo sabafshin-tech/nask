@@ -127,6 +127,10 @@ an MCP server](wiki/guide/mcp.md) covers client wiring. The reference pages
 under `wiki/reference/` document the command tree, the query grammar, and the
 edit surface, and `wiki/config/` documents every configuration key.
 
+## Feedback and participation
+
+Bug reports, ideas, and questions go through [GitHub Discussions](https://github.com/sabafshin-tech/nask/discussions), where the intake forms ask for what makes a report actionable. Issues and pull requests are restricted to collaborators by design, and [CONTRIBUTING](CONTRIBUTING.md) explains the reasoning and what to expect. Security problems never go in a public discussion: report them privately through [SECURITY.md](SECURITY.md).
+
 ## Status
 
 nask is in beta: the first public release is `v0.1.0-beta.1`. It uses 0.x versioning, and no compatibility promise is made before 1.0: the command line, the vault format, and the MCP surface can all change. There is no published package yet, so the binary is built from a checkout.
