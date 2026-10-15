@@ -392,7 +392,7 @@ pub fn create_doc_with_fields(
     } else {
         vault.docs_dir()
     };
-    let _slug_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
     // number from the existing `docs/adr/ADR-NNNN-*` files and reject
     // duplicate titles. The number is exposed to the template as `adr` so
