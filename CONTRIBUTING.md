@@ -4,7 +4,7 @@ nask is in beta, maintained by one person, and it welcomes bug reports, ideas, a
 
 ## Where reports go
 
-The public intake for nask is [GitHub Discussions](https://github.com/sabafshin-tech/nask/discussions), with a form for each kind of report:
+The public intake for nask is [GitHub Discussions](https://github.com/sabafshin-tech/nask/discussions), where bug reports and ideas have structured forms:
 
 - A bug report — [open a discussion](https://github.com/sabafshin-tech/nask/discussions/new?category=bug-report) in the bug reports category.
 - An idea or feature request — [open a discussion](https://github.com/sabafshin-tech/nask/discussions/new?category=ideas) in the ideas category.
