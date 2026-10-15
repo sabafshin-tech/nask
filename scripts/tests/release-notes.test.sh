@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regression tests for scripts/release-notes.sh: the extraction branch and --shape.
-# Run from the repository root with mise on PATH:
+# Runs as the `release-notes-tests` prek hook; manually, from the repository root:
 #   mise exec -- bash scripts/tests/release-notes.test.sh
 set -euo pipefail
 
