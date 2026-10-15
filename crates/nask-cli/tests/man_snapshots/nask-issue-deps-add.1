@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH NASK-ISSUE-DEPS-ADD 1  "nask 0.1.0-beta.1" "Nask Manual"
+.TH NASK-ISSUE-DEPS-ADD 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
 nask\-issue\-deps\-add \- Add a `blocked_by` edge (the target gains the inverse `blocks` edge; the target must resolve to a live or closed\-archived issue; self\-edges are rejected, other cycles are legal writes — `doctor` flags them)
 .SH SYNOPSIS
@@ -24,4 +24,4 @@ Issue id
 <\fITARGET\fR>
 The blocking issue id (PREFIX\-xxxx; live or closed\-archived — dependency edges are issue\-to\-issue)
 .SH VERSION
-v0.1.0\-beta.1
+v0.0.0

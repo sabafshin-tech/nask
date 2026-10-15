@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH NASK-RESTORE 1  "nask 0.1.0-beta.1" "Nask Manual"
+.TH NASK-RESTORE 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
 nask\-restore \- Restore a trashed doc or issue (the undo of `delete`). The unified CLI face of the MCP `restore` tool: a doc moves back from the vault\*(Aqs trash directory to the docs tree, an issue is rehydrated from its trash archive record. Takes NO version token — the reverse of an already\-tokened delete; immutable full\-snapshot trash records plus the `Exists` guard and the atomic prune that refuses a concurrent re\-trash are the concurrency controls
 .SH SYNOPSIS
@@ -21,4 +21,4 @@ Print version
 <\fITARGET\fR>
 Target reference: the id (or, for a doc, the original stem) of the trashed doc or issue
 .SH VERSION
-v0.1.0\-beta.1
+v0.0.0

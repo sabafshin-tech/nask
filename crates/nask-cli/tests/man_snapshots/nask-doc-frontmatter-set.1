@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH NASK-DOC-FRONTMATTER-SET 1  "nask 0.1.0-beta.1" "Nask Manual"
+.TH NASK-DOC-FRONTMATTER-SET 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
 nask\-doc\-frontmatter\-set \- Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps); `\-\-string` stores it verbatim as a scalar string. `\-` reads the value from stdin. The doc is written through the canonical path (a frontmatter\-only edit moves neither `updated` nor the `## History` entry); a no\-op write (the field already holds the value) touches nothing
 .SH SYNOPSIS
@@ -30,4 +30,4 @@ Frontmatter field name
 <\fIVALUE\fR>
 The value, parsed as YAML — flow scalars, lists, and maps (`[a, b]` stores a list, `3` stores a number). Values that parse to null only because they are comments (`# hash`) are stored as strings
 .SH VERSION
-v0.1.0\-beta.1
+v0.0.0

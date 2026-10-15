@@ -12,6 +12,12 @@
 //! drift, and the workspace test (`xtask/tests/manpages_freshness_test.rs`)
 //! runs the same check under `cargo test --workspace`.
 //!
+//! The goldens freeze the CLI surface, not the release number: the render
+//! substitutes the fixed placeholder version [`GOLDEN_VERSION`] for the
+//! live workspace version in both version sites — the `.TH` source field
+//! and the `VERSION` section — so a release bump does not invalidate all
+//! 140 pages. `nask --version` is the version's own surface.
+//!
 //! Determinism is a hard requirement — the goldens are byte-compared
 //! across machines, and the commit hooks (`end-of-file-fixer`,
 //! `trailing-whitespace`) must leave every page untouched. Rendered bytes
@@ -35,6 +41,12 @@ use std::path::Path;
 /// sibling of the CLI's `tests/help_snapshots/` goldens.
 pub const OUTPUT_DIR: &str = "crates/nask-cli/tests/man_snapshots";
 
+/// The version the goldens render with — a fixed placeholder, never the
+/// live workspace version, so a release bump does not invalidate every
+/// page. Both version sites (the `.TH` source field and the `VERSION`
+/// section) carry this value.
+pub const GOLDEN_VERSION: &str = "0.0.0";
+
 /// One generated page.
 #[derive(Debug)]
 pub struct Page {
@@ -49,24 +61,23 @@ pub struct Page {
 ///
 /// One page per command node — the root and every non-hidden subcommand
 /// at every depth — named `<display name>.1` by `clap_mangen`
-/// (`nask.1`, `nask-doc.1`, `nask-doc-create.1`, …).
+/// (`nask.1`, `nask-doc.1`, `nask-doc-create.1`, …). The version field
+/// renders as the [`GOLDEN_VERSION`] placeholder, never the live
+/// workspace version.
 #[must_use]
 pub fn outputs() -> Vec<Page> {
     let root = nask::cli_command();
-    let version = root
-        .get_version()
-        .unwrap_or(env!("CARGO_PKG_VERSION"))
-        .to_string();
     let mut pages = Vec::new();
-    collect(&root, &version, &mut pages);
+    collect(&root, &mut pages);
     pages.sort_by(|a, b| a.path.cmp(&b.path));
     pages
 }
 
 /// Render `cmd`, then recurse into its non-hidden subcommands.
-fn collect(cmd: &clap::Command, version: &str, out: &mut Vec<Page>) {
+fn collect(cmd: &clap::Command, out: &mut Vec<Page>) {
     let mut built = cmd.clone();
     built.build();
+    built = built.version(GOLDEN_VERSION);
     let subcommands: Vec<clap::Command> = built
         .get_subcommands()
         .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
@@ -78,7 +89,7 @@ fn collect(cmd: &clap::Command, version: &str, out: &mut Vec<Page>) {
         .to_uppercase();
     let man = clap_mangen::Man::new(built)
         .title(title)
-        .source(format!("nask {version}"))
+        .source(format!("nask {GOLDEN_VERSION}"))
         .manual("Nask Manual");
     // `get_filename()` already carries the section suffix (`nask-doc.1`).
     let path = format!("{OUTPUT_DIR}/{}", man.get_filename());
@@ -94,7 +105,7 @@ fn collect(cmd: &clap::Command, version: &str, out: &mut Vec<Page>) {
         bytes: normalize_hook_clean(&raw),
     });
     for subcommand in &subcommands {
-        collect(subcommand, version, out);
+        collect(subcommand, out);
     }
 }
 
