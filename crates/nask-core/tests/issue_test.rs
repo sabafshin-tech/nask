@@ -1725,6 +1725,185 @@ fn concurrent_retitle_with_status_move_scans_the_target_directory() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// A status move writes the issue's current slug into the destination
+/// directory without resolving uniqueness there. An issue that moved away
+/// can therefore move back into a suffix the directory allocated
+/// meanwhile — two files sharing one slug suffix, silently.
+#[test]
+fn a_status_move_into_a_taken_slug_directory_keeps_suffixes_unique() {
+    use std::collections::HashMap;
+
+    let vault = temp_vault("move-into-taken-slug");
+    let now = "2026-10-15T20:00:00Z";
+    let machine = vault.status_machine().expect("status machine");
+
+    // C holds `pooled` in `open`, then moves away.
+    let mut c = create_issue(&vault, "Pooled", None).expect("create C");
+    let token = c.version();
+    let _warning = nask_core::close_guard::set_status(
+        &vault,
+        &mut c,
+        IssueStatus::InProgress,
+        now,
+        &machine,
+        false,
+    )
+    .expect("C moves to in_progress");
+    write_issue_checked(&vault, &c, &token).expect("C's first move writes");
+
+    // D takes `pooled` in `open` while C is away.
+    let mut d = create_issue(&vault, "Other", None).expect("create D");
+    let token = d.version();
+    retitle_issue_checked(&vault, &mut d, "Pooled", now, &token).expect("D retitles to `Pooled`");
+
+    // C moves back into `open`.
+    let mut c = read_issue(&vault, &c.id).expect("re-read C");
+    let token = c.version();
+    let _warning =
+        nask_core::close_guard::set_status(&vault, &mut c, IssueStatus::Open, now, &machine, false)
+            .expect("C moves back to open");
+    write_issue_checked(&vault, &c, &token).expect("C's move-back writes");
+
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(vault.issues_dir().join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "a status move must not leave a shared slug suffix: {collisions:?}"
+    );
+    assert_eq!(seen.len(), 2, "both issues landed in open: {seen:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Moves into one status directory are unbound — a pure move takes no
+/// lock on the destination and resolves nothing there — so concurrent
+/// movers that each hold the same slug in their source directories all
+/// write it into the destination.
+#[test]
+fn concurrent_status_moves_into_one_directory_keep_suffixes_unique() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CREATORS: usize = 13;
+    const MOVERS: usize = 3;
+    const CALLERS: usize = CREATORS + MOVERS;
+    let now = "2026-10-15T20:00:00Z";
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-move-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    // Seed: three issues each holding `pooled`, one per source directory
+    // (the create in `open` vacates before the next seed).
+    let vault = Vault::discover(&root).expect("discover vault");
+    let machine = vault.status_machine().expect("status machine");
+    let mut mover_ids = Vec::with_capacity(MOVERS);
+    for status in [
+        IssueStatus::InProgress,
+        IssueStatus::Blocked,
+        IssueStatus::Deferred,
+    ] {
+        let mut issue = create_issue(&vault, "Pooled", None).expect("seed create");
+        let token = issue.version();
+        let _warning =
+            nask_core::close_guard::set_status(&vault, &mut issue, status, now, &machine, false)
+                .expect("seed move");
+        write_issue_checked(&vault, &issue, &token).expect("seed write");
+        mover_ids.push(issue.id);
+    }
+    drop(vault);
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for slot in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        let id = mover_ids.get(slot).cloned();
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            if let Some(id) = id {
+                let machine = vault.status_machine().expect("status machine");
+                let mut issue = read_issue(&vault, &id).expect("read issue");
+                let token = issue.version();
+                start.wait();
+                let _warning = nask_core::close_guard::set_status(
+                    &vault,
+                    &mut issue,
+                    IssueStatus::Open,
+                    now,
+                    &machine,
+                    false,
+                )?;
+                write_issue_checked(&vault, &issue, &token)?;
+            } else {
+                start.wait();
+                create_issue(&vault, "Pooled", None)?;
+            }
+            Ok::<(), IssueError>(())
+        }));
+    }
+    let results: Vec<Result<(), IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "a concurrent move burst must not fail: {failures:?}"
+    );
+
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent moves shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn create_issue_rejects_empty_title() {
     let vault = temp_vault("empty-title");
