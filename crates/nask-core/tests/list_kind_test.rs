@@ -20,6 +20,8 @@
 )]
 
 use std::fs;
+use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use nask_core::{
     doc,
@@ -38,30 +40,93 @@ fn temp_vault(name: &str) -> Vault {
     Vault::init(&root, "NASK").expect("vault init")
 }
 
-/// An in-memory issue with the given type/status/labels (no file
-/// writes — `filter_issues` operates on the parsed pool).
+/// The pool template issue: created once in the shared pool vault and
+/// cloned per call.
 ///
 /// The pool vault is process-scoped and shared by every test in this binary,
 /// so it deliberately builds its path from the containment root without the
 /// thread-registered cleanup: a registration would reap the pool when the
-/// first creating test thread exits, racing its concurrent users.
+/// first creating test thread exits, racing its concurrent users. Creating
+/// per call would race the slug allocator too, whose scan-then-write window
+/// two callers can enter together.
+static POOLED_TEMPLATE: LazyLock<issue::Issue> = LazyLock::new(|| {
+    let vault = Vault::init(&pool_vault_root(), "NASK").expect("pool vault init");
+    issue::create_issue(&vault, "Pooled", None).expect("create issue")
+});
+
+/// The process-scoped pool vault every pooled issue shares.
+fn pool_vault_root() -> PathBuf {
+    nask_core::test_support::scratch_root()
+        .join(format!("nask-listkind-pool-{}", std::process::id()))
+}
+
+/// An in-memory issue with the given type/status/labels (no file
+/// writes — `filter_issues` operates on the parsed pool): a clone of the
+/// shared pool template.
 fn pooled_issue(id: &str, issue_type: &str, status: IssueStatus, labels: &[&str]) -> issue::Issue {
-    let mut issue = issue::create_issue(
-        &Vault::init(
-            &nask_core::test_support::scratch_root()
-                .join(format!("nask-listkind-pool-{}", std::process::id())),
-            "NASK",
-        )
-        .expect("pool vault init"),
-        "Pooled",
-        None,
-    )
-    .expect("create issue");
+    let mut issue = POOLED_TEMPLATE.clone();
     issue.id = id.to_string();
     issue.r#type = issue_type.to_string();
     issue.status = status;
     issue.labels = labels.iter().map(|label| (*label).to_string()).collect();
     issue
+}
+
+/// The pool vault is shared by every test thread in this binary, so
+/// concurrent `pooled_issue` callers must never collide: every call
+/// returns its own issue, and the shared vault never ends up with two
+/// issue files carrying the same slug suffix.
+#[test]
+fn pooled_issue_creation_is_race_free_under_concurrency() {
+    use std::collections::HashMap;
+    use std::sync::Barrier;
+    use std::thread;
+
+    const CALLERS: usize = 32;
+    let start = Barrier::new(CALLERS);
+    thread::scope(|scope| {
+        for _ in 0..CALLERS {
+            let start = &start;
+            scope.spawn(move || {
+                // Enter the shared pool path together, the way parallel
+                // tests in one binary do.
+                start.wait();
+                let issue = pooled_issue("NASK-race01", "task", IssueStatus::Open, &["ui"]);
+                assert_eq!(issue.id, "NASK-race01");
+                assert_eq!(issue.r#type, "task");
+                assert_eq!(issue.status, IssueStatus::Open);
+                assert_eq!(issue.labels, vec!["ui".to_string()]);
+            });
+        }
+    });
+
+    // `<PREFIX>-<6-base36>-<slug>.md`: the slug suffix must be unique
+    // across the pool, however the creates interleaved.
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    for entry in fs::read_dir(pool_vault_root().join("issues").join("open")).expect("pool open dir")
+    {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            duplicates.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        duplicates.is_empty(),
+        "concurrent creates shared a slug: {duplicates:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
