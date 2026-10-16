@@ -2086,6 +2086,11 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
 /// completed (the frontmatter category written) — only a doc whose path
 /// AND frontmatter already agree is a no-op.
 ///
+/// The destination check and the move run under the destination
+/// directory's flock (`research/<category>` — the name namespace the move
+/// lands in), acquired before the source file's lock: directory keys
+/// precede file keys.
+///
 /// # Errors
 ///
 /// - [`DocError::NotFound`] when nothing matches `id_or_path`.
@@ -2106,16 +2111,19 @@ pub fn set_doc_category(
         return Err(DocError::CategoryType(doc_type));
     }
     validate_category(category)?;
+    // The move lands in `research/<category>`: acquire the destination
+    // directory's flock first (the name namespace the file lands in —
+    // directory keys precede file keys), then the source file's, and hold
+    // both across the destination check and the move.
+    let target_dir = vault.docs_dir().join("research").join(category);
+    let dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
+    let file_lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
     let file_name = doc
         .path
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
-    let target = vault
-        .docs_dir()
-        .join("research")
-        .join(category)
-        .join(file_name);
+    let target = target_dir.join(file_name);
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
     // must leave the vault untouched — no inbound rewrite, no move. The
@@ -2127,12 +2135,17 @@ pub fn set_doc_category(
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written (the retry completes the
         // operation) — the path alone must never short-circuit to Ok.
+        // The in-place write takes no directory key and re-acquires this
+        // path's file lock, so release both guards first: a second flock
+        // on the same key from this process would deadlock.
         if doc.field_str("category").as_deref() == Some(category) {
             return Ok(CategoryChange {
                 from: doc.path.clone(),
                 to: doc.path,
             });
         }
+        drop(file_lock);
+        drop(dir_lock);
         write_doc_text(vault, &target.display().to_string(), &with_category)?;
         return Ok(CategoryChange {
             from: doc.path.clone(),
@@ -2182,9 +2195,10 @@ pub fn set_doc_category(
 /// inner write cannot produce a lost update (the inner write holds the
 /// target lock and re-checks the token).
 ///
-/// The inbound-link rewrite cycle runs inside the same lock, with the
-/// same all-or-nothing semantics as the rename: a stale inbound token
-/// blocks the move with no inbound file written.
+/// The inbound-link rewrite cycle runs under the same destination-directory
+/// and source-file flocks, with the same all-or-nothing semantics as the
+/// rename: a stale inbound token blocks the move with no inbound file
+/// written.
 ///
 /// # Errors
 ///
@@ -2225,7 +2239,15 @@ fn set_doc_category_checked_inner(
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
     validate_version(&doc, expected_version)?;
-    let lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
+    // The move lands in `research/<category>`: acquire the destination
+    // directory's flock first (the name namespace the file lands in —
+    // directory keys precede file keys), then the source file's. The
+    // category is validated first so the key is only derived from a safe
+    // single path segment.
+    validate_category(category)?;
+    let target_dir = vault.docs_dir().join("research").join(category);
+    let dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
+    let file_lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
     // Re-read under the lock so the version check and the move bind to
     // the same file the lock is held for; re-resolution would otherwise
     // let a concurrent rename bind the move to a different file.
@@ -2235,17 +2257,12 @@ fn set_doc_category_checked_inner(
     if doc_type != "research-note" {
         return Err(DocError::CategoryType(doc_type));
     }
-    validate_category(category)?;
     let file_name = doc
         .path
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
-    let target = vault
-        .docs_dir()
-        .join("research")
-        .join(category)
-        .join(file_name);
+    let target = target_dir.join(file_name);
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
     // must leave the vault untouched — no inbound rewrite, no move, no
@@ -2257,16 +2274,18 @@ fn set_doc_category_checked_inner(
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written under the caller's token (the
         // retry completes the operation) — the path alone must never
-        // short-circuit to Ok. The checked writer re-acquires this
-        // path's lock, so release ours first: a second flock on the
-        // same key from this process would deadlock.
+        // short-circuit to Ok. The in-place write takes no directory key
+        // and the checked writer re-acquires this path's file lock, so
+        // release both guards first: a second flock on the same key from
+        // this process would deadlock.
         if doc.field_str("category").as_deref() == Some(category) {
             return Ok(CategoryChange {
                 from: doc.path.clone(),
                 to: doc.path,
             });
         }
-        drop(lock);
+        drop(file_lock);
+        drop(dir_lock);
         write_doc_text_checked(
             vault,
             &doc.path.display().to_string(),
@@ -2340,6 +2359,12 @@ fn set_doc_category_checked_inner(
 /// stem resolve by the path the caller named; the unrelated sibling
 /// is untouched.
 ///
+/// The destination check and the move run under the destination
+/// directory's flock (the docs root — the name namespace the new stem
+/// allocates in), acquired before the source file's lock: directory keys
+/// precede file keys, so a concurrent landing of the same stem either
+/// observes this file or refuses loudly.
+///
 /// # Errors
 ///
 /// - [`DocError::NotFound`] when `id_or_path` resolves to no doc.
@@ -2367,9 +2392,14 @@ pub fn doc_rename_checked(
         ));
     }
     validate_version(&current, expected_version)?;
-    // Acquire the per-target lock and re-read so the rename and the
-    // final version check bind to the same file the lock is held for.
-    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
+    // The rename lands at `docs/<stem>.md`: acquire the destination
+    // directory's flock first (the name namespace the file lands in —
+    // directory keys precede file keys), then the source file's, and
+    // re-read so the rename and the final version check bind to the same
+    // file the lock is held for. The destination `exists` refusal below
+    // is binding under the directory hold.
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, &vault.docs_dir())?;
+    let _file_lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
     let current = read_doc(vault, &current.path.display().to_string())?;
     validate_version(&current, expected_version)?;
 

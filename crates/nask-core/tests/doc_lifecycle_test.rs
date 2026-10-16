@@ -406,6 +406,206 @@ fn concurrent_same_name_deletes_keep_every_record() {
 }
 
 #[test]
+fn concurrent_renames_to_one_stem_leave_one_winner() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-rename-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    let alpha = doc::create_doc(&vault, "doc", "Alpha One", None).unwrap();
+    let bravo = doc::create_doc(&vault, "doc", "Bravo Two", None).unwrap();
+    let alpha_text = fs::read_to_string(&alpha.path).unwrap();
+    let bravo_text = fs::read_to_string(&bravo.path).unwrap();
+    let alpha_token = doc::read_doc(&vault, &alpha.path.display().to_string())
+        .unwrap()
+        .version();
+    let bravo_token = doc::read_doc(&vault, &bravo.path.display().to_string())
+        .unwrap()
+        .version();
+
+    let start = Arc::new(Barrier::new(2));
+    let callers = [
+        (alpha.path.clone(), alpha_token),
+        (bravo.path.clone(), bravo_token),
+    ]
+    .into_iter()
+    .map(|(path, token)| {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::doc_rename_checked(&vault, &path.display().to_string(), "collision", &token)
+        })
+    })
+    .collect::<Vec<_>>();
+    let results: Vec<Result<std::path::PathBuf, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let destination = vault.docs_dir().join("collision.md");
+    let wins: Vec<&std::path::PathBuf> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect();
+    let losses: Vec<&DocError> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .collect();
+    assert_eq!(wins.len(), 1, "exactly one rename may land: {results:?}");
+    assert_eq!(losses.len(), 1, "the other must refuse loudly: {results:?}");
+    assert_eq!(
+        wins[0], &destination,
+        "the winner lands at the contested path"
+    );
+    match losses[0] {
+        DocError::Exists(path) => {
+            assert_eq!(path, &destination, "the refusal names the occupied path");
+        }
+        other => panic!("expected a loud Exists, got {other:?}"),
+    }
+    assert!(destination.is_file(), "one file at the contested path");
+
+    // The loser stays at its source path with its bytes intact; the
+    // winner's content is the file at the destination.
+    let alpha_gone = !alpha.path.exists();
+    let bravo_gone = !bravo.path.exists();
+    assert_ne!(alpha_gone, bravo_gone, "exactly one source file was moved");
+    let (winner_text, loser_path, loser_text) = if alpha_gone {
+        (&alpha_text, &bravo.path, &bravo_text)
+    } else {
+        (&bravo_text, &alpha.path, &alpha_text)
+    };
+    assert_eq!(
+        fs::read_to_string(&destination).unwrap(),
+        *winner_text,
+        "the winner's content is intact"
+    );
+    assert!(
+        loser_path.is_file(),
+        "the loser is still at its source path"
+    );
+    assert_eq!(
+        fs::read_to_string(loser_path).unwrap(),
+        *loser_text,
+        "the loser's bytes are intact"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rename_and_create_landing_the_same_stem_agree() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-rename-create-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    // The source doc carries the same title the create will use, so the
+    // collision takes the loud same-title `Exists` arm (never the
+    // different-title id fallback), whichever op lands second.
+    let source = write_doc_at(
+        &vault,
+        "docs/alpha-one.md",
+        "NASK-renameA",
+        "Shared Stem",
+        None,
+    );
+    // Inbound linkers widen the rename's destination-check-to-move window
+    // (the graph plan and the per-file rewrites run inside it), so the
+    // create's path check genuinely lands inside the rename's window.
+    for index in 0..6 {
+        write_doc_at(
+            &vault,
+            &format!("docs/inbound-{index}.md"),
+            &format!("NASK-inb{index:03}"),
+            &format!("Inbound {index}"),
+            Some("[[alpha-one]]"),
+        );
+    }
+    let source_text = fs::read_to_string(&source).unwrap();
+    let token = doc::read_doc(&vault, &source.display().to_string())
+        .unwrap()
+        .version();
+
+    let start = Arc::new(Barrier::new(2));
+    let rename_root = root.clone();
+    let rename_start = Arc::clone(&start);
+    let rename_source = source.display().to_string();
+    let renamer = thread::spawn(move || {
+        let vault = Vault::discover(&rename_root).expect("discover vault");
+        rename_start.wait();
+        doc::doc_rename_checked(&vault, &rename_source, "shared-stem", &token)
+    });
+    let create_root = root.clone();
+    let create_start = Arc::clone(&start);
+    let creator = thread::spawn(move || {
+        let vault = Vault::discover(&create_root).expect("discover vault");
+        create_start.wait();
+        doc::create_doc(&vault, "doc", "Shared Stem", None)
+    });
+
+    let rename_result = renamer.join().expect("renamer thread");
+    let create_result = creator.join().expect("creator thread");
+    let target = vault.docs_dir().join("shared-stem.md");
+
+    let wins = usize::from(rename_result.is_ok()) + usize::from(create_result.is_ok());
+    assert_eq!(
+        wins, 1,
+        "exactly one of rename/create may land: rename={rename_result:?} create={create_result:?}"
+    );
+    for error in [rename_result.as_ref().err(), create_result.as_ref().err()]
+        .into_iter()
+        .flatten()
+    {
+        match error {
+            DocError::Exists(path) => {
+                assert_eq!(path, &target, "the refusal names the contested path");
+            }
+            other => panic!("expected a loud Exists, got {other:?}"),
+        }
+    }
+    assert!(target.is_file(), "one file at the contested path");
+    if rename_result.is_ok() {
+        // The rename landed: the source moved to the contested path and
+        // the create refused without writing.
+        assert!(!source.exists(), "the renamed source is gone");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            source_text,
+            "the renamed file's content is intact"
+        );
+    } else {
+        // The create landed: the source is untouched and the contested
+        // file is the created doc.
+        assert!(
+            source.is_file(),
+            "the source stays put when the create wins"
+        );
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            source_text,
+            "the source's bytes are intact"
+        );
+        let created = doc::read_doc(&vault, &target.display().to_string()).unwrap();
+        assert_ne!(
+            created.field_str("id").as_deref(),
+            Some("NASK-renameA"),
+            "the contested file is the created doc, not the source"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn body_override_bypasses_template() {
     let vault = init_vault("body-override");
     let doc = doc::create_doc(&vault, "doc", "Direct", Some("custom body line\n")).unwrap();
@@ -1494,6 +1694,104 @@ fn category_set_target_exists_errors() {
     // The original file is untouched.
     assert!(note.path.is_file());
     fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn concurrent_category_moves_into_one_category_keep_one_name() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-category-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    let alpha =
+        doc::create_doc_with(&vault, "research-note", "Pooled Move", None, Some("cat-a")).unwrap();
+    let bravo =
+        doc::create_doc_with(&vault, "research-note", "Pooled Move", None, Some("cat-b")).unwrap();
+    let alpha_text = fs::read_to_string(&alpha.path).unwrap();
+    let bravo_text = fs::read_to_string(&bravo.path).unwrap();
+    let alpha_token = doc::read_doc(&vault, &alpha.path.display().to_string())
+        .unwrap()
+        .version();
+    let bravo_token = doc::read_doc(&vault, &bravo.path.display().to_string())
+        .unwrap()
+        .version();
+
+    let start = Arc::new(Barrier::new(2));
+    let callers = [
+        (alpha.path.clone(), alpha_token),
+        (bravo.path.clone(), bravo_token),
+    ]
+    .into_iter()
+    .map(|(path, token)| {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::set_doc_category_checked(&vault, &path.display().to_string(), &token, "target")
+        })
+    })
+    .collect::<Vec<_>>();
+    let results: Vec<Result<doc::CategoryChange, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let target = vault.docs_dir().join("research/target/pooled-move.md");
+    let wins: Vec<&doc::CategoryChange> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect();
+    let losses: Vec<&DocError> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .collect();
+    assert_eq!(wins.len(), 1, "exactly one move may land: {results:?}");
+    assert_eq!(losses.len(), 1, "the other must refuse loudly: {results:?}");
+    assert_eq!(
+        wins[0].to, target,
+        "the winner lands in the target category"
+    );
+    match losses[0] {
+        DocError::Exists(path) => {
+            assert_eq!(path, &target, "the refusal names the occupied path");
+        }
+        other => panic!("expected a loud Exists, got {other:?}"),
+    }
+
+    // Both files present: the winner moved, the loser is at its source.
+    assert!(target.is_file(), "one file at the contested name");
+    let alpha_gone = !alpha.path.exists();
+    let bravo_gone = !bravo.path.exists();
+    assert_ne!(alpha_gone, bravo_gone, "exactly one source file was moved");
+    let (winner_id, loser_path, loser_text) = if alpha_gone {
+        (alpha.field_str("id").unwrap(), &bravo.path, &bravo_text)
+    } else {
+        (bravo.field_str("id").unwrap(), &alpha.path, &alpha_text)
+    };
+    assert!(
+        loser_path.is_file(),
+        "the loser is still at its source path"
+    );
+    assert_eq!(
+        fs::read_to_string(loser_path).unwrap(),
+        *loser_text,
+        "the loser's bytes are intact"
+    );
+    let moved = fs::read_to_string(&target).unwrap();
+    assert!(
+        moved.contains("category: \"target\""),
+        "the moved file carries the new category: {moved}"
+    );
+    assert!(
+        moved.contains(winner_id.as_str()),
+        "the moved file keeps the winner's identity"
+    );
+    fs::remove_dir_all(&root).ok();
 }
 
 /// Write a research-note carrying a hand-written complex (sequence) key —
