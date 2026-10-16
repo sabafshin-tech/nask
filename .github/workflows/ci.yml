@@ -5,6 +5,8 @@ name: ci
   pull_request:
     branches: [main]
 permissions: {}
+env:
+  GIT_TERMINAL_PROMPT: 0
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -24,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Free disk space
         run: |
