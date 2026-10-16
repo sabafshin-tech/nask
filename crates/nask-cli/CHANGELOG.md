@@ -1,4 +1,36 @@
 
+## [0.1.0-beta.2] - 2026-11-16
+
+
+
+### Bug Fixes
+
+
+- *(core)* Bind the create slug allocation to its write under the vault flock ([#61](https://github.com/sabafshin-tech/nask/pull/61))
+- *(core)* Bind doc create's path allocation to its write under the docs-directory flock ([#64](https://github.com/sabafshin-tech/nask/pull/64))
+- *(core)* Keep every trashed doc via verified trash naming and locked restore keys ([#65](https://github.com/sabafshin-tech/nask/pull/65))
+- *(core)* Acquire a move transaction's whole file-key set in one ascending pass ([#68](https://github.com/sabafshin-tech/nask/pull/68))
+- *(core)* Bind the retitle slug scan to its write under the status-directory flock ([#63](https://github.com/sabafshin-tech/nask/pull/63))
+- *(core)* Resolve move slugs under the destination status-directory flock ([#66](https://github.com/sabafshin-tech/nask/pull/66))
+
+
+### Dependencies
+
+
+- *(deps)* Pin patched versions for audit findings ([#76](https://github.com/sabafshin-tech/nask/pull/76))
+
+
+### Documentation
+
+
+- *(nask)* Author the README and re-enable the quick-start check ([#54](https://github.com/sabafshin-tech/nask/pull/54))
+
+
+### Testing
+
+
+- *(core)* Create the pooled issue fixture once to remove the slug race ([#59](https://github.com/sabafshin-tech/nask/pull/59)) ([#54](https://github.com/sabafshin-tech/nask/pull/54))
+
 ## [0.1.0-beta.1] - 2026-10-15
 
 
