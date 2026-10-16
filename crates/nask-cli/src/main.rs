@@ -5744,13 +5744,15 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             //
             // The retitle runs at the write site so its slug scan sees the
             // directory the file lands in (a same-call status move included)
-            // and the write sits inside the retitle's critical section.
+            // and the write sits inside the retitle's critical section; a
+            // move without a retitle runs the placement entry, which settles
+            // the destination slug directory's namespace under its lock.
             match title.as_deref() {
                 Some(title) => {
                     issue::retitle_issue_checked(&vault, &mut issue, title, &now, &expect_version)?;
                 }
                 None => {
-                    issue::write_issue_checked(&vault, &issue, &expect_version)?;
+                    issue::write_issue_placed_checked(&vault, &mut issue, &expect_version)?;
                 }
             }
             println!("{} {}", issue.id, issue.title);
