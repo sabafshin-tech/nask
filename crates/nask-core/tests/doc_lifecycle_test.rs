@@ -1794,6 +1794,299 @@ fn concurrent_category_moves_into_one_category_keep_one_name() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// One mover's report: which op it was, the doc's source path, and
+/// whether it landed (`Ok`) or refused loudly (`Err`).
+type MoverOutcome = (&'static str, std::path::PathBuf, Result<(), DocError>);
+
+/// A vault with two mutually linked docs and `linkers` further files that
+/// link to A. Returns the vault and the two docs' source paths.
+fn mutually_linked_move_vault(linkers: usize) -> (Vault, std::path::PathBuf, std::path::PathBuf) {
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-move-deadlock-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    let alpha = write_doc_at(
+        &vault,
+        "docs/deadlock-a.md",
+        "NASK-dlka01",
+        "Deadlock A",
+        Some("[B](research/cat-z/deadlock-b.md)"),
+    );
+    let bravo = write_research_note_at(
+        &vault,
+        "docs/research/cat-z/deadlock-b.md",
+        "NASK-dlkb02",
+        "Deadlock B",
+        "cat-z",
+        Some("[A](../../deadlock-a.md)"),
+    );
+    for index in 0..linkers {
+        write_doc_at(
+            &vault,
+            &format!("docs/linker-{index:02}.md"),
+            &format!("NASK-dlkl{index:02}"),
+            &format!("Linker {index:02}"),
+            Some("[A](deadlock-a.md)"),
+        );
+    }
+    (vault, alpha, bravo)
+}
+
+/// Assert the pair's landing split: at least one move landed, every loser
+/// refused loudly and kept its source bytes, and no link dangles.
+fn assert_move_pair_outcome(
+    vault: &Vault,
+    alpha: &std::path::Path,
+    bravo: &std::path::Path,
+    outcomes: &[MoverOutcome],
+) {
+    let landed = outcomes
+        .iter()
+        .filter(|(_, _, result)| result.is_ok())
+        .count();
+    assert!(landed >= 1, "at least one move must land: {outcomes:?}");
+    for (label, source, result) in outcomes {
+        let Err(error) = result else {
+            continue;
+        };
+        let loud = matches!(
+            error,
+            DocError::NotFound(_) | DocError::Precondition(_) | DocError::Exists(_)
+        );
+        assert!(loud, "{label} must lose loudly, got {error:?}");
+        assert!(
+            source.is_file(),
+            "{label} lost but left its source path ({} missing)",
+            source.display()
+        );
+    }
+
+    let renamed = vault.docs_dir().join("deadlock-a2.md");
+    let moved = vault.docs_dir().join("research/cat-y/deadlock-b.md");
+    let rename_landed = outcomes
+        .iter()
+        .any(|(label, _, result)| *label == "rename" && result.is_ok());
+    let category_landed = outcomes
+        .iter()
+        .any(|(label, _, result)| *label == "category" && result.is_ok());
+    if rename_landed {
+        assert!(renamed.is_file(), "the rename landed at its destination");
+        assert!(!alpha.exists(), "the rename left no copy at the source");
+    } else {
+        assert!(alpha.is_file(), "the aborted rename kept its source");
+    }
+    if category_landed {
+        assert!(
+            moved.is_file(),
+            "the category move landed at its destination"
+        );
+        assert!(
+            !bravo.exists(),
+            "the category move left no copy at the source"
+        );
+    } else {
+        assert!(bravo.is_file(), "the aborted move kept its source");
+    }
+
+    // Whatever the split, every link must resolve: an aborted op writes
+    // nothing, and a landed op repoints every inbound link first.
+    let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+    let dangling = graph.dangling();
+    assert!(
+        dangling.is_empty(),
+        "no link may dangle after the pair: {dangling:?}"
+    );
+}
+
+/// A rename of A and a category move of B, where each doc links to the
+/// other, are the ABBA pair: the rename's inbound batch names B and the
+/// category move's inbound batch names A, so taking the batch keys in plan
+/// order after the source key acquires the same two file keys in opposite
+/// orders. The transaction acquires its whole file-key set in one ascending
+/// pass instead, so the pair serialises.
+///
+/// A deadlocked op blocks in `flock` with no timeout, so this test cannot
+/// `join()`: each mover reports over a channel and a receive timeout fails
+/// the test rather than hanging the binary. This is the repetition-based
+/// regression signal; the deterministic proof of the acquisition order is
+/// the `transaction_file_keys` unit test.
+#[test]
+fn concurrent_rename_and_category_on_mutually_linked_docs_do_not_deadlock() {
+    use std::sync::mpsc;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Duration;
+
+    let (vault, alpha, bravo) = mutually_linked_move_vault(32);
+    let alpha_token = doc::read_doc(&vault, &alpha.display().to_string())
+        .unwrap()
+        .version();
+    let bravo_token = doc::read_doc(&vault, &bravo.display().to_string())
+        .unwrap()
+        .version();
+
+    let (sender, receiver) = mpsc::channel::<MoverOutcome>();
+    let start = Arc::new(Barrier::new(2));
+    let rename = {
+        let root = vault.root.clone();
+        let start = Arc::clone(&start);
+        let sender = sender.clone();
+        let alpha = alpha.clone();
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            let result = doc::doc_rename_checked(
+                &vault,
+                &alpha.display().to_string(),
+                "deadlock-a2",
+                &alpha_token,
+            )
+            .map(|_| ());
+            sender.send(("rename", alpha, result)).ok();
+        })
+    };
+    let category = {
+        let root = vault.root.clone();
+        let start = Arc::clone(&start);
+        let sender = sender.clone();
+        let bravo = bravo.clone();
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            let result = doc::set_doc_category_checked(
+                &vault,
+                &bravo.display().to_string(),
+                &bravo_token,
+                "cat-y",
+            )
+            .map(|_| ());
+            sender.send(("category", bravo, result)).ok();
+        })
+    };
+    drop(sender);
+
+    let mut outcomes: Vec<MoverOutcome> = Vec::new();
+    for _ in 0..2 {
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(outcome) => outcomes.push(outcome),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("deadlock: a move blocked in flock past the 30 s bound");
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("a mover thread panicked before reporting");
+            }
+        }
+    }
+    rename.join().expect("rename thread");
+    category.join().expect("category thread");
+
+    assert_move_pair_outcome(&vault, &alpha, &bravo, &outcomes);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The no-op control for the ordered pass: A links to B by an unambiguous
+/// stem wikilink, so the category move's rewrite of A is byte-identical and
+/// A drops out of the move's plan. The two ops then touch disjoint file
+/// keys and must both succeed — the ordered pass must not turn a no-op
+/// inbound entry into a false rejection.
+#[test]
+fn rename_and_category_with_a_noop_rewrite_both_succeed() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let root =
+        nask_core::test_support::scratch_path(format!("nask-doc-move-noop-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    let alpha = write_doc_at(
+        &vault,
+        "docs/noop-a.md",
+        "NASK-noopa1",
+        "Noop A",
+        Some("[[noop-b]]"),
+    );
+    let bravo = write_research_note_at(
+        &vault,
+        "docs/research/cat-z/noop-b.md",
+        "NASK-noopb2",
+        "Noop B",
+        "cat-z",
+        None,
+    );
+    for index in 0..8 {
+        write_doc_at(
+            &vault,
+            &format!("docs/noop-linker-{index:02}.md"),
+            &format!("NASK-noopl{index:02}"),
+            &format!("Noop Linker {index:02}"),
+            Some("[A](noop-a.md)"),
+        );
+    }
+    let alpha_token = doc::read_doc(&vault, &alpha.display().to_string())
+        .unwrap()
+        .version();
+    let bravo_token = doc::read_doc(&vault, &bravo.display().to_string())
+        .unwrap()
+        .version();
+
+    let start = Arc::new(Barrier::new(2));
+    let rename = {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::doc_rename_checked(
+                &vault,
+                &alpha.display().to_string(),
+                "noop-a2",
+                &alpha_token,
+            )
+        })
+    };
+    let category = {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            start.wait();
+            doc::set_doc_category_checked(
+                &vault,
+                &bravo.display().to_string(),
+                &bravo_token,
+                "cat-y",
+            )
+        })
+    };
+    let renamed = rename.join().expect("rename thread");
+    let moved = category.join().expect("category thread");
+    assert!(
+        renamed.is_ok(),
+        "the rename must land despite the no-op inbound entry: {renamed:?}"
+    );
+    assert!(
+        moved.is_ok(),
+        "the category move must land despite the no-op inbound entry: {moved:?}"
+    );
+    assert!(
+        vault.docs_dir().join("noop-a2.md").is_file(),
+        "the renamed doc is at its destination"
+    );
+    assert!(
+        vault.docs_dir().join("research/cat-y/noop-b.md").is_file(),
+        "the moved doc is at its destination"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let dangling = graph.dangling();
+    assert!(
+        dangling.is_empty(),
+        "no link may dangle after the pair: {dangling:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Write a research-note carrying a hand-written complex (sequence) key —
 /// a frontmatter entry the canonical re-render is lossy for. `category`
 /// is `None` for the absent-field variant.

@@ -1183,7 +1183,23 @@ fn write_doc_text_with_version(
 ) -> Result<Doc, DocError> {
     let current = read_doc(vault, id_or_path)?;
     let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
-    let current = read_doc(vault, &current.path.display().to_string())?;
+    write_doc_text_with_version_lockheld(vault, &current.path, expected_version, text)
+}
+
+/// The lock-held body of [`write_doc_text_with_version`]: re-reads `path`,
+/// validates the caller's token against the bytes now on disk, and
+/// replaces them atomically.
+///
+/// The caller already holds `path`'s file key and this writer must not
+/// re-acquire it: a second `flock` on the same key from this process
+/// blocks forever.
+fn write_doc_text_with_version_lockheld(
+    vault: &Vault,
+    path: &Path,
+    expected_version: Option<&str>,
+    text: &str,
+) -> Result<Doc, DocError> {
+    let current = read_doc(vault, &path.display().to_string())?;
     if let Some(expected_version) = expected_version {
         validate_version(&current, expected_version)?;
     }
@@ -1202,7 +1218,7 @@ fn write_doc_text_with_version(
                 // check: the caller's token against the bytes
                 // that won the race.
                 if let Err(precondition) =
-                    crate::mutation::check(&actual, Some(expected), id_or_path)
+                    crate::mutation::check(&actual, Some(expected), &path.display().to_string())
                 {
                     return Err(DocError::Precondition(precondition));
                 }
@@ -1498,14 +1514,27 @@ pub fn write_doc_body_checked(
 ) -> Result<Doc, DocError> {
     let current = read_doc(vault, id_or_path)?;
     validate_version(&current, expected_version)?;
-    let mut parsed = current.doc.clone();
+    let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
+    write_doc_body_checked_lockheld(vault, &current.path, expected_version, body)
+}
+
+/// The lock-held body of [`write_doc_body_checked`]: re-reads `path`,
+/// validates the token, replaces the body, and writes the re-rendered
+/// document through [`write_doc_text_with_version_lockheld`].
+///
+/// The caller already holds `path`'s file key and this writer must not
+/// re-acquire it.
+fn write_doc_body_checked_lockheld(
+    vault: &Vault,
+    path: &Path,
+    expected_version: &str,
+    body: &str,
+) -> Result<Doc, DocError> {
+    let current = read_doc(vault, &path.display().to_string())?;
+    validate_version(&current, expected_version)?;
+    let mut parsed = current.doc;
     parsed.body = body.to_string();
-    write_doc_text_checked(
-        vault,
-        &current.path.display().to_string(),
-        expected_version,
-        &parsed.to_markdown(),
-    )
+    write_doc_text_with_version_lockheld(vault, path, Some(expected_version), &parsed.to_markdown())
 }
 
 /// The result of converting one foreign doc into a nask doc.
@@ -2086,10 +2115,13 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
 /// completed (the frontmatter category written) — only a doc whose path
 /// AND frontmatter already agree is a no-op.
 ///
-/// The destination check and the move run under the destination
-/// directory's flock (`research/<category>` — the name namespace the move
-/// lands in), acquired before the source file's lock: directory keys
-/// precede file keys.
+/// The destination directory's flock (`research/<category>` — the name
+/// namespace the move lands in) is held from before the destination
+/// check. After the plan, the transaction acquires its whole file-key
+/// set in one ascending pass — the source file, the destination file,
+/// and every planned inbound doc or plain-Markdown target — and holds it
+/// to the end; the source is re-read under it, and the writers inside
+/// the transaction never re-acquire a held key.
 ///
 /// # Errors
 ///
@@ -2113,11 +2145,10 @@ pub fn set_doc_category(
     validate_category(category)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
-    // directory keys precede file keys), then the source file's, and hold
-    // both across the destination check and the move.
+    // directory keys precede file keys), and hold it across the
+    // destination check and the move.
     let target_dir = vault.docs_dir().join("research").join(category);
     let dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
-    let file_lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
     let file_name = doc
         .path
         .file_name()
@@ -2135,16 +2166,16 @@ pub fn set_doc_category(
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written (the retry completes the
         // operation) — the path alone must never short-circuit to Ok.
-        // The in-place write takes no directory key and re-acquires this
-        // path's file lock, so release both guards first: a second flock
-        // on the same key from this process would deadlock.
+        // The in-place write takes no directory key and acquires this
+        // path's file key; the transaction's file pass runs after this
+        // arm, so only the directory guard must be released — the file
+        // key is not held yet.
         if doc.field_str("category").as_deref() == Some(category) {
             return Ok(CategoryChange {
                 from: doc.path.clone(),
                 to: doc.path,
             });
         }
-        drop(file_lock);
         drop(dir_lock);
         write_doc_text(vault, &target.display().to_string(), &with_category)?;
         return Ok(CategoryChange {
@@ -2169,17 +2200,38 @@ pub fn set_doc_category(
         &graph_normalize_path(vault, &doc.path),
         &graph_normalize_path(vault, &target),
     )?;
-    apply_inbound_rewrites(vault, &rewrites)?;
+    // Acquire the transaction's whole file-key set in ONE ascending,
+    // deduplicated pass — the source file, the destination file, and
+    // every planned inbound doc or plain-Markdown target — and hold it
+    // to the end. Acquiring the batch's keys in plan order after the
+    // source key would let two concurrent moves take the same two keys
+    // in opposite orders and block forever.
+    let _file_keys =
+        crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
+    // Re-read the source under its held key so the move binds to the
+    // file the pass guards; a concurrent move of the source surfaces as a
+    // loud miss before any rewrite commits.
+    let doc = read_doc(vault, &doc.path.display().to_string())?;
+    // The destination checks bind under the destination directory's key
+    // and the destination file's key. Re-checking before the batch keeps
+    // an occupied destination from committing rewrites first.
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
+    apply_inbound_rewrites_locked(vault, &rewrites)?;
     // Move next, then write the category-updated candidate through the
-    // canonical write path, writing through the RESOLVED TARGET PATH.
-    // Resolution step 1 (the exact path, absolute under docs/) is
-    // deterministic; re-resolving by stem would race with a
-    // same-filename doc in another category and overwrite the WRONG
-    // file. If the write fails the doc is still at the right place with
-    // the error surfaced loudly.
+    // lock-held tokenless writer. The exists re-check immediately before
+    // the move is the last-moment guard: `fs::rename` replaces an
+    // existing destination, and only a writer that bypasses the vault's
+    // locks can create the destination after the pass above. If the write
+    // fails the doc is still at the right place with the error surfaced
+    // loudly.
     fs::create_dir_all(target_parent)?;
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
     fs::rename(&doc.path, &target)?;
-    write_doc_text(vault, &target.display().to_string(), &with_category)?;
+    write_doc_text_with_version_lockheld(vault, &target, None, &with_category)?;
     Ok(CategoryChange {
         from: doc.path,
         to: target,
@@ -2190,15 +2242,18 @@ pub fn set_doc_category(
 /// the caller's `expected_version` is absent or not current. The version
 /// is checked against the doc the function resolves, before any move
 /// or write — a stale token never relocates the file. The final
-/// frontmatter write goes through [`write_doc_text_checked`] so a
+/// frontmatter write goes through the lock-held checked writer so a
 /// concurrent mutation that lands between the outer validation and the
-/// inner write cannot produce a lost update (the inner write holds the
-/// target lock and re-checks the token).
+/// inner write cannot produce a lost update (the writer re-checks the
+/// token against the bytes on disk).
 ///
-/// The inbound-link rewrite cycle runs under the same destination-directory
-/// and source-file flocks, with the same all-or-nothing semantics as the
-/// rename: a stale inbound token blocks the move with no inbound file
-/// written.
+/// The inbound-link rewrite cycle runs under the transaction's file-key
+/// pass — the source, the destination, and every planned inbound
+/// doc/plain-Markdown target, acquired ascending — with the same
+/// all-or-nothing semantics as the rename against stale tokens: a stale
+/// inbound token blocks the move with no path-keyed inbound file
+/// written. Issue-keyed inbound targets are revalidated at write time
+/// and can abort the batch after the path-keyed files are rewritten.
 ///
 /// # Errors
 ///
@@ -2241,18 +2296,11 @@ fn set_doc_category_checked_inner(
     validate_version(&doc, expected_version)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
-    // directory keys precede file keys), then the source file's. The
-    // category is validated first so the key is only derived from a safe
-    // single path segment.
+    // directory keys precede file keys). The category is validated first
+    // so the key is only derived from a safe single path segment.
     validate_category(category)?;
     let target_dir = vault.docs_dir().join("research").join(category);
     let dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
-    let file_lock = crate::edit_batch::lock_target_path(vault, &doc.path)?;
-    // Re-read under the lock so the version check and the move bind to
-    // the same file the lock is held for; re-resolution would otherwise
-    // let a concurrent rename bind the move to a different file.
-    let doc = read_doc(vault, &doc.path.display().to_string())?;
-    validate_version(&doc, expected_version)?;
     let doc_type = doc.field_str("type").unwrap_or_default();
     if doc_type != "research-note" {
         return Err(DocError::CategoryType(doc_type));
@@ -2275,16 +2323,16 @@ fn set_doc_category_checked_inner(
         // category must still be written under the caller's token (the
         // retry completes the operation) — the path alone must never
         // short-circuit to Ok. The in-place write takes no directory key
-        // and the checked writer re-acquires this path's file lock, so
-        // release both guards first: a second flock on the same key from
-        // this process would deadlock.
+        // and the checked writer acquires this path's file key; the
+        // transaction's file pass runs after this arm, so only the
+        // directory guard must be released — the file key is not held
+        // yet.
         if doc.field_str("category").as_deref() == Some(category) {
             return Ok(CategoryChange {
                 from: doc.path.clone(),
                 to: doc.path,
             });
         }
-        drop(file_lock);
         drop(dir_lock);
         write_doc_text_checked(
             vault,
@@ -2315,20 +2363,37 @@ fn set_doc_category_checked_inner(
             &graph_normalize_path(vault, &target),
         )?,
     };
-    apply_inbound_rewrites(vault, &rewrites)?;
+    // Acquire the transaction's whole file-key set in ONE ascending,
+    // deduplicated pass — the source file, the destination file, and
+    // every planned inbound doc or plain-Markdown target — and hold it
+    // to the end. Acquiring the batch's keys in plan order after the
+    // source key would let two concurrent moves take the same two keys
+    // in opposite orders and block forever.
+    let _file_keys =
+        crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
+    // Re-read and revalidate the source under its held key: the plan was
+    // built without the file keys, so the version check and the move bind
+    // to the same file the pass guards.
+    let doc = read_doc(vault, &doc.path.display().to_string())?;
+    validate_version(&doc, expected_version)?;
+    // The destination checks bind under the destination directory's key
+    // and the destination file's key. Re-checking before the batch keeps
+    // an occupied destination from committing rewrites first.
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
+    apply_inbound_rewrites_locked(vault, &rewrites)?;
     // Move next, then write the category-updated candidate through the
-    // canonical write path. The inner write is version-checked against
-    // the resolved target path; a concurrent mutation that lands between
-    // the outer validation and the inner write surfaces a stale error
-    // instead of a lost update.
+    // lock-held checked writer. The exists re-check immediately before
+    // the move is the last-moment guard: `fs::rename` replaces an
+    // existing destination, and only a writer that bypasses the vault's
+    // locks can create the destination after the pass above.
     fs::create_dir_all(target_parent)?;
+    if target.exists() {
+        return Err(DocError::Exists(target));
+    }
     fs::rename(&doc.path, &target)?;
-    write_doc_text_checked(
-        vault,
-        &target.display().to_string(),
-        expected_version,
-        &with_category,
-    )?;
+    write_doc_text_with_version_lockheld(vault, &target, Some(expected_version), &with_category)?;
     Ok(CategoryChange {
         from: doc.path,
         to: target,
@@ -2341,17 +2406,16 @@ fn set_doc_category_checked_inner(
 /// This is the canonical "graph-aware rename" seam: the caller's
 /// `expected_version` is validated against the
 /// resolved current doc before any rename or rewrite happens. Every
-/// inbound-link file is rewritten via the per-file
-/// [`write_doc_body_checked`] seam so each rewrite carries its own
-/// caller-version check (the inbound-link rewrites are computed from a
-/// single snapshot, so the versions captured in that snapshot still
-/// match when the per-file writes happen — a stale token surfaces
-/// loudly and the rename does not happen). The rename itself is a
-/// filesystem-level atomic move; the inbound-link rewrites are
-/// committed BEFORE the move so a partial failure leaves the doc at
-/// its original path with the inbound links unchanged (the rewrite
-/// batch is all-or-nothing per inbound file; one stale inbound file
-/// blocks the move).
+/// inbound-link file is rewritten through the doc-body writer so each
+/// rewrite carries its own caller-version check (the inbound-link
+/// rewrites are computed from a single snapshot, so the versions
+/// captured in that snapshot still match when the per-file writes
+/// happen — a stale token surfaces loudly and the rename does not
+/// happen). The rename itself is a filesystem-level atomic move; the
+/// inbound-link rewrites are committed BEFORE the move so a failure
+/// leaves the doc at its original path with the inbound links unchanged
+/// (the rewrite batch is all-or-nothing against stale tokens on the
+/// path-keyed targets; one stale inbound file blocks the move).
 ///
 /// Duplicate-stem aliasing (the exact-path contract): the
 /// rename binds to the resolved `current.path` (exact path under
@@ -2359,11 +2423,14 @@ fn set_doc_category_checked_inner(
 /// stem resolve by the path the caller named; the unrelated sibling
 /// is untouched.
 ///
-/// The destination check and the move run under the destination
-/// directory's flock (the docs root — the name namespace the new stem
-/// allocates in), acquired before the source file's lock: directory keys
-/// precede file keys, so a concurrent landing of the same stem either
-/// observes this file or refuses loudly.
+/// The destination directory's flock (the docs root — the name
+/// namespace the new stem allocates in) is held from before the
+/// destination check. After the plan, the transaction acquires its
+/// whole file-key set in one ascending pass — the source file, the
+/// destination file, and every planned inbound doc or plain-Markdown
+/// target — and holds it to the end; the source is re-read and
+/// revalidated under it, and the writers inside the transaction never
+/// re-acquire a held key.
 ///
 /// # Errors
 ///
@@ -2394,14 +2461,9 @@ pub fn doc_rename_checked(
     validate_version(&current, expected_version)?;
     // The rename lands at `docs/<stem>.md`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
-    // directory keys precede file keys), then the source file's, and
-    // re-read so the rename and the final version check bind to the same
-    // file the lock is held for. The destination `exists` refusal below
-    // is binding under the directory hold.
+    // directory keys precede file keys). The destination `exists`
+    // refusal below is binding under the directory hold.
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &vault.docs_dir())?;
-    let _file_lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
-    let current = read_doc(vault, &current.path.display().to_string())?;
-    validate_version(&current, expected_version)?;
 
     // Step 2: compute the new path. The new stem is sanitized through
     // the same slugify the create surface uses (lowercase ASCII, alnum +
@@ -2462,23 +2524,48 @@ pub fn doc_rename_checked(
     let new_rel = graph_normalize_path(vault, &new_path);
     let rewrites = plan_inbound_rewrites(vault, &old_rel, &new_rel)?;
 
-    // Step 4: commit the inbound-link rewrites first (each through the
-    // per-file checked writer). The batch is all-or-nothing: a stale token
-    // on any inbound file blocks the rename with NO inbound file written,
-    // so the doc stays at its original path with every inbound link
-    // unchanged.
-    apply_inbound_rewrites(vault, &rewrites)?;
+    // Step 4: acquire the transaction's whole file-key set in ONE
+    // ascending, deduplicated pass — the source file, the destination
+    // file, and every planned inbound doc or plain-Markdown target — and
+    // hold it to the end of the transaction. Acquiring the batch's keys
+    // in plan order after the source key would let two concurrent moves
+    // take the same two keys in opposite orders and block forever.
+    let _file_keys =
+        crate::edit_batch::lock_transaction_file_keys(vault, &current.path, &new_path, &rewrites)?;
+    // Re-read and revalidate the source under its held key: the plan was
+    // built without the file keys, so the bytes the caller's token
+    // described are re-checked before any rewrite commits.
+    let current = read_doc(vault, &current.path.display().to_string())?;
+    validate_version(&current, expected_version)?;
+    // The destination checks bind under the destination directory's key
+    // and the destination file's key. Re-checking before the batch keeps
+    // an occupied destination from committing rewrites first.
+    if new_path.exists() {
+        return Err(DocError::Exists(new_path));
+    }
 
-    // Step 5: rename the target doc. This is a single filesystem
-    // rename, atomic on the same filesystem.
+    // Step 5: commit the inbound-link rewrites through the lock-held
+    // writers. The batch is all-or-nothing against stale tokens: a stale
+    // token on any inbound file blocks the rename with NO inbound file
+    // written, so the doc stays at its original path with every inbound
+    // link unchanged.
+    apply_inbound_rewrites_locked(vault, &rewrites)?;
+
+    // Step 6: rename the target doc. This is a single filesystem rename,
+    // atomic on the same filesystem. The exists re-check immediately
+    // before it is the last-moment guard: `fs::rename` replaces an
+    // existing destination, and only a writer that bypasses the vault's
+    // locks can create the destination after the pass above.
+    if new_path.exists() {
+        return Err(DocError::Exists(new_path));
+    }
     fs::rename(&current.path, &new_path)?;
 
-    // Step 6: re-read the moved doc to compute its new version. The
-    // version of the new path is the SHA-256 of its current bytes
-    // (which differ from the original — the path changed, so the
-    // version advances). We do NOT auto-edit the body here: the
-    // rename moves the file and rewrites inbound links; the body is
-    // untouched.
+    // Step 7: re-read the moved doc to confirm it landed. A move does
+    // not change the bytes, so the file's version token is unchanged by
+    // the rename (the token hashes the content only). We do NOT
+    // auto-edit the body here: the rename moves the file and rewrites
+    // inbound links; the body is untouched.
     let after = read_doc(vault, &new_path.display().to_string())?;
     let _ = after; // version is read on demand by the caller.
 
@@ -2518,6 +2605,18 @@ pub enum InboundRewrite {
     /// an unimported inbound file under another content root aborts the
     /// rename loudly instead of being rewritten.
     PlainMarkdown(PathBuf),
+}
+
+impl InboundRewrite {
+    /// The file this target is written under, when the target is a
+    /// path-keyed file. Issue targets are keyed by id and acquired per
+    /// file after the transaction's path pass.
+    pub(crate) fn path_target(&self) -> Option<&Path> {
+        match self {
+            Self::Doc(path) | Self::PlainMarkdown(path) => Some(path),
+            Self::Issue(_) => None,
+        }
+    }
 }
 
 /// One planned inbound rewrite: the kind-aware address, the version token
@@ -2641,23 +2740,49 @@ fn plan_inbound_rewrites(
 }
 
 /// Commit precomputed inbound-link rewrites through the per-file checked
-/// writer, ALL OR NOTHING: every planned file is re-validated against its
-/// captured version first, and a single stale token aborts the batch with
-/// no inbound file written. Each rewrite carries its own precomputed
+/// writer, ALL OR NOTHING against stale-token aborts and lock-respecting
+/// writers: every planned file is re-validated against its captured
+/// version first, and a single stale token aborts the batch with no
+/// inbound file written. Each rewrite carries its own precomputed
 /// version token; a stale token surfaces a [`DocError::Precondition`]
 /// error naming the offending file, and the move does NOT happen.
 ///
-/// The preflight pass is what makes the abort atomic. Committing file by
-/// file would leave the earlier files rewritten to the new destination
-/// while the move itself was blocked — every one of those links would
-/// then point at a path that does not exist.
+/// Issue-keyed targets are the exception: their preflight runs without
+/// the issue key, and [`crate::issue::write_issue_checked`] revalidates
+/// at write time, so a concurrent issue mutation can abort the batch
+/// after the path-keyed inbound files have been rewritten. The atomicity
+/// claim covers the path-keyed targets, which is the set the move's file
+/// pass holds.
+///
+/// The preflight pass is what makes the abort atomic for that set.
+/// Committing file by file would leave the earlier files rewritten to
+/// the new destination while the move itself was blocked — every one of
+/// those links would then point at a path that does not exist.
 ///
 /// Use [`plan_inbound_rewrites`] plus the public [`doc_rename_checked`] /
 /// [`set_doc_category_checked`] seams for the full cycle; this helper is
-/// the per-batch commit step both seams share.
+/// the per-batch commit step both seams share. It acquires the plan's
+/// doc and plain-Markdown file keys in one ascending pass; a caller that
+/// already holds them uses [`apply_inbound_rewrites_locked`].
 pub(crate) fn apply_inbound_rewrites(
     vault: &Vault,
-    rewrites: &[(InboundRewrite, String, String)],
+    rewrites: &InboundPlan,
+) -> Result<(), DocError> {
+    let paths = rewrites
+        .iter()
+        .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf))
+        .collect::<Vec<_>>();
+    let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
+    apply_inbound_rewrites_locked(vault, rewrites)
+}
+
+/// The lock-held body of [`apply_inbound_rewrites`]: preflight, then
+/// commit through the lock-held writers. Every path-keyed target's file
+/// key must already be held by the caller; no writer here re-acquires
+/// one.
+pub(crate) fn apply_inbound_rewrites_locked(
+    vault: &Vault,
+    rewrites: &InboundPlan,
 ) -> Result<(), DocError> {
     for (address, version, _body) in rewrites {
         match address {
@@ -2687,11 +2812,10 @@ pub(crate) fn apply_inbound_rewrites(
     for (address, version, body) in rewrites {
         match address {
             InboundRewrite::Doc(path) => {
-                let alias = path.display().to_string();
-                write_doc_body_checked(vault, &alias, version, body)?;
+                write_doc_body_checked_lockheld(vault, path, version, body)?;
             }
             InboundRewrite::PlainMarkdown(path) => {
-                write_plain_markdown_checked(vault, path, version, body)?;
+                write_plain_markdown_checked_lockheld(path, version, body)?;
             }
             InboundRewrite::Issue(id) => {
                 // Re-read the issue so the write binds to the current
@@ -2709,26 +2833,25 @@ pub(crate) fn apply_inbound_rewrites(
 }
 
 /// Replace a plain-Markdown file's whole text, byte-preserving, only when
-/// its current bytes match a caller version token.
+/// its current bytes match a caller version token. The caller already
+/// holds `path`'s file key and this writer must not re-acquire it.
 ///
 /// A file nask does not manage must not ride the doc writer:
 /// [`prepare_doc_text`] recomputes auto fields and appends a managed
 /// History entry, so routing a plain file through it would inject managed
 /// blocks into a file nask does not own. This writer takes the same
-/// lock-held, version-checked atomic replacement and writes the caller's
-/// text verbatim — the planned rewrite changes only the link bytes.
+/// version-checked atomic replacement and writes the caller's text
+/// verbatim — the planned rewrite changes only the link bytes.
 ///
 /// # Errors
 ///
 /// [`DocError::Io`] on filesystem errors; [`DocError::Precondition`] when
 /// the caller's token is absent or not current.
-fn write_plain_markdown_checked(
-    vault: &Vault,
+fn write_plain_markdown_checked_lockheld(
     path: &Path,
     expected_version: &str,
     text: &str,
 ) -> Result<(), DocError> {
-    let _lock = crate::edit_batch::lock_target_path(vault, path)?;
     let current_text = fs::read_to_string(path)?;
     let target = path.display().to_string();
     crate::mutation::check(
@@ -2761,11 +2884,12 @@ fn map_issue_error(error: crate::issue::IssueError) -> DocError {
 }
 
 /// Test-only seam mirroring [`apply_inbound_rewrites`]; exposed for
-/// the inbound-file abort regression test.
+/// the inbound-file abort regression test. It acquires the plan's
+/// path-keyed file keys itself, exactly as a move transaction does.
 #[doc(hidden)]
 pub fn apply_inbound_rewrites_for_test(
     vault: &Vault,
-    rewrites: &[(InboundRewrite, String, String)],
+    rewrites: &InboundPlan,
 ) -> Result<(), DocError> {
     apply_inbound_rewrites(vault, rewrites)
 }
