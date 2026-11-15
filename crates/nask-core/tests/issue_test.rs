@@ -15,7 +15,7 @@ use nask_core::ids::generate_id;
 use nask_core::issue::{
     Issue, IssueError, IssueStatus, LayoutFindingKind, Priority, create_issue, create_issue_full,
     find_issue_path, now_rfc3339, parse_issue, read_issue, render_issue, retitle_issue_checked,
-    validate_issue_version, write_issue, write_issue_checked,
+    validate_issue_version, write_issue, write_issue_checked, write_issue_placed_checked,
 };
 
 /// A canonical issue fixture: no `content_hash` key (a stale key is a
@@ -1723,6 +1723,358 @@ fn concurrent_retitle_with_status_move_scans_the_target_directory() {
     );
     assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
     fs::remove_dir_all(&root).ok();
+}
+
+/// A status move into a directory that already holds the issue's slug
+/// suffix disambiguates it under the destination-status-directory lock:
+/// an issue that moved away and moves back into a suffix the directory
+/// allocated meanwhile lands a distinct suffix.
+#[test]
+fn a_status_move_into_a_taken_slug_directory_keeps_suffixes_unique() {
+    use std::collections::HashMap;
+
+    let vault = temp_vault("move-into-taken-slug");
+    let now = "2026-10-15T20:00:00Z";
+    let machine = vault.status_machine().expect("status machine");
+
+    // C holds `pooled` in `open`, then moves away.
+    let mut c = create_issue(&vault, "Pooled", None).expect("create C");
+    let token = c.version();
+    let _warning = nask_core::close_guard::set_status(
+        &vault,
+        &mut c,
+        IssueStatus::InProgress,
+        now,
+        &machine,
+        false,
+    )
+    .expect("C moves to in_progress");
+    write_issue_placed_checked(&vault, &mut c, &token).expect("C's first move writes");
+
+    // D takes `pooled` in `open` while C is away.
+    let mut d = create_issue(&vault, "Other", None).expect("create D");
+    let token = d.version();
+    retitle_issue_checked(&vault, &mut d, "Pooled", now, &token).expect("D retitles to `Pooled`");
+
+    // C moves back into `open`.
+    let mut c = read_issue(&vault, &c.id).expect("re-read C");
+    let token = c.version();
+    let _warning =
+        nask_core::close_guard::set_status(&vault, &mut c, IssueStatus::Open, now, &machine, false)
+            .expect("C moves back to open");
+    write_issue_placed_checked(&vault, &mut c, &token).expect("C's move-back writes");
+
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(vault.issues_dir().join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let slug = stem
+            .splitn(3, '-')
+            .nth(2)
+            .expect("id-slug stem")
+            .to_string();
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "a status move must not leave a shared slug suffix: {collisions:?}"
+    );
+    assert_eq!(seen.len(), 2, "both issues landed in open: {seen:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Moves into one status directory share the create path's allocation
+/// key — the destination status directory's flock — so concurrent
+/// movers and creators settling one directory land distinct suffixes.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the seed, release, and verification phases read as one sequence; splitting would scatter the fixtures and assertions"
+)]
+#[test]
+fn concurrent_status_moves_into_one_directory_keep_suffixes_unique() {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CREATORS: usize = 13;
+    const MOVERS: usize = 3;
+    const CALLERS: usize = CREATORS + MOVERS;
+    let now = "2026-10-15T20:00:00Z";
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-issue-move-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    Vault::init(&root, "NASK").unwrap();
+
+    // Seed: three issues each holding `pooled`, one per source directory
+    // (the create in `open` vacates before the next seed).
+    let vault = Vault::discover(&root).expect("discover vault");
+    let machine = vault.status_machine().expect("status machine");
+    let mut mover_ids = Vec::with_capacity(MOVERS);
+    for status in [
+        IssueStatus::InProgress,
+        IssueStatus::Blocked,
+        IssueStatus::Deferred,
+    ] {
+        let mut issue = create_issue(&vault, "Pooled", None).expect("seed create");
+        let token = issue.version();
+        let _warning =
+            nask_core::close_guard::set_status(&vault, &mut issue, status, now, &machine, false)
+                .expect("seed move");
+        write_issue_placed_checked(&vault, &mut issue, &token).expect("seed write");
+        mover_ids.push(issue.id);
+    }
+    drop(vault);
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for slot in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        let id = mover_ids.get(slot).cloned();
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            if let Some(id) = id {
+                let machine = vault.status_machine().expect("status machine");
+                let mut issue = read_issue(&vault, &id).expect("read issue");
+                let token = issue.version();
+                start.wait();
+                let _warning = nask_core::close_guard::set_status(
+                    &vault,
+                    &mut issue,
+                    IssueStatus::Open,
+                    now,
+                    &machine,
+                    false,
+                )?;
+                write_issue_placed_checked(&vault, &mut issue, &token)?;
+                Ok::<String, IssueError>(id)
+            } else {
+                start.wait();
+                let created = create_issue(&vault, "Pooled", None)?;
+                Ok::<String, IssueError>(created.id)
+            }
+        }));
+    }
+    let results: Vec<Result<String, IssueError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let mut failures: Vec<String> = Vec::new();
+    let mut landed_ids: Vec<String> = Vec::new();
+    for result in results {
+        match result {
+            Ok(id) => landed_ids.push(id),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "a concurrent move burst must not fail: {failures:?}"
+    );
+    assert_eq!(landed_ids.len(), CALLERS, "one landing per caller");
+
+    let mut by_id: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut collisions: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("issues").join("open")).expect("open dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let mut parts = stem.splitn(3, '-');
+        let prefix = parts.next().expect("id prefix");
+        let serial = parts.next().expect("id serial");
+        let slug = parts.next().expect("id-slug stem").to_string();
+        by_id.insert(format!("{prefix}-{serial}"), slug.clone());
+        if let Some(previous) = seen.insert(slug.clone(), name.clone()) {
+            collisions.push(format!("{slug}: {name} collides with {previous}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "concurrent moves shared a slug: {collisions:?}"
+    );
+    assert_eq!(seen.len(), CALLERS, "one file per caller: {seen:?}");
+
+    // The movers' resolved suffixes are pairwise distinct from each
+    // other and from the creators' — both allocation paths share one
+    // key — and every caller's id still resolves to exactly one file.
+    assert_eq!(by_id.len(), CALLERS, "one file per caller: {by_id:?}");
+    let mut unique_suffixes: HashSet<&String> = HashSet::new();
+    for id in &landed_ids {
+        let suffix = by_id
+            .get(id)
+            .unwrap_or_else(|| panic!("caller {id} landed nowhere: {by_id:?}"));
+        assert!(
+            unique_suffixes.insert(suffix),
+            "suffix {suffix:?} shared across callers: {by_id:?}"
+        );
+    }
+    assert_eq!(
+        unique_suffixes.len(),
+        CALLERS,
+        "distinct suffixes per caller: {by_id:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A disambiguating move lands on the `-N` filename — from which the
+/// resolved slug parses back — and records no History entry: the slug
+/// is a filename artefact, exactly as on retitle.
+#[test]
+fn a_disambiguating_move_changes_the_slug_and_records_no_history_entry() {
+    let vault = temp_vault("move-slug-no-history");
+    let now = "2026-10-15T20:00:00Z";
+    let machine = vault.status_machine().expect("status machine");
+
+    let mut c = create_issue(&vault, "Pooled", None).expect("create C");
+    let token = c.version();
+    let _warning = nask_core::close_guard::set_status(
+        &vault,
+        &mut c,
+        IssueStatus::InProgress,
+        now,
+        &machine,
+        false,
+    )
+    .expect("C moves to in_progress");
+    write_issue_placed_checked(&vault, &mut c, &token).expect("C's first move writes");
+
+    let mut d = create_issue(&vault, "Other", None).expect("create D");
+    let token = d.version();
+    retitle_issue_checked(&vault, &mut d, "Pooled", now, &token).expect("D retitles to `Pooled`");
+
+    let mut c = read_issue(&vault, &c.id).expect("re-read C");
+    let history_before = c.history.len();
+    let token = c.version();
+    let _warning =
+        nask_core::close_guard::set_status(&vault, &mut c, IssueStatus::Open, now, &machine, false)
+            .expect("C moves back to open");
+    let written = write_issue_placed_checked(&vault, &mut c, &token).expect("C's move-back writes");
+
+    let expected = vault
+        .issues_dir()
+        .join("open")
+        .join(format!("{}-pooled-2.md", c.id));
+    assert_eq!(written, expected, "the move resolves the taken suffix");
+    let c = read_issue(&vault, &c.id).expect("re-read C after the move");
+    assert_eq!(
+        c.slug, "pooled-2",
+        "the resolved slug parses back from the filename"
+    );
+    assert!(
+        c.history
+            .iter()
+            .any(|entry| entry.contains("status: in_progress -> open")),
+        "the status entry is recorded: {:?}",
+        c.history
+    );
+    assert_eq!(
+        c.history.len(),
+        history_before + 1,
+        "the move adds exactly the status entry: {:?}",
+        c.history
+    );
+    assert!(
+        c.history.iter().all(|entry| !entry.contains("slug")),
+        "a slug change records no History entry: {:?}",
+        c.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The disambiguation bound covers the first suffix plus `-2` … `-101`:
+/// a move into a directory holding every candidate refuses loudly and
+/// writes nothing — the issue stays in its source directory.
+#[test]
+fn an_exhausted_destination_slug_bound_refuses_loudly_and_writes_nothing() {
+    let vault = temp_vault("move-slug-exhausted");
+    let now = "2026-10-15T20:00:00Z";
+    let machine = vault.status_machine().expect("status machine");
+
+    let mut mover = create_issue(&vault, "Pooled", None).expect("create mover");
+    let token = mover.version();
+    let _warning = nask_core::close_guard::set_status(
+        &vault,
+        &mut mover,
+        IssueStatus::InProgress,
+        now,
+        &machine,
+        false,
+    )
+    .expect("mover leaves open");
+    write_issue_placed_checked(&vault, &mut mover, &token).expect("mover's first move writes");
+
+    // `open` fills with `pooled` plus pooled-2 … pooled-101 — every
+    // candidate the move back would try.
+    for _ in 0..101 {
+        create_issue(&vault, "Pooled", None).expect("destination filler");
+    }
+
+    let mut mover = read_issue(&vault, &mover.id).expect("re-read mover");
+    let token = mover.version();
+    let _warning = nask_core::close_guard::set_status(
+        &vault,
+        &mut mover,
+        IssueStatus::Open,
+        now,
+        &machine,
+        false,
+    )
+    .expect("mover targets open");
+    let error = write_issue_placed_checked(&vault, &mut mover, &token)
+        .expect_err("the exhausted bound refuses");
+    let debug = format!("{error:?}");
+    let message = error.to_string();
+    assert!(
+        matches!(error, IssueError::Parse(_)),
+        "loud Parse expected: {debug}"
+    );
+    assert!(
+        message.contains("already used"),
+        "the refusal names the collision: {message}"
+    );
+
+    let source = vault
+        .issues_dir()
+        .join("in_progress")
+        .join(format!("{}-pooled.md", mover.id));
+    assert!(
+        source.exists(),
+        "the refused move leaves the source file: {source:?}"
+    );
+    let destination_files: Vec<String> = fs::read_dir(vault.issues_dir().join("open"))
+        .expect("open dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with(&format!("{}-", mover.id)))
+        .collect();
+    assert!(
+        destination_files.is_empty(),
+        "no destination file for the refused move: {destination_files:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]

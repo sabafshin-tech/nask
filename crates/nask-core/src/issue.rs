@@ -1495,6 +1495,88 @@ pub fn retitle_issue_checked(
     write_issue_checked(vault, issue, expected_version)
 }
 
+/// Place an issue into its post-transition status directory as ONE
+/// critical section: under the path-keyed `.nask/locks/` flock on
+/// `issue_status_dir(...)`, a slug suffix another issue already holds in
+/// that directory is disambiguated with the create/retitle `-N` rule
+/// (bound 100, loud `Parse` exhaustion), then the canonical checked
+/// write runs inside the same section.
+///
+/// The caller composes the rest of its update on `issue` first and calls
+/// this LAST, in place of [`write_issue_checked`], for updates WITHOUT a
+/// retitle (`title = None`); with a retitle the caller uses
+/// [`retitle_issue_checked`], which owns the same lock. Lock order (the
+/// only order any path takes them): status directory → per-issue →
+/// archive.
+///
+/// A disambiguation mutates `issue.slug` — hence the canonical filename,
+/// from which the slug parses back — announces itself once on stderr,
+/// and records NO History entry: the slug is a filename artefact,
+/// exactly as on retitle. The resurrection paths
+/// ([`restore_issue`] and archive hydration) keep their replay trade and
+/// are NOT routed through this entry: they restore a recorded identity,
+/// and a same-id collision there stays a loud `Exists`/`LiveFileExists`.
+///
+/// # Errors
+///
+/// As [`write_issue_checked`], plus [`IssueError::Parse`] when no
+/// collision-free slug is found after the disambiguation bound, and
+/// [`IssueError::Io`] when the directory lock cannot be taken.
+pub fn write_issue_placed_checked(
+    vault: &crate::vault::Vault,
+    issue: &mut Issue,
+    expected_version: &str,
+) -> Result<PathBuf, IssueError> {
+    let status_dir = issue_status_dir(vault, issue.project.as_deref(), issue.status);
+    let _slug_lock = crate::edit_batch::lock_target_path(vault, &status_dir)?;
+    resolve_destination_slug(vault, issue)?;
+    write_issue_checked(vault, issue, expected_version)
+}
+
+/// Settle `issue.slug` against the destination status directory's slug
+/// namespace: the create/retitle disambiguation loop — the first free
+/// `-N` suffix within the bound of 100, exhaustion a loud
+/// [`IssueError::Parse`]. A changed slug is announced once on stderr and
+/// records no History entry. The caller MUST hold the destination
+/// directory's flock (see [`write_issue_placed_checked`]); this helper
+/// itself locks nothing.
+fn resolve_destination_slug(
+    vault: &crate::vault::Vault,
+    issue: &mut Issue,
+) -> Result<(), IssueError> {
+    const MAX_SLUG_DISAMBIGUATE: usize = 100;
+    let slug = issue.slug.clone();
+    if slug.is_empty() {
+        return Ok(());
+    }
+    let status_dir = issue_status_dir(vault, issue.project.as_deref(), issue.status);
+    let mut final_slug = slug.clone();
+    for counter in 1..=MAX_SLUG_DISAMBIGUATE {
+        let check = crate::ids::check_slug_unique(&status_dir, &final_slug, &issue.id)?;
+        if check.is_unique {
+            break;
+        }
+        final_slug = format!("{slug}-{}", counter + 1);
+    }
+    let check = crate::ids::check_slug_unique(&status_dir, &final_slug, &issue.id)?;
+    if !check.is_unique {
+        return Err(IssueError::Parse(format!(
+            "slug {final_slug:?} is already used by issue {} in {}",
+            check.existing_id.as_deref().unwrap_or("?"),
+            status_dir.display()
+        )));
+    }
+    if final_slug != slug {
+        eprintln!(
+            "nask: {}: slug {slug:?} is taken in {}; moving as {final_slug:?}",
+            issue.id,
+            status_dir.display()
+        );
+        issue.slug = final_slug;
+    }
+    Ok(())
+}
+
 /// Ensure the per-status subdirectory skeleton exists under `issues/`,
 /// scaffolding ONLY the vault machine's reachable statuses
 /// ([`crate::workflow::StatusMachine::reachable_statuses`]): a simple
