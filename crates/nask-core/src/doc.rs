@@ -2157,8 +2157,9 @@ pub fn set_doc_category(
     let target = target_dir.join(file_name);
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
-    // must leave the vault untouched — no inbound rewrite, no move. The
-    // bytes are the same the post-move read would take.
+    // must leave the vault untouched — no inbound rewrite, no move. This
+    // candidate serves the in-place arm; the move path recomputes it from
+    // the re-read under the file-key pass.
     let text = fs::read_to_string(&doc.path)?;
     let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
@@ -2212,9 +2213,24 @@ pub fn set_doc_category(
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
     let doc = read_doc(vault, &doc.path.display().to_string())?;
+    // Recompute the category-updated bytes from the re-read: the pass can
+    // wait behind a writer that holds one of the transaction's keys, so
+    // the pre-pass candidate can be stale by the time the key is held.
+    let with_category = parse::set_frontmatter_key(
+        &fs::read_to_string(&doc.path)?,
+        "category",
+        string(category),
+    )?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
-    // an occupied destination from committing rewrites first.
+    // an occupied destination from committing rewrites first. The
+    // destination file key also holds the path through the category write:
+    // a concurrent rename can move the just-moved file between
+    // `fs::rename` and that write, which then refuses a removed target —
+    // the move has landed and the inbound rewrites have committed, so the
+    // failure is a half-applied move. The destination directory key alone
+    // does not exclude that, because a move of the landed file holds the
+    // directory key of its own destination.
     if target.exists() {
         return Err(DocError::Exists(target));
     }
@@ -2378,7 +2394,14 @@ fn set_doc_category_checked_inner(
     validate_version(&doc, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
-    // an occupied destination from committing rewrites first.
+    // an occupied destination from committing rewrites first. The
+    // destination file key also holds the path through the checked category
+    // write: a concurrent rename can move the just-moved file between
+    // `fs::rename` and that write, which then refuses a removed target —
+    // the move has landed and the inbound rewrites have committed, so the
+    // failure is a half-applied move. The destination directory key alone
+    // does not exclude that, because a move of the landed file holds the
+    // directory key of its own destination.
     if target.exists() {
         return Err(DocError::Exists(target));
     }
@@ -2539,7 +2562,13 @@ pub fn doc_rename_checked(
     validate_version(&current, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
-    // an occupied destination from committing rewrites first.
+    // an occupied destination from committing rewrites first. The
+    // destination file key is part of the one landing key set: `docs/` is
+    // this arm's own destination directory, so the directory key already
+    // excludes another landing here; the file key holds the landed path
+    // through the step-7 confirmation read, and it is the member that
+    // makes the set correct for the category arms, whose destination
+    // directory key does not cover the path they land on.
     if new_path.exists() {
         return Err(DocError::Exists(new_path));
     }
@@ -2763,7 +2792,10 @@ fn plan_inbound_rewrites(
 /// [`set_doc_category_checked`] seams for the full cycle; this helper is
 /// the per-batch commit step both seams share. It acquires the plan's
 /// doc and plain-Markdown file keys in one ascending pass; a caller that
-/// already holds them uses [`apply_inbound_rewrites_locked`].
+/// already holds them uses [`apply_inbound_rewrites_locked`]. The
+/// plan-only set is complete only because no production caller uses this
+/// batch: a move transaction must include its source and destination, and
+/// it goes through the locked body under its own pass.
 pub(crate) fn apply_inbound_rewrites(
     vault: &Vault,
     rewrites: &InboundPlan,
@@ -4007,5 +4039,427 @@ mod tests {
         // id; neither shape can arrive through a slugged create).
         assert_eq!(trashed_base_stem("report-2026-01-02T03-04-05Z"), "report");
         assert_eq!(trashed_base_stem("notes-2026-01-02T03-04-05Z-1"), "notes");
+    }
+}
+
+#[cfg(test)]
+mod control_fixtures {
+    //! Conformant doc text written directly, so a concurrency control
+    //! exercises the operation under test rather than the create path.
+
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::path::PathBuf;
+
+    pub(super) fn plain_doc_text(id: &str, title: &str, related: Option<&str>) -> String {
+        let entry = related.map_or_else(String::new, |link| format!("- {link}\n"));
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: {title}\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# {title}\n\n## Summary\n\nsummary\n\n\
+             ## Context\n\ncontext\n\n## Details\n\ndetails\n\n## Related\n\n{entry}"
+        )
+    }
+
+    pub(super) fn research_note_text(
+        id: &str,
+        title: &str,
+        category: &str,
+        summary: &str,
+    ) -> String {
+        format!(
+            "---\nid: {id}\ntype: research-note\ntitle: {title}\ncategory: {category}\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+             ## {title}\n\n### Summary\n\n{summary}\n\n### Research Questions\n\nquestions\n\n\
+             ### Methodology\n\nmethod\n\n### Findings\n\nfindings\n\n\
+             ### Recommendations\n\nrecommendations\n\n### Trade-offs\ntrade-offs\n\n\
+             ### Open Questions\n\nopen\n\n### Sources\n\nsources\n\n## Related\n\n"
+        )
+    }
+
+    /// A vault holding one plain doc under `docs/` and one research-note
+    /// under `docs/research/cat-src/`.
+    pub(super) fn controls_vault(leaf: &str) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-control-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let plain = vault.docs_dir().join("plain-doc.md");
+        fs::write(&plain, plain_doc_text("NASK-dir001", "Plain Doc", None))?;
+        // One inbound file per landing arm, so a control can assert the
+        // plan's rewrites have not committed while the key is held.
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(
+            &linker,
+            plain_doc_text("NASK-dir003", "Linker", Some("[[plain-doc]]")),
+        )?;
+        let research_linker = vault.docs_dir().join("research-linker.md");
+        fs::write(
+            &research_linker,
+            plain_doc_text(
+                "NASK-dir004",
+                "Research Linker",
+                Some("[research-doc](research/cat-src/research-doc.md)"),
+            ),
+        )?;
+        let research = vault.docs_dir().join("research/cat-src/research-doc.md");
+        let research_parent = research.parent().ok_or("the research path has a parent")?;
+        fs::create_dir_all(research_parent)?;
+        fs::write(
+            &research,
+            research_note_text("NASK-dir002", "Research Doc", "cat-src", "body"),
+        )?;
+        Ok((vault, plain, research))
+    }
+}
+
+#[cfg(test)]
+mod move_key_mutual_exclusion_tests {
+    //! Every key a landing transaction holds, and the entry point that key
+    //! must exclude: the destination directory key (create and rename on
+    //! `docs/`, both category arms on `research/<category>`), and the
+    //! source and destination file keys (rename and the checked category
+    //! arm). The destination directory key is the whole of create-vs-move
+    //! exclusion — `create_doc` takes no file key and writes after a plain
+    //! existence check — while the file keys are what keep two concurrent
+    //! moves from sharing a path.
+    //!
+    //! A key-hold control is deterministic in both directions: the test
+    //! holds exactly one key and acquires nothing under it, so an entry
+    //! point either blocks (it takes the key) or completes (it does not).
+    //! A stripped member is therefore observed as a completion while the
+    //! hold is live, never inferred from a timing guess.
+
+    use super::control_fixtures::controls_vault;
+    use super::{
+        create_doc, doc_rename_checked, read_doc, set_doc_category, set_doc_category_checked,
+        set_doc_category_checked_inner,
+    };
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    /// Run `operation` while `key`'s flock is held: it must not report
+    /// until the hold is released — a completion under the hold means the
+    /// entry point does not acquire that key — and must then complete.
+    /// A planned inbound file named by `phase_file` must be byte-identical
+    /// while the key is held: the pass precedes every rewrite.
+    fn assert_key_excludes(
+        vault: &Vault,
+        key: &Path,
+        phase_file: Option<&Path>,
+        operation: impl FnOnce(&Vault) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), Box<dyn Error>> {
+        let before = phase_file.map(fs::read).transpose()?;
+        let hold = crate::edit_batch::lock_target_path(vault, key)?;
+        let root = vault.root.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = Vault::discover(&root)
+                .map_err(|error| error.to_string())
+                .and_then(|vault| operation(&vault));
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(Duration::from_secs(1)) {
+            Ok(result) => {
+                return Err(format!(
+                    "an entry point completed while the key under test was held: {result:?}"
+                )
+                .into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let (Some(path), Some(before)) = (phase_file, &before) {
+                    assert_eq!(
+                        &fs::read(path)?,
+                        before,
+                        "a planned inbound file must be unchanged while the key is held"
+                    );
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the entry point panicked before reporting".into());
+            }
+        }
+        drop(hold);
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => return Err(format!("the entry point failed: {message}").into()),
+            Err(error) => return Err(format!("the entry point did not report: {error}").into()),
+        }
+        handle
+            .join()
+            .map_err(|_| "the entry point thread panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn create_doc_waits_for_the_target_directory_key() -> Result<(), Box<dyn Error>> {
+        let (vault, _plain, _research) = controls_vault("create")?;
+        assert_key_excludes(&vault, &vault.docs_dir(), None, |vault| {
+            create_doc(vault, "doc", "Fresh Title", None)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(
+            vault.docs_dir().join("fresh-title.md").is_file(),
+            "the create lands after the hold is released"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_rename_checked_waits_for_the_docs_directory_key() -> Result<(), Box<dyn Error>> {
+        let (vault, plain, _research) = controls_vault("rename-dir")?;
+        let token = read_doc(&vault, &plain.display().to_string())?.version();
+        let linker = vault.docs_dir().join("linker.md");
+        let source = plain.clone();
+        assert_key_excludes(&vault, &vault.docs_dir(), Some(&linker), move |vault| {
+            doc_rename_checked(
+                vault,
+                &source.display().to_string(),
+                "plain-doc-two",
+                &token,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })?;
+        assert!(!plain.exists(), "the rename leaves no copy at its source");
+        assert!(
+            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            "the rename lands at its destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_rename_checked_waits_for_the_source_file_key() -> Result<(), Box<dyn Error>> {
+        let (vault, plain, _research) = controls_vault("rename-file-source")?;
+        let token = read_doc(&vault, &plain.display().to_string())?.version();
+        let linker = vault.docs_dir().join("linker.md");
+        let source = plain.clone();
+        assert_key_excludes(&vault, &plain, Some(&linker), move |vault| {
+            doc_rename_checked(
+                vault,
+                &source.display().to_string(),
+                "plain-doc-two",
+                &token,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })?;
+        assert!(!plain.exists(), "the rename leaves no copy at its source");
+        assert!(
+            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            "the rename lands at its destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_rename_checked_waits_for_the_destination_file_key() -> Result<(), Box<dyn Error>> {
+        let (vault, plain, _research) = controls_vault("rename-file-destination")?;
+        let token = read_doc(&vault, &plain.display().to_string())?.version();
+        let linker = vault.docs_dir().join("linker.md");
+        let destination = vault.docs_dir().join("plain-doc-two.md");
+        let source = plain.clone();
+        assert_key_excludes(&vault, &destination, Some(&linker), move |vault| {
+            doc_rename_checked(
+                vault,
+                &source.display().to_string(),
+                "plain-doc-two",
+                &token,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })?;
+        assert!(!plain.exists(), "the rename leaves no copy at its source");
+        assert!(destination.is_file(), "the rename lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn tokenless_category_move_waits_for_the_destination_directory_key()
+    -> Result<(), Box<dyn Error>> {
+        let (vault, _plain, research) = controls_vault("category-tokenless-dir")?;
+        let linker = vault.docs_dir().join("research-linker.md");
+        let destination = vault.docs_dir().join("research/cat-tgt/research-doc.md");
+        let source = research.clone();
+        assert_key_excludes(
+            &vault,
+            &vault.docs_dir().join("research/cat-tgt"),
+            Some(&linker),
+            move |vault| {
+                set_doc_category(vault, &source.display().to_string(), "cat-tgt")
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        assert!(!research.exists(), "the move leaves no copy at its source");
+        assert!(destination.is_file(), "the move lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn checked_category_move_waits_for_the_destination_directory_key() -> Result<(), Box<dyn Error>>
+    {
+        let (vault, _plain, research) = controls_vault("category-checked-dir")?;
+        let token = read_doc(&vault, &research.display().to_string())?.version();
+        let linker = vault.docs_dir().join("research-linker.md");
+        let destination = vault.docs_dir().join("research/cat-tgt/research-doc.md");
+        let source = research.clone();
+        assert_key_excludes(
+            &vault,
+            &vault.docs_dir().join("research/cat-tgt"),
+            Some(&linker),
+            move |vault| {
+                set_doc_category_checked_inner(
+                    vault,
+                    &source.display().to_string(),
+                    &token,
+                    "cat-tgt",
+                    None,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            },
+        )?;
+        assert!(!research.exists(), "the move leaves no copy at its source");
+        assert!(destination.is_file(), "the move lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn checked_category_move_waits_for_the_source_file_key() -> Result<(), Box<dyn Error>> {
+        let (vault, _plain, research) = controls_vault("category-file-source")?;
+        let token = read_doc(&vault, &research.display().to_string())?.version();
+        let linker = vault.docs_dir().join("research-linker.md");
+        let destination = vault.docs_dir().join("research/cat-tgt/research-doc.md");
+        let source = research.clone();
+        assert_key_excludes(&vault, &research, Some(&linker), move |vault| {
+            set_doc_category_checked(vault, &source.display().to_string(), &token, "cat-tgt")
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(!research.exists(), "the move leaves no copy at its source");
+        assert!(destination.is_file(), "the move lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn checked_category_move_waits_for_the_destination_file_key() -> Result<(), Box<dyn Error>> {
+        let (vault, _plain, research) = controls_vault("category-file-destination")?;
+        let token = read_doc(&vault, &research.display().to_string())?.version();
+        let linker = vault.docs_dir().join("research-linker.md");
+        let destination = vault.docs_dir().join("research/cat-tgt/research-doc.md");
+        let source = research.clone();
+        assert_key_excludes(&vault, &destination, Some(&linker), move |vault| {
+            set_doc_category_checked(vault, &source.display().to_string(), &token, "cat-tgt")
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(!research.exists(), "the move leaves no copy at its source");
+        assert!(destination.is_file(), "the move lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tokenless_category_recompute_tests {
+    //! The tokenless category move must write the category-updated bytes
+    //! taken from the re-read under the transaction's file-key pass, not
+    //! the bytes read before it: the pass can wait behind a held key, so a
+    //! concurrent writer during that wait would otherwise be overwritten
+    //! with the pre-pass content. The pre-pass computation stays as the
+    //! refusal-before-side-effects gate, and the movement itself is bound
+    //! by the destination re-checks.
+
+    use super::set_doc_category;
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    const CONCURRENT_BODY: &str = "concurrent body";
+
+    fn research_note_text(id: &str, title: &str, category: &str, summary: &str) -> String {
+        super::control_fixtures::research_note_text(id, title, category, summary)
+    }
+
+    #[test]
+    fn tokenless_category_move_writes_the_bytes_re_read_under_the_pass()
+    -> Result<(), Box<dyn Error>> {
+        let root =
+            crate::test_support::scratch_path(format!("nask-doc-recompute-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        let source = vault.root.join("docs/research/cat-src/recompute.md");
+        let source_parent = source.parent().ok_or("the source path has a parent")?;
+        fs::create_dir_all(source_parent)?;
+        let original = research_note_text("NASK-rec001", "Recompute", "cat-src", "original body");
+        fs::write(&source, &original)?;
+
+        // Hold the source file key the transaction's pass requests: the
+        // pre-pass read and the plan complete while the pass waits here,
+        // so the write below lands between the two reads.
+        let blocker = crate::edit_batch::lock_target_path(&vault, &source)?;
+        let (sender, receiver) = mpsc::channel();
+        let thread_root = vault.root.clone();
+        let thread_source = source.clone();
+        let handle = thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let vault = Vault::discover(&thread_root).map_err(|error| error.to_string())?;
+                set_doc_category(&vault, &thread_source.display().to_string(), "cat-tgt")
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })();
+            let _ = sender.send(result);
+        });
+        thread::sleep(Duration::from_secs(1));
+        let concurrent = research_note_text("NASK-rec001", "Recompute", "cat-src", CONCURRENT_BODY);
+        fs::write(&source, &concurrent)?;
+        drop(blocker);
+
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => return Err(format!("the category move failed: {message}").into()),
+            Err(error) => {
+                return Err(format!("the category move did not report: {error}").into());
+            }
+        }
+        handle
+            .join()
+            .map_err(|_| "the category move thread panicked")?;
+
+        let landed = vault.root.join("docs/research/cat-tgt/recompute.md");
+        let text = fs::read_to_string(&landed)?;
+        assert!(
+            text.contains(CONCURRENT_BODY),
+            "the write must carry the bytes re-read under the pass: {text}"
+        );
+        let landed_doc = super::read_doc(&vault, &landed.display().to_string())?;
+        assert_eq!(
+            landed_doc.field_str("category").as_deref(),
+            Some("cat-tgt"),
+            "the landing carries the category"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
     }
 }

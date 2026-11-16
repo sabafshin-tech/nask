@@ -3006,6 +3006,19 @@ fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
 /// target, ascending and deduplicated. The destination is a key even
 /// when the file does not exist yet — the key is the path string.
 ///
+/// The source member carries two properties beyond membership, plus the
+/// mechanism that makes them effective. It serialises two moves of the
+/// same source: the trigger is reachable when one plan is a strict subset
+/// of the other — a stem-preserving category move makes an inbound
+/// rewrite a no-op, so the file drops from that plan — and the loser then
+/// fails `NotFound` after its rewrites committed, leaving links repointed
+/// at a path never created. It excludes a concurrent in-place writer of
+/// the source: the real window is the check-to-rename syscall gap, where
+/// an unheld move can take the file after the writer's existence check
+/// and the writer's rename then re-creates the source path. The re-read
+/// after the pass binds to the file only because this key guards it —
+/// the binding is the mechanism, not a third property.
+///
 /// Issue-keyed inbound targets are excluded: they are acquired per file
 /// by the issue writer after the path pass, and no path ever holds an
 /// entity key and then requests a doc-side path key.
