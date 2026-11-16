@@ -2989,6 +2989,90 @@ pub(crate) fn lock_target_path(vault: &Vault, target_path: &Path) -> std::io::Re
     lock_keyed(vault, &format!("path:{}", target_path.display()))
 }
 
+/// The path-keyed lock strings of `paths`, ascending and deduplicated —
+/// the one order in which a multi-file transaction may acquire file keys.
+fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
+    let mut keys = paths
+        .iter()
+        .map(|path| format!("path:{}", path.display()))
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// The file-key set of a move transaction: the source file, the
+/// destination file, and every planned inbound doc or plain-Markdown
+/// target, ascending and deduplicated. The destination is a key even
+/// when the file does not exist yet — the key is the path string.
+///
+/// The source member carries two properties beyond membership, plus the
+/// mechanism that makes them effective. It serialises two moves of the
+/// same source: the trigger is reachable when one plan is a strict subset
+/// of the other — a stem-preserving category move makes an inbound
+/// rewrite a no-op, so the file drops from that plan — and the loser then
+/// fails `NotFound` after its rewrites committed, leaving links repointed
+/// at a path never created. It excludes a concurrent in-place writer of
+/// the source: the real window is the check-to-rename syscall gap, where
+/// an unheld move can take the file after the writer's existence check
+/// and the writer's rename then re-creates the source path. The re-read
+/// after the pass binds to the file only because this key guards it —
+/// the binding is the mechanism, not a third property.
+///
+/// Issue-keyed inbound targets are excluded: they are acquired per file
+/// by the issue writer after the path pass, and no path ever holds an
+/// entity key and then requests a doc-side path key.
+fn transaction_file_keys(
+    source: &Path,
+    destination: &Path,
+    plan: &crate::doc::InboundPlan,
+) -> Vec<String> {
+    sorted_path_keys(&transaction_file_paths(source, destination, plan))
+}
+
+fn transaction_file_paths(
+    source: &Path,
+    destination: &Path,
+    plan: &crate::doc::InboundPlan,
+) -> Vec<PathBuf> {
+    let mut paths = vec![source.to_path_buf(), destination.to_path_buf()];
+    paths.extend(
+        plan.iter()
+            .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf)),
+    );
+    paths
+}
+
+/// Acquire every key in `paths` in one ascending, deduplicated pass and
+/// return the guards. The caller binds them to a named variable so they
+/// live to the end of the transaction; binding to `_` would drop them
+/// immediately.
+pub(crate) fn lock_path_keys_sorted(
+    vault: &Vault,
+    paths: &[PathBuf],
+) -> std::io::Result<Vec<File>> {
+    lock_keys_sorted(vault, &sorted_path_keys(paths))
+}
+
+/// Acquire a move transaction's whole file-key set (see
+/// [`transaction_file_keys`]) in one ascending, deduplicated pass.
+pub(crate) fn lock_transaction_file_keys(
+    vault: &Vault,
+    source: &Path,
+    destination: &Path,
+    plan: &crate::doc::InboundPlan,
+) -> std::io::Result<Vec<File>> {
+    lock_keys_sorted(vault, &transaction_file_keys(source, destination, plan))
+}
+
+fn lock_keys_sorted(vault: &Vault, keys: &[String]) -> std::io::Result<Vec<File>> {
+    let mut guards = Vec::with_capacity(keys.len());
+    for key in keys {
+        guards.push(lock_keyed(vault, key)?);
+    }
+    Ok(guards)
+}
+
 pub(crate) fn lock_issue(vault: &Vault, id: &str) -> std::io::Result<File> {
     lock_keyed(vault, &format!("issue:{id}"))
 }
@@ -3554,5 +3638,81 @@ mod delta_tests {
         let introduced = new_lint_findings(&baseline, &current);
         assert_eq!(introduced.len(), 1, "{introduced:?}");
         assert_eq!(introduced[0].line, 14);
+    }
+}
+
+#[cfg(test)]
+mod lock_key_tests {
+    //! The move transaction's file-key set is the deterministic proof of
+    //! the acquisition order: the integration deadlock test is the
+    //! repetition-based regression signal.
+
+    use super::{sorted_path_keys, transaction_file_keys};
+    use crate::doc::{InboundPlan, InboundRewrite};
+    use std::path::PathBuf;
+
+    #[test]
+    fn sorted_path_keys_is_ascending_and_deduped() {
+        let paths = [
+            PathBuf::from("/vault/docs/zulu.md"),
+            PathBuf::from("/vault/docs/alpha.md"),
+            PathBuf::from("/vault/docs/zulu.md"),
+            PathBuf::from("/vault/docs/mike.md"),
+        ];
+        assert_eq!(
+            sorted_path_keys(&paths),
+            vec![
+                "path:/vault/docs/alpha.md".to_string(),
+                "path:/vault/docs/mike.md".to_string(),
+                "path:/vault/docs/zulu.md".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn transaction_file_keys_covers_source_destination_and_every_planned_path() {
+        // The plan is deliberately shuffled, repeats one path, carries a
+        // path that sorts before the source, and includes an issue target
+        // that must stay out of the path pass. The destination sorts
+        // before every other key and must still be present.
+        let source = PathBuf::from("/vault/docs/zz-source.md");
+        let destination = PathBuf::from("/vault/docs/aa-destination.md");
+        let plan: InboundPlan = vec![
+            (
+                InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
+                "version-inbound".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::Issue("NASK-0001".to_string()),
+                "version-issue".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::PlainMarkdown(PathBuf::from("/vault/docs/bb-plain.md")),
+                "version-plain".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
+                "version-inbound".to_string(),
+                String::new(),
+            ),
+        ];
+        let keys = transaction_file_keys(&source, &destination, &plan);
+        assert_eq!(
+            keys,
+            vec![
+                "path:/vault/docs/aa-destination.md".to_string(),
+                "path:/vault/docs/bb-plain.md".to_string(),
+                "path:/vault/docs/mm-inbound.md".to_string(),
+                "path:/vault/docs/zz-source.md".to_string(),
+            ]
+        );
+        assert!(
+            !keys.iter().any(|key| key.contains("issue:")),
+            "issue-keyed targets stay out of the path pass: {keys:?}"
+        );
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "ascending");
     }
 }
