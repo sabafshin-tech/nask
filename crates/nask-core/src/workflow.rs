@@ -776,14 +776,24 @@ pub fn default_config_fragment(machine: &StatusMachine) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!(
+    let mut fragment = format!(
         "{types}# Archive policy (config-driven): archive_statuses compact on write;\n\
          # hydrate_statuses may materialize to markdown on edit.\n\
          archive:\n  format: {}\n  archive_statuses: [{}]\n  hydrate_statuses: [{}]\n",
         config.format,
         join(&config.archive_statuses),
         join(&config.hydrate_statuses),
-    )
+    );
+    let _ = std::fmt::Write::write_fmt(
+        &mut fragment,
+        format_args!(
+            "  # The per-file byte bound of the closed logs: a write past it seals\n  \
+             # ordered `closed-<YYYY>-<MM>-<NNN>.jsonl` segments first (0 disables\n  \
+             # rotation: one unbounded log).\n  segment:\n    max_bytes: {}\n",
+            config.segment_max_bytes
+        ),
+    );
+    fragment
 }
 
 /// The effective per-type machine of one configured issue type.

@@ -40,6 +40,18 @@
 //! ([`compact_log`]). Superseded `archive:` keys are refused at config
 //! load rather than accepted and ignored.
 //!
+//! # The per-file byte bound
+//!
+//! Rotation bounds each closed-log FILE, never the archive's contents:
+//! `archive.segment.max_bytes` (default [`DEFAULT_SEGMENT_MAX_BYTES`]; `0`
+//! disables rotation entirely) is held by the append seam itself, so a
+//! write that would take `closed.jsonl` past it first seals the oldest
+//! whole lines into ordered `closed-<YYYY>-<MM>-<NNN>.jsonl` segments
+//! ([`seal_log`], [`SealReport`]). A log is therefore a SET of files in
+//! one fold order (segments ascending, then the current), never a single
+//! file. A record larger than the bound cannot be split: it is isolated in
+//! a fresh current file and reported ([`ArchiveFindingKind::SegmentOverflow`]).
+//!
 //! # Compaction rules (config-driven)
 //!
 //! Every policy decision lives in the `archive:` block of `nask.yaml` —
@@ -166,7 +178,42 @@ pub struct ArchiveConfig {
     /// — manual + doctor-hygiene are the only triggers until a measured
     /// archive exceeds ~50k lines.
     pub compact_dirty_ratio: Option<f64>,
+    /// The maximum size in bytes of any single closed-log file
+    /// (`archive.segment.max_bytes`). A write that would take the current
+    /// file past it seals whole lines into ordered segments first. `0`
+    /// disables rotation entirely: one file, no segment ever created.
+    /// Non-zero values have a [`MIN_SEGMENT_MAX_BYTES`] floor.
+    pub segment_max_bytes: u64,
 }
+
+/// The default `archive.segment.max_bytes`: 5 MiB.
+///
+/// The bound is chosen for **renderability, not for a server limit**. A
+/// closed-log file has to keep opening in an editor with syntax
+/// highlighting and keep rendering as a reviewable diff in a git host's
+/// pull-request view; a size chosen to sit just under a server-side
+/// ceiling is the worst case for a human reader. 5 MiB keeps one file to
+/// a few hundred records, which both surfaces still render, and it stays
+/// under the host's per-file push ceiling as an incidental consequence —
+/// never as the reason.
+///
+/// Records are large and long: a mean of roughly 9,615 bytes, a p99 of
+/// roughly 69,650 and a maximum of roughly 135,881, so 5 MiB is about 546
+/// records per segment and the live ~10.6 MB archive becomes two segments
+/// plus a remainder. The stressor for an editor is therefore bytes per
+/// *line* — one record is one JSONL line, so a 546-line file is trivial
+/// in line count and heavy in line length — not the line count itself.
+///
+/// A sealed segment is immutable, so its diff cost is paid once at seal
+/// time; the *current* file is what recurs in diffs. That asymmetry is
+/// what makes a bound this size acceptable even though a full segment is
+/// one large single addition.
+pub const DEFAULT_SEGMENT_MAX_BYTES: u64 = 5_242_880;
+
+/// The floor of the non-zero `archive.segment.max_bytes` form. Below one
+/// page a bound produces a file per record or worse; the refusal is
+/// cheaper than letting a typo build a hundred thousand files.
+pub const MIN_SEGMENT_MAX_BYTES: u64 = 4096;
 
 /// One `archive:` key retired with the eviction and retention capability.
 ///
@@ -205,12 +252,12 @@ pub const RETIRED_ARCHIVE_KEYS: &[RetiredArchiveKey] = &[
 ];
 
 /// The message a retired key fails with: the key, that it is retired, why,
-/// what bounds the archive (once rotation lands) and what bounds it now, the
-/// sanctioned repair, and the reassurance that the upgrade removed nothing.
+/// what bounds the archive now, the sanctioned repair, and the reassurance
+/// that the upgrade removed nothing.
 ///
-/// The sentence must not put a key this tree rejects in the "set this"
-/// position: byte-size rotation is named as a future mode, and the current
-/// state (one unbounded log) is stated plainly.
+/// The replacement sentence names the live key: byte-size rotation landed,
+/// so `archive.segment.max_bytes` is the bound every closed-log file is
+/// held to, and `0` is its supported unbounded form.
 pub(crate) fn retired_key_message(retired: &RetiredArchiveKey) -> String {
     let path = format!("archive.{}", retired.key);
     let recovery = if retired.key == "retention" {
@@ -221,10 +268,12 @@ pub(crate) fn retired_key_message(retired: &RetiredArchiveKey) -> String {
     };
     format!(
         "{path} is retired — {why}. Nothing was deleted by this upgrade, and no record is \
-         ever evicted for its size or age: byte-size rotation will bound each log file once \
-         its key lands, and until then the closed log is unbounded.{recovery} Remove the key \
-         with `nask vault doctor fix --only archive`.",
+         ever evicted for its size or age: the archive's on-disk size is bounded per file by \
+         `archive.segment.max_bytes` (default {default} bytes; set it to 0 to keep one \
+         unbounded log).{recovery} Remove the key with `nask vault doctor fix --only \
+         archive`.",
         why = retired.why,
+        default = DEFAULT_SEGMENT_MAX_BYTES,
     )
 }
 
@@ -272,6 +321,7 @@ impl Default for ArchiveConfig {
             archive_statuses: vec![IssueStatus::Closed],
             hydrate_statuses: ALL_STATUSES.to_vec(),
             compact_dirty_ratio: None,
+            segment_max_bytes: DEFAULT_SEGMENT_MAX_BYTES,
         }
     }
 }
@@ -288,6 +338,7 @@ impl ArchiveConfig {
     ///   {blocked, deferred, closed}`) — an archived record must be able
     ///   to materialize for any status the machine can hold.
     /// - Auto dirty-ratio compaction off.
+    /// - Rotation on with the [`DEFAULT_SEGMENT_MAX_BYTES`] bound.
     #[must_use]
     pub fn for_machine(machine: &StatusMachine) -> Self {
         Self {
@@ -295,6 +346,7 @@ impl ArchiveConfig {
             archive_statuses: vec![IssueStatus::Closed],
             hydrate_statuses: machine.reachable_statuses(),
             compact_dirty_ratio: None,
+            segment_max_bytes: DEFAULT_SEGMENT_MAX_BYTES,
         }
     }
 
@@ -380,9 +432,13 @@ impl ArchiveConfig {
                     }
                     config.compact_dirty_ratio = Some(ratio);
                 }
+                "segment" => {
+                    config.segment_max_bytes = parse_segment_max_bytes(value)?;
+                }
                 other => {
                     return Err(ArchiveError::Config(format!(
-                        "unknown key {other:?} in archive (expected format, archive_statuses, hydrate_statuses, compact_dirty_ratio)"
+                        "unknown key {other:?} in archive (expected format, archive_statuses, \
+                         hydrate_statuses, compact_dirty_ratio, segment)"
                     )));
                 }
             }
@@ -391,8 +447,50 @@ impl ArchiveConfig {
     }
 }
 
-/// The default doctor-hygiene dirty-ratio threshold:
-/// `0.5`, the Kafka `min.cleanable.dirty.ratio` default — the design's
+/// Parse the `archive.segment:` block: exactly one key, `max_bytes`, whose
+/// value is `0` (rotation disabled) or at least [`MIN_SEGMENT_MAX_BYTES`].
+/// Unknown children and every non-integer form fail loudly — a bound the
+/// tree does not honour is worse than no bound.
+fn parse_segment_max_bytes(value: &Value) -> Result<u64, ArchiveError> {
+    let segment = value
+        .as_mapping()
+        .ok_or_else(|| ArchiveError::Config("archive.segment must be a mapping".to_string()))?;
+    let mut bound = DEFAULT_SEGMENT_MAX_BYTES;
+    for (key_value, bound_value) in segment {
+        let key = key_value.as_str().ok_or_else(|| {
+            ArchiveError::Config("archive.segment keys must be strings".to_string())
+        })?;
+        match key {
+            "max_bytes" => {
+                let bytes = bound_value.as_u64().ok_or_else(|| {
+                    ArchiveError::Config(
+                        "archive.segment.max_bytes must be a non-negative integer number of bytes \
+                         (0 disables rotation)"
+                            .to_string(),
+                    )
+                })?;
+                if bytes != 0 && bytes < MIN_SEGMENT_MAX_BYTES {
+                    return Err(ArchiveError::Config(format!(
+                        "archive.segment.max_bytes must be 0 (rotation disabled) or at least \
+                         {MIN_SEGMENT_MAX_BYTES} bytes, got {bytes}: a bound below one page \
+                         produces a file per record or worse; raise it, or set it to 0 to keep \
+                         one unbounded log"
+                    )));
+                }
+                bound = bytes;
+            }
+            other => {
+                return Err(ArchiveError::Config(format!(
+                    "unknown key {other:?} in archive.segment (expected max_bytes)"
+                )));
+            }
+        }
+    }
+    Ok(bound)
+}
+
+/// The default doctor-hygiene dirty-ratio threshold: `0.5`, the Kafka
+/// `min.cleanable.dirty.ratio` default — the design's
 /// named analogue. Compaction is ON by default (manual + doctor-hygiene
 /// triggers; only the AUTO dirty-ratio trigger is config-gated OFF), so
 /// an unconfigured `archive.compact_dirty_ratio`
@@ -537,6 +635,11 @@ pub enum ArchiveFindingKind {
     /// a typo fails loudly. `ArchiveFinding::line` is `0` — a file-level
     /// finding, not a line finding.
     UnexpectedArchiveFile,
+    /// A record larger than `archive.segment.max_bytes`. A JSONL line is
+    /// indivisible and an append batch is one atomic write, so the write
+    /// is isolated in a fresh current file that legitimately exceeds the
+    /// bound — never split, never truncated, always reported.
+    SegmentOverflow,
 }
 
 /// One doctor/lint finding about the JSONL archive.
@@ -1432,7 +1535,7 @@ pub(crate) fn write_archived_locked(vault: &Vault, issue: &Issue) -> Result<Path
     if is_trash_log(&path) {
         return Err(ArchiveError::Trashed(issue.id.clone()));
     }
-    append_line_impl(&path, &[archive_line(issue)?])?;
+    append_line_impl_silent(vault, &path, &[archive_line(issue)?], chrono::Utc::now())?;
     Ok(path)
 }
 
@@ -1666,7 +1769,7 @@ pub fn archive_comment_add(
         },
         &record,
     )?;
-    append_line_impl(&locked.path, &[line])?;
+    append_line_impl_silent(vault, &locked.path, &[line], chrono::Utc::now())?;
     Ok(comment)
 }
 
@@ -1709,7 +1812,7 @@ pub fn archive_comment_update(
         },
         &record,
     )?;
-    append_line_impl(&locked.path, &[line])?;
+    append_line_impl_silent(vault, &locked.path, &[line], chrono::Utc::now())?;
     Ok(comment)
 }
 
@@ -1783,7 +1886,7 @@ pub fn archive_subtask_set(
         },
         &record,
     )?;
-    append_line_impl(&locked.path, &[line])?;
+    append_line_impl_silent(vault, &locked.path, &[line], chrono::Utc::now())?;
     Ok(crate::subtask::SubtaskChange {
         item,
         changed: true,
@@ -1826,7 +1929,7 @@ pub fn archive_history_append(
         },
         &record,
     )?;
-    append_line_impl(&locked.path, &[line])?;
+    append_line_impl_silent(vault, &locked.path, &[line], chrono::Utc::now())?;
     Ok(())
 }
 
@@ -2018,6 +2121,339 @@ fn effective_records(path: &Path) -> Result<Vec<Issue>, IssueError> {
     Ok(records.into_values().collect())
 }
 
+/// One record (or one atomic append batch) that could not be brought
+/// under `archive.segment.max_bytes` without splitting it.
+///
+/// A JSONL line is indivisible and an append batch is one atomic write,
+/// so the file holding it legitimately exceeds the bound: never split,
+/// never truncated, always reported here and by
+/// [`ArchiveFindingKind::SegmentOverflow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentOverflow {
+    /// The file that exceeds the bound.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// The bound it exceeded.
+    pub bound: u64,
+    /// The record ids it carries.
+    pub record_ids: Vec<String>,
+}
+
+/// The outcome of one seal: which ordered segments were created and which
+/// lines moved out of the current file.
+///
+/// A seal changes no effective record, so it emits no journal operation —
+/// the report serves the surfaces that describe the operation (the repair
+/// path and the observability rows), never the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct SealReport {
+    /// The logical log (its current file path).
+    pub log: PathBuf,
+    /// The UTC month of the seal, `YYYY-MM` — the segment period.
+    pub period: String,
+    /// The ordinal of each created segment, in creation order.
+    pub ordinals: Vec<u32>,
+    /// The created segment files, in fold order.
+    pub files: Vec<PathBuf>,
+    /// The lines moved out of the current file.
+    pub lines: usize,
+    /// The bytes moved out of the current file.
+    pub bytes: u64,
+    /// The records (or batches) that exceed the bound, isolated and
+    /// reported rather than split.
+    pub overflow: Vec<SegmentOverflow>,
+}
+
+impl SealReport {
+    /// An empty report for `log` in `period`.
+    fn empty(log: &Path, period: &str) -> Self {
+        Self {
+            log: log.to_path_buf(),
+            period: period.to_string(),
+            ordinals: Vec::new(),
+            files: Vec::new(),
+            lines: 0,
+            bytes: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    /// Whether the seal created at least one segment.
+    #[must_use]
+    pub const fn sealed_anything(&self) -> bool {
+        !self.files.is_empty()
+    }
+}
+
+/// One validated line of a closed log: the text, its record id, and its
+/// on-disk size including the terminating newline.
+struct LineEntry<'a> {
+    /// The line, without its newline.
+    line: &'a str,
+    /// The record id the line folds onto (snapshot or delta).
+    id: String,
+    /// `line.len() + 1` — what the line costs in a file.
+    bytes: u64,
+}
+
+/// Whether `path` is a logical log's current (append-target) file. Only
+/// the current file rotates: a segment is immutable, and
+/// [`CLOSED_LOG_NAME`] is the one name every closed log's append target
+/// carries.
+fn is_closed_current(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(CLOSED_LOG_NAME)
+}
+
+/// The `YYYY-MM` period of a seal — the UTC month of the seal, never of
+/// the records inside.
+fn seal_period(now: chrono::DateTime<chrono::Utc>) -> String {
+    now.format("%Y-%m").to_string()
+}
+
+/// Validate every non-empty line of `text` as an archive record and
+/// collect it with its id and byte cost. A corrupt line is a loud error
+/// (empty lines are tolerated append artifacts).
+fn parse_line_entries<'a>(path: &Path, text: &'a str) -> Result<Vec<LineEntry<'a>>, ArchiveError> {
+    let display = path.display().to_string();
+    let mut entries = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let id = match parse_archive_record(&display, idx + 1, line)? {
+            ParsedRecord::Snapshot(parsed) => parsed.id,
+            ParsedRecord::Delta(delta) => delta.id,
+        };
+        entries.push(LineEntry {
+            line,
+            id,
+            bytes: u64::try_from(line.len()).unwrap_or(u64::MAX) + 1,
+        });
+    }
+    Ok(entries)
+}
+
+/// Pack whole lines into chunks of at most `bound` bytes, never splitting
+/// a line: `(start, end, bytes)` index ranges over `entries`.
+///
+/// Greedy from the oldest line. A single line larger than the bound is
+/// isolated in its own chunk — a record larger than the bound has no
+/// smaller representation.
+fn chunk_entries(entries: &[LineEntry<'_>], bound: u64) -> Vec<(usize, usize, u64)> {
+    let mut chunks: Vec<(usize, usize, u64)> = Vec::new();
+    let mut start = 0usize;
+    let mut bytes = 0u64;
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > start && bytes.saturating_add(entry.bytes) > bound {
+            chunks.push((start, idx, bytes));
+            start = idx;
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(entry.bytes);
+    }
+    if start < entries.len() {
+        chunks.push((start, entries.len(), bytes));
+    }
+    chunks
+}
+
+/// The next free ordinal in `period`: `max(existing) + 1`, 1-based.
+///
+/// Ordinals are derived from the directory, so a restart mid-month
+/// continues the sequence, and the fixed three-digit width keeps
+/// lexicographic order equal to numeric order.
+fn next_segment_ordinal(path: &Path, period: &str) -> Result<u32, ArchiveError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
+    let prefix = format!("{SEGMENT_PREFIX}{period}-");
+    let mut max = 0u32;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !is_segment_name(&name) || !name.starts_with(&prefix) {
+                continue;
+            }
+            let digits = &name[prefix.len()..prefix.len() + 3];
+            if let Ok(ordinal) = digits.parse::<u32>() {
+                max = max.max(ordinal);
+            }
+        }
+    }
+    Ok(max + 1)
+}
+
+/// Write the segments of one seal and report what moved.
+///
+/// **The ordering is load-bearing.** Every chunk is written and renamed
+/// durably BEFORE the caller replaces the current file, and the current is
+/// never truncated. Any interleaving — a crash between the last chunk
+/// rename and the current rewrite, two writers racing — therefore leaves a
+/// duplicate SUPERSET with identical records, and because the current file
+/// is last in the fold order its copies win: the effective fold is
+/// unchanged, and a re-run converges.
+///
+/// Returns the report and the index of the first line kept in the current
+/// file (`entries.len()` when the seal consumed all of it). `reserve_bytes`
+/// is the size of an append that is about to land in the current: the
+/// trailing chunk stays as the current only when it still fits with that
+/// write.
+fn seal_entries(
+    path: &Path,
+    entries: &[LineEntry<'_>],
+    bound: u64,
+    now: chrono::DateTime<chrono::Utc>,
+    reserve_bytes: u64,
+) -> Result<(SealReport, usize), ArchiveError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
+    let period = seal_period(now);
+    let chunks = chunk_entries(entries, bound);
+    // The trailing chunk stays as the current file when there is no
+    // pending write (the migration case) or when that write still fits
+    // beside it; otherwise it is sealed too and the current starts empty.
+    let keep_last = match chunks.last() {
+        Some((_, _, bytes)) => reserve_bytes == 0 || bytes.saturating_add(reserve_bytes) <= bound,
+        None => true,
+    };
+    let seal_count = if keep_last {
+        chunks.len().saturating_sub(1)
+    } else {
+        chunks.len()
+    };
+    let mut report = SealReport::empty(path, &period);
+    if seal_count == 0 {
+        return Ok((report, 0));
+    }
+    let keep_from = if keep_last {
+        chunks[seal_count].0
+    } else {
+        entries.len()
+    };
+    let needed = u32::try_from(seal_count).unwrap_or(u32::MAX);
+    let first_ordinal = next_segment_ordinal(path, &period)?;
+    if first_ordinal.saturating_add(needed).saturating_sub(1) > 999 {
+        return Err(ArchiveError::Config(format!(
+            "archive segment ordinals exhausted for {period}: this seal needs {needed} more \
+             and the three-digit name space ends at 999. Raise `archive.segment.max_bytes` \
+             (or set it to 0) so a seal creates fewer, larger files — the remedy is a larger \
+             bound, never a wrapped name"
+        )));
+    }
+    for (index, (start, end, bytes)) in chunks.iter().take(seal_count).enumerate() {
+        let ordinal = first_ordinal + u32::try_from(index).unwrap_or(u32::MAX);
+        let segment = dir.join(format!(
+            "{SEGMENT_PREFIX}{period}-{ordinal:03}{JSONL_SUFFIX}"
+        ));
+        if segment.exists() {
+            return Err(ArchiveError::Io(std::io::Error::other(format!(
+                "refusing to overwrite the existing segment {} — ordinal allocation is \
+                 max(existing) + 1 under the log's lock, so this name space is corrupt",
+                segment.display()
+            ))));
+        }
+        let mut text = String::with_capacity(usize::try_from(*bytes).unwrap_or(0));
+        for entry in &entries[*start..*end] {
+            text.push_str(entry.line);
+            text.push('\n');
+        }
+        crate::edit_batch::write_atomic_prefixed(&segment, &text, "nask-archive")?;
+        if *bytes > bound {
+            report.overflow.push(SegmentOverflow {
+                path: segment.clone(),
+                bytes: *bytes,
+                bound,
+                record_ids: entries[*start..*end]
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect(),
+            });
+        }
+        report.ordinals.push(ordinal);
+        report.lines += end - start;
+        report.bytes += bytes;
+        report.files.push(segment);
+    }
+    Ok((report, keep_from))
+}
+
+/// Seal the closed log whose current file is `path`: pack its whole lines
+/// into ordered `closed-<YYYY>-<MM>-<NNN>.jsonl` segments of at most
+/// `archive.segment.max_bytes`, leaving the trailing remainder in the
+/// current file.
+///
+/// The append seam calls the same core automatically (see
+/// [`append_archive_line_impl`]); this entry point is the deterministic
+/// one — `now` is the seal's UTC period — and the repair path
+/// `doctor fix --only archive` uses.
+///
+/// # Errors
+///
+/// [`ArchiveError::Usage`] when `path` is not a logical log's current
+/// file (a segment is immutable, and its own path is not the lock key);
+/// [`ArchiveError::Config`] when the archive config does not load or a
+/// month's ordinals are exhausted; [`ArchiveError::InvalidRecord`] on a
+/// corrupt pre-existing line; [`ArchiveError::Io`] on filesystem errors.
+pub fn seal_log(
+    vault: &Vault,
+    path: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SealReport, ArchiveError> {
+    if !is_closed_current(path) {
+        return Err(ArchiveError::Usage(format!(
+            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            path.display()
+        )));
+    }
+    let bound = vault
+        .archive_config()
+        .map_err(|error| ArchiveError::Config(error.to_string()))?
+        .segment_max_bytes;
+    let period = seal_period(now);
+    if bound == 0 {
+        return Ok(SealReport::empty(path, &period));
+    }
+    let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let entries = parse_line_entries(path, &text)?;
+    if entries.is_empty() {
+        return Ok(SealReport::empty(path, &period));
+    }
+    let (report, keep_from) = seal_entries(path, &entries, bound, now, 0)?;
+    if !report.sealed_anything() {
+        return Ok(report);
+    }
+    // The current file is replaced LAST, after every chunk is durable: it
+    // is never absent and never truncated.
+    let mut remainder = String::new();
+    for entry in &entries[keep_from..] {
+        remainder.push_str(entry.line);
+        remainder.push('\n');
+    }
+    crate::edit_batch::write_atomic_prefixed(path, &remainder, "nask-archive")?;
+    Ok(report)
+}
+
+/// The record id of one incoming line, when it parses. Used only to name
+/// the records an overflow report isolates; a line that does not parse is
+/// reported by the next append's validation, not here.
+fn incoming_record_id(line: &str) -> Option<String> {
+    match parse_archive_record("<incoming>", 1, line) {
+        Ok(ParsedRecord::Snapshot(parsed)) => Some(parsed.id),
+        Ok(ParsedRecord::Delta(delta)) => Some(delta.id),
+        Err(_) => None,
+    }
+}
+
 /// Append one or more records to an archive file, creating the file and
 /// its directory as needed. The write is **validated-temp-plus-rename**
 /// serialized under a per-archive-path flock: the full new
@@ -2039,14 +2475,37 @@ fn effective_records(path: &Path) -> Result<Vec<Issue>, IssueError> {
 /// mutate a log that changed since its read — the mutation and the append
 /// are one serialized read-modify-rename.
 ///
+/// The **seal** runs inside that same critical section, before the write,
+/// so the byte bound is an invariant of the seam rather than a state a
+/// caller must remember to check.
+///
 /// # Errors
 ///
 /// [`ArchiveError::Io`] on filesystem errors;
 /// [`ArchiveError::InvalidRecord`] when a pre-existing line does not
-/// parse as an issue record.
-fn append_line(vault: &Vault, path: &Path, lines: &[String]) -> Result<(), ArchiveError> {
+/// parse as an issue record;
+/// [`ArchiveError::Config`] when the archive config does not load or a
+/// month's segment ordinals are exhausted.
+fn append_line(
+    vault: &Vault,
+    path: &Path,
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<SealReport>, ArchiveError> {
     let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
-    append_line_impl(path, lines)
+    append_line_impl(vault, path, lines, now)
+}
+
+/// Append through [`append_line`] and discard the seal report — the
+/// mutation seams that do not surface it (a close, a delta append, trash
+/// compaction).
+fn append_line_silent(
+    vault: &Vault,
+    path: &Path,
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ArchiveError> {
+    append_line(vault, path, lines, now).map(|_report| ())
 }
 
 /// The shared fallback entry point for the concurrency tests:
@@ -2054,8 +2513,24 @@ fn append_line(vault: &Vault, path: &Path, lines: &[String]) -> Result<(), Archi
 /// holding the per-archive-path flock. Not a public-domain API — the
 /// serialized gateway is
 /// [`crate::edit_batch::append_archive_line`], which acquires the lock.
-pub(crate) fn append_archive_line_impl(path: &Path, lines: &[String]) -> Result<(), ArchiveError> {
-    append_line_impl(path, lines)
+pub(crate) fn append_archive_line_impl(
+    vault: &Vault,
+    path: &Path,
+    lines: &[String],
+) -> Result<Option<SealReport>, ArchiveError> {
+    append_line_impl(vault, path, lines, chrono::Utc::now())
+}
+
+/// The locked [`append_line_impl`] with the seal report discarded — the
+/// callers that already hold the per-archive-path flock and do not
+/// surface the report.
+fn append_line_impl_silent(
+    vault: &Vault,
+    path: &Path,
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ArchiveError> {
+    append_line_impl(vault, path, lines, now).map(|_report| ())
 }
 
 /// The validated read-validate-rewrite core. The caller holds the
@@ -2063,12 +2538,27 @@ pub(crate) fn append_archive_line_impl(path: &Path, lines: &[String]) -> Result<
 /// [`write_archived`] can keep its resolve-and-append under ONE
 /// critical section without a nested (deadlocking) acquire.
 ///
+/// **The seal runs here, before the write, under that same lock.** When
+/// the current content plus the incoming lines would exceed
+/// `archive.segment.max_bytes`, the oldest whole lines move into ordered
+/// segments first, and the file the write lands in is at or under the
+/// bound. A record (or one atomic batch) that alone exceeds the bound is
+/// isolated in the current file and reported, never split, never
+/// truncated.
+///
 /// # Errors
 ///
 /// [`ArchiveError::Io`] on filesystem errors;
 /// [`ArchiveError::InvalidRecord`] when a pre-existing line does not
-/// parse as an issue record.
-fn append_line_impl(path: &Path, lines: &[String]) -> Result<(), ArchiveError> {
+/// parse as an issue record;
+/// [`ArchiveError::Config`] when the archive config does not load or a
+/// month's segment ordinals are exhausted.
+fn append_line_impl(
+    vault: &Vault,
+    path: &Path,
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<SealReport>, ArchiveError> {
     let dir = path
         .parent()
         .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
@@ -2081,22 +2571,75 @@ fn append_line_impl(path: &Path, lines: &[String]) -> Result<(), ArchiveError> {
     // Validated JSONL: a corrupt pre-existing line is a loud error, not
     // a silent drop. Both snapshot and delta records validate; empty
     // lines are tolerated (append artifacts).
+    let entries = parse_line_entries(path, &existing)?;
+    let existing_bytes = entries
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
+    let incoming_bytes = lines.iter().fold(0u64, |total, line| {
+        total.saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX) + 1)
+    });
+
+    // The seal: closed logs only (trash stays one file), rotation enabled,
+    // and this write would take the file past the bound.
+    let bound = if is_closed_current(path) {
+        vault
+            .archive_config()
+            .map_err(|error| ArchiveError::Config(error.to_string()))?
+            .segment_max_bytes
+    } else {
+        0
+    };
+    let mut report: Option<SealReport> = None;
+    let mut keep_from = 0usize;
+    if bound > 0 && !entries.is_empty() && existing_bytes.saturating_add(incoming_bytes) > bound {
+        let (seal, start) = seal_entries(path, &entries, bound, now, incoming_bytes)?;
+        keep_from = start;
+        if seal.sealed_anything() {
+            report = Some(seal);
+        }
+    }
+
     let mut full = String::with_capacity(
         existing.len() + lines.iter().map(String::len).sum::<usize>() + lines.len(),
     );
-    for (idx, line) in existing.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        parse_archive_record(&path.display().to_string(), idx + 1, line)?;
-        full.push_str(line);
+    for entry in &entries[keep_from..] {
+        full.push_str(entry.line);
         full.push('\n');
     }
     for line in lines {
         full.push_str(line);
         full.push('\n');
     }
-    crate::edit_batch::write_atomic_prefixed(path, &full, "nask-archive").map_err(ArchiveError::Io)
+    let final_bytes = entries[keep_from..]
+        .iter()
+        .fold(incoming_bytes, |total, entry| {
+            total.saturating_add(entry.bytes)
+        });
+    crate::edit_batch::write_atomic_prefixed(path, &full, "nask-archive")
+        .map_err(ArchiveError::Io)?;
+
+    // A record — or one atomic append batch — larger than the bound is
+    // indivisible: the file it lands in legitimately exceeds the bound and
+    // says so. Nothing is split, nothing is truncated.
+    if bound > 0 && final_bytes > bound {
+        let overflow = SegmentOverflow {
+            path: path.to_path_buf(),
+            bytes: final_bytes,
+            bound,
+            record_ids: lines
+                .iter()
+                .filter_map(|line| incoming_record_id(line))
+                .collect(),
+        };
+        if let Some(report) = &mut report {
+            report.overflow.push(overflow);
+        } else {
+            let mut fresh = SealReport::empty(path, &seal_period(now));
+            fresh.overflow.push(overflow);
+            report = Some(fresh);
+        }
+    }
+    Ok(report)
 }
 
 /// Compact an issue into the closed archive: append its record and remove
@@ -2107,10 +2650,11 @@ fn append_line_impl(path: &Path, lines: &[String]) -> Result<(), ArchiveError> {
 ///
 /// [`ArchiveError::Io`] on filesystem errors.
 pub fn compact_on_close(vault: &Vault, issue: &Issue) -> Result<(), ArchiveError> {
-    append_line(
+    append_line_silent(
         vault,
         &closed_archive_path_for(vault, issue.project.as_deref()),
         &[archive_line(issue)?],
+        chrono::Utc::now(),
     )?;
     let target = issue_path_for(
         vault,
@@ -2159,7 +2703,7 @@ pub(crate) fn compact_on_close_checked(
             });
         }
     }
-    append_line_impl(&path, &[archive_line(issue)?])?;
+    append_line_impl_silent(vault, &path, &[archive_line(issue)?], chrono::Utc::now())?;
     let target = issue_path_for(
         vault,
         issue.project.as_deref(),
@@ -2227,7 +2771,7 @@ pub(crate) fn trash_archived(
         }
     }
     let trash = trash_archive_path_for(vault, record.project.as_deref());
-    append_line(vault, &trash, &[archive_line(&record)?])?;
+    append_line_silent(vault, &trash, &[archive_line(&record)?], chrono::Utc::now())?;
     Ok(trash)
 }
 
@@ -2238,10 +2782,11 @@ pub(crate) fn trash_archived(
 ///
 /// [`ArchiveError::Io`] on filesystem errors.
 pub fn compact_to_trash(vault: &Vault, issue: &Issue) -> Result<(), ArchiveError> {
-    append_line(
+    append_line_silent(
         vault,
         &trash_archive_path_for(vault, issue.project.as_deref()),
         &[archive_line(issue)?],
+        chrono::Utc::now(),
     )
 }
 
@@ -3443,23 +3988,34 @@ pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveErr
             ),
         });
     }
+    // The rotation bound, when the config resolves: a record that alone
+    // exceeds it can never be brought under it, so it is flagged wherever
+    // it sits. A config that does not load reports its own error
+    // elsewhere; the structural walk must not double-fail on it.
+    let bound = vault
+        .archive_config()
+        .ok()
+        .map(|config| config.segment_max_bytes)
+        .filter(|bound| *bound > 0);
     // Groups, not bare files: the orphan-delta check follows the TOTAL
     // order, so a delta in one segment after a snapshot in an earlier one
-    // is not an orphan.
-    let mut groups: Vec<Vec<PathBuf>> = all_closed_logs(vault)
+    // is not an orphan. The closed groups carry the rotation bound; a
+    // trash log never rotates.
+    let mut groups: Vec<(Vec<PathBuf>, bool)> = all_closed_logs(vault)
         .into_iter()
-        .map(|log| log.paths())
+        .map(|log| (log.paths(), true))
         .collect();
     for path in all_trash_archive_paths(vault) {
-        groups.push(vec![path]);
+        groups.push((vec![path], false));
     }
-    for paths in groups {
+    for (paths, closed) in groups {
         let mut seen_snapshot: std::collections::HashSet<String> = std::collections::HashSet::new();
         for path in paths {
             if !path.is_file() {
                 continue;
             }
-            archive_findings_for_file(&path, &mut seen_snapshot, &mut findings)?;
+            let file_bound = if closed { bound } else { None };
+            archive_findings_for_file(&path, &mut seen_snapshot, file_bound, &mut findings)?;
         }
     }
     Ok(findings)
@@ -3470,6 +4026,7 @@ pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveErr
 fn archive_findings_for_file(
     path: &Path,
     seen_snapshot: &mut std::collections::HashSet<String>,
+    bound: Option<u64>,
     findings: &mut Vec<ArchiveFinding>,
 ) -> Result<(), ArchiveError> {
     let text = fs::read_to_string(path)?;
@@ -3478,6 +4035,24 @@ fn archive_findings_for_file(
         let line_no = idx + 1;
         if line.trim().is_empty() {
             continue;
+        }
+        // A single record over the rotation bound can never be brought
+        // under it: the file holding it legitimately exceeds the bound,
+        // and the report says which record is responsible.
+        if let Some(bound) = bound
+            && u64::try_from(line.len()).unwrap_or(u64::MAX) + 1 > bound
+            && let Some(overflow_id) = incoming_record_id(line)
+        {
+            findings.push(ArchiveFinding {
+                path: path.to_path_buf(),
+                line: line_no,
+                kind: ArchiveFindingKind::SegmentOverflow,
+                id: Some(overflow_id),
+                detail: format!(
+                    "record is {} bytes, over the {bound}-byte archive.segment.max_bytes bound;                      it cannot be split, so the file holding it is legitimately larger than the                      bound (raise the bound, or accept one record per file)",
+                    u64::try_from(line.len()).unwrap_or(u64::MAX) + 1
+                ),
+            });
         }
         match record_kind_of(line) {
             Some(RecordKind::Snapshot) => match parse_archive_line(&display, line_no, line) {

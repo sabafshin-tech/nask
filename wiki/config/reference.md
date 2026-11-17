@@ -24,6 +24,7 @@ compatibility mechanism for a real format change.
 | `archive.archive_statuses` | list | [closed] | file | fatal | Statuses that compact on write |
 | `archive.hydrate_statuses` | list | every status | file | fatal | Statuses that may materialize on edit |
 | `archive.compact_dirty_ratio` | number | unset (auto compaction off) | set | fatal | Dirty-ratio compaction trigger in (0, 1] |
+| `archive.segment.max_bytes` | int | 5242880 | set | fatal | Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096) |
 
 ## conformance
 

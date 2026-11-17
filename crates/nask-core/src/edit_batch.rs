@@ -3173,7 +3173,7 @@ pub fn append_archive_line(
         crate::archive::archive_path_for_log(vault, &log.to_string_lossy())
     };
     let _lock = lock_archive_path(vault, &path)?;
-    crate::archive::append_archive_line_impl(&path, &[line.to_string()])
+    crate::archive::append_archive_line_impl(vault, &path, &[line.to_string()]).map(|_report| ())
 }
 
 pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {

@@ -4224,20 +4224,25 @@ fn edit_elements_issue(
         })?;
         if crate::archive::is_trash_log(&guard.path) {
             crate::archive::append_archive_line_impl(
+                vault,
                 &guard.path,
                 &[crate::archive::archive_line(&issue)?],
-            )?;
+            )
+            .map(|_report| ())?;
         } else if !body_changed && !applied_deltas.is_empty() {
             let lines = applied_deltas
                 .iter()
                 .map(|action| crate::archive::delta_line(&issue.id, &at, action))
                 .collect::<Result<Vec<_>, _>>()?;
-            crate::archive::append_archive_line_impl(&guard.path, &lines)?;
+            crate::archive::append_archive_line_impl(vault, &guard.path, &lines)
+                .map(|_report| ())?;
         } else {
             crate::archive::append_archive_line_impl(
+                vault,
                 &guard.path,
                 &[crate::archive::archive_line(&issue)?],
-            )?;
+            )
+            .map(|_report| ())?;
         }
         guard.path.clone()
     } else {
