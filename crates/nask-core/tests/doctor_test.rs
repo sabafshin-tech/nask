@@ -456,3 +456,551 @@ fn doctor_does_not_report_self_edges() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// retired archive keys: the `archive` repair area removes them
+// ---------------------------------------------------------------------------
+
+/// A hand-written config carrying every retired archive key, with comments
+/// and unrelated keys that the repair must leave byte-for-byte intact.
+const RETIRED_ARCHIVE_CONFIG: &str = "# Hand-written vault config: comments survive the repair.\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\n# Index policy: keep the derived index warm.\nindex:\n  auto: true\narchive:\n  format: jsonl\n  archive_statuses: [closed]\n  hydrate_statuses: [closed] # inline comment\n  protected_statuses: [open, in_progress]\n  hard_limit: 1000\n  retention:\n    max_lines: 500\n    max_age_days: 30\ngraph:\n  stale_policy: notify\n";
+
+/// The same file with only the retired keys removed.
+const REPAIRED_ARCHIVE_CONFIG: &str = "# Hand-written vault config: comments survive the repair.\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\n# Index policy: keep the derived index warm.\nindex:\n  auto: true\narchive:\n  format: jsonl\n  archive_statuses: [closed]\n  hydrate_statuses: [closed] # inline comment\ngraph:\n  stale_policy: notify\n";
+
+/// The archive area's events: every row it reported, in order.
+fn archive_area_run(vault: &Vault, fix: bool, dry_run: bool) -> (Vec<String>, Vec<String>) {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[nask_core::doctor::DoctorArea::Archive],
+        fix,
+        dry_run,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(vault, &options).unwrap();
+    let mut rows = Vec::new();
+    let mut repairs = Vec::new();
+    for event in run
+        .events
+        .iter()
+        .filter(|event| event.area == Some(nask_core::doctor::DoctorArea::Archive))
+    {
+        match event.kind {
+            nask_core::doctor::DoctorEventKind::Repair => repairs.extend(event.lines.clone()),
+            nask_core::doctor::DoctorEventKind::Check { .. } => rows.extend(event.lines.clone()),
+        }
+    }
+    (rows, repairs)
+}
+
+#[test]
+fn doctor_fix_removes_retired_archive_keys() {
+    let vault = init_vault("retired-archive-keys");
+    let path = vault.root.join(".nask").join("nask.yaml");
+    fs::write(&path, RETIRED_ARCHIVE_CONFIG).unwrap();
+
+    // Diagnose: every retired key is a finding naming its route.
+    let (rows, _) = archive_area_run(&vault, false, false);
+    for key in [
+        "archive.hard_limit",
+        "archive.protected_statuses",
+        "archive.retention",
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(key) && row.contains("retired")),
+            "the finding must name {key}: {rows:?}"
+        );
+    }
+
+    // A dry run plans each removal and writes nothing at all.
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        RETIRED_ARCHIVE_CONFIG,
+        "a dry run must not write the config"
+    );
+    for key in [
+        "archive.hard_limit",
+        "archive.protected_statuses",
+        "archive.retention",
+    ] {
+        assert!(
+            planned.iter().any(|line| line.contains(key)),
+            "the plan must name {key}: {planned:?}"
+        );
+    }
+
+    // The fix removes exactly the retired keys; comments, ordering and
+    // every unrelated key survive byte-for-byte.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    let after = fs::read_to_string(&path).unwrap();
+    assert_eq!(after, REPAIRED_ARCHIVE_CONFIG, "repairs: {repairs:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains("retired")),
+        "the repair clears its findings: {rows:?}"
+    );
+    // The repaired config loads on every reader.
+    let config = archive::ArchiveConfig::load_from_config(&after).unwrap();
+    assert_eq!(config.archive_statuses, vec![IssueStatus::Closed]);
+
+    // A second run is a no-op: no write, no repair row.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        after,
+        "a second fix run must not rewrite the file"
+    );
+    assert!(
+        repairs.is_empty(),
+        "a second fix run has nothing to repair: {repairs:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the archive area is healthy after the repair: {rows:?}"
+    );
+
+    // Only the retired keys are gone: an `archive:` block left empty by the
+    // removal is dropped whole (an empty mapping is not a valid config).
+    let only = init_vault("retired-archive-only");
+    let only_path = only.root.join(".nask").join("nask.yaml");
+    fs::write(
+        &only_path,
+        "# keep this comment\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  hard_limit: 1000\nindex:\n  auto: false\n",
+    )
+    .unwrap();
+    archive_area_run(&only, true, false);
+    assert_eq!(
+        fs::read_to_string(&only_path).unwrap(),
+        "# keep this comment\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\nindex:\n  auto: false\n",
+    );
+    archive::ArchiveConfig::load_from_config(&fs::read_to_string(&only_path).unwrap()).unwrap();
+    fs::remove_dir_all(&only.root).ok();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// the retired-key repair is byte-preserving and completes in one run
+// ---------------------------------------------------------------------------
+
+/// Write a raw config and return its path.
+fn write_raw_config(vault: &Vault, text: &str) -> PathBuf {
+    let path = vault.root.join(".nask").join("nask.yaml");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn doctor_fix_keeps_the_comment_after_a_removed_mapping() {
+    let vault = init_vault("retired-comment-after-mapping");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  retention:\n    max_lines: 500\n# trailing comment - must survive\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.retention")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n# trailing comment - must survive\nindex:\n  auto: true\n",
+        "a comment after the removed mapping is not part of the node"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_keeps_the_comment_after_a_removed_block() {
+    let vault = init_vault("retired-comment-after-block");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  hard_limit: 1000\n  retention:\n    max_lines: 500\n# trailing comment - must survive\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("removed archive")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\n# trailing comment - must survive\nindex:\n  auto: true\n",
+        "a comment after the removed whole block survives"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
+    let vault = init_vault("retired-dangling-alias");
+    let before = "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: &hl 1000\nref: *hl\n";
+    let path = write_raw_config(&vault, before);
+    let (rows, _) = archive_area_run(&vault, true, false);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("removing the retired keys failed")
+                && row.contains("unparseable")),
+        "the refusal names the unparseable result: {rows:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused repair writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_the_comment_attached_above_a_retired_key() {
+    let vault = init_vault("retired-leading-comment");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  # retention was meant as a safety net\n  retention:\n    max_lines: 500\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.retention")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\nindex:\n  auto: true\n",
+        "the comment attached directly above the removed key goes with it"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_completes_the_archive_area_in_one_run() {
+    let vault = init_vault("retired-single-run");
+    let issue = issue::create_issue(&vault, "Dirty log", Some("body")).unwrap();
+    // Three superseded snapshots: dirty ratio 2/3, over the 0.5 threshold.
+    let mut resnapped = issue.clone();
+    let first = archive::archive_line(&issue).unwrap();
+    resnapped.labels.push("one".to_string());
+    let second = archive::archive_line(&resnapped).unwrap();
+    resnapped.labels.push("two".to_string());
+    let third = archive::archive_line(&resnapped).unwrap();
+    let log = vault.issues_dir().join(".archive").join("closed.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, format!("{first}\n{second}\n{third}\n")).unwrap();
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: 1000\n",
+    );
+
+    // ONE fix run removes the keys AND compacts the dirty log.
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "the removal is reported: {repairs:?}"
+    );
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("archive compact:") && row.contains("3 -> 1 lines")),
+        "the same run compacts the area: {repairs:?}"
+    );
+    let compacted = fs::read_to_string(&log).unwrap();
+    assert_eq!(compacted.lines().count(), 1, "{compacted}");
+
+    // The second run is a real no-op: no repair, no byte change.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.is_empty(),
+        "a second run repairs nothing: {repairs:?}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), compacted);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n",
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the archive area is healthy: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// cycle-3 class fix: parser-addressed removal, no out-of-block reach
+// ---------------------------------------------------------------------------
+
+/// The dedent/quote regression: a quoted retired key is removed from ITS
+/// block, and a same-named key in a later block is never touched.
+#[test]
+fn doctor_fix_removes_only_the_retired_key_inside_its_block() {
+    let vault = init_vault("retired-dedent-scope");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  \"hard_limit\": 1000\ngraph:\n  stale_policy: notify\n  hard_limit: 5\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\ngraph:\n  stale_policy: notify\n  hard_limit: 5\n",
+        "the quoted archive key goes; graph.hard_limit is untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_a_single_quoted_retired_key() {
+    let vault = init_vault("retired-single-quoted");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  'hard_limit': 1000\nindex:\n  auto: true\n",
+    );
+    archive_area_run(&vault, true, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\nindex:\n  auto: true\n",
+        "a single-quoted key is the same key"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_repairs_a_flow_mapping_retired_key() {
+    let vault = init_vault("retired-flow");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive: {format: jsonl, hard_limit: 1000}\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive: {format: jsonl}\nindex:\n  auto: true\n",
+        "the flow collection stays well-formed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_keeps_a_file_header_above_a_removed_top_level_block() {
+    let vault = init_vault("retired-file-header");
+    let path = write_raw_config(
+        &vault,
+        "# nask.yaml header - must survive\narchive:\n  hard_limit: 1000\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\nindex:\n  auto: true\n",
+    );
+    archive_area_run(&vault, true, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# nask.yaml header - must survive\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\nindex:\n  auto: true\n",
+        "an indent-0 comment is a file header, not an attached key comment"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_dry_run_previews_the_removal_and_the_compaction() {
+    let vault = init_vault("retired-dry-run-preview");
+    let issue = issue::create_issue(&vault, "Dirty dry log", Some("body")).unwrap();
+    let mut resnapped = issue.clone();
+    let first = archive::archive_line(&issue).unwrap();
+    resnapped.labels.push("one".to_string());
+    let second = archive::archive_line(&resnapped).unwrap();
+    resnapped.labels.push("two".to_string());
+    let third = archive::archive_line(&resnapped).unwrap();
+    let log = vault.issues_dir().join(".archive").join("closed.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, format!("{first}\n{second}\n{third}\n")).unwrap();
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: 1000\n",
+    );
+    let before_config = fs::read_to_string(&path).unwrap();
+    let before_log = fs::read_to_string(&log).unwrap();
+
+    // The dry run previews BOTH the removal and the compaction.
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert!(
+        planned
+            .iter()
+            .any(|row| row.contains("would remove archive.hard_limit")),
+        "{planned:?}"
+    );
+    assert!(
+        planned.iter().any(|row| row.contains("would compact")),
+        "the dry run previews the compaction the real run performs: {planned:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before_config);
+    assert_eq!(fs::read_to_string(&log).unwrap(), before_log);
+
+    // The real run does exactly what was previewed.
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "{repairs:?}"
+    );
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("archive compact:") && row.contains("3 -> 1 lines")),
+        "{repairs:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_a_retired_key_from_a_crlf_config() {
+    let vault = init_vault("retired-crlf");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\r\nprefix: NASK\r\nstatus_fsm: false\r\narchive:\r\n  format: jsonl\r\n  hard_limit: 1000\r\nindex:\r\n  auto: true\r\n",
+    );
+    archive_area_run(&vault, true, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\r\nprefix: NASK\r\nstatus_fsm: false\r\narchive:\r\n  format: jsonl\r\nindex:\r\n  auto: true\r\n",
+        "the key's own line goes; the remaining CRLF bytes are untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The CLASS invariant: for any input, the repair either leaves the file
+/// byte-identical (a refusal) or writes a config that parses and carries no
+/// retired key under `archive:`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the corpus is the point: one line per input form the repair must cover"
+)]
+#[test]
+fn doctor_fix_is_byte_identical_or_leaves_no_retired_key() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "unquoted scalar",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "double-quoted key",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  \"hard_limit\": 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "single-quoted key",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  'hard_limit': 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "quoted parent block",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\n\"archive\":\n  format: jsonl\n  hard_limit: 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "flow mapping",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive: {format: jsonl, hard_limit: 1000}\nindex:\n  auto: true\n",
+        ),
+        (
+            "anchor without alias",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: &hl 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "anchor with dangling alias",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: &hl 1000\nref: *hl\n",
+        ),
+        (
+            "retention block",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  retention:\n    max_lines: 500\nindex:\n  auto: true\n",
+        ),
+        (
+            "comment between key and children",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  retention:\n    # note\n    max_lines: 500\nindex:\n  auto: true\n",
+        ),
+        (
+            "null-valued retired key",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit:\nindex:\n  auto: true\n",
+        ),
+        (
+            "flow sequence value",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: [1000]\nindex:\n  auto: true\n",
+        ),
+        (
+            "block sequence value",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit:\n    - 1000\nindex:\n  auto: true\n",
+        ),
+        (
+            "later same-named key",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  \"hard_limit\": 1000\ngraph:\n  stale_policy: notify\n  hard_limit: 5\n",
+        ),
+        (
+            "attached nested comment",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  # retention note\n  retention:\n    max_lines: 5\nindex:\n  auto: true\n",
+        ),
+        (
+            "trailing comment after block",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  retention:\n    max_lines: 5\n# trailing - survives\nindex:\n  auto: true\n",
+        ),
+        (
+            "file header above whole block",
+            "# header - survives\narchive:\n  hard_limit: 1000\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\nindex:\n  auto: true\n",
+        ),
+        (
+            "duplicate key",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  hard_limit: 1\n  hard_limit: 2\n",
+        ),
+        (
+            "tab indentation",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n\thard_limit: 1000\n",
+        ),
+        (
+            "crlf line endings",
+            "version: \"1\"\r\nprefix: NASK\r\nstatus_fsm: false\r\narchive:\r\n  format: jsonl\r\n  hard_limit: 1000\r\nindex:\r\n  auto: true\r\n",
+        ),
+        (
+            "no final newline",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: 1000",
+        ),
+    ];
+    let vault = init_vault("retired-property");
+    let path = vault.root.join(".nask").join("nask.yaml");
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[nask_core::doctor::DoctorArea::Archive],
+        fix: true,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    for (label, before) in cases {
+        fs::write(&path, before).unwrap();
+        let _ = doctor_run(&vault, &options);
+        let after = fs::read_to_string(&path).unwrap();
+        if after == *before {
+            continue;
+        }
+        let mapping: serde_yaml::Mapping = serde_yaml::from_str(&after).unwrap_or_else(|error| {
+            panic!("{label}: a changed config must parse: {error}\n--- after ---\n{after}")
+        });
+        if let Some(archive) = mapping
+            .get(serde_yaml::Value::String("archive".to_string()))
+            .and_then(serde_yaml::Value::as_mapping)
+        {
+            for retired in ["hard_limit", "protected_statuses", "retention"] {
+                assert!(
+                    !archive.contains_key(serde_yaml::Value::String(retired.to_string())),
+                    "{label}: a changed config must not keep {retired}\n--- after ---\n{after}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}

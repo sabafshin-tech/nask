@@ -22,12 +22,8 @@ compatibility mechanism for a real format change.
 | --- | --- | --- | --- | --- | --- |
 | `archive.format` | enum: jsonl | jsonl | set | fatal | Append-log format (only jsonl implemented) |
 | `archive.archive_statuses` | list | [closed] | file | fatal | Statuses that compact on write |
-| `archive.protected_statuses` | list | the machine's active set | file | fatal | Statuses the hard cap never evicts |
 | `archive.hydrate_statuses` | list | every status | file | fatal | Statuses that may materialize on edit |
-| `archive.hard_limit` | int | 1000 | set | fatal | Markdown issue cap before eviction |
 | `archive.compact_dirty_ratio` | number | unset (auto compaction off) | set | fatal | Dirty-ratio compaction trigger in (0, 1] |
-| `archive.retention.max_lines` | int | unset (unbounded) | set | fatal | Closed-log line retention bound |
-| `archive.retention.max_age_days` | int | unset (unbounded) | set | fatal | Closed-log age retention bound |
 
 ## conformance
 

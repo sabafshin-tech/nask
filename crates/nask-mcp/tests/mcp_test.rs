@@ -14538,7 +14538,7 @@ async fn issue_update_close_gating_top_level_near_miss_is_loud() -> anyhow::Resu
         "CLOSE_gating: block\n",
         "foo:\n  - close_gating: block\n",
         "archive:\n  - close_gating: block\n",
-        "archive:\n  retention:\n    - close_gating: block\n",
+        "archive:\n  archive_statuses:\n    - close_gating: block\n",
     ] {
         fs::write(&nask_yaml, format!("{base}{candidate}"))?;
 
@@ -19407,7 +19407,8 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     assert!(
         entries
             .iter()
-            .any(|entry| entry["key"] == "archive.hard_limit" && entry["default"] == "1000"),
+            .any(|entry| entry["key"] == "archive.compact_dirty_ratio"
+                && entry["default"] == "unset (auto compaction off)"),
         "list carries defaults: {list_json}"
     );
     assert!(
@@ -19419,15 +19420,16 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     let get = bounded_call(
         "config get",
         &client,
-        CallToolRequestParams::new("config")
-            .with_arguments(args(&json!({"action": "get", "key": "archive.hard_limit"}))),
+        CallToolRequestParams::new("config").with_arguments(args(
+            &json!({"action": "get", "key": "archive.compact_dirty_ratio"}),
+        )),
     )
     .await?;
     assert!(!get.is_error.unwrap_or(false), "{}", first_text(&get));
     let get_json = get.structured_content.expect("get structured content");
     assert_eq!(get_json["action"], "get");
     assert_eq!(get_json["set_ability"], "set");
-    assert_eq!(get_json["default"], "1000");
+    assert_eq!(get_json["default"], "unset (auto compaction off)");
     assert_eq!(
         get_json["version"].as_str(),
         Some(version.as_str()),
@@ -19438,13 +19440,14 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     let unknown = bounded_call(
         "config get unknown",
         &client,
-        CallToolRequestParams::new("config")
-            .with_arguments(args(&json!({"action": "get", "key": "archive.hard_limt"}))),
+        CallToolRequestParams::new("config").with_arguments(args(
+            &json!({"action": "get", "key": "archive.archive_states"}),
+        )),
     )
     .await?;
     assert!(unknown.is_error.unwrap_or(false), "unknown key must fail");
     assert!(
-        first_text(&unknown).contains("archive.hard_limit"),
+        first_text(&unknown).contains("archive.archive_statuses"),
         "close match named: {}",
         first_text(&unknown)
     );
@@ -19463,7 +19466,14 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     );
     let effective_json = effective.structured_content.expect("effective");
     assert_eq!(effective_json["workflow"]["mode"], "simple");
-    assert_eq!(effective_json["archive"]["hard_limit"], 1000);
+    assert_eq!(
+        effective_json["archive"]["archive_statuses"],
+        json!(["closed"])
+    );
+    assert!(
+        effective_json["archive"].get("hard_limit").is_none(),
+        "the effective view reports no retired key: {effective_json}"
+    );
     assert!(
         effective_json.get("version").is_none(),
         "effective is not a file-identity view: {effective_json}"

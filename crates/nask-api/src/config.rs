@@ -138,18 +138,10 @@ pub struct ConfigArchiveDto {
     pub format: String,
     /// Statuses that compact on write.
     pub archive_statuses: Vec<String>,
-    /// Statuses the hard cap never evicts.
-    pub protected_statuses: Vec<String>,
     /// Statuses that may materialize on edit.
     pub hydrate_statuses: Vec<String>,
-    /// The markdown issue cap.
-    pub hard_limit: usize,
     /// The dirty-ratio compaction trigger, when configured.
     pub compact_dirty_ratio: Option<f64>,
-    /// The closed-log line retention bound, when configured.
-    pub retention_max_lines: Option<usize>,
-    /// The closed-log age retention bound, when configured.
-    pub retention_max_age_days: Option<u64>,
 }
 
 /// The resolved gating set.
@@ -287,12 +279,8 @@ impl From<&nask_core::config::EffectiveConfig> for ConfigEffectiveResult {
             archive: ConfigArchiveDto {
                 format: effective.archive.format.clone(),
                 archive_statuses: effective.archive.archive_statuses.clone(),
-                protected_statuses: effective.archive.protected_statuses.clone(),
                 hydrate_statuses: effective.archive.hydrate_statuses.clone(),
-                hard_limit: effective.archive.hard_limit,
                 compact_dirty_ratio: effective.archive.compact_dirty_ratio,
-                retention_max_lines: effective.archive.retention_max_lines,
-                retention_max_age_days: effective.archive.retention_max_age_days,
             },
             index_auto: effective.index_auto,
             graph_stale_policy: effective.graph_stale_policy.clone(),

@@ -47,13 +47,8 @@ paths:
 archive:
   format: jsonl
   archive_statuses: [closed]
-  protected_statuses: [open, in_progress, review]
   hydrate_statuses: [open, closed]
-  hard_limit: 500
   compact_dirty_ratio: 0.5
-  retention:
-    max_lines: 500
-    max_age_days: 30
 graph:
   stale_policy: notify
 conformance:
@@ -266,8 +261,8 @@ fn schema_is_draft7_and_covers_the_config_surface() {
         );
     }
     assert_eq!(
-        schema["properties"]["archive"]["properties"]["retention"]["additionalProperties"],
-        false
+        schema["properties"]["archive"]["additionalProperties"], false,
+        "the archive block is namespace-closed"
     );
     assert_eq!(
         schema["definitions"]["section-toggles"]["additionalProperties"],
@@ -413,7 +408,6 @@ fn additional_properties_false_sites_are_the_strict_blocks() {
     let expected: std::collections::BTreeSet<String> = [
         "",
         "archive",
-        "archive.retention",
         "conformance",
         "deps",
         "doc_sections.*",
@@ -806,7 +800,7 @@ fn emitted_schema_rejects_what_the_parsers_reject() {
             "doc_types:\n  doc:\n    sections:\n      - name: X\n        kind: required\n        level: 9\n",
             "9",
         ),
-        ("archive:\n  hard_limit: 0\n", "0"),
+        ("archive:\n  compact_dirty_ratio: 0\n", "0"),
     ];
     for (bad_yaml, expected_token) in cases {
         let errors = validate_against_schema(bad_yaml);
@@ -822,10 +816,9 @@ fn emitted_schema_rejects_what_the_parsers_reject() {
 }
 
 /// The editor schema must be schema-representable for every key the
-/// runtime config loaders accept — the archive keys
-/// (`compact_dirty_ratio`, `retention.{max_lines,max_age_days}`) and the
-/// `graph.stale_policy` tri-state — and must reject exactly where the
-/// runtime rejects (archive/retention and graph deny unknown children).
+/// runtime config loaders accept — the archive `compact_dirty_ratio` and the
+/// `graph.stale_policy` tri-state — and must reject exactly where the runtime
+/// rejects (the archive block and graph deny unknown children).
 #[test]
 fn archive_and_graph_keys_are_schema_representable() {
     let schema = nask_yaml_json_schema();
@@ -833,11 +826,6 @@ fn archive_and_graph_keys_are_schema_representable() {
     assert_eq!(archive["compact_dirty_ratio"]["type"], "number");
     assert_eq!(archive["compact_dirty_ratio"]["exclusiveMinimum"], 0);
     assert_eq!(archive["compact_dirty_ratio"]["maximum"], 1);
-    let retention = &archive["retention"]["properties"];
-    assert_eq!(retention["max_lines"]["type"], "integer");
-    assert_eq!(retention["max_lines"]["minimum"], 1);
-    assert_eq!(retention["max_age_days"]["type"], "integer");
-    assert_eq!(retention["max_age_days"]["minimum"], 1);
     let graph = &schema["properties"]["graph"]["properties"];
     assert_eq!(
         graph["stale_policy"]["enum"],
@@ -852,7 +840,7 @@ fn archive_and_graph_keys_are_schema_representable() {
     );
 
     // The reproduction block (runtime-accepted) validates.
-    let accepted = "archive:\n  compact_dirty_ratio: 0.5\n  retention:\n    max_lines: 500\n    max_age_days: 30\ngraph:\n  stale_policy: notify\n";
+    let accepted = "archive:\n  compact_dirty_ratio: 0.5\ngraph:\n  stale_policy: notify\n";
     assert!(
         validate_against_schema(accepted).is_empty(),
         "runtime-accepted config must validate: {:?}",
@@ -864,8 +852,7 @@ fn archive_and_graph_keys_are_schema_representable() {
         ("graph:\n  stale_policy: bogus\n", "bogus"),
         ("archive:\n  compact_dirty_ratio: 1.5\n", "1.5"),
         ("archive:\n  compact_dirty_ratio: 0\n", "0"),
-        ("archive:\n  retention:\n    nope: 1\n", "nope"),
-        ("archive:\n  retention:\n    max_lines: 0\n", "0"),
+        ("archive:\n  nope: 1\n", "nope"),
     ] {
         let errors = validate_against_schema(bad);
         assert!(!errors.is_empty(), "{bad:?} must fail validation");

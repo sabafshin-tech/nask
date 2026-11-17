@@ -96,10 +96,9 @@ multi-key atomic change.
 
 The archive policy derives from the machine when its keys are absent:
 `archive.archive_statuses` defaults to the machine's terminal status
-(`[closed]`), `archive.protected_statuses` to the working set, and
-`archive.hydrate_statuses` to every status. Changing the machine changes
-those defaults — pin the archive lists explicitly if you want them
-stable across machine edits.
+(`[closed]`) and `archive.hydrate_statuses` to every status. Changing the
+machine changes those defaults — pin the archive lists explicitly if you
+want them stable across machine edits.
 
 ## See also
 

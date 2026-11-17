@@ -6198,3 +6198,96 @@ fn a_v1_folded_file_with_hazard_bodies_converts_on_the_canonical_write() {
     write_issue(&vault, &next).expect("a later write keeps working");
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// retired archive keys fail BEFORE any issue write
+// ---------------------------------------------------------------------------
+
+/// With a retired archive key set, every compacting write must fail
+/// before it touches the tree: the markdown stays byte-identical, no
+/// status move happens, and no archive record is written.
+#[test]
+fn retired_archive_key_fails_issue_writes_before_any_byte() {
+    let vault = temp_vault("retired-preflight");
+    let issue = create_issue(&vault, "Preflight", Some("body")).unwrap();
+    let path = find_issue_path(&vault, &issue.id).unwrap();
+    let before = fs::read_to_string(&path).unwrap();
+    // A retired key makes every archive-config load fatal. Appending the
+    // block is safe: `Vault::init`'s minimal config has no `archive:` key.
+    let config_path = vault.root.join(".nask").join("nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}archive:\n  hard_limit: 1000\n"),
+    )
+    .unwrap();
+
+    // 1. A plain update (priority) is refused and changes no byte.
+    let mut updated = read_issue(&vault, &issue.id).unwrap();
+    let token = updated.version();
+    updated.priority = Priority::High;
+    let err = write_issue_checked(&vault, &updated, &token)
+        .expect_err("a retired archive key must refuse a compacting update");
+    assert!(
+        err.to_string().contains("archive.hard_limit is retired"),
+        "the error carries the retirement route: {err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused update must leave the markdown byte-identical"
+    );
+
+    // 2. A close is refused before the move: the live file stays put and
+    //    no archive record appears.
+    let mut closing = read_issue(&vault, &issue.id).unwrap();
+    let token = closing.version();
+    closing
+        .close("done", "2026-08-04T12:00:00Z", false)
+        .unwrap();
+    let err = write_issue_checked(&vault, &closing, &token)
+        .expect_err("a retired archive key must refuse a close");
+    assert!(
+        err.to_string().contains("archive.hard_limit is retired"),
+        "{err}"
+    );
+    assert!(
+        path.is_file(),
+        "a refused close must not move the file: {path:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused close must leave the open markdown byte-identical"
+    );
+    let archived = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(!archived.exists(), "no closed markdown may be written");
+    let log = nask_core::archive::closed_archive_path(&vault);
+    assert!(
+        !log.exists() || fs::read_to_string(&log).unwrap().trim().is_empty(),
+        "a refused close must write no archive record"
+    );
+
+    // 3. A comment on the live issue is refused and changes no byte.
+    let mut commenting = read_issue(&vault, &issue.id).unwrap();
+    let token = commenting.version();
+    commenting
+        .add_comment("hello", "tester", "2026-08-04T12:30:00Z", None)
+        .unwrap();
+    let err = write_issue_checked(&vault, &commenting, &token)
+        .expect_err("a retired archive key must refuse a comment write");
+    assert!(
+        err.to_string().contains("archive.hard_limit is retired"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused comment must leave the markdown byte-identical"
+    );
+
+    fs::remove_dir_all(&vault.root).ok();
+}

@@ -1,6 +1,13 @@
 [advisories]
 version = 2
-ignore = ["RUSTSEC-2024-0449"]
+ignore = [
+  "RUSTSEC-2024-0449",
+  # RUSTSEC-2026-0543: `chrono` is unmaintained and has no safe upgrade
+  # (`jiff`/`time` are the recommended alternatives). It is a direct
+  # dependency of `nask-core`, so replacing it is a sized, owner-decided
+  # project rather than a drive-by. Follow-up: NASK-x04oov.
+  "RUSTSEC-2026-0543",
+]
 
 [bans]
 multiple-versions = "warn"

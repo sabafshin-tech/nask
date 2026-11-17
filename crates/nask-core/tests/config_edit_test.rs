@@ -8,6 +8,10 @@
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
 
 use std::fs;
 use std::path::PathBuf;
@@ -141,24 +145,24 @@ fn set_creates_missing_parent_chains() {
     config_edit::apply(
         &vault,
         ConfigOp::Set,
-        "archive.retention.max_lines",
-        Some("500"),
+        "graph.stale_policy",
+        Some("notify"),
         &token(&root),
         false,
         &annotations(),
     )
     .unwrap();
     let after = read_config(&root);
-    assert!(after.contains("retention:"), "{after}");
-    assert!(after.contains("max_lines: 500"), "{after}");
-    // The composed value loads: archive retention reads back.
+    assert!(after.contains("graph:"), "{after}");
+    assert!(after.contains("stale_policy: notify"), "{after}");
+    // The composed value loads: the graph policy reads back.
     let effective = config::effective(
         &Vault::discover(&root).unwrap(),
         &annotations(),
         &["validate", "vault_info"],
     )
     .unwrap();
-    assert_eq!(effective.archive.retention_max_lines, Some(500));
+    assert_eq!(effective.graph_stale_policy, "notify");
 }
 
 #[test]
@@ -569,4 +573,41 @@ fn list_add_candidate_is_value_verified() {
         after.contains("author: alice"),
         "unrelated keys stay: {after}"
     );
+}
+
+#[test]
+fn a_retired_archive_key_is_refused_with_its_retirement_route() {
+    let root = temp_vault("retired-route");
+    let vault = Vault::discover(&root).unwrap();
+    let before = read_config(&root);
+    let token = token(&root);
+    for (op, key, value) in [
+        (ConfigOp::Set, "archive.hard_limit", Some("100")),
+        (ConfigOp::Unset, "archive.protected_statuses", None),
+        (ConfigOp::Set, "archive.retention.max_lines", Some("10")),
+        (ConfigOp::Unset, "archive.retention", None),
+    ] {
+        let err = config_edit::apply(&vault, op, key, value, &token, false, &annotations())
+            .expect_err("a retired key must be refused with its route");
+        let message = err.to_string();
+        assert!(message.contains("is retired"), "{key}: {message}");
+        assert!(
+            message.contains("byte-size rotation"),
+            "{key}: the route explains the replacement: {message}"
+        );
+        assert!(
+            message.contains("nask vault doctor fix --only archive"),
+            "{key}: the route names the repair: {message}"
+        );
+        assert!(
+            !message.contains("unknown config key"),
+            "{key}: a retired key is not a typo: {message}"
+        );
+    }
+    assert_eq!(
+        read_config(&root),
+        before,
+        "a refused write must not touch the config"
+    );
+    fs::remove_dir_all(&root).ok();
 }

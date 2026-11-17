@@ -265,11 +265,10 @@ impl Vault {
     }
 
     /// The archive configuration from `nask.yaml` (the `archive:` key:
-    /// JSONL append log, compact statuses, eviction protection, hydrate
-    /// policy, hard cap). Loading is per-call —
-    /// the vault carries no cached config state. A missing `archive:`
-    /// key yields the preset defaults (jsonl / `[closed]` / working-set
-    /// protection / all-hydrate / 1000).
+    /// JSONL append log, compact statuses, hydrate policy). Loading is
+    /// per-call — the vault carries no cached config state. A missing
+    /// `archive:` key yields the machine-derived defaults (jsonl /
+    /// `[closed]` / all-hydrate).
     ///
     /// # Errors
     ///

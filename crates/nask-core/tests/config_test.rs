@@ -147,11 +147,14 @@ fn list_reports_file_default_and_unrecognized_keys() {
     assert_eq!(auto.source, ConfigValueSource::File);
     assert_eq!(auto.set_ability, "set");
     // A defaulted value reports its default and source.
-    let hard_limit = by_key("archive.hard_limit");
-    assert!(!hard_limit.present);
-    assert_eq!(hard_limit.value.as_deref(), None);
-    assert_eq!(hard_limit.default.as_deref(), Some("1000"));
-    assert_eq!(hard_limit.source, ConfigValueSource::Default);
+    let dirty_ratio = by_key("archive.compact_dirty_ratio");
+    assert!(!dirty_ratio.present);
+    assert_eq!(dirty_ratio.value.as_deref(), None);
+    assert_eq!(
+        dirty_ratio.default.as_deref(),
+        Some("unset (auto compaction off)")
+    );
+    assert_eq!(dirty_ratio.source, ConfigValueSource::Default);
     // Read-only and file-only verdicts are carried.
     assert_eq!(by_key("version").set_ability, "read-only");
     assert_eq!(by_key("paths.docs").set_ability, "file");
@@ -165,9 +168,12 @@ fn get_returns_one_row_and_suggests_close_matches() {
     let root = temp_vault("get");
     let vault = Vault::discover(&root).unwrap();
 
-    let entry = config::get(&vault, "archive.hard_limit").unwrap();
-    assert_eq!(entry.entry.key, "archive.hard_limit");
-    assert_eq!(entry.entry.default.as_deref(), Some("1000"));
+    let entry = config::get(&vault, "archive.compact_dirty_ratio").unwrap();
+    assert_eq!(entry.entry.key, "archive.compact_dirty_ratio");
+    assert_eq!(
+        entry.entry.default.as_deref(),
+        Some("unset (auto compaction off)")
+    );
     // The view carries the file's current version token.
     assert_eq!(
         entry.version,
@@ -182,13 +188,13 @@ fn get_returns_one_row_and_suggests_close_matches() {
     assert!(dynamic.entry.dynamic);
     assert_eq!(dynamic.entry.value.as_deref(), Some("mandatory"));
 
-    let unknown = config::get(&vault, "archive.hard_limt").unwrap_err();
+    let unknown = config::get(&vault, "archive.archive_states").unwrap_err();
     let ConfigError::UnknownKey { key, suggestions } = unknown else {
         panic!("unknown keys must carry suggestions");
     };
-    assert_eq!(key, "archive.hard_limt");
+    assert_eq!(key, "archive.archive_states");
     assert!(
-        suggestions.iter().any(|s| s == "archive.hard_limit"),
+        suggestions.iter().any(|s| s == "archive.archive_statuses"),
         "close match named: {suggestions:?}"
     );
 }
@@ -233,7 +239,10 @@ fn effective_resolves_the_runtime_view() {
             "closed"
         ]
     );
-    assert_eq!(effective.archive.hard_limit, 1000);
+    assert_eq!(
+        effective.archive.archive_statuses,
+        vec!["closed".to_string()]
+    );
     assert!(effective.index_auto);
     assert_eq!(effective.graph_stale_policy, "rebuild");
     assert!(effective.tools.disabled.contains(&"edit".to_string()));
@@ -1319,8 +1328,8 @@ fn sequence_borne_guard_children_are_walked() {
 
 /// The one guard-shape scan covers the whole document, so a guard-shaped key
 /// inside a known block whose value is not a mapping — `archive:` as a
-/// sequence, or a non-mapping `archive.retention` — is loud on the key walk
-/// and refused by the guard. These are the positions the earlier
+/// sequence, or a non-mapping `archive.archive_statuses` — is loud on the key
+/// walk and refused by the guard. These are the positions the earlier
 /// position-specific checks left loud-but-not-refused.
 #[test]
 fn guard_keys_inside_known_blocks_are_loud_and_refused() {
@@ -1329,7 +1338,7 @@ fn guard_keys_inside_known_blocks_are_loud_and_refused() {
 
     for candidate in [
         "archive:\n  - close_gating: block\n",
-        "archive:\n  retention:\n    - close_gating: block\n",
+        "archive:\n  archive_statuses:\n    - close_gating: block\n",
     ] {
         let findings = config::block_key_findings(candidate);
         assert!(
@@ -1347,5 +1356,26 @@ fn guard_keys_inside_known_blocks_are_loud_and_refused() {
         );
     }
 
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn config_list_names_retired_archive_keys_as_unrecognized() {
+    // The discovery surface must not report a healthy list while the vault
+    // cannot load: retired keys under the known `archive:` block are named.
+    let root = temp_vault("retired-unrecognized");
+    append_config(
+        &root,
+        "archive:\n  hard_limit: 1000\n  retention:\n    max_lines: 5\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let listed = config::list(&vault).unwrap();
+    for key in ["archive.hard_limit", "archive.retention"] {
+        assert!(
+            listed.unrecognized.iter().any(|listed| listed == key),
+            "unrecognized must name {key}: {:?}",
+            listed.unrecognized
+        );
+    }
     fs::remove_dir_all(&root).ok();
 }

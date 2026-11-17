@@ -60,7 +60,7 @@
       },
       "key": {
         "default": null,
-        "description": "The dotted key for `get`, e.g. `archive.hard_limit`.",
+        "description": "The dotted key for `get`, e.g. `index.auto`.",
         "type": [
           "string",
           "null"

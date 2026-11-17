@@ -1,8 +1,7 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: MIT
 
-//! JSONL append-archive for compacted issues (closed/trash/hard-cap
-//! eviction).
+//! JSONL append-archive for compacted issues (closed/trash).
 //!
 //! Closed issues compact on close into `issues/.archive/closed.jsonl`
 //! (one record per line), and deleted issues compact into
@@ -16,10 +15,9 @@
 //! Every v3 line carries a `kind` discriminator as its first key:
 //! - **snapshot** `S` — the serde JSON of [`crate::issue::Issue`] (which
 //!   does not carry a `content_hash` field — md-file integrity is
-//!   git-native) written by close,
-//!   re-open-re-close, body edits (re-snapshot), hard-cap eviction,
-//!   and trash. Legacy v2 lines WITHOUT the key deserialize as snapshots —
-//!   zero migration.
+//!   git-native) written by close, re-open-re-close, body edits
+//!   (re-snapshot), and trash. Legacy v2 lines WITHOUT the key deserialize
+//!   as snapshots — zero migration.
 //! - **delta** `D` — a small post-close mutation ([`DeltaRecord`] /
 //!   [`DeltaAction`]: `comment_add`, `subtask_set`, `history_append`)
 //!   folded onto the last snapshot of the same id in line order
@@ -31,8 +29,16 @@
 //! / [`delta_line`]: the sha256 of the canonical line (the same JSON
 //! without the marker — hash-without-hash). The marker is
 //! write-side-only: no read path verifies it. The record's `status`
-//! field is authoritative: `closed.jsonl` also receives hard-cap-evicted
-//! records whose status is not protected.
+//! field is authoritative.
+//!
+//! # Nothing is evicted
+//!
+//! No configuration can delete an archived record and no issue leaves the
+//! working tree for a size or age reason: there is no markdown-count cap
+//! and no retention bound. Compaction removes superseded lines only — it
+//! never drops an effective record, and a seal changes no record at all
+//! ([`compact_log`]). Superseded `archive:` keys are refused at config
+//! load rather than accepted and ignored.
 //!
 //! # Compaction rules (config-driven)
 //!
@@ -43,12 +49,6 @@
 //!   `archive.archive_statuses` (default `[closed]`) compact on write:
 //!   append the record and remove the markdown file. Removing a status
 //!   from the list keeps its issues as markdown.
-//! - Hard cap: after a status-based compaction, when the markdown issue
-//!   count exceeds `archive.hard_limit` (default 1000), the oldest
-//!   issues (by `updated_at`, oldest first) compact until the count is
-//!   at or under the limit. Statuses in `archive.protected_statuses`
-//!   (default: the active machine's set — see
-//!   [`ArchiveConfig::for_machine`]) are never evicted.
 //! - Hydration: `archive.hydrate_statuses` (default: the active
 //!   machine's reachable statuses) decides which statuses may
 //!   materialize to a markdown file on edit
@@ -118,10 +118,6 @@ use crate::issue::{ALL_STATUSES, Issue, IssueError, IssueStatus, issue_path_for}
 use crate::vault::Vault;
 use crate::workflow::StatusMachine;
 
-/// Default hard cap on markdown issue files: when the count exceeds this
-/// after a close, the oldest non-protected issues compact.
-pub const DEFAULT_HARD_LIMIT: usize = 1000;
-
 /// Archive storage format. Only `jsonl` is implemented (JSON Lines,
 /// jsonlines.org); the config value is validated so a typo fails loudly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -151,8 +147,8 @@ impl ArchiveFormat {
 }
 
 /// The `archive:` block of nask.yaml. Every policy decision — which
-/// statuses compact on write, which are protected from hard-cap eviction,
-/// which may hydrate to markdown on edit — is config data, not code.
+/// statuses compact on write, which may hydrate to markdown on edit — is
+/// config data, not code.
 ///
 /// `PartialEq` only (not `Eq`): `compact_dirty_ratio` is a float.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,61 +158,120 @@ pub struct ArchiveConfig {
     pub format: ArchiveFormat,
     /// Statuses that compact on write (default: `[closed]`).
     pub archive_statuses: Vec<IssueStatus>,
-    /// Statuses the hard-cap eviction may never touch (default: the
-    /// working set — open, `in_progress`, review, `needs_changes`, fix,
-    /// `re_review`, integrate).
-    pub protected_statuses: Vec<IssueStatus>,
     /// Statuses that may materialize to a markdown file on edit
     /// (default: every status).
     pub hydrate_statuses: Vec<IssueStatus>,
-    /// Hard cap on markdown issue files; eviction is a safety valve that
-    /// runs after a status-based compaction.
-    pub hard_limit: usize,
     /// The auto dirty-ratio compaction trigger (the Kafka
     /// `min.cleanable.dirty.ratio` analogue). `None` = auto compaction OFF
     /// — manual + doctor-hygiene are the only triggers until a measured
     /// archive exceeds ~50k lines.
     pub compact_dirty_ratio: Option<f64>,
-    /// Retention on the CLOSED log only. Unset fields = unbounded
-    /// (the v1 default).
-    pub retention: ArchiveRetention,
 }
 
-/// Retention tiers (`archive.retention`), applied to the closed log
-/// only (the trash archive stays ephemeral). Both fields default to
-/// unbounded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ArchiveRetention {
-    /// Maximum retained lines on the closed log — the oldest effective
-    /// ids (by first-seen order) are evicted until the count is at or
-    /// under the cap. `None` = unbounded.
-    pub max_lines: Option<usize>,
-    /// Maximum age of a retained closed record in days (by effective
-    /// `updated_at`). `None` = unbounded.
-    pub max_age_days: Option<u64>,
+/// One `archive:` key retired with the eviction and retention capability.
+///
+/// A retired key is FATAL at config load: an accepted-and-ignored key
+/// leaves the operator believing a bound exists. Each route states why the
+/// key is gone, that the upgrade deleted nothing, and the sanctioned
+/// repair. ONE table: the config error and the `doctor fix` repair both
+/// iterate this, never a duplicated literal list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiredArchiveKey {
+    /// The retired key as written in `nask.yaml`, relative to `archive:`.
+    pub key: &'static str,
+    /// Why it was retired and what replaced it.
+    pub why: &'static str,
+}
+
+/// The `archive:` keys retired with the eviction and retention capability.
+///
+/// `nask vault doctor fix --only archive` removes them from `nask.yaml`;
+/// [`ArchiveConfig::load_from_config`] refuses them until it does.
+pub const RETIRED_ARCHIVE_KEYS: &[RetiredArchiveKey] = &[
+    RetiredArchiveKey {
+        key: "protected_statuses",
+        why: "it existed only to shield statuses from the markdown-count cap, and eviction is \
+              withdrawn",
+    },
+    RetiredArchiveKey {
+        key: "hard_limit",
+        why: "the markdown-count cap evicted issues from the working tree, and eviction is \
+              withdrawn",
+    },
+    RetiredArchiveKey {
+        key: "retention",
+        why: "retention is deferred, and no configuration can delete an archived record",
+    },
+];
+
+/// The message a retired key fails with: the key, that it is retired, why,
+/// what bounds the archive (once rotation lands) and what bounds it now, the
+/// sanctioned repair, and the reassurance that the upgrade removed nothing.
+///
+/// The sentence must not put a key this tree rejects in the "set this"
+/// position: byte-size rotation is named as a future mode, and the current
+/// state (one unbounded log) is stated plainly.
+pub(crate) fn retired_key_message(retired: &RetiredArchiveKey) -> String {
+    let path = format!("archive.{}", retired.key);
+    let recovery = if retired.key == "retention" {
+        " Records already removed by an earlier retention run are recoverable from version \
+         control: `git log -p -- issues/.archive/closed.jsonl`."
+    } else {
+        ""
+    };
+    format!(
+        "{path} is retired — {why}. Nothing was deleted by this upgrade, and no record is \
+         ever evicted for its size or age: byte-size rotation will bound each log file once \
+         its key lands, and until then the closed log is unbounded.{recovery} Remove the key \
+         with `nask vault doctor fix --only archive`.",
+        why = retired.why,
+    )
+}
+
+/// The retired key a `config` key path names: the exact `archive.<key>` or
+/// a nested child (`archive.retention.max_lines`). `None` for a live key or
+/// an unrelated path.
+#[must_use]
+pub(crate) fn retired_archive_key_for(key: &str) -> Option<&'static RetiredArchiveKey> {
+    let rest = key.strip_prefix("archive.")?;
+    let name = rest.split('.').next()?;
+    RETIRED_ARCHIVE_KEYS
+        .iter()
+        .find(|retired| retired.key == name)
+}
+
+/// The retired keys present in a `nask.yaml` document, in table order.
+///
+/// The `doctor fix` repair and the config error read the same predicate, so
+/// the surface that reports a retired key is the surface that removes it.
+/// A document that does not parse as a mapping reports nothing here — its
+/// own parse error is the loud failure.
+#[must_use]
+pub fn retired_archive_keys(yaml: &str) -> Vec<&'static RetiredArchiveKey> {
+    let Ok(mapping) = serde_yaml::from_str::<Mapping>(yaml) else {
+        return Vec::new();
+    };
+    let Some(archive) = mapping
+        .get(Value::String("archive".to_string()))
+        .and_then(Value::as_mapping)
+    else {
+        return Vec::new();
+    };
+    RETIRED_ARCHIVE_KEYS
+        .iter()
+        .filter(|retired| archive.contains_key(Value::String(retired.key.to_string())))
+        .collect()
 }
 
 impl Default for ArchiveConfig {
     /// The default policy, mirroring the built-in behavior:
-    /// closed compacts, the working set is protected, every status
-    /// hydrates, hard cap 1000.
+    /// closed compacts, every status hydrates.
     fn default() -> Self {
         Self {
             format: ArchiveFormat::Jsonl,
             archive_statuses: vec![IssueStatus::Closed],
-            protected_statuses: vec![
-                IssueStatus::Open,
-                IssueStatus::InProgress,
-                IssueStatus::Review,
-                IssueStatus::NeedsChanges,
-                IssueStatus::Fix,
-                IssueStatus::ReReview,
-                IssueStatus::Integrate,
-            ],
             hydrate_statuses: ALL_STATUSES.to_vec(),
-            hard_limit: DEFAULT_HARD_LIMIT,
             compact_dirty_ratio: None,
-            retention: ArchiveRetention::default(),
         }
     }
 }
@@ -228,53 +283,23 @@ impl ArchiveConfig {
     ///
     /// - `archive_statuses`: `[closed]` — the terminal compaction set is
     ///   machine-independent.
-    /// - `protected_statuses`: the machine's ACTIVE set — `sequence ∪
-    ///   custom` minus `closed` under an enforcing machine. A free-form
-    ///   machine (`status_fsm: false`) has no configured sets but can
-    ///   hold every status, so every non-closed status is protected.
-    ///   The full FSM derives exactly the static list
-    ///   (`open`, `in_progress`, `review`, `needs_changes`, `fix`,
-    ///   `re_review`, `integrate`);
-    ///   the simple machine derives `open`, `in_progress`, `blocked`,
-    ///   `deferred`.
     /// - `hydrate_statuses`: the machine's reachable set
     ///   ([`StatusMachine::reachable_statuses`]: `sequence ∪ custom ∪
-    ///   {blocked, deferred, closed}`) — an evicted record must be able
+    ///   {blocked, deferred, closed}`) — an archived record must be able
     ///   to materialize for any status the machine can hold.
-    /// - `hard_limit` 1000; auto dirty-ratio compaction off;
-    ///   retention unbounded.
+    /// - Auto dirty-ratio compaction off.
     #[must_use]
     pub fn for_machine(machine: &StatusMachine) -> Self {
-        let non_closed = || {
-            ALL_STATUSES
-                .iter()
-                .copied()
-                .filter(|status| *status != IssueStatus::Closed)
-        };
-        let protected_statuses: Vec<IssueStatus> = if machine.fsm {
-            non_closed()
-                .filter(|status| {
-                    machine.sequence.contains(status) || machine.custom.contains(status)
-                })
-                .collect()
-        } else {
-            non_closed().collect()
-        };
         Self {
             format: ArchiveFormat::Jsonl,
             archive_statuses: vec![IssueStatus::Closed],
-            protected_statuses,
             hydrate_statuses: machine.reachable_statuses(),
-            hard_limit: DEFAULT_HARD_LIMIT,
             compact_dirty_ratio: None,
-            retention: ArchiveRetention::default(),
         }
     }
 
     /// Parse the `archive:` key of a nask.yaml document. A missing key
-    /// yields the machine-derived defaults ([`Self::for_machine`]): a
-    /// simple vault protects open/`in_progress`/blocked/deferred, the
-    /// explicit FSM reproduces the static lists exactly. A
+    /// yields the machine-derived defaults ([`Self::for_machine`]). A
     /// config whose status machine does not resolve (malformed
     /// `status_*` keys) falls back to the static compiled block — the
     /// machine's own parse error surfaces on the status surface, and
@@ -282,16 +307,19 @@ impl ArchiveConfig {
     /// values error loudly (the config strictness convention); explicit
     /// keys win over the derived defaults byte-for-byte.
     ///
+    /// A retired key ([`RETIRED_ARCHIVE_KEYS`]) is an error, never an
+    /// accepted-and-ignored setting: the archive deletes nothing, so a
+    /// configured bound that no longer exists would be a lie.
+    ///
     /// # Errors
     ///
     /// [`ArchiveError::Config`] when the `archive:` value is not a
-    /// mapping, carries an unknown key, an unknown status, or a value is
-    /// malformed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one readable strict parser for every archive config key (statuses, hard limit, dirty ratio, retention)"
-    )]
+    /// mapping, carries a retired or unknown key, an unknown status, or a
+    /// value is malformed.
     pub fn load_from_config(yaml: &str) -> Result<Self, ArchiveError> {
+        if let Some(retired) = retired_archive_keys(yaml).first() {
+            return Err(ArchiveError::Config(retired_key_message(retired)));
+        }
         let mapping: Mapping = serde_yaml::from_str(yaml)
             .map_err(|e| ArchiveError::Config(format!("invalid nask.yaml: {e}")))?;
         // The derivation: the active machine's policy when it resolves,
@@ -319,7 +347,7 @@ impl ArchiveConfig {
                     })?;
                     config.format = ArchiveFormat::parse(text)?;
                 }
-                "archive_statuses" | "protected_statuses" | "hydrate_statuses" => {
+                "archive_statuses" | "hydrate_statuses" => {
                     let list = value.as_sequence().ok_or_else(|| {
                         ArchiveError::Config(format!("archive.{key} must be a list of statuses"))
                     })?;
@@ -336,25 +364,8 @@ impl ArchiveConfig {
                     }
                     match key {
                         "archive_statuses" => config.archive_statuses = statuses,
-                        "protected_statuses" => config.protected_statuses = statuses,
                         _ => config.hydrate_statuses = statuses,
                     }
-                }
-                "hard_limit" => {
-                    let raw = value.as_u64().ok_or_else(|| {
-                        ArchiveError::Config(
-                            "archive.hard_limit must be a positive integer".to_string(),
-                        )
-                    })?;
-                    let limit = usize::try_from(raw).map_err(|_| {
-                        ArchiveError::Config("archive.hard_limit is out of range".to_string())
-                    })?;
-                    if limit == 0 {
-                        return Err(ArchiveError::Config(
-                            "archive.hard_limit must be >= 1".to_string(),
-                        ));
-                    }
-                    config.hard_limit = limit;
                 }
                 "compact_dirty_ratio" => {
                     let ratio = value.as_f64().ok_or_else(|| {
@@ -369,61 +380,9 @@ impl ArchiveConfig {
                     }
                     config.compact_dirty_ratio = Some(ratio);
                 }
-                "retention" => {
-                    let retention_map = value.as_mapping().ok_or_else(|| {
-                        ArchiveError::Config("archive.retention must be a mapping".to_string())
-                    })?;
-                    for (ret_key_value, ret_value) in retention_map {
-                        let ret_key = ret_key_value.as_str().ok_or_else(|| {
-                            ArchiveError::Config(
-                                "archive.retention keys must be strings".to_string(),
-                            )
-                        })?;
-                        match ret_key {
-                            "max_lines" => {
-                                let raw = ret_value.as_u64().ok_or_else(|| {
-                                    ArchiveError::Config(
-                                        "archive.retention.max_lines must be a positive integer"
-                                            .to_string(),
-                                    )
-                                })?;
-                                let max_lines = usize::try_from(raw).map_err(|_| {
-                                    ArchiveError::Config(
-                                        "archive.retention.max_lines is out of range".to_string(),
-                                    )
-                                })?;
-                                if max_lines == 0 {
-                                    return Err(ArchiveError::Config(
-                                        "archive.retention.max_lines must be >= 1".to_string(),
-                                    ));
-                                }
-                                config.retention.max_lines = Some(max_lines);
-                            }
-                            "max_age_days" => {
-                                let raw = ret_value.as_u64().ok_or_else(|| {
-                                    ArchiveError::Config(
-                                        "archive.retention.max_age_days must be a positive integer"
-                                            .to_string(),
-                                    )
-                                })?;
-                                if raw == 0 {
-                                    return Err(ArchiveError::Config(
-                                        "archive.retention.max_age_days must be >= 1".to_string(),
-                                    ));
-                                }
-                                config.retention.max_age_days = Some(raw);
-                            }
-                            other => {
-                                return Err(ArchiveError::Config(format!(
-                                    "unknown key {other:?} in archive.retention (expected max_lines, max_age_days)"
-                                )));
-                            }
-                        }
-                    }
-                }
                 other => {
                     return Err(ArchiveError::Config(format!(
-                        "unknown key {other:?} in archive (expected format, archive_statuses, protected_statuses, hydrate_statuses, hard_limit, compact_dirty_ratio, retention)"
+                        "unknown key {other:?} in archive (expected format, archive_statuses, hydrate_statuses, compact_dirty_ratio)"
                     )));
                 }
             }
@@ -760,7 +719,9 @@ pub enum ParsedRecord {
     Delta(DeltaRecord),
 }
 
-/// The append log for status-compacted and hard-cap-evicted issues.
+/// The append log for status-compacted issues. A vault written by an
+/// older nask may also hold records its removed markdown-count cap
+/// evicted; every read path folds them identically.
 #[must_use]
 pub fn closed_archive_path(vault: &Vault) -> PathBuf {
     vault.issues_dir().join(".archive").join("closed.jsonl")
@@ -822,8 +783,8 @@ const JSONL_SUFFIX: &str = ".jsonl";
 ///
 /// **Total order — the one ordering rule.** Segments sort by
 /// `(YYYY-MM, NNN)` ascending, then the current file; within a file, line
-/// order. Timestamps are never an ordering input (they are retention-age
-/// and `list --since/--until` inputs only).
+/// order. Timestamps are never an ordering input (they are
+/// `list --since/--until` inputs only).
 ///
 /// The `-` separator is load-bearing: `-` (0x2D) sorts before `.`
 /// (0x2E), so a plain `closed*.jsonl` glob is already in fold order. An
@@ -963,7 +924,7 @@ fn closed_log_containing(path: &Path) -> Option<ClosedLog> {
 /// then per-project ones sorted by path. Public so the CLI doctor can
 /// iterate the doctor-hygiene compaction candidates; the trash logs are
 /// deliberately excluded (trash stays ephemeral and full-snapshot;
-/// retention/compaction target the closed logs only).
+/// compaction targets the closed logs only).
 #[must_use]
 pub fn all_closed_logs(vault: &Vault) -> Vec<ClosedLog> {
     closed_log_dirs(vault)
@@ -2284,41 +2245,6 @@ pub fn compact_to_trash(vault: &Vault, issue: &Issue) -> Result<(), ArchiveError
     )
 }
 
-/// The hard-cap safety valve: when the markdown issue count exceeds
-/// `config.hard_limit`, compact the oldest non-protected issues (by
-/// `updated_at`, oldest first; ties break on id) until the count is at or
-/// under the limit. Statuses in `config.protected_statuses` are never
-/// evicted. Returns the ids of the issues compacted.
-///
-/// # Errors
-///
-/// [`ArchiveError::Io`] on filesystem errors.
-pub fn enforce_hard_limit(
-    vault: &Vault,
-    config: &ArchiveConfig,
-) -> Result<Vec<String>, ArchiveError> {
-    let count = crate::index::markdown_files(&vault.issues_dir())?.len();
-    if count <= config.hard_limit {
-        return Ok(Vec::new());
-    }
-    let mut issues = crate::issue::list_issues(vault)?;
-    issues.sort_by(|a, b| {
-        (a.updated_at.as_str(), a.id.as_str()).cmp(&(b.updated_at.as_str(), b.id.as_str()))
-    });
-    let mut compacted = Vec::new();
-    for issue in &issues {
-        if count - compacted.len() <= config.hard_limit {
-            break;
-        }
-        if config.protected_statuses.contains(&issue.status) {
-            continue;
-        }
-        compact_on_close(vault, issue)?;
-        compacted.push(issue.id.clone());
-    }
-    Ok(compacted)
-}
-
 /// One operator archive run's outcome (`nask issue archive` /
 /// `issue_archive`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -3608,11 +3534,8 @@ pub struct CompactReport {
     pub path: PathBuf,
     /// Record lines before compaction.
     pub before_lines: usize,
-    /// Record lines after compaction (with retention applied).
+    /// Record lines after compaction (superseded lines dropped).
     pub after_lines: usize,
-    /// Ids whose retained chains were evicted by retention, in eviction
-    /// order (oldest effective ids first).
-    pub evicted_ids: Vec<String>,
 }
 
 /// The archive dirty ratio of one log (Kafka `min.cleanable.dirty.ratio`
@@ -3672,14 +3595,19 @@ pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
 
 /// Compact one archive log: keep the LAST snapshot per id and every
 /// delta after it (dropping superseded records — the append-log line order
-/// is preserved so the fold semantics stay intact), apply retention
-/// (oldest effective ids evicted first under `max_lines`, or ids whose
-/// effective `updated_at` is older than `max_age_days`), and rewrite the
+/// is preserved so the fold semantics stay intact), and rewrite the
 /// whole file through the validated temp+rename path under the
 /// per-archive-path flock. Ids whose chain HAS a snapshot are retained
 /// verbatim (byte-stable); chains with no snapshot at all (orphan deltas,
 /// doctor-flagged) are kept verbatim too — folds cannot reconstruct them,
 /// so they are never laundered or dropped.
+///
+/// Compaction never evicts a record: an id whose chain exists in the file
+/// keeps a retained line, so the effective record set is identical before
+/// and after. Per-file compaction is fold-preserving by construction: a
+/// snapshot is always written to the current file, so a delta in an
+/// EARLIER file than its snapshot is one the fold skips anyway, and a
+/// delta in a LATER file sits in an orphan chain this chop keeps verbatim.
 ///
 /// Mixed-chain nuance: a delta that appears
 /// BEFORE its id's FIRST snapshot in the same log is a pre-snapshot orphan
@@ -3692,16 +3620,7 @@ pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
 /// [`ArchiveError::InvalidRecord`] when any pre-existing line does not
 /// parse (a corrupt log rejects compaction loudly);
 /// [`ArchiveError::Io`] on filesystem errors.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one readable O(file) pass: parse -> register retained chains -> retention eviction -> temp+rename emit"
-)]
-pub fn compact_log(
-    vault: &Vault,
-    path: &Path,
-    retention: &ArchiveRetention,
-    now: &str,
-) -> Result<CompactReport, ArchiveError> {
+pub fn compact_log(vault: &Vault, path: &Path) -> Result<CompactReport, ArchiveError> {
     // A parsed archive line carrying the fold-relevant id (snapshots and
     // deltas both join on it).
     struct Entry {
@@ -3714,7 +3633,6 @@ pub fn compact_log(
             path: path.to_path_buf(),
             before_lines: 0,
             after_lines: 0,
-            evicted_ids: Vec::new(),
         });
     }
     let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
@@ -3726,14 +3644,6 @@ pub fn compact_log(
         std::collections::HashMap::new();
     let mut snapshot_count: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
-    // The effective `updated_at` per id (the last record's `at` / the
-    // snapshot's `updated_at`) — the fold's only input to retention age.
-    // Compaction does NOT fold the full issue for retention (a 1M-line
-    // log with many comment deltas would replay every mutation); the real
-    // fold stays in the read path.
-    let mut effective_updated: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut first_seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -3746,8 +3656,6 @@ pub fn compact_log(
                 let count = snapshot_count.entry(id.clone()).or_insert(0);
                 *count += 1;
                 last_snapshot_index.insert(id.clone(), entries.len());
-                first_seen.entry(id.clone()).or_insert(entries.len());
-                let _ = effective_updated.insert(id.clone(), parsed.updated_at.clone());
                 entries.push(Entry {
                     line: line.to_string(),
                     is_snapshot: true,
@@ -3756,8 +3664,6 @@ pub fn compact_log(
             }
             ParsedRecord::Delta(delta) => {
                 let id = delta.id.clone();
-                let _ = effective_updated.insert(id.clone(), delta.at.clone());
-                first_seen.entry(id.clone()).or_insert(entries.len());
                 let _ = last_snapshot_index.entry(id.clone()).or_insert(0);
                 let _ = snapshot_count.entry(id.clone()).or_insert(0);
                 entries.push(Entry {
@@ -3795,92 +3701,8 @@ pub fn compact_log(
         }
     }
 
-    // Retention: oldest effective ids (by first-seen order) are examined
-    // first for age eviction, then the line cap evicts whole retained
-    // chains until the count is at or under the cap.
-    let mut kept_by_line: std::collections::HashMap<String, Vec<usize>> =
-        std::collections::HashMap::new();
-    for &idx in &retained {
-        kept_by_line
-            .entry(entries[idx].id.clone())
-            .or_default()
-            .push(idx);
-    }
-    let ids_in_order: Vec<String> = {
-        let mut ids: Vec<String> = first_seen.keys().cloned().collect();
-        ids.sort_by_key(|id| first_seen[id]);
-        ids
-    };
-    let mut evicted: Vec<String> = Vec::new();
-
-    // Age eviction first (age is intrinsic; the line cap then applies to
-    // whatever survives).
-    let mut candidates: Vec<String> = if let Some(max_age_days) = retention.max_age_days {
-        // Compare timestamps as RFC3339 instants (chrono), NOT lexically:
-        // lexical comparison is only safe for a uniform offset/format, and
-        // a hand-edited record could carry any offset. Unparseable records
-        // fall back to the lexical comparison (kept, not spuriously aged).
-        let cutoff = chrono::DateTime::parse_from_rfc3339(now).ok().map(|now| {
-            let days = i64::try_from(max_age_days).unwrap_or(i64::MAX);
-            now - chrono::Duration::days(days)
-        });
-        match cutoff {
-            Some(cutoff) => ids_in_order
-                .into_iter()
-                .filter_map(|id| {
-                    let is_old = effective_updated.get(&id).is_some_and(|updated| {
-                        match chrono::DateTime::parse_from_rfc3339(updated) {
-                            // Both parse: strict instant comparison.
-                            Ok(updated_dt) => updated_dt < cutoff,
-                            // Retained record unparseable: lexical fallback
-                            // against the cutoff rendered in the same
-                            // canonical UTC form.
-                            Err(_) => {
-                                updated.as_str()
-                                    < cutoff
-                                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                                        .as_str()
-                            }
-                        }
-                    });
-                    if is_old {
-                        evicted.push(id);
-                        None
-                    } else {
-                        Some(id)
-                    }
-                })
-                .collect(),
-            None => ids_in_order,
-        }
-    } else {
-        ids_in_order
-    };
-
-    if let Some(max_lines) = retention.max_lines {
-        let mut total = kept_by_line.values().map(Vec::len).sum::<usize>();
-        candidates.retain(|id| {
-            if total <= max_lines {
-                true
-            } else {
-                match kept_by_line.get(id) {
-                    Some(chain) if !chain.is_empty() => {
-                        total -= chain.len();
-                        evicted.push(id.clone());
-                        false
-                    }
-                    _ => true,
-                }
-            }
-        });
-    }
-    evicted.dedup();
-
     // Emit retained lines in the original file order.
-    let mut kept_indices: Vec<usize> = retained
-        .into_iter()
-        .filter(|&idx| !evicted.iter().any(|id| id == &entries[idx].id))
-        .collect();
+    let mut kept_indices: Vec<usize> = retained;
     kept_indices.sort_unstable();
     let mut output = String::with_capacity(text.len());
     for &idx in &kept_indices {
@@ -3890,16 +3712,16 @@ pub fn compact_log(
     crate::edit_batch::write_atomic_prefixed(path, &output, "nask-archive")?;
 
     let after_lines_count = output.lines().filter(|l| !l.trim().is_empty()).count();
-    // Pending-journal emission: the retained ids
-    // upsert (re-read the effective record), the retention-evicted ids
-    // delete (record gone → delete-only) — AFTER the rewrite has
+    // Pending-journal emission: every surviving id
+    // upserts (re-read the effective record). Compaction removes no
+    // effective record, so it never emits a delete. AFTER the rewrite has
     // persisted: a journal failure NEVER fails the
     // completed mutation; the index fingerprint is the net). A
-    // no-op compaction (nothing dropped, nothing evicted) changes no
+    // no-op compaction changes no
     // effective record, so no journal entries are emitted; otherwise all
     // ops land in ONE coalesced pending.json write (never one rewrite per
     // id — the perf pin).
-    if after_lines_count != before_lines || !evicted.is_empty() {
+    if after_lines_count != before_lines {
         let kept: std::collections::HashSet<usize> = kept_indices.into_iter().collect();
         let mut surviving_ids: Vec<String> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3913,13 +3735,9 @@ pub fn compact_log(
             .unwrap_or(path)
             .to_string_lossy()
             .to_string();
-        let mut journal_ops: Vec<(String, JournalOp)> =
-            Vec::with_capacity(surviving_ids.len() + evicted.len());
+        let mut journal_ops: Vec<(String, JournalOp)> = Vec::with_capacity(surviving_ids.len());
         for id in &surviving_ids {
             journal_ops.push((format!("{vault_rel}#{id}"), JournalOp::Upsert));
-        }
-        for id in &evicted {
-            journal_ops.push((format!("{vault_rel}#{id}"), JournalOp::Delete));
         }
         journal_record_many(vault, &journal_ops);
     }
@@ -3928,7 +3746,6 @@ pub fn compact_log(
         path: path.to_path_buf(),
         before_lines,
         after_lines: after_lines_count,
-        evicted_ids: evicted,
     })
 }
 
@@ -3938,7 +3755,9 @@ pub fn compact_log(
 pub enum JournalOp {
     /// The index entry is current — re-read the effective record.
     Upsert,
-    /// The index entry does not exist — remove it.
+    /// The index entry does not exist — remove it. The persisted format
+    /// keeps both tokens, but no archive operation produces this one: no
+    /// archive path deletes a record.
     Delete,
 }
 

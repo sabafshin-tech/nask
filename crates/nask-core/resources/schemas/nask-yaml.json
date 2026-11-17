@@ -40,7 +40,7 @@
     },
     "archive": {
       "type": "object",
-      "description": "Archive policy: which statuses compact on write, are protected from hard-cap eviction, and may hydrate on edit. Unknown keys are rejected.",
+      "description": "Archive policy: which statuses compact on write and may hydrate on edit. The archive deletes nothing; retired keys are rejected. Unknown keys are rejected.",
       "properties": {
         "format": {
           "type": "string",
@@ -56,13 +56,6 @@
           },
           "description": "Statuses that compact on write (default [closed])."
         },
-        "protected_statuses": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/status"
-          },
-          "description": "Statuses the hard-cap eviction may never touch (default: the working set)."
-        },
         "hydrate_statuses": {
           "type": "array",
           "items": {
@@ -70,33 +63,11 @@
           },
           "description": "Statuses that may materialize to a markdown file on edit (default: every status)."
         },
-        "hard_limit": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Hard cap on markdown issue files; eviction runs after status-based compaction (default 1000; 0 is rejected)."
-        },
         "compact_dirty_ratio": {
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1,
           "description": "Dirty-ratio threshold for doctor-guided compaction of the closed archive (a number in (0, 1]; 0 is rejected)."
-        },
-        "retention": {
-          "type": "object",
-          "description": "Closed-archive retention bounds; at least one of the two bounds enables retention. Unknown keys are rejected.",
-          "properties": {
-            "max_lines": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Retain at most this many closed-archive lines (0 is rejected)."
-            },
-            "max_age_days": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Retain closed-archive lines newer than this many days (0 is rejected)."
-            }
-          },
-          "additionalProperties": false
         }
       },
       "additionalProperties": false

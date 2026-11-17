@@ -1155,7 +1155,7 @@ fn default_config_fragment_derives_archive_from_the_machine() {
     );
     let simple = default_config_fragment(&default_simple());
     assert!(
-        simple.contains("protected_statuses: [open, in_progress, blocked, deferred]\n"),
+        simple.contains("hydrate_statuses: [open, in_progress, blocked, deferred, closed]\n"),
         "{simple}"
     );
     assert!(
