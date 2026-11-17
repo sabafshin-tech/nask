@@ -270,7 +270,7 @@ mod mutation_lock_tests {
             server_for_set
                 .config_set(Parameters(ConfigSetArgs {
                     key: "index.auto".to_string(),
-                    value: Some("42".to_string()),
+                    value: Some("false".to_string()),
                     op: None,
                     dry_run: Some(true),
                     expect_version: Some(version),
