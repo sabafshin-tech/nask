@@ -1927,8 +1927,8 @@ pub fn write_issue_checked(
 ///
 /// A caller reaches this writer only when its own key pass acquired
 /// `issue:<id>` and holds it across the checks and the write, so the
-/// preflight and the write bind to one critical section: no concurrent
-/// issue mutation can land between them.
+/// preflight and the write bind to one critical section: a concurrent
+/// issue mutation that requests this key cannot land between them.
 ///
 /// # Errors
 ///

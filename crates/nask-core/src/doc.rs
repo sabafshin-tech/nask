@@ -2273,9 +2273,12 @@ pub fn set_doc_category(
 /// doc/plain-Markdown target, acquired ascending, then the plan's issue
 /// keys, ascending — with the same all-or-nothing semantics as the
 /// rename: a stale inbound token blocks the move with no inbound file
-/// written, and a concurrent issue mutation either lands before the
-/// held revalidation (which aborts the batch before any write) or is
-/// blocked until the transaction completes.
+/// written, and a concurrent issue mutation that requests the issue key
+/// either lands before the held revalidation (which aborts the batch
+/// before any write) or is blocked until the transaction completes.
+/// Writers outside that key discipline — the archive hard cap — can
+/// still archive a planned issue mid-batch; `apply_inbound_rewrites`
+/// records the exception.
 ///
 /// # Errors
 ///
@@ -2795,10 +2798,18 @@ fn plan_inbound_rewrites(
 /// revalidated and written under the file keys the batch's pass holds.
 /// Issue-keyed targets are the same transaction's issue keys, acquired
 /// ascending after the path pass and held to the batch's end: a
-/// concurrent issue mutation either lands before the pass — the held
-/// revalidation aborts before any file is written — or is blocked until
-/// the transaction completes. No writer inside the batch acquires a key
-/// the batch holds.
+/// concurrent issue mutation that requests the issue key either lands
+/// before the pass — the held revalidation aborts before any file is
+/// written — or is blocked until the transaction completes. No writer
+/// inside the batch acquires a key the batch holds.
+///
+/// That exclusion covers writers that request the issue key. It does not
+/// cover the archive hard cap: `enforce_hard_limit` evicts a
+/// non-protected issue's markdown through `compact_on_close` under the
+/// archive key alone, so it can archive a planned issue while the batch
+/// holds that issue's key, and the batch's write then resolves the
+/// archive fold instead of the file. That is a pre-existing
+/// archive-side limit, outside the batch's key discipline.
 ///
 /// The preflight pass is what makes the abort atomic. Committing file by
 /// file would leave the earlier files rewritten to the new destination
