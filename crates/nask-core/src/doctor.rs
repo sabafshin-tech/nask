@@ -1797,14 +1797,24 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             return Ok(());
         }
         if b.dry_run() {
+            let routes: Vec<Vec<&str>> =
+                retired.iter().map(|key| vec!["archive", key.key]).collect();
+            let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
             for key in &retired {
                 b.push_repair(
                     Some(DoctorArea::Archive),
                     format!("archive config: would remove archive.{}", key.key),
                 );
             }
-            // A dry run writes nothing, so the config stays broken and the
-            // findings still name every retired key.
+            // Preview the compaction the real run performs, against the
+            // config the removal would produce (a dry run writes nothing).
+            if let Ok(Some(candidate)) = crate::config_edit::removal_candidate(vault, &borrowed)
+                && let Ok(config) = crate::archive::ArchiveConfig::load_from_config(&candidate)
+            {
+                preview_compaction(vault, b, &config)?;
+            }
+            // The config stays broken, so the findings still name every
+            // retired key.
             b.push_check(
                 "archive",
                 Some(DoctorArea::Archive),
@@ -1882,36 +1892,10 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     if b.fix()
         && let Some(config) = &archive_config
     {
-        let findings_before = crate::archive::archive_findings(vault)?;
-        let threshold = crate::archive::doctor_compact_threshold(config);
-        for path in crate::archive::all_closed_archive_paths(vault) {
-            let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
-            let has_findings = findings_before.iter().any(|finding| finding.path == path);
-            if !has_findings && ratio <= threshold {
-                continue;
-            }
-            if b.dry_run() {
-                b.push_repair(
-                    Some(DoctorArea::Archive),
-                    format!("archive compact: would compact {}", path.display()),
-                );
-                continue;
-            }
-            match crate::archive::compact_log(vault, &path) {
-                Ok(report) => b.push_repair(
-                    Some(DoctorArea::Archive),
-                    format!(
-                        "archive compact: {} ({} -> {} lines)",
-                        report.path.display(),
-                        report.before_lines,
-                        report.after_lines
-                    ),
-                ),
-                Err(error) => b.push_repair(
-                    Some(DoctorArea::Archive),
-                    format!("archive compact: {} failed ({error})", path.display()),
-                ),
-            }
+        if b.dry_run() {
+            preview_compaction(vault, b, config)?;
+        } else {
+            compact_due_logs(vault, b, config)?;
         }
     }
     let archive_findings = crate::archive::archive_findings(vault)?;
@@ -1956,6 +1940,62 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
         rows,
         fixable,
     );
+    Ok(())
+}
+
+/// Plan the compaction the manual trigger selects, against a config the
+/// caller supplies (on a dry run with retired keys, the post-removal one).
+fn preview_compaction(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    config: &crate::archive::ArchiveConfig,
+) -> Result<(), DoctorError> {
+    let findings = crate::archive::archive_findings(vault)?;
+    let threshold = crate::archive::doctor_compact_threshold(config);
+    for path in crate::archive::all_closed_archive_paths(vault) {
+        let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
+        let has_findings = findings.iter().any(|finding| finding.path == path);
+        if !has_findings && ratio <= threshold {
+            continue;
+        }
+        b.push_repair(
+            Some(DoctorArea::Archive),
+            format!("archive compact: would compact {}", path.display()),
+        );
+    }
+    Ok(())
+}
+
+/// Compact every closed log the manual trigger selects.
+fn compact_due_logs(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    config: &crate::archive::ArchiveConfig,
+) -> Result<(), DoctorError> {
+    let findings_before = crate::archive::archive_findings(vault)?;
+    let threshold = crate::archive::doctor_compact_threshold(config);
+    for path in crate::archive::all_closed_archive_paths(vault) {
+        let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
+        let has_findings = findings_before.iter().any(|finding| finding.path == path);
+        if !has_findings && ratio <= threshold {
+            continue;
+        }
+        match crate::archive::compact_log(vault, &path) {
+            Ok(report) => b.push_repair(
+                Some(DoctorArea::Archive),
+                format!(
+                    "archive compact: {} ({} -> {} lines)",
+                    report.path.display(),
+                    report.before_lines,
+                    report.after_lines
+                ),
+            ),
+            Err(error) => b.push_repair(
+                Some(DoctorArea::Archive),
+                format!("archive compact: {} failed ({error})", path.display()),
+            ),
+        }
+    }
     Ok(())
 }
 
