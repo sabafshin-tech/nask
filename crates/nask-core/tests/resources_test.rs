@@ -113,7 +113,11 @@ fn default_config_fragment_parses_as_types_and_archive_config() {
     assert!(epic.done_when_children_done, "epic rolls up from children");
     assert!(!epic.leaf, "epic is the rollup parent");
     let archive = ArchiveConfig::load_from_config(DEFAULT_CONFIG_YAML).unwrap();
-    assert_eq!(archive.hard_limit, 1000, "default archive policy");
+    assert_eq!(
+        archive.archive_statuses,
+        vec![nask_core::issue::IssueStatus::Closed],
+        "default archive policy"
+    );
 }
 
 #[test]

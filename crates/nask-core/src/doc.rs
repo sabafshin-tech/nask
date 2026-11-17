@@ -2276,9 +2276,6 @@ pub fn set_doc_category(
 /// written, and a concurrent issue mutation that requests the issue key
 /// either lands before the held revalidation (which aborts the batch
 /// before any write) or is blocked until the transaction completes.
-/// Writers outside that key discipline — the archive hard cap — can
-/// still archive a planned issue mid-batch; `apply_inbound_rewrites`
-/// records the exception.
 ///
 /// # Errors
 ///
@@ -2803,13 +2800,9 @@ fn plan_inbound_rewrites(
 /// written — or is blocked until the transaction completes. No writer
 /// inside the batch acquires a key the batch holds.
 ///
-/// That exclusion covers writers that request the issue key. It does not
-/// cover the archive hard cap: `enforce_hard_limit` evicts a
-/// non-protected issue's markdown through `compact_on_close` under the
-/// archive key alone, so it can archive a planned issue while the batch
-/// holds that issue's key, and the batch's write then resolves the
-/// archive fold instead of the file. That is a pre-existing
-/// archive-side limit, outside the batch's key discipline.
+/// That exclusion covers writers that request the issue key. No archive
+/// path evicts a live issue: the archive deletes nothing, so a planned
+/// issue's markdown cannot disappear under the batch.
 ///
 /// The preflight pass is what makes the abort atomic. Committing file by
 /// file would leave the earlier files rewritten to the new destination

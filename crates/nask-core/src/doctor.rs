@@ -1765,31 +1765,78 @@ fn link_checks(
 /// The archive config + compaction check/repair (area `archive`).
 #[expect(
     clippy::too_many_lines,
-    reason = "the archive check, compaction, and ratio scan form one pass"
+    reason = "the archive check, retired-key repair, compaction, and ratio scan form one pass"
 )]
 fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+    // Retired keys first: they make every archive-config load fail, so the
+    // repair must run before anything asks for the config, and the rows
+    // must name the key and its route rather than echoing one config error.
+    let retired = crate::archive::retired_archive_keys(
+        &fs::read_to_string(vault.root.join(".nask").join("nask.yaml")).unwrap_or_default(),
+    );
+    if !retired.is_empty() {
+        let mut rows: Vec<String> = retired
+            .iter()
+            .map(|key| {
+                format!(
+                    "archive config: archive.{} is retired — run `nask vault doctor fix --only \
+                     archive` to remove it",
+                    key.key
+                )
+            })
+            .collect();
+        if b.fix() {
+            if b.dry_run() {
+                for key in &retired {
+                    b.push_repair(
+                        Some(DoctorArea::Archive),
+                        format!("archive config: would remove archive.{}", key.key),
+                    );
+                }
+            } else {
+                let routes: Vec<Vec<&str>> =
+                    retired.iter().map(|key| vec!["archive", key.key]).collect();
+                let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
+                match crate::config_edit::remove_key_routes(vault, &borrowed) {
+                    Ok(removed) => {
+                        for route in &removed {
+                            b.push_repair(
+                                Some(DoctorArea::Archive),
+                                format!("archive config: removed {route}"),
+                            );
+                        }
+                        rows.clear();
+                    }
+                    Err(error) => rows.push(format!(
+                        "archive config: removing the retired keys failed ({error})"
+                    )),
+                }
+            }
+        }
+        b.push_check(
+            "archive",
+            Some(DoctorArea::Archive),
+            rows.is_empty(),
+            "archive: ok".to_string(),
+            rows,
+            true,
+        );
+        return Ok(());
+    }
     let archive_config = match vault.archive_config() {
         Ok(config) => {
             if b.full {
                 b.push_info(
                     "archive-config",
                     format!(
-                        "archive config: ok (format: {}, archive_statuses: [{}], \
-                         protected_statuses: [{}], hard_limit: {})",
+                        "archive config: ok (format: {}, archive_statuses: [{}])",
                         config.format,
                         config
                             .archive_statuses
                             .iter()
                             .map(ToString::to_string)
                             .collect::<Vec<_>>()
-                            .join(", "),
-                        config
-                            .protected_statuses
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        config.hard_limit
+                            .join(", ")
                     ),
                 );
             }
@@ -1815,7 +1862,6 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     {
         let findings_before = crate::archive::archive_findings(vault)?;
         let threshold = crate::archive::doctor_compact_threshold(config);
-        let now = crate::issue::now_rfc3339();
         for path in crate::archive::all_closed_archive_paths(vault) {
             let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
             let has_findings = findings_before.iter().any(|finding| finding.path == path);
@@ -1829,7 +1875,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                 );
                 continue;
             }
-            match crate::archive::compact_log(vault, &path, &config.retention, &now) {
+            match crate::archive::compact_log(vault, &path) {
                 Ok(report) => b.push_repair(
                     Some(DoctorArea::Archive),
                     format!(

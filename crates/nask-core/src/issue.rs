@@ -1992,9 +1992,8 @@ fn write_issue_checked_inner(
 /// closed, from `archive.archive_statuses`), the markdown file is then
 /// archived away: the record is appended to
 /// `issues/.archive/closed.jsonl` and the file removed, so a close is a
-/// one-line git diff. The hard cap is enforced after such a
-/// compaction as a safety valve (oldest non-protected issues compact
-/// while the markdown count exceeds `archive.hard_limit`).
+/// one-line git diff. Nothing else is touched: no issue leaves the
+/// working tree for a size or age reason.
 ///
 /// # Errors
 ///
@@ -2162,7 +2161,7 @@ fn require_archived_fold_version(
 
 /// The shared writer: write the markdown file, sweep stale copies, and —
 /// when `compact` is set — archive the issue away if its status is a
-/// compact status (and enforce the hard cap afterwards). `lock` gates
+/// compact status. `lock` gates
 /// the per-issue lock acquisition: the batch editor holds it for its
 /// whole critical section and passes `false`. `expected_version`, when
 /// `Some`, re-validates the on-disk rendered markdown against the
@@ -2342,7 +2341,6 @@ fn write_issue_inner(
             } else {
                 crate::archive::compact_on_close(vault, issue)?;
             }
-            crate::archive::enforce_hard_limit(vault, &config)?;
         }
     }
     Ok(target)

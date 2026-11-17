@@ -299,13 +299,96 @@ fn route_for(segments: &[&str]) -> Route<'static> {
 }
 
 /// Wrap a leaf value in the missing-key mapping chain:
-/// `["retention", "max_lines"]` + `500` → `{retention: {max_lines: 500}}`.
+/// `["outer", "inner"]` + `500` → `{outer: {inner: 500}}`.
 fn nested_value(segments: &[&str], leaf: PatchValue) -> PatchValue {
     segments.iter().rev().fold(leaf, |value, segment| {
         let mut mapping = yaml_serde::Mapping::new();
         mapping.insert(PatchValue::String((*segment).to_string()), value);
         PatchValue::Mapping(mapping)
     })
+}
+
+/// Remove concrete key routes from `.nask/nask.yaml`, preserving every
+/// other byte (comments, ordering, and unrelated keys survive) through the
+/// lossless YAML patcher. Returns the dotted routes actually removed.
+///
+/// The doctor's sanctioned repair for a retired key
+/// ([`crate::archive::RETIRED_ARCHIVE_KEYS`]): a removed key is
+/// behaviour-neutral because a retired key has no surviving reader.
+///
+/// A parent mapping left with no keys is removed whole — an empty
+/// `archive:` is a null value, which no reader accepts.
+///
+/// # Errors
+///
+/// [`config::ConfigError::Config`] when the file does not parse as a
+/// mapping; [`config::ConfigError::Patch`] when the patcher cannot express
+/// a removal; [`config::ConfigError::Io`] on lock or write failure.
+pub(crate) fn remove_key_routes(
+    vault: &Vault,
+    routes: &[&[&str]],
+) -> Result<Vec<String>, config::ConfigError> {
+    let path = config::config_path(vault);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let _lock = edit_batch::lock_target_path(vault, &path)?;
+    let text = config::read_text(vault)?;
+    let mapping = mapping_of(&text)?;
+    let present: Vec<&[&str]> = routes
+        .iter()
+        .copied()
+        .filter(|route| longest_existing_prefix(&mapping, route) == route.len())
+        .collect();
+    if present.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A parent mapping whose every remaining key goes is removed whole:
+    // `archive:` with nothing under it is a null value no reader accepts.
+    let mut removals: Vec<Vec<&str>> = Vec::new();
+    let parents: std::collections::BTreeSet<&str> = present.iter().map(|route| route[0]).collect();
+    for parent in parents {
+        let every_child_goes = mapping
+            .get(Value::String(parent.to_string()))
+            .and_then(Value::as_mapping)
+            .is_some_and(|children| {
+                children.keys().all(|key| {
+                    key.as_str().is_some_and(|name| {
+                        present
+                            .iter()
+                            .any(|route| route.len() == 2 && route[0] == parent && route[1] == name)
+                    })
+                })
+            });
+        if every_child_goes {
+            removals.push(vec![parent]);
+        } else {
+            for route in present.iter().filter(|route| route[0] == parent) {
+                removals.push(route.to_vec());
+            }
+        }
+    }
+    removals.sort_unstable();
+    removals.dedup();
+    let doc =
+        Document::new(&text).map_err(|error| config::ConfigError::Patch(error.to_string()))?;
+    let removal_ops: Vec<Patch<'_>> = removals
+        .iter()
+        .map(|route| Patch {
+            route: route_for(route),
+            operation: PatchOp::Remove,
+        })
+        .collect();
+    let patched = apply_yaml_patches(&doc, &removal_ops)
+        .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
+    let candidate = patched.source().to_string();
+    if candidate != text {
+        edit_batch::write_atomic(&path, &candidate)?;
+    }
+    Ok(removals
+        .iter()
+        .map(|route| route.join("."))
+        .collect::<Vec<_>>())
 }
 
 /// The longest existing key prefix of `segments` in a parsed mapping.

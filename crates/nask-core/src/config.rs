@@ -39,7 +39,7 @@ pub enum ConfigError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// The key is not a dotted path.
-    #[error("invalid config key {key:?}: keys are dotted paths, e.g. `archive.hard_limit`")]
+    #[error("invalid config key {key:?}: keys are dotted paths, e.g. `index.auto`")]
     InvalidKey {
         /// The rejected key.
         key: String,
@@ -424,12 +424,8 @@ pub const REGISTRY: &[ConfigEntry] = &[
     // ── archive ─────────────────────────────────────────────────────
     entry("archive.format", ConfigDomain::Archive, ConfigKind::Enum(&["jsonl"]), Some("jsonl"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Append-log format (only jsonl implemented)"),
     entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
-    entry("archive.protected_statuses", ConfigDomain::Archive, ConfigKind::List, Some("the machine's active set"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses the hard cap never evicts"),
     entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
-    entry("archive.hard_limit", ConfigDomain::Archive, ConfigKind::Int, Some("1000"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Markdown issue cap before eviction"),
     entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
-    entry("archive.retention.max_lines", ConfigDomain::Archive, ConfigKind::Int, Some("unset (unbounded)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Closed-log line retention bound"),
-    entry("archive.retention.max_age_days", ConfigDomain::Archive, ConfigKind::Int, Some("unset (unbounded)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Closed-log age retention bound"),
     // ── index / graph / gating / git links ──────────────────────────
     entry("index.auto", ConfigDomain::Index, ConfigKind::Bool, Some("true"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-refresh the FTS index before searches"),
     entry("graph.stale_policy", ConfigDomain::Graph, ConfigKind::Enum(&["rebuild", "notify", "off"]), Some("rebuild"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Graph cache staleness policy"),
@@ -569,18 +565,10 @@ pub struct EffectiveArchive {
     pub format: String,
     /// Statuses that compact on write.
     pub archive_statuses: Vec<String>,
-    /// Statuses the hard cap never evicts.
-    pub protected_statuses: Vec<String>,
     /// Statuses that may materialize on edit.
     pub hydrate_statuses: Vec<String>,
-    /// The markdown issue cap.
-    pub hard_limit: usize,
     /// The dirty-ratio compaction trigger, when configured.
     pub compact_dirty_ratio: Option<f64>,
-    /// The closed-log line retention bound, when configured.
-    pub retention_max_lines: Option<usize>,
-    /// The closed-log age retention bound, when configured.
-    pub retention_max_age_days: Option<u64>,
 }
 
 /// The resolved gating set (tools section of [`EffectiveConfig`]).
@@ -1027,12 +1015,8 @@ fn effective_archive(vault: &Vault) -> Result<EffectiveArchive, ConfigError> {
     Ok(EffectiveArchive {
         format: config.format.to_string(),
         archive_statuses: as_strings(&config.archive_statuses),
-        protected_statuses: as_strings(&config.protected_statuses),
         hydrate_statuses: as_strings(&config.hydrate_statuses),
-        hard_limit: config.hard_limit,
         compact_dirty_ratio: config.compact_dirty_ratio,
-        retention_max_lines: config.retention.max_lines,
-        retention_max_age_days: config.retention.max_age_days,
     })
 }
 
@@ -1484,8 +1468,8 @@ const GUARD_KEY_PATH: &str = "deps.close_gating";
 /// finding, whatever its position or value shape. The scan descends mappings
 /// and sequences alike to any depth, so a guard key inside a known block whose
 /// value is not a mapping (`archive:` as a sequence, a non-mapping
-/// `archive.retention`) is found by the same rule as a stray top-level one —
-/// loud and refused cannot diverge by position.
+/// `archive.archive_statuses`) is found by the same rule as a stray top-level
+/// one — loud and refused cannot diverge by position.
 ///
 /// It does not descend into the registry's open-ended namespaces (`types`,
 /// `issue_fields`, `doc_types`, `doc_sections`, `status_oslc_state`,

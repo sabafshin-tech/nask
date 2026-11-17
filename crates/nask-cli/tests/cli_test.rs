@@ -5634,7 +5634,7 @@ fn close_gating_top_level_near_miss_and_misplaced_strict_child_are_loud() {
         "CLOSE_gating: block\n",
         "foo:\n  - close_gating: block\n",
         "archive:\n  - close_gating: block\n",
-        "archive:\n  retention:\n    - close_gating: block\n",
+        "archive:\n  archive_statuses:\n    - close_gating: block\n",
     ] {
         fs::write(&config, format!("{base}{candidate}")).unwrap();
 
@@ -7568,45 +7568,34 @@ fn doctor_fix_never_prunes_existing_status_dirs() {
 }
 
 #[test]
-fn doctor_prints_derived_archive_protections_for_a_simple_vault() {
-    // A fresh simple vault's archive reality is derived from the simple
-    // machine — the FSM-era chain must never surface.
-    let dir = temp_dir("doctor-archive-simple");
-    init_ok(&dir);
-    let out = nask()
-        .current_dir(&dir)
-        .args(["vault", "doctor"])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("protected_statuses: [open, in_progress, blocked, deferred]"),
-        "doctor must print the derived simple protections: {text}"
-    );
-    assert!(
-        !text.contains("needs_changes"),
-        "the FSM-era chain must not surface in a simple vault: {text}"
-    );
-    fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn doctor_prints_the_fsm_archive_protections_unchanged() {
-    // The explicit FSM derivation reproduces the static list
-    // byte-for-byte.
-    let dir = temp_dir("doctor-archive-fsm");
-    init_fsm_ok(&dir);
-    let out = nask()
-        .current_dir(&dir)
-        .args(["vault", "doctor"])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("archive config: ok (format: jsonl, archive_statuses: [closed], protected_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate], hard_limit: 1000)"),
-        "the FSM archive line must stay byte-identical: {text}"
-    );
-    fs::remove_dir_all(&dir).ok();
+fn doctor_reports_the_archive_config_line() {
+    // The archive config line names the surviving policy only: the block
+    // compacts on write and nothing else — no cap, no protection list, no
+    // retention bound.
+    for (name, init) in [
+        ("simple", init_ok as fn(&std::path::Path)),
+        ("fsm", init_fsm_ok),
+    ] {
+        let dir = temp_dir(&format!("doctor-archive-{name}"));
+        init(&dir);
+        let out = nask()
+            .current_dir(&dir)
+            .args(["vault", "doctor"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("archive config: ok (format: jsonl, archive_statuses: [closed])"),
+            "{name}: the archive line names the surviving policy: {text}"
+        );
+        for retired in ["protected_statuses", "hard_limit", "retention"] {
+            assert!(
+                !text.contains(retired),
+                "{name}: no surface reports the retired {retired:?}: {text}"
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[test]
@@ -25069,32 +25058,37 @@ fn config_reads_report_values_sources_and_discovery() {
         "{text}"
     );
     assert!(
-        text.contains("archive.hard_limit = (unset; default: 1000)"),
+        text.contains(
+            "archive.compact_dirty_ratio = (unset; default: unset (auto compaction off))"
+        ),
         "{text}"
     );
     assert!(text.contains("version: sha256:"), "{text}");
 
     let get = nask()
         .current_dir(&dir)
-        .args(["config", "get", "archive.hard_limit"])
+        .args(["config", "get", "archive.compact_dirty_ratio"])
         .output()
         .unwrap();
     assert!(get.status.success());
     let text = String::from_utf8_lossy(&get.stdout);
-    assert!(text.contains("default: 1000"), "{text}");
+    assert!(
+        text.contains("default: unset (auto compaction off)"),
+        "{text}"
+    );
 
     // `config get` states the config file's current version — the
     // acquisition path a token-mandatory write needs. The token is the
     // one `config list` prints.
     let get_json = nask()
         .current_dir(&dir)
-        .args(["config", "get", "archive.hard_limit", "--json"])
+        .args(["config", "get", "archive.compact_dirty_ratio", "--json"])
         .output()
         .unwrap();
     assert!(get_json.status.success());
     let get_value: serde_json::Value =
         serde_json::from_slice(&get_json.stdout).expect("config get --json emits JSON");
-    assert_eq!(get_value["default"], "1000");
+    assert_eq!(get_value["default"], "unset (auto compaction off)");
     let token = get_value["version"]
         .as_str()
         .expect("config get carries the version token")
@@ -25109,7 +25103,7 @@ fn config_reads_report_values_sources_and_discovery() {
     // `--raw` prints the value alone.
     let raw = nask()
         .current_dir(&dir)
-        .args(["config", "get", "archive.hard_limit", "--raw"])
+        .args(["config", "get", "archive.compact_dirty_ratio", "--raw"])
         .output()
         .unwrap();
     assert!(raw.status.success());
@@ -25120,12 +25114,12 @@ fn config_reads_report_values_sources_and_discovery() {
 
     let unknown = nask()
         .current_dir(&dir)
-        .args(["config", "get", "archive.hard_limt"])
+        .args(["config", "get", "archive.archive_states"])
         .output()
         .unwrap();
     assert!(!unknown.status.success(), "unknown key must fail");
     assert!(
-        String::from_utf8_lossy(&unknown.stderr).contains("archive.hard_limit"),
+        String::from_utf8_lossy(&unknown.stderr).contains("archive.archive_statuses"),
         "close match named: {}",
         String::from_utf8_lossy(&unknown.stderr)
     );

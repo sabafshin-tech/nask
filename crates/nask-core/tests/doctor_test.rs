@@ -456,3 +456,126 @@ fn doctor_does_not_report_self_edges() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// retired archive keys: the `archive` repair area removes them
+// ---------------------------------------------------------------------------
+
+/// A hand-written config carrying every retired archive key, with comments
+/// and unrelated keys that the repair must leave byte-for-byte intact.
+const RETIRED_ARCHIVE_CONFIG: &str = "# Hand-written vault config: comments survive the repair.\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\n# Index policy: keep the derived index warm.\nindex:\n  auto: true\narchive:\n  format: jsonl\n  archive_statuses: [closed]\n  hydrate_statuses: [closed] # inline comment\n  protected_statuses: [open, in_progress]\n  hard_limit: 1000\n  retention:\n    max_lines: 500\n    max_age_days: 30\ngraph:\n  stale_policy: notify\n";
+
+/// The same file with only the retired keys removed.
+const REPAIRED_ARCHIVE_CONFIG: &str = "# Hand-written vault config: comments survive the repair.\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\n# Index policy: keep the derived index warm.\nindex:\n  auto: true\narchive:\n  format: jsonl\n  archive_statuses: [closed]\n  hydrate_statuses: [closed] # inline comment\ngraph:\n  stale_policy: notify\n";
+
+/// The archive area's events: every row it reported, in order.
+fn archive_area_run(vault: &Vault, fix: bool, dry_run: bool) -> (Vec<String>, Vec<String>) {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[nask_core::doctor::DoctorArea::Archive],
+        fix,
+        dry_run,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(vault, &options).unwrap();
+    let mut rows = Vec::new();
+    let mut repairs = Vec::new();
+    for event in run
+        .events
+        .iter()
+        .filter(|event| event.area == Some(nask_core::doctor::DoctorArea::Archive))
+    {
+        match event.kind {
+            nask_core::doctor::DoctorEventKind::Repair => repairs.extend(event.lines.clone()),
+            nask_core::doctor::DoctorEventKind::Check { .. } => rows.extend(event.lines.clone()),
+        }
+    }
+    (rows, repairs)
+}
+
+#[test]
+fn doctor_fix_removes_retired_archive_keys() {
+    let vault = init_vault("retired-archive-keys");
+    let path = vault.root.join(".nask").join("nask.yaml");
+    fs::write(&path, RETIRED_ARCHIVE_CONFIG).unwrap();
+
+    // Diagnose: every retired key is a finding naming its route.
+    let (rows, _) = archive_area_run(&vault, false, false);
+    for key in [
+        "archive.hard_limit",
+        "archive.protected_statuses",
+        "archive.retention",
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(key) && row.contains("retired")),
+            "the finding must name {key}: {rows:?}"
+        );
+    }
+
+    // A dry run plans each removal and writes nothing at all.
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        RETIRED_ARCHIVE_CONFIG,
+        "a dry run must not write the config"
+    );
+    for key in [
+        "archive.hard_limit",
+        "archive.protected_statuses",
+        "archive.retention",
+    ] {
+        assert!(
+            planned.iter().any(|line| line.contains(key)),
+            "the plan must name {key}: {planned:?}"
+        );
+    }
+
+    // The fix removes exactly the retired keys; comments, ordering and
+    // every unrelated key survive byte-for-byte.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    let after = fs::read_to_string(&path).unwrap();
+    assert_eq!(after, REPAIRED_ARCHIVE_CONFIG, "repairs: {repairs:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains("retired")),
+        "the repair clears its findings: {rows:?}"
+    );
+    // The repaired config loads on every reader.
+    let config = archive::ArchiveConfig::load_from_config(&after).unwrap();
+    assert_eq!(config.archive_statuses, vec![IssueStatus::Closed]);
+
+    // A second run is a no-op: no write, no repair row.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        after,
+        "a second fix run must not rewrite the file"
+    );
+    assert!(
+        repairs.is_empty(),
+        "a second fix run has nothing to repair: {repairs:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the archive area is healthy after the repair: {rows:?}"
+    );
+
+    // Only the retired keys are gone: an `archive:` block left empty by the
+    // removal is dropped whole (an empty mapping is not a valid config).
+    let only = init_vault("retired-archive-only");
+    let only_path = only.root.join(".nask").join("nask.yaml");
+    fs::write(
+        &only_path,
+        "# keep this comment\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  hard_limit: 1000\nindex:\n  auto: false\n",
+    )
+    .unwrap();
+    archive_area_run(&only, true, false);
+    assert_eq!(
+        fs::read_to_string(&only_path).unwrap(),
+        "# keep this comment\nversion: \"1\"\nprefix: NASK\nstatus_fsm: false\nindex:\n  auto: false\n",
+    );
+    archive::ArchiveConfig::load_from_config(&fs::read_to_string(&only_path).unwrap()).unwrap();
+    fs::remove_dir_all(&only.root).ok();
+    fs::remove_dir_all(&vault.root).ok();
+}

@@ -502,9 +502,8 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
             );
             println!("sequence: {}", result.workflow.sequence.join(" -> "));
             println!(
-                "archive: format={} hard_limit={} archive_statuses=[{}]",
+                "archive: format={} archive_statuses=[{}]",
                 result.archive.format,
-                result.archive.hard_limit,
                 result.archive.archive_statuses.join(", ")
             );
             println!(

@@ -864,7 +864,7 @@ fn a_sequence_borne_guard_child_is_loud_and_never_falls_open() {
 }
 
 /// A guard-shaped key inside a known block whose value is not a mapping
-/// (`archive:` as a sequence, or a non-mapping `archive.retention`) is the
+/// (`archive:` as a sequence, or a non-mapping `archive.archive_statuses`) is the
 /// same fail-open class: the whole-document guard scan is loud and the guard
 /// refuses, so loud and refused cannot diverge by position.
 #[test]
@@ -876,7 +876,7 @@ fn a_guard_key_inside_a_known_block_is_loud_and_never_falls_open() {
 
     for candidate in [
         "archive:\n  - close_gating: block\n",
-        "archive:\n  retention:\n    - close_gating: block\n",
+        "archive:\n  archive_statuses:\n    - close_gating: block\n",
     ] {
         let path = config::config_path(&vault);
         fs::write(&path, format!("version: \"1\"\nprefix: NASK\n{candidate}")).unwrap();

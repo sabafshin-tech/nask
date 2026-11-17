@@ -901,7 +901,7 @@ pub enum ConfigCommands {
     ///
     /// Unknown keys error loudly and list close matches.
     Get {
-        /// Dotted key, e.g. `archive.hard_limit` or
+        /// Dotted key, e.g. `index.auto` or
         /// `doc_sections.default.history`
         key: String,
         /// Emit typed JSON (field names match the MCP `config` tool)
@@ -945,7 +945,7 @@ pub enum ConfigCommands {
     /// the config file's current version, printed by `nask config list`,
     /// `nask config get` and `nask config where`.
     Set {
-        /// Dotted key, e.g. `archive.hard_limit`
+        /// Dotted key, e.g. `index.auto`
         key: String,
         /// The value (YAML scalar semantics) or the list item with
         /// `--add`/`--remove`
@@ -969,7 +969,7 @@ pub enum ConfigCommands {
     },
     /// Remove a key (defaults resume)
     Unset {
-        /// Dotted key, e.g. `archive.hard_limit`
+        /// Dotted key, e.g. `index.auto`
         key: String,
         /// Validate and report without writing
         #[arg(long)]

@@ -146,7 +146,7 @@ impl NaskServer {
 struct ConfigArgs {
     /// The action: `list` | `get` | `effective` | `where` | `check`.
     action: ConfigAction,
-    /// The dotted key for `get`, e.g. `archive.hard_limit`.
+    /// The dotted key for `get`, e.g. `index.auto`.
     #[serde(default)]
     key: Option<String>,
     /// `list`: keep only keys present in the config file.
@@ -186,7 +186,7 @@ impl ConfigAction {
 /// Arguments of the `config_set` mutation tool.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ConfigSetArgs {
-    /// The dotted key, e.g. `archive.hard_limit`.
+    /// The dotted key, e.g. `index.auto`.
     key: String,
     /// The value (YAML scalar semantics) or the list item.
     #[serde(default)]
@@ -269,7 +269,7 @@ mod mutation_lock_tests {
         let handle = tokio::spawn(async move {
             server_for_set
                 .config_set(Parameters(ConfigSetArgs {
-                    key: "archive.hard_limit".to_string(),
+                    key: "index.auto".to_string(),
                     value: Some("42".to_string()),
                     op: None,
                     dry_run: Some(true),

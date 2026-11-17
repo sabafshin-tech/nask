@@ -496,7 +496,7 @@ Usage: nask config set [OPTIONS] --expect-version <EXPECT_VERSION> <KEY> <VALUE>
 
 Arguments:
   <KEY>
-          Dotted key, e.g. `archive.hard_limit`
+          Dotted key, e.g. `index.auto`
 
   <VALUE>
           The value (YAML scalar semantics) or the list item with `--add`/`--remove`

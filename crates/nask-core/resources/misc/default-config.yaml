@@ -23,11 +23,8 @@ types:
   epic:
     done_when_children_done: true # progress rolls up from children
 # Archive policy (config-driven): archive_statuses compact on write;
-# protected_statuses are never evicted by the hard cap; hydrate_statuses
-# may materialize to markdown on edit.
+# hydrate_statuses may materialize to markdown on edit.
 archive:
   format: jsonl
   archive_statuses: [closed]
-  protected_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate]
   hydrate_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed]
-  hard_limit: 1000

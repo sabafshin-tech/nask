@@ -141,24 +141,24 @@ fn set_creates_missing_parent_chains() {
     config_edit::apply(
         &vault,
         ConfigOp::Set,
-        "archive.retention.max_lines",
-        Some("500"),
+        "graph.stale_policy",
+        Some("notify"),
         &token(&root),
         false,
         &annotations(),
     )
     .unwrap();
     let after = read_config(&root);
-    assert!(after.contains("retention:"), "{after}");
-    assert!(after.contains("max_lines: 500"), "{after}");
-    // The composed value loads: archive retention reads back.
+    assert!(after.contains("graph:"), "{after}");
+    assert!(after.contains("stale_policy: notify"), "{after}");
+    // The composed value loads: the graph policy reads back.
     let effective = config::effective(
         &Vault::discover(&root).unwrap(),
         &annotations(),
         &["validate", "vault_info"],
     )
     .unwrap();
-    assert_eq!(effective.archive.retention_max_lines, Some(500));
+    assert_eq!(effective.graph_stale_policy, "notify");
 }
 
 #[test]

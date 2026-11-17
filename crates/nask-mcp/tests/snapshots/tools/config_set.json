@@ -58,7 +58,7 @@
         "type": "boolean"
       },
       "key": {
-        "description": "The dotted key, e.g. `archive.hard_limit`.",
+        "description": "The dotted key, e.g. `index.auto`.",
         "type": "string"
       },
       "op": {
