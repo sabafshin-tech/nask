@@ -4784,3 +4784,652 @@ fn archive_verify_reports_duplicate_chains_and_cross_log_overlap() {
     assert_eq!(report.logs.len(), 2, "closed + trash");
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Segment layout (S1): the archive is a LOG SET — the current
+// `closed.jsonl` plus sealed `closed-<YYYYMM>-<NNN>.jsonl` segments.
+// The total order is segments by (YYYYMM, NNN) ascending, then the current
+// file; line order within a file. Never timestamps.
+// ---------------------------------------------------------------------------
+
+/// Write one archive file (current or sealed segment) by exact name,
+/// creating the archive directory when the fixture has no current log.
+fn write_log(vault: &Vault, file: &str, lines: &[String]) {
+    let path = archive_path(vault, file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(path, text).unwrap();
+}
+
+/// Close an issue and MOVE its snapshot line out of the current log into
+/// `file` — the hand-built layout a rotation leaves behind.
+fn close_into_segment(vault: &Vault, file: &str, title: &str) -> nask_core::issue::Issue {
+    let issue = create_and_close(vault, title, "done");
+    let line = archive::archive_line(&issue).unwrap();
+    write_log(vault, file, &[line]);
+    fs::remove_file(archive_path(vault, "closed.jsonl")).unwrap();
+    issue
+}
+
+#[test]
+fn read_folds_a_chain_split_across_segments() {
+    let vault = temp_vault("segments-fold");
+    let issue = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Split chain");
+    let id = issue.id;
+
+    let comment = archive::delta_line(
+        &id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "segment comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+
+    let history = archive::delta_line(
+        &id,
+        "2026-09-03T10:00:00Z",
+        &archive::DeltaAction::HistoryAppend {
+            text: "note: current file".to_string(),
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed.jsonl", &[history]);
+
+    let folded = archive::read_archived(&vault, &id)
+        .unwrap()
+        .expect("the chain folds across segments");
+    assert!(
+        folded.comments.iter().any(|c| c.body == "segment comment"),
+        "the segment delta folds onto the earlier segment's snapshot: {:?}",
+        folded.comments
+    );
+    assert!(
+        folded
+            .history
+            .iter()
+            .any(|h| h.ends_with("note: current file")),
+        "the current file's delta folds last: {:?}",
+        folded.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn read_prefers_the_later_segment_snapshot() {
+    let vault = temp_vault("segments-later-snapshot");
+    let first = create_and_close(&vault, "First state", "done");
+    let id = first.id.clone();
+    write_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[archive::archive_line(&first).unwrap()],
+    );
+
+    let mut second = first.clone();
+    second.title = "Second state".to_string();
+    write_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[archive::archive_line(&second).unwrap()],
+    );
+
+    let mut third = first;
+    third.title = "Third state".to_string();
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[archive::archive_line(&third).unwrap()],
+    );
+
+    let folded = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert_eq!(folded.title, "Third state", "the current file folds last");
+
+    fs::remove_file(archive_path(&vault, "closed.jsonl")).unwrap();
+    let folded = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert_eq!(
+        folded.title, "Second state",
+        "the later segment wins over the earlier one"
+    );
+
+    fs::remove_file(archive_path(&vault, "closed-2026-11-001.jsonl")).unwrap();
+    let folded = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert_eq!(folded.title, "First state", "the earliest segment remains");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn closed_effective_records_is_log_deterministic() {
+    let vault = temp_vault("segments-effective");
+    let older = create_and_close(&vault, "Older record", "done");
+    let newer = create_and_close(&vault, "Newer record", "done");
+    write_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[archive::archive_line(&older).unwrap()],
+    );
+    write_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[archive::archive_line(&newer).unwrap()],
+    );
+
+    let mut superseded = older.clone();
+    superseded.title = "Older record, re-snapshotted".to_string();
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[archive::archive_line(&superseded).unwrap()],
+    );
+
+    let first = archive::closed_effective_records(&vault).unwrap();
+    let second = archive::closed_effective_records(&vault).unwrap();
+    assert_eq!(first, second, "the fold is deterministic");
+    assert_eq!(first.len(), 2, "one effective record per id: {first:?}");
+    let older = first.iter().find(|r| r.id == older.id).unwrap();
+    assert_eq!(
+        older.title, "Older record, re-snapshotted",
+        "the current file's re-snapshot wins across the set"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn inspect_lists_lines_across_segments_in_order() {
+    let vault = temp_vault("segments-inspect");
+    let issue = close_into_segment(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        "Inspect across segments",
+    );
+    let id = issue.id.clone();
+
+    let comment = archive::delta_line(
+        &id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "inspect comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+
+    let mut resnapshot = issue;
+    resnapshot.title = "Inspect across segments, re-snapshotted".to_string();
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[archive::archive_line(&resnapshot).unwrap()],
+    );
+
+    let report = archive::inspect_archived(&vault, &id)
+        .unwrap()
+        .expect("the archived id resolves across segments");
+    assert_eq!(report.lines.len(), 3, "{:?}", report.lines);
+    assert!(
+        report.lines[0].log.ends_with("closed-2026-10-001.jsonl"),
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        report.lines[1].log.ends_with("closed-2026-11-001.jsonl"),
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        report.lines[2].log.ends_with("closed.jsonl"),
+        "{:?}",
+        report.lines
+    );
+    assert_eq!(report.lines[2].kind, ArchiveLineKind::Snapshot);
+    assert_eq!(
+        report.effective.title, "Inspect across segments, re-snapshotted",
+        "the effective record is the last one in total order"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn list_reports_the_effective_segment_and_aggregates_counts() {
+    let vault = temp_vault("segments-list");
+    let issue = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Listed record");
+    let id = issue.id;
+
+    let comment = archive::delta_line(
+        &id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "list comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+
+    let rows = archive::list_archive_records(&vault, &ArchiveListFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.id, id);
+    assert!(
+        row.log.ends_with("closed-2026-11-001.jsonl"),
+        "the row names the file carrying the id's last line: {}",
+        row.log
+    );
+    assert_eq!(row.snapshots, 1);
+    assert_eq!(row.deltas, 1, "the segment delta is counted");
+    assert_eq!(row.updated_at, "2026-09-02T10:00:00Z");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn mutation_appends_to_the_current_file_when_the_record_lives_in_a_segment() {
+    let vault = temp_vault("segments-mutation");
+    let issue = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Segment-only record");
+    let id = issue.id;
+    let segment_before = fs::read(archive_path(&vault, "closed-2026-10-001.jsonl")).unwrap();
+    assert!(
+        !archive_path(&vault, "closed.jsonl").exists(),
+        "the fixture has no current file"
+    );
+
+    archive::archive_comment_add(
+        &vault,
+        &id,
+        "post-close comment",
+        "tester",
+        "2026-09-02T10:00:00Z",
+        None,
+    )
+    .unwrap();
+
+    let segment_after = fs::read(archive_path(&vault, "closed-2026-10-001.jsonl")).unwrap();
+    assert_eq!(
+        segment_before, segment_after,
+        "a sealed segment is never mutated"
+    );
+    let current = archive_text(&vault, "closed.jsonl");
+    assert_eq!(current.lines().count(), 1, "{current}");
+    assert!(
+        current.contains(r#""kind":"delta""#),
+        "closed logs take the delta form: {current}"
+    );
+    assert!(current.contains(&id), "{current}");
+
+    let folded = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert!(
+        folded
+            .comments
+            .iter()
+            .any(|c| c.body == "post-close comment"),
+        "the mutation folds over the segment's snapshot: {:?}",
+        folded.comments
+    );
+
+    // One lock key per logical log: the canonical current path, not the
+    // segment the record was read from.
+    let lock = vault.root.join(".nask").join("locks").join(format!(
+        "{}.lock",
+        nask_core::edit_batch::version_for(&format!(
+            "path:{}",
+            archive::closed_archive_path(&vault).display()
+        ))
+    ));
+    assert!(
+        lock.is_file(),
+        "the append locks the logical log's current path: {lock:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn verify_reports_one_row_per_segment_and_folds_orphans_across_them() {
+    let vault = temp_vault("segments-verify");
+    let issue = close_into_segment(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        "Verified across segments",
+    );
+    let id = issue.id;
+
+    let comment = archive::delta_line(
+        &id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "verify comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+    let other = create_and_close(&vault, "Current-only record", "done");
+
+    let report = archive::verify_archives(&vault, None).unwrap();
+    assert_eq!(
+        report.logs.len(),
+        3,
+        "one row per segment plus the current file: {:?}",
+        report.logs
+    );
+    assert!(
+        report.findings.is_empty(),
+        "the delta precedes no snapshot in TOTAL order: {:?}",
+        report.findings
+    );
+    assert_eq!(report.duplicate_ids.len(), 0, "{:?}", report.duplicate_ids);
+
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(
+        findings.is_empty(),
+        "doctor folds orphan detection across segments: {findings:?}"
+    );
+    assert_ne!(other.id, id);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn reads_leave_archive_bytes_untouched() {
+    let vault = temp_vault("segments-readonly");
+    let first = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Untouched one");
+    let second = close_into_segment(&vault, "closed-2026-01-001.jsonl", "Untouched two");
+    let comment = archive::delta_line(
+        &first.id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "read-only comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[archive::archive_line(&second).unwrap()],
+    );
+
+    let names = [
+        "closed-2026-01-001.jsonl",
+        "closed-2026-10-001.jsonl",
+        "closed-2026-11-001.jsonl",
+        "closed.jsonl",
+    ];
+    let before: Vec<(Vec<u8>, std::time::SystemTime)> = names
+        .iter()
+        .map(|name| {
+            let path = archive_path(&vault, name);
+            (
+                fs::read(&path).unwrap(),
+                fs::metadata(&path).unwrap().modified().unwrap(),
+            )
+        })
+        .collect();
+
+    let _ = archive::read_archived(&vault, &first.id).unwrap().unwrap();
+    let _ = archive::inspect_archived(&vault, &first.id)
+        .unwrap()
+        .unwrap();
+    let _ = archive::list_archive_records(&vault, &ArchiveListFilter::default()).unwrap();
+    let _ = archive::closed_effective_records(&vault).unwrap();
+    let _ = archive::archive_log_stats(&vault, true).unwrap();
+    let _ = archive::verify_archives(&vault, None).unwrap();
+    let _ = archive::archive_findings(&vault).unwrap();
+
+    let after: Vec<(Vec<u8>, std::time::SystemTime)> = names
+        .iter()
+        .map(|name| {
+            let path = archive_path(&vault, name);
+            (
+                fs::read(&path).unwrap(),
+                fs::metadata(&path).unwrap().modified().unwrap(),
+            )
+        })
+        .collect();
+    for (index, name) in names.iter().enumerate() {
+        assert_eq!(
+            before[index].0, after[index].0,
+            "{name}: a read pass must not rewrite archive bytes"
+        );
+        assert_eq!(
+            before[index].1, after[index].1,
+            "{name}: a read pass must not touch the archive file"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn segments_order_by_period_then_ordinal() {
+    let vault = temp_vault("segments-order");
+    let issue = create_and_close(&vault, "Order base", "done");
+    let line = archive::archive_line(&issue).unwrap();
+    // Written in an order that is NOT the fold order.
+    for name in [
+        "closed-2026-11-002.jsonl",
+        "closed-2026-10-010.jsonl",
+        "closed-2026-11-001.jsonl",
+    ] {
+        write_log(&vault, name, std::slice::from_ref(&line));
+    }
+
+    let logs = archive::all_closed_logs(&vault);
+    assert_eq!(logs.len(), 1, "one global closed log");
+    let names = |paths: &[std::path::PathBuf]| -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(
+        names(logs[0].segments()),
+        vec![
+            "closed-2026-10-010.jsonl",
+            "closed-2026-11-001.jsonl",
+            "closed-2026-11-002.jsonl",
+        ],
+        "segments sort by (period, ordinal), never by timestamps"
+    );
+    assert_eq!(
+        names(&logs[0].paths()),
+        vec![
+            "closed-2026-10-010.jsonl",
+            "closed-2026-11-001.jsonl",
+            "closed-2026-11-002.jsonl",
+            "closed.jsonl",
+        ],
+        "the current file is last in the total order"
+    );
+    assert_eq!(
+        names(&archive::all_closed_archive_paths(&vault)),
+        names(&logs[0].paths()),
+        "the flattened discovery view keeps the same order"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn segment_name_glob_order_matches_fold_order() {
+    // The `-` separator is load-bearing: `-` (0x2D) sorts before `.`
+    // (0x2E), so a plain `closed*.jsonl` glob is already in fold order.
+    // An `_` separator (0x5F) would sort after `.` and silently invert it.
+    let segment = "closed-2026-11-001.jsonl";
+    let current = "closed.jsonl";
+    let index = 6;
+    assert_eq!(segment.as_bytes()[index], b'-');
+    assert_eq!(current.as_bytes()[index], b'.');
+    assert!(
+        segment.as_bytes()[index] < current.as_bytes()[index],
+        "the separator must sort before the current log's '.' so a closed*.jsonl glob is in fold order"
+    );
+
+    let vault = temp_vault("segments-glob-order");
+    let issue = create_and_close(&vault, "Glob base", "done");
+    let line = archive::archive_line(&issue).unwrap();
+    for name in [
+        "closed-2026-12-001.jsonl",
+        "closed-2026-09-002.jsonl",
+        "closed-2026-09-001.jsonl",
+    ] {
+        write_log(&vault, name, std::slice::from_ref(&line));
+    }
+
+    let dir = vault.issues_dir().join(".archive");
+    let mut glob: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with("closed")
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    glob.sort();
+    let fold: Vec<String> = archive::all_closed_logs(&vault)[0]
+        .paths()
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        glob, fold,
+        "lexicographic glob order IS the fold order for well-formed names"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unexpected_archive_file_is_not_read_and_is_reported() {
+    let vault = temp_vault("segments-unexpected");
+    let known = create_and_close(&vault, "Known record", "done");
+    let stray = create_and_close(&vault, "Stray record", "done");
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[archive::archive_line(&known).unwrap()],
+    );
+    // A typo'd segment name and the rejected monthly-only shape: neither
+    // matches `closed-<YYYY>-<MM>-<NNN>.jsonl`, so neither is read.
+    write_log(
+        &vault,
+        "closed-foo.jsonl",
+        &[archive::archive_line(&stray).unwrap()],
+    );
+    write_log(
+        &vault,
+        "closed-2026-11.jsonl",
+        &[archive::archive_line(&stray).unwrap()],
+    );
+
+    assert!(
+        archive::read_archived(&vault, &stray.id).unwrap().is_none(),
+        "a file outside the exact pattern is never read"
+    );
+    let unexpected = archive::unexpected_closed_archive_files(&vault);
+    let names: Vec<String> = unexpected
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["closed-2026-11.jsonl", "closed-foo.jsonl"],
+        "every stray matching closed*.jsonl is reported"
+    );
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(
+        findings.iter().any(|finding| {
+            finding.kind == ArchiveFindingKind::UnexpectedArchiveFile
+                && finding
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name == "closed-foo.jsonl")
+        }),
+        "doctor reports the stray: {findings:?}"
+    );
+    assert!(
+        archive::closed_effective_records(&vault)
+            .unwrap()
+            .iter()
+            .all(|record| record.id != stray.id),
+        "the stray's record never enters the fold"
+    );
+    assert!(
+        archive::read_archived(&vault, &known.id).unwrap().is_some(),
+        "the well-formed log still reads"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn verify_refuses_a_stray_closed_file_it_never_reads() {
+    let vault = temp_vault("segments-verify-stray");
+    let issue = create_and_close(&vault, "Stray verify", "done");
+    write_log(
+        &vault,
+        "closed-foo.jsonl",
+        &[archive::archive_line(&issue).unwrap()],
+    );
+    let stray = archive_path(&vault, "closed-foo.jsonl");
+
+    let error = archive::verify_archives(&vault, Some(&stray)).unwrap_err();
+    assert!(
+        matches!(error, archive::ArchiveError::Usage(_)),
+        "a stray is refused, never verified: {error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("UnexpectedArchiveFile"),
+        "the refusal names the discovery diagnostic: {message}"
+    );
+    assert!(message.contains("closed-foo.jsonl"), "{message}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn verify_accepts_the_logical_current_when_the_current_file_is_absent() {
+    let vault = temp_vault("segments-verify-segment-only");
+    let issue = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Segment-only verify");
+    let comment = archive::delta_line(
+        &issue.id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "verify comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+    let current = archive_path(&vault, "closed.jsonl");
+    assert!(!current.is_file(), "the fixture has no current file");
+
+    let report = archive::verify_archives(&vault, Some(&current))
+        .expect("the canonical name addresses its own log");
+    assert_eq!(
+        report.logs.len(),
+        2,
+        "the whole logical log verifies: {:?}",
+        report.logs
+    );
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+
+    // A name that addresses nothing stays a loud usage error.
+    let missing = archive_path(&vault, "closed-2029-01-001.jsonl");
+    let error = archive::verify_archives(&vault, Some(&missing)).unwrap_err();
+    assert!(
+        matches!(error, archive::ArchiveError::Usage(_)),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

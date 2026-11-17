@@ -1816,3 +1816,58 @@ fn forced_build_and_rebuild_per_policy_serialize() {
     let opened = Index::open(&vault).unwrap();
     assert!(opened.is_some(), "the index must survive the fan-out");
 }
+
+#[test]
+fn index_fingerprint_moves_when_a_segment_appears_or_is_touched() {
+    let vault = init_vault("snapshot-archive-segment");
+    let id = create_and_close(&vault, "Segmented zebra", "zebra body");
+    index::build(&vault).unwrap();
+    let md_count = index::markdown_files(&vault.issues_dir()).unwrap().len();
+    assert!(!index::needs_rebuild(&vault));
+    assert_eq!(
+        index::snapshot_file_count(&vault).unwrap(),
+        md_count + 1,
+        "one fingerprint entry for the current log"
+    );
+
+    // A sealed segment appears: one more entry, and staleness by
+    // construction.
+    let archive_dir = vault.issues_dir().join(".archive");
+    let current = fs::read_to_string(archive_dir.join("closed.jsonl")).unwrap();
+    fs::write(archive_dir.join("closed-2026-10-001.jsonl"), &current).unwrap();
+    assert!(
+        index::needs_rebuild(&vault),
+        "a new segment must stale the index"
+    );
+    index::build(&vault).unwrap();
+    assert_eq!(
+        index::snapshot_file_count(&vault).unwrap(),
+        md_count + 2,
+        "one fingerprint entry PER SEGMENT"
+    );
+    assert!(!index::needs_rebuild(&vault));
+
+    // Touching only the segment (its size and mtime; `.archive/` is
+    // excluded from the directory fingerprint) must still stale the index.
+    let mut text = fs::read_to_string(archive_dir.join("closed-2026-10-001.jsonl")).unwrap();
+    text.push('\n');
+    fs::write(archive_dir.join("closed-2026-10-001.jsonl"), &text).unwrap();
+    assert!(
+        index::needs_rebuild(&vault),
+        "a segment edit must stale the index"
+    );
+    index::build(&vault).unwrap();
+    assert!(!index::needs_rebuild(&vault));
+
+    // The index document key stays logical: the hit names the current
+    // log even though the record lives in a segment.
+    let index = Index::open(&vault).unwrap().unwrap();
+    let hits = index.search("zebra", None, None, 20).unwrap();
+    let paths = hit_paths(&hits);
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.contains(&format!("closed.jsonl#{id}"))),
+        "the archived document key is the logical log, not the segment: {paths:?}"
+    );
+}

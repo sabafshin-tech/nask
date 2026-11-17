@@ -12,7 +12,9 @@ Parses every line of the closed and trash logs, recomputes every stored content 
 .SH OPTIONS
 .TP
 \fB\-\-log\fR \fI<PATH>\fR
-Verify only this log file (default: every closed and trash log)
+Verify this log (default: every closed and trash log)
+
+A closed\-log path — the current `closed.jsonl` or any sealed `closed\-<YYYY>\-<MM>\-<NNN>.jsonl` segment — verifies the WHOLE logical log in fold order (segments ascending, then the current file), not one file. A name that does not exist, or a file outside the archive\*(Aqs discovery pattern, is a usage error and is never read.
 .TP
 \fB\-\-json\fR
 Emit typed JSON

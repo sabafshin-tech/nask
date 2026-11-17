@@ -830,29 +830,84 @@ fn archived_issue_candidates(
     needle: &str,
     only_path: Option<&Path>,
 ) -> Result<Vec<TargetCandidate>, TargetError> {
-    let mut paths = archive::all_archive_paths(vault);
-    paths = safe_canonical_paths(vault, paths, true)?;
-    paths.sort();
-    paths.dedup();
+    // Trash first: exact-name discovery, one file per log, never
+    // segmented.
+    let mut trash: Vec<PathBuf> = safe_canonical_paths(
+        vault,
+        archive::all_archive_paths(vault)
+            .into_iter()
+            .filter(|path| archive::is_trash_log(path)),
+        true,
+    )?;
+    trash.sort();
+    trash.dedup();
     if let Some(only_path) = only_path {
-        paths.retain(|path| path == only_path);
-        return archive_candidates_from_paths(needle, &paths);
+        trash.retain(|path| same_archive_path(path, only_path));
     }
-    let trash: Vec<PathBuf> = paths
-        .iter()
-        .filter(|path| path.file_name().is_some_and(|name| name == "trash.jsonl"))
-        .cloned()
-        .collect();
     let trash_candidates = archive_candidates_from_paths(needle, &trash)?;
     if !trash_candidates.is_empty() {
         return Ok(trash_candidates);
     }
-    let closed: Vec<PathBuf> = paths
-        .iter()
-        .filter(|path| path.file_name().is_some_and(|name| name == "closed.jsonl"))
-        .cloned()
-        .collect();
-    archive_candidates_from_paths(needle, &closed)
+
+    // Closed logs are LOG SETS (`closed.jsonl` + sealed segments): the id
+    // may sit in any segment, and the fold spans the whole set. The
+    // candidate names the logical current file — the append target, the
+    // index document key, and the lock key — never the segment it was
+    // read from.
+    let mut candidates = Vec::new();
+    for log in archive::all_closed_logs(vault) {
+        // The symlink-escape guard, unchanged: an archive file resolving
+        // outside the vault is never a candidate. The current file may be
+        // absent (a segment-only log still resolves).
+        if !closed_log_is_safe(vault, &log)? {
+            continue;
+        }
+        let relevant = only_path.is_none_or(|only_path| {
+            log.paths()
+                .iter()
+                .any(|path| same_archive_path(path, only_path))
+        });
+        if !relevant {
+            continue;
+        }
+        if archive::effective_record_in_log(&log, needle)
+            .map_err(|error| TargetError::Io(std::io::Error::other(error.to_string())))?
+            .is_some()
+        {
+            candidates.push(TargetCandidate {
+                kind: TargetKind::ArchivedIssue,
+                path: log.current().to_path_buf(),
+                identifier: Some(needle.to_string()),
+            });
+        }
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(candidates)
+}
+
+/// Whether every EXISTING file of `log` stays inside the vault, and at
+/// least one exists. An escaping symlink rejects the whole log (a segment
+/// escape is as bad as a current-file escape).
+fn closed_log_is_safe(vault: &Vault, log: &archive::ClosedLog) -> Result<bool, TargetError> {
+    let mut any = false;
+    for path in log.paths() {
+        match canonical_target_path(vault, &path, true) {
+            Ok(_) => any = true,
+            Err(TargetError::InvalidPath(_)) => return Ok(false),
+            Err(TargetError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(any)
+}
+
+/// Whether two archive paths name the same file — canonicalized when both
+/// resolve, so a symlinked vault root does not defeat the match.
+fn same_archive_path(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 fn archive_candidates_from_paths(

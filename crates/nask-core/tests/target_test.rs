@@ -737,3 +737,70 @@ fn a_folded_comments_block_keeps_its_widened_protected_range() {
         "the folded block keeps its widened range (opener through closer): {ranges:?}"
     );
 }
+
+#[test]
+fn target_resolution_finds_an_id_split_across_two_segments() {
+    let vault = temp_vault("archived-segments");
+    let mut created = issue::create_issue(&vault, "Segment-split issue", None).unwrap();
+    created.close("done", "2026-08-16T00:00:00Z", true).unwrap();
+    issue::write_issue(&vault, &created).unwrap();
+
+    // Hand-built layout: the snapshot in a sealed segment, the delta in
+    // the current file — the id can only resolve by folding the set.
+    let archive_dir = vault.issues_dir().join(".archive");
+    let snapshot = nask_core::archive::archive_line(&created).unwrap();
+    fs::write(
+        archive_dir.join("closed-2026-10-001.jsonl"),
+        format!("{snapshot}\n"),
+    )
+    .unwrap();
+    let delta = nask_core::archive::delta_line(
+        &created.id,
+        "2026-09-02T10:00:00Z",
+        &nask_core::archive::DeltaAction::HistoryAppend {
+            text: "note: current file".to_string(),
+        },
+    )
+    .unwrap();
+    fs::write(archive_dir.join("closed.jsonl"), format!("{delta}\n")).unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    match target {
+        Target::ArchivedIssue { id, archive_path } => {
+            assert_eq!(id, created.id);
+            assert!(
+                archive_path.ends_with(PathBuf::from("closed.jsonl")),
+                "the candidate names the logical current file: {archive_path:?}"
+            );
+        }
+        other => panic!("expected an archived issue, got {other:?}"),
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn target_resolution_finds_a_segment_only_record() {
+    let vault = temp_vault("archived-segment-only");
+    let mut created = issue::create_issue(&vault, "Segment-only issue", None).unwrap();
+    created.close("done", "2026-08-16T00:00:00Z", true).unwrap();
+    issue::write_issue(&vault, &created).unwrap();
+
+    let archive_dir = vault.issues_dir().join(".archive");
+    let snapshot = nask_core::archive::archive_line(&created).unwrap();
+    fs::remove_file(archive_dir.join("closed.jsonl")).unwrap();
+    fs::write(
+        archive_dir.join("closed-2026-10-001.jsonl"),
+        format!("{snapshot}\n"),
+    )
+    .unwrap();
+
+    let target = resolve(&vault, &created.id).unwrap();
+    match target {
+        Target::ArchivedIssue { archive_path, .. } => assert!(
+            archive_path.ends_with(PathBuf::from("closed.jsonl")),
+            "the segment maps forward to the logical current: {archive_path:?}"
+        ),
+        other => panic!("expected an archived issue, got {other:?}"),
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}

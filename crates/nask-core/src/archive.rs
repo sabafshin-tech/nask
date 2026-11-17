@@ -572,6 +572,12 @@ pub enum ArchiveFindingKind {
     /// A delta line appears before any snapshot for its id (the fold
     /// cannot apply it — reads skip it, doctor flags it loudly).
     OrphanDelta,
+    /// A file whose name matches `closed*.jsonl` but is neither the
+    /// current log nor a well-formed `closed-<YYYY>-<MM>-<NNN>.jsonl`
+    /// segment. Never read (its fold position is undefined); reported so
+    /// a typo fails loudly. `ArchiveFinding::line` is `0` — a file-level
+    /// finding, not a line finding.
+    UnexpectedArchiveFile,
 }
 
 /// One doctor/lint finding about the JSONL archive.
@@ -804,14 +810,189 @@ pub fn all_archive_paths(vault: &Vault) -> Vec<PathBuf> {
     paths
 }
 
-/// Collect every `closed.jsonl` path under the issues tree — the global
-/// one plus per-project ones. Public so the CLI doctor can
-/// iterate the doctor-hygiene compaction candidates; the
-/// trash logs are deliberately excluded (trash stays ephemeral and
-/// full-snapshot; retention/compaction target the closed logs only).
+/// The current (append-target) closed log's file name.
+const CLOSED_LOG_NAME: &str = "closed.jsonl";
+/// The sealed-segment name's prefix and suffix:
+/// `closed-<YYYY>-<MM>-<NNN>.jsonl`.
+const SEGMENT_PREFIX: &str = "closed-";
+const JSONL_SUFFIX: &str = ".jsonl";
+
+/// One logical closed-archive log: its canonical (current) append target
+/// plus the sealed segments that precede it in the fold order.
+///
+/// **Total order — the one ordering rule.** Segments sort by
+/// `(YYYY-MM, NNN)` ascending, then the current file; within a file, line
+/// order. Timestamps are never an ordering input (they are retention-age
+/// and `list --since/--until` inputs only).
+///
+/// The `-` separator is load-bearing: `-` (0x2D) sorts before `.`
+/// (0x2E), so a plain `closed*.jsonl` glob is already in fold order. An
+/// `_` separator (0x5F) would sort after `.` and silently invert the
+/// fold for every shell user.
+///
+/// Every fold consumer takes the ordered sequence from here — there is no
+/// second ordering rule in the crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedLog {
+    /// The canonical append target, `closed.jsonl`. Every mutation
+    /// appends here, and the per-log flock is keyed on this path.
+    current: PathBuf,
+    /// Sealed segments, ascending by `(YYYY-MM, NNN)`.
+    segments: Vec<PathBuf>,
+}
+
+impl ClosedLog {
+    /// The canonical append target (`closed.jsonl`) — the only file a
+    /// mutation may append to, and the lock key for the whole log.
+    #[must_use]
+    pub fn current(&self) -> &Path {
+        &self.current
+    }
+
+    /// The sealed segments, ascending by `(YYYY-MM, NNN)`.
+    #[must_use]
+    pub fn segments(&self) -> &[PathBuf] {
+        &self.segments
+    }
+
+    /// Every file of the log in total order: segments ascending, then the
+    /// current file. The current path is included even when it does not
+    /// exist yet (a segment-only log still reads).
+    #[must_use]
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let mut paths = self.segments.clone();
+        paths.push(self.current.clone());
+        paths
+    }
+
+    /// Whether `path` is one of this log's files — the current file or a
+    /// segment.
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
+        self.current == path || self.segments.iter().any(|segment| segment == path)
+    }
+}
+
+/// Whether `name` is a well-formed sealed segment name:
+/// `closed-` + `YYYY` + `-` + `MM` + `-` + `NNN` + `.jsonl`
+/// (for example `closed-2026-11-001.jsonl`).
+fn is_segment_name(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix(SEGMENT_PREFIX)
+        .and_then(|rest| rest.strip_suffix(JSONL_SUFFIX))
+    else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    // `YYYY-MM-NNN`: 4 digits, `-`, 2 digits, `-`, 3 digits — 11 bytes.
+    bytes.len() == 11
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..].iter().all(u8::is_ascii_digit)
+}
+
+/// Whether `name` looks like a closed-log file at all
+/// (`closed*.jsonl`). A name matching this but neither the current name
+/// nor a well-formed segment is reported, never read.
+fn is_closed_log_name(name: &str) -> bool {
+    name.starts_with("closed") && name.ends_with(JSONL_SUFFIX)
+}
+
+/// The directories that may hold a closed log: the global `.archive/`
+/// first, then per-project `.archive/` directories sorted by path.
+fn closed_log_dirs(vault: &Vault) -> Vec<PathBuf> {
+    let mut dirs = vec![vault.issues_dir().join(".archive")];
+    if let Ok(entries) = fs::read_dir(vault.issues_dir()) {
+        let mut project: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.file_name().is_some_and(|name| name != ".archive") {
+                project.push(path.join(".archive"));
+            }
+        }
+        project.sort();
+        dirs.extend(project);
+    }
+    dirs
+}
+
+/// The closed log rooted in `dir` — its `closed.jsonl` plus every sealed
+/// segment — and the names in `dir` that match `closed*.jsonl` without
+/// being either form. `None` when no log file exists in `dir`.
+fn closed_log_in(dir: &Path) -> (Option<ClosedLog>, Vec<PathBuf>) {
+    let current = dir.join(CLOSED_LOG_NAME);
+    let mut segments = Vec::new();
+    let mut unexpected = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name == CLOSED_LOG_NAME || !is_closed_log_name(name) {
+                continue;
+            }
+            if !is_segment_name(name) {
+                unexpected.push(path);
+            } else if path.is_file() {
+                segments.push(path);
+            }
+        }
+    }
+    // Fixed-width, zero-padded names: lexicographic order of the file
+    // name IS `(YYYY-MM, NNN)` order.
+    segments.sort();
+    unexpected.sort();
+    let exists = current.is_file() || !segments.is_empty();
+    let log = exists.then_some(ClosedLog { current, segments });
+    (log, unexpected)
+}
+
+/// The logical closed log that `path` belongs to (its current file or one
+/// of its segments), or `None` for any other path (a trash log, a foreign
+/// file).
+fn closed_log_containing(path: &Path) -> Option<ClosedLog> {
+    let dir = path.parent()?;
+    let (log, _) = closed_log_in(dir);
+    log.filter(|log| log.contains(path))
+}
+
+/// Collect every closed log under the issues tree — the global one first,
+/// then per-project ones sorted by path. Public so the CLI doctor can
+/// iterate the doctor-hygiene compaction candidates; the trash logs are
+/// deliberately excluded (trash stays ephemeral and full-snapshot;
+/// retention/compaction target the closed logs only).
+#[must_use]
+pub fn all_closed_logs(vault: &Vault) -> Vec<ClosedLog> {
+    closed_log_dirs(vault)
+        .into_iter()
+        .filter_map(|dir| closed_log_in(&dir).0)
+        .collect()
+}
+
+/// Every file of every closed log in total order (the flattened view:
+/// each log's segments ascending, then its current file).
 #[must_use]
 pub fn all_closed_archive_paths(vault: &Vault) -> Vec<PathBuf> {
-    archive_paths_under(vault, "closed.jsonl")
+    all_closed_logs(vault)
+        .into_iter()
+        .flat_map(|log| log.paths())
+        .collect()
+}
+
+/// Every file under the issues tree whose name matches `closed*.jsonl`
+/// but is neither the current log nor a well-formed segment. Such a file
+/// is never read — its position in the fold would be undefined — and is
+/// reported instead, so a typo fails loudly.
+#[must_use]
+pub fn unexpected_closed_archive_files(vault: &Vault) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for dir in closed_log_dirs(vault) {
+        paths.extend(closed_log_in(&dir).1);
+    }
+    paths
 }
 
 /// Collect every `trash.jsonl` path under the issues tree.
@@ -1052,22 +1233,23 @@ pub fn parse_archive_line(path: &str, line: usize, text: &str) -> Result<Issue, 
 }
 
 /// Resolve an issue from the archive by id. Search order is trash then
-/// closed (the most recent event wins); within a file the last line for
-/// the id wins. Corrupt lines are skipped — doctor owns corruption
-/// reports, reads stay lenient so one bad line cannot brick lookups.
+/// closed (the most recent event wins); within a closed log the last line
+/// for the id in total order wins (segments ascending, then the current
+/// file). Corrupt lines are skipped — doctor owns corruption reports,
+/// reads stay lenient so one bad line cannot brick lookups.
 ///
 /// # Errors
 ///
 /// [`IssueError::Io`] on filesystem errors.
 pub fn read_archived(vault: &Vault, id: &str) -> Result<Option<Issue>, IssueError> {
-    // Search all trash archives first, then all closed archives
+    // Search all trash archives first, then all closed logs
     for path in &all_trash_archive_paths(vault) {
         if let Some(issue) = last_record_for(path, id)? {
             return Ok(Some(issue));
         }
     }
-    for path in &all_closed_archive_paths(vault) {
-        if let Some(issue) = last_record_for(path, id)? {
+    for log in all_closed_logs(vault) {
+        if let Some(issue) = last_record_in_log(&log, id)? {
             return Ok(Some(issue));
         }
     }
@@ -1081,8 +1263,8 @@ pub fn read_archived(vault: &Vault, id: &str) -> Result<Option<Issue>, IssueErro
 ///
 /// [`IssueError::Io`] on filesystem errors.
 pub fn read_closed_archived(vault: &Vault, id: &str) -> Result<Option<Issue>, IssueError> {
-    for path in &all_closed_archive_paths(vault) {
-        if let Some(issue) = last_record_for(path, id)? {
+    for log in all_closed_logs(vault) {
+        if let Some(issue) = last_record_in_log(&log, id)? {
             return Ok(Some(issue));
         }
     }
@@ -1240,9 +1422,11 @@ fn resolve_trash_path_for_id(vault: &Vault, id: &str) -> Option<PathBuf> {
 }
 
 /// The folded effective record for `id` in ONE archive log path — the
-/// per-path sibling of [`read_archived`] used by target resolution, which
-/// must find an archived id even when the log's most recent lines for it
-/// are deltas (a snapshot-only parse would skip them).
+/// per-file sibling of [`effective_record_in_log`], used by the TRASH path
+/// of target resolution (`last_archive_record`): trash is never segmented,
+/// so the per-file read is its complete fold, and the fold still resolves
+/// an id whose most recent lines are deltas. A closed log must go through
+/// [`effective_record_in_log`].
 pub(crate) fn effective_record_in(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
     last_record_for(path, id)
 }
@@ -1293,15 +1477,19 @@ pub(crate) fn write_archived_locked(vault: &Vault, issue: &Issue) -> Result<Path
 
 /// The log path that carries a record for `issue` (trash first,
 /// then closed, per-project then global — the same order as
-/// [`read_archived`]).
+/// [`read_archived`]). A closed hit maps to that log's CURRENT file:
+/// appending a delta into a sealed segment would place today's write
+/// before every later segment in the fold — silent corruption — and the
+/// current path is the one lock key for the whole logical log.
 fn resolve_log_for(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveError> {
     let project = issue.project.as_deref();
     let trash = trash_archive_path_for(vault, project);
     let closed = closed_archive_path_for(vault, project);
-    for path in [&trash, &closed] {
-        if last_record_for(path, &issue.id)?.is_some() {
-            return Ok(path.clone());
-        }
+    if last_record_for(&trash, &issue.id)?.is_some() {
+        return Ok(trash);
+    }
+    if let Some(path) = closed_log_path_carrying(&closed, &issue.id)? {
+        return Ok(path);
     }
     // Fall back: search global archives too (migration from global to per-project)
     let global_trash = trash_archive_path(vault);
@@ -1311,14 +1499,39 @@ fn resolve_log_for(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveError
             return Ok(path.clone());
         }
     }
+    if global_closed != closed
+        && let Some(path) = closed_log_path_carrying(&global_closed, &issue.id)?
+    {
+        return Ok(path);
+    }
     Err(ArchiveError::NotFound(issue.id.clone()))
+}
+
+/// The CURRENT file of the closed log rooted at `current`'s directory when
+/// that log carries `id` anywhere in its total order; `None` otherwise.
+fn closed_log_path_carrying(current: &Path, id: &str) -> Result<Option<PathBuf>, ArchiveError> {
+    let Some(dir) = current.parent() else {
+        return Ok(None);
+    };
+    let (log, _) = closed_log_in(dir);
+    match log {
+        Some(log)
+            if last_record_in_log(&log, id)
+                .map_err(ArchiveError::Issue)?
+                .is_some() =>
+        {
+            Ok(Some(log.current))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The log path that carries the last record for `id`, walked
 /// in the same order as [`read_archived`] (all trash logs first, then all
 /// closed logs) — the path a direct-JSON mutator must hold the
 /// per-archive-path flock on so its read-modify-append is one critical
-/// section.
+/// section. A closed hit maps to that log's CURRENT file (the one lock key
+/// per logical log).
 ///
 /// # Errors
 ///
@@ -1330,9 +1543,12 @@ fn resolve_log_path_for_id(vault: &Vault, id: &str) -> Result<PathBuf, ArchiveEr
             return Ok(path);
         }
     }
-    for path in all_closed_archive_paths(vault) {
-        if last_record_for(&path, id)?.is_some() {
-            return Ok(path);
+    for log in all_closed_logs(vault) {
+        if last_record_in_log(&log, id)
+            .map_err(ArchiveError::Issue)?
+            .is_some()
+        {
+            return Ok(log.current);
         }
     }
     Err(ArchiveError::NotFound(id.to_string()))
@@ -1412,8 +1628,11 @@ pub fn read_archived_for(vault: &Vault, id: &str) -> Result<ArchivedLockedRead, 
 /// Read the last record for `id` in `path` under an ALREADY-HELD
 /// per-archive-path flock — the read-side sibling of
 /// `write_archived_locked` (which appends under the same assumption).
-/// No lock is acquired here; callers that hold no lock must go through
-/// [`read_archived_for`]. `vault` is accepted for interface symmetry with
+/// The lock covers the WHOLE logical closed log (keyed on its current
+/// file), so the read folds every segment of that log; a path outside any
+/// closed log (a trash log) is read per file. No lock is acquired here;
+/// callers that hold no lock must go through [`read_archived_for`].
+/// `vault` is accepted for interface symmetry with
 /// `write_archived_locked` and is not used by the read itself.
 ///
 /// # Errors
@@ -1424,7 +1643,10 @@ pub fn read_archived_locked(
     path: &Path,
     id: &str,
 ) -> Result<Option<Issue>, IssueError> {
-    last_record_for(path, id)
+    match closed_log_containing(path) {
+        Some(log) => last_record_in_log(&log, id),
+        None => last_record_for(path, id),
+    }
 }
 
 /// The absolute archive-log path for a bare log filename (`closed.jsonl`
@@ -1657,8 +1879,8 @@ pub fn archive_history_append(
 /// [`IssueError::Io`] on filesystem errors.
 pub fn closed_effective_records(vault: &Vault) -> Result<Vec<Issue>, IssueError> {
     let mut all = Vec::new();
-    for path in &all_closed_archive_paths(vault) {
-        all.extend(effective_records(path)?);
+    for log in all_closed_logs(vault) {
+        all.extend(effective_records_in_log(&log)?);
     }
     all.sort_by(|a, b| a.id.cmp(&b.id));
     all.dedup_by(|a, b| a.id == b.id);
@@ -1717,12 +1939,96 @@ fn last_record_for(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
     Ok(state)
 }
 
+/// Walk every non-empty line of `log` in TOTAL order — segments ascending,
+/// then the current file; line order within a file. This is the single
+/// ordered line sequence every fold consumer reads through, so no second
+/// ordering rule exists in the crate.
+fn walk_log_lines(
+    log: &ClosedLog,
+    mut visit: impl FnMut(&Path, usize, &str),
+) -> Result<(), IssueError> {
+    for path in log.paths() {
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
+        for (idx, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            visit(&path, idx + 1, line);
+        }
+    }
+    Ok(())
+}
+
+/// The effective record for `id` in `log`: the last snapshot for the id in
+/// total order with every delta after it applied. This is the log-set form
+/// of [`last_record_for`] — "last line wins" generalises to
+/// **last-line-in-total-order-wins**. Orphan deltas and unparseable lines
+/// are skipped (doctor flags them); a later snapshot resets the chain.
+fn last_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue>, IssueError> {
+    let mut state: Option<Issue> = None;
+    walk_log_lines(log, |path, line_no, line| {
+        if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
+            match record {
+                ParsedRecord::Snapshot(parsed) if parsed.id == id => {
+                    state = Some(*parsed);
+                }
+                ParsedRecord::Delta(delta) if delta.id == id => {
+                    if let Some(issue) = state.as_mut() {
+                        // Apply only when a snapshot base exists; an orphan
+                        // delta (doctor-flagged) folds to nothing.
+                        let _ = delta.action.apply(&delta.at, issue);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })?;
+    Ok(state)
+}
+
+/// The effective record for `id` across one logical closed log — the
+/// cross-segment fold [`crate::target`] resolves an archived id through.
+///
+/// # Errors
+///
+/// [`IssueError::Io`] on filesystem errors.
+pub fn effective_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue>, IssueError> {
+    last_record_in_log(log, id)
+}
+
+/// Every effective record of one logical closed log (the fold across the
+/// whole set): the last snapshot per id, with every delta after it applied
+/// in total order. Output is sorted by id.
+fn effective_records_in_log(log: &ClosedLog) -> Result<Vec<Issue>, IssueError> {
+    let mut records: std::collections::BTreeMap<String, Issue> = std::collections::BTreeMap::new();
+    walk_log_lines(log, |path, line_no, line| {
+        if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
+            match record {
+                ParsedRecord::Snapshot(parsed) => {
+                    // Last-line-in-total-order-wins for snapshots: `insert`
+                    // returns the superseded record, deliberately dropped.
+                    let _ = records.insert(parsed.id.clone(), *parsed);
+                }
+                ParsedRecord::Delta(delta) => {
+                    if let Some(issue) = records.get_mut(&delta.id) {
+                        let _ = delta.action.apply(&delta.at, issue);
+                    }
+                }
+            }
+        }
+    })?;
+    Ok(records.into_values().collect())
+}
+
 /// Every effective record in one archive file (the fold): the last
 /// snapshot per id, with every delta after it applied in line order.
 /// Unparseable lines and orphan deltas are skipped (doctor flags them).
 /// A later snapshot resets the chain. Output is sorted by id; for a pure
 /// snapshot log this is byte-identical to the earlier `insert`-based
-/// last-line-wins walk.
+/// last-line-wins walk. Trash-only (trash is never segmented).
 fn effective_records(path: &Path) -> Result<Vec<Issue>, IssueError> {
     if !path.is_file() {
         return Ok(Vec::new());
@@ -1909,11 +2215,16 @@ pub(crate) fn compact_on_close_checked(
 
 /// The closed log path that carries the last record for `id`.
 /// Delete resolution — the record being deleted must live in a CLOSED log
-/// (a trashed record is terminal). Search order mirrors [`read_closed_archived`].
+/// (a trashed record is terminal). Search order mirrors
+/// [`read_closed_archived`], and a segment hit maps to that log's CURRENT
+/// file: the flock is one key per logical log.
 fn resolve_closed_path_for_id(vault: &Vault, id: &str) -> Result<PathBuf, ArchiveError> {
-    for path in all_closed_archive_paths(vault) {
-        if last_record_for(&path, id)?.is_some() {
-            return Ok(path);
+    for log in all_closed_logs(vault) {
+        if last_record_in_log(&log, id)
+            .map_err(ArchiveError::Issue)?
+            .is_some()
+        {
+            return Ok(log.current);
         }
     }
     Err(ArchiveError::NotFound(id.to_string()))
@@ -1942,8 +2253,8 @@ pub(crate) fn trash_archived(
     let closed = resolve_closed_path_for_id(vault, id)?;
     // Hold the closed-log flock across read → validate → trash append.
     let _closed_lock = crate::edit_batch::lock_archive_path(vault, &closed)?;
-    let record =
-        last_record_for(&closed, id)?.ok_or_else(|| ArchiveError::NotFound(id.to_string()))?;
+    let record = read_archived_locked(vault, &closed, id)?
+        .ok_or_else(|| ArchiveError::NotFound(id.to_string()))?;
     if let Some(expected) = expected {
         let actual = record.version();
         if actual != expected {
@@ -2477,51 +2788,25 @@ pub fn inspect_archived(
     let Some(effective) = read_archived(vault, id).map_err(ArchiveError::Issue)? else {
         return Ok(None);
     };
-    let mut paths = all_closed_archive_paths(vault);
-    paths.extend(all_trash_archive_paths(vault));
     let mut lines = Vec::new();
-    for path in paths {
+    // Closed logs first, in fold order (segments ascending, then the
+    // current file), then the trash logs — the log set, not one file.
+    for log in all_closed_logs(vault) {
+        walk_log_lines(&log, |path, line_no, line| {
+            push_inspect_line(&mut lines, path, line_no, line, id);
+        })
+        .map_err(ArchiveError::Issue)?;
+    }
+    for path in all_trash_archive_paths(vault) {
         if !path.is_file() {
             continue;
         }
-        let display = path.display().to_string();
         let text = fs::read_to_string(&path)?;
         for (idx, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
-            let Some(kind) = classify_line(line) else {
-                continue;
-            };
-            match parse_archive_record(&display, idx + 1, line) {
-                Ok(ParsedRecord::Snapshot(parsed)) if parsed.id == id => {
-                    lines.push(ArchiveRecordLine {
-                        log: display.clone(),
-                        line: idx + 1,
-                        kind,
-                        at: None,
-                        action: None,
-                        hash_ok: hash_check(line),
-                    });
-                }
-                Ok(ParsedRecord::Delta(delta)) if delta.id == id => {
-                    let action = match &delta.action {
-                        DeltaAction::CommentAdd { .. } => "comment_add",
-                        DeltaAction::CommentUpdate { .. } => "comment_update",
-                        DeltaAction::SubtaskSet { .. } => "subtask_set",
-                        DeltaAction::HistoryAppend { .. } => "history_append",
-                    };
-                    lines.push(ArchiveRecordLine {
-                        log: display.clone(),
-                        line: idx + 1,
-                        kind,
-                        at: Some(delta.at.clone()),
-                        action: Some(action.to_string()),
-                        hash_ok: hash_check(line),
-                    });
-                }
-                _ => {}
-            }
+            push_inspect_line(&mut lines, &path, idx + 1, line, id);
         }
     }
     let live_path = crate::issue::find_issue_path(vault, &effective.id).ok();
@@ -2537,6 +2822,51 @@ pub fn inspect_archived(
     }))
 }
 
+/// Append the `id`'s record line to `lines` when `line` carries it — the
+/// per-line body [`inspect_archived`] shares between the closed log set
+/// (walked in fold order) and the trash logs.
+fn push_inspect_line(
+    lines: &mut Vec<ArchiveRecordLine>,
+    path: &Path,
+    line_no: usize,
+    line: &str,
+    id: &str,
+) {
+    let Some(kind) = classify_line(line) else {
+        return;
+    };
+    let display = path.display().to_string();
+    match parse_archive_record(&display, line_no, line) {
+        Ok(ParsedRecord::Snapshot(parsed)) if parsed.id == id => {
+            lines.push(ArchiveRecordLine {
+                log: display,
+                line: line_no,
+                kind,
+                at: None,
+                action: None,
+                hash_ok: hash_check(line),
+            });
+        }
+        Ok(ParsedRecord::Delta(delta)) if delta.id == id => {
+            let action = match &delta.action {
+                DeltaAction::CommentAdd { .. } => "comment_add",
+                DeltaAction::CommentUpdate { .. } => "comment_update",
+                DeltaAction::SubtaskSet { .. } => "subtask_set",
+                DeltaAction::HistoryAppend { .. } => "history_append",
+            };
+            lines.push(ArchiveRecordLine {
+                log: display,
+                line: line_no,
+                kind,
+                at: Some(delta.at),
+                action: Some(action.to_string()),
+                hash_ok: hash_check(line),
+            });
+        }
+        _ => {}
+    }
+}
+
 /// One effective archived record row (`vault archive list`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedRecordRow {
@@ -2550,12 +2880,16 @@ pub struct ArchivedRecordRow {
     pub project: Option<String>,
     /// The effective `updated_at` (the fold's).
     pub updated_at: String,
-    /// The carrying closed log (display path).
+    /// The archive file carrying the id's LAST record line in total order
+    /// (a segment or the current file; display path).
     pub log: String,
-    /// Snapshot lines for the id in the carrying log, including
-    /// superseded ones (a chain is compacted away by `run`/`doctor fix`).
+    /// Snapshot lines for the id across the WHOLE logical log (every
+    /// segment plus the current file), including superseded ones (a chain
+    /// is compacted away by `run`/`doctor fix`). Not a count within
+    /// [`Self::log`], which names only the carrier of the last line.
     pub snapshots: usize,
-    /// Delta lines folded onto the id's last snapshot.
+    /// Delta lines for the id across the whole logical log, folded onto
+    /// its last snapshot.
     pub deltas: usize,
     /// Whether a live markdown file exists for the id (shadowed record).
     pub shadowed: bool,
@@ -2579,10 +2913,21 @@ pub struct ArchiveListFilter {
     pub until: Option<String>,
 }
 
+/// One id's fold state while walking a whole logical closed log: the
+/// effective record, the record lines consumed, and the file that carried
+/// the id's last line in total order.
+struct FoldedRow {
+    record: Issue,
+    snapshots: usize,
+    deltas: usize,
+    carrier: String,
+}
+
 /// List the effective records of every closed log (global and
 /// per-project), sorted by id. Reads are lenient — unparseable lines are
 /// skipped (doctor/verify own corruption reports) — and the fold is the
-/// same last-snapshot-plus-deltas walk the read paths use.
+/// same last-snapshot-plus-deltas walk the read paths use, across the
+/// whole segment set.
 ///
 /// # Errors
 ///
@@ -2604,41 +2949,48 @@ pub fn list_archive_records(
         .transpose()?;
     let live_stems = live_issue_stems(vault)?;
     let mut rows: Vec<ArchivedRecordRow> = Vec::new();
-    for path in all_closed_archive_paths(vault) {
-        if !path.is_file() {
-            continue;
-        }
-        let display = path.display().to_string();
-        let text = fs::read_to_string(&path)?;
-        // Fold per id while counting the record lines the fold consumed.
-        let mut fold: std::collections::BTreeMap<String, (Issue, usize, usize)> =
+    for log in all_closed_logs(vault) {
+        // Fold across the whole log set while counting the record lines the
+        // fold consumed and remembering the file that carried the id's
+        // LAST line in total order.
+        let mut fold: std::collections::BTreeMap<String, FoldedRow> =
             std::collections::BTreeMap::new();
-        for (idx, line) in text.lines().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Ok(record) = parse_archive_record(&display, idx + 1, line) else {
-                continue;
+        walk_log_lines(&log, |path, line_no, line| {
+            let display = path.display().to_string();
+            let Ok(record) = parse_archive_record(&display, line_no, line) else {
+                return;
             };
             match record {
                 ParsedRecord::Snapshot(parsed) => {
                     let id = parsed.id.clone();
                     if let Some(entry) = fold.get_mut(&id) {
-                        entry.0 = *parsed;
-                        entry.1 += 1;
+                        entry.record = *parsed;
+                        entry.snapshots += 1;
+                        entry.carrier.clone_from(&display);
                     } else {
-                        fold.insert(id, (*parsed, 1, 0));
+                        fold.insert(
+                            id,
+                            FoldedRow {
+                                record: *parsed,
+                                snapshots: 1,
+                                deltas: 0,
+                                carrier: display,
+                            },
+                        );
                     }
                 }
                 ParsedRecord::Delta(delta) => {
                     if let Some(entry) = fold.get_mut(&delta.id) {
-                        let _ = delta.action.apply(&delta.at, &mut entry.0);
-                        entry.2 += 1;
+                        let _ = delta.action.apply(&delta.at, &mut entry.record);
+                        entry.deltas += 1;
+                        entry.carrier.clone_from(&display);
                     }
                 }
             }
-        }
-        for (id, (record, snapshots, deltas)) in fold {
+        })
+        .map_err(ArchiveError::Issue)?;
+        for (id, entry) in fold {
+            let record = entry.record;
             if filter.id.as_deref().is_some_and(|wanted| wanted != id) {
                 continue;
             }
@@ -2665,9 +3017,9 @@ pub fn list_archive_records(
                 status: record.status,
                 project: record.project,
                 updated_at: record.updated_at,
-                log: display.clone(),
-                snapshots,
-                deltas,
+                log: entry.carrier,
+                snapshots: entry.snapshots,
+                deltas: entry.deltas,
             });
         }
     }
@@ -2923,32 +3275,74 @@ pub struct ArchiveVerifyReport {
 /// detect orphan deltas, duplicate chains, and cross-log id overlap, and
 /// report per-log counts, sizes, and dirty ratios.
 ///
-/// Scope: every closed and trash log by default, or exactly `log` when
-/// given (a named log that does not exist is a loud usage error).
-/// Report-only — nothing is rewritten; repair stays manual (doctor
-/// refuses corrupt logs loudly).
+/// Scope: every closed and trash log by default, or one logical log when
+/// a closed-log path is named — the current `closed.jsonl` or any sealed
+/// segment; an absent current file is an empty group member, so the
+/// canonical name always addresses its own log. A named path that no
+/// discovery rule claims is a loud usage error, never read: the explicit
+/// request cannot widen the read contract. Report-only — nothing is
+/// rewritten; repair stays manual (doctor refuses corrupt logs loudly).
 ///
 /// # Errors
 ///
-/// [`ArchiveError::Usage`] when a named `log` does not exist;
-/// [`ArchiveError::Io`] on filesystem errors.
+/// [`ArchiveError::Usage`] when a named `log` does not exist, is not an
+/// archive log, or is a file outside the discovery pattern
+/// (`UnexpectedArchiveFile`); [`ArchiveError::Io`] on filesystem errors.
 pub fn verify_archives(
     vault: &Vault,
     log: Option<&Path>,
 ) -> Result<ArchiveVerifyReport, ArchiveError> {
-    let paths: Vec<PathBuf> = if let Some(path) = log {
-        if !path.is_file() {
+    // Verify groups, not bare files: the orphan-delta check is a TOTAL
+    // order property, so a delta in one segment after a snapshot in an
+    // earlier one is not an orphan. Each closed log is one group (its
+    // segments ascending, then the current file); each trash log is its
+    // own group (trash is never segmented).
+    let mut groups: Vec<(Vec<PathBuf>, bool)> = Vec::new();
+    if let Some(path) = log {
+        if let Some(closed) = closed_log_containing(path) {
+            // A named segment — or the logical current, present or
+            // absent — verifies its whole logical log, in fold order.
+            groups.push((closed.paths(), false));
+        } else if is_trash_log(path) {
+            // Trash is never segmented: one file, one group.
+            if !path.is_file() {
+                return Err(ArchiveError::Usage(format!(
+                    "no such archive log: {}",
+                    path.display()
+                )));
+            }
+            groups.push((vec![path.to_path_buf()], true));
+        } else if path.is_file() {
+            // A file no discovery rule claims is never read as a log: an
+            // explicit request cannot widen the read contract.
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            return Err(ArchiveError::Usage(if is_closed_log_name(name) {
+                format!(
+                    "unexpected archive file: {} is not read (UnexpectedArchiveFile); \
+                     the closed log is `{CLOSED_LOG_NAME}` plus \
+                     `closed-<YYYY>-<MM>-<NNN>.jsonl` segments",
+                    path.display()
+                )
+            } else {
+                format!("not an archive log: {}", path.display())
+            }));
+        } else {
             return Err(ArchiveError::Usage(format!(
                 "no such archive log: {}",
                 path.display()
             )));
         }
-        vec![path.to_path_buf()]
     } else {
-        let mut paths = all_closed_archive_paths(vault);
-        paths.extend(all_trash_archive_paths(vault));
-        paths
-    };
+        for closed in all_closed_logs(vault) {
+            groups.push((closed.paths(), false));
+        }
+        for path in all_trash_archive_paths(vault) {
+            groups.push((vec![path], true));
+        }
+    }
     let live_stems = live_issue_stems(vault)?;
     let mut report = ArchiveVerifyReport {
         logs: Vec::new(),
@@ -2960,19 +3354,24 @@ pub fn verify_archives(
     let mut trash_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut snapshot_lines: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
-    for path in paths {
-        if !path.is_file() {
-            continue;
+    for (paths, is_trash) in groups {
+        let mut seen_snapshot: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            report.logs.push(log_stats_for(&path, &live_stems)?);
+            verify_log_lines(
+                &path,
+                is_trash,
+                &mut seen_snapshot,
+                &mut report,
+                &mut closed_ids,
+                &mut trash_ids,
+                &mut snapshot_lines,
+            )?;
         }
-        report.logs.push(log_stats_for(&path, &live_stems)?);
-        verify_log_lines(
-            &path,
-            is_trash_log(&path),
-            &mut report,
-            &mut closed_ids,
-            &mut trash_ids,
-            &mut snapshot_lines,
-        )?;
     }
     report.duplicate_ids = snapshot_lines
         .iter()
@@ -2984,12 +3383,15 @@ pub fn verify_archives(
     Ok(report)
 }
 
-/// The per-line verify walk over one log: parse every record, recompute
-/// its stored hash, classify generations, and collect the id sets the
-/// cross-log/duplicate reports need.
+/// The per-line verify walk over one file of a group: parse every record,
+/// recompute its stored hash, classify generations, and collect the id
+/// sets the cross-log/duplicate reports need. `seen_snapshot` is the
+/// GROUP's scope (one logical closed log — segments ascending, then the
+/// current file), so the orphan-delta check follows the total order.
 fn verify_log_lines(
     path: &Path,
     is_trash: bool,
+    seen_snapshot: &mut std::collections::BTreeSet<String>,
     report: &mut ArchiveVerifyReport,
     closed_ids: &mut std::collections::BTreeSet<String>,
     trash_ids: &mut std::collections::BTreeSet<String>,
@@ -2997,7 +3399,6 @@ fn verify_log_lines(
 ) -> Result<(), ArchiveError> {
     let display = path.display().to_string();
     let text = fs::read_to_string(path)?;
-    let mut seen_snapshot: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (idx, line) in text.lines().enumerate() {
         let line_no = idx + 1;
         if line.trim().is_empty() {
@@ -3101,67 +3502,102 @@ fn hash_mismatch_detail(line: &str) -> String {
 /// [`ArchiveError::Io`] on filesystem errors.
 pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveError> {
     let mut findings = Vec::new();
-    let mut paths = all_closed_archive_paths(vault);
-    paths.extend(all_trash_archive_paths(vault));
-    for path in paths {
-        if !path.is_file() {
-            continue;
-        }
-        let text = fs::read_to_string(&path)?;
+    // A name matching `closed*.jsonl` without being the current log or a
+    // well-formed segment has no defined position in the fold, so it is
+    // never read — a typo must fail loudly instead.
+    for path in unexpected_closed_archive_files(vault) {
+        findings.push(ArchiveFinding {
+            path,
+            line: 0,
+            kind: ArchiveFindingKind::UnexpectedArchiveFile,
+            id: None,
+            detail: format!(
+                "unexpected archive file: the closed log is `{CLOSED_LOG_NAME}` plus \
+                 `closed-<YYYY>-<MM>-<NNN>.jsonl` segments; this file is not read"
+            ),
+        });
+    }
+    // Groups, not bare files: the orphan-delta check follows the TOTAL
+    // order, so a delta in one segment after a snapshot in an earlier one
+    // is not an orphan.
+    let mut groups: Vec<Vec<PathBuf>> = all_closed_logs(vault)
+        .into_iter()
+        .map(|log| log.paths())
+        .collect();
+    for path in all_trash_archive_paths(vault) {
+        groups.push(vec![path]);
+    }
+    for paths in groups {
         let mut seen_snapshot: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (idx, line) in text.lines().enumerate() {
-            let line_no = idx + 1;
-            if line.trim().is_empty() {
+        for path in paths {
+            if !path.is_file() {
                 continue;
             }
-            let display = path.display().to_string();
-            match record_kind_of(line) {
-                Some(RecordKind::Snapshot) => match parse_archive_line(&display, line_no, line) {
-                    Ok(parsed) => {
-                        let _ = seen_snapshot.insert(parsed.id.clone());
-                    }
-                    Err(error) => findings.push(ArchiveFinding {
-                        path: path.clone(),
-                        line: line_no,
-                        kind: ArchiveFindingKind::InvalidRecord,
-                        id: None,
-                        detail: error.to_string(),
-                    }),
-                },
-                Some(RecordKind::Delta) => match serde_json::from_str::<DeltaRecord>(line) {
-                    Ok(delta) => {
-                        // A delta before any snapshot for its id cannot
-                        // fold — loud finding.
-                        if !seen_snapshot.contains(&delta.id) {
-                            findings.push(ArchiveFinding {
-                                path: path.clone(),
-                                line: line_no,
-                                kind: ArchiveFindingKind::OrphanDelta,
-                                id: Some(delta.id),
-                                detail: "delta appears before any snapshot for this id".to_string(),
-                            });
-                        }
-                    }
-                    Err(error) => findings.push(ArchiveFinding {
-                        path: path.clone(),
-                        line: line_no,
-                        kind: ArchiveFindingKind::InvalidRecord,
-                        id: None,
-                        detail: format!("invalid delta record: {error}"),
-                    }),
-                },
-                None => findings.push(ArchiveFinding {
-                    path: path.clone(),
-                    line: line_no,
-                    kind: ArchiveFindingKind::BadKind,
-                    id: None,
-                    detail: "the `kind` field must be \"snapshot\", \"delta\", or absent"
-                        .to_string(),
-                }),
-            }
+            archive_findings_for_file(&path, &mut seen_snapshot, &mut findings)?;
         }
     }
     Ok(findings)
+}
+
+/// The per-file findings walk. `seen_snapshot` is the GROUP's scope (one
+/// logical closed log, or one trash log).
+fn archive_findings_for_file(
+    path: &Path,
+    seen_snapshot: &mut std::collections::HashSet<String>,
+    findings: &mut Vec<ArchiveFinding>,
+) -> Result<(), ArchiveError> {
+    let text = fs::read_to_string(path)?;
+    let display = path.display().to_string();
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match record_kind_of(line) {
+            Some(RecordKind::Snapshot) => match parse_archive_line(&display, line_no, line) {
+                Ok(parsed) => {
+                    let _ = seen_snapshot.insert(parsed.id.clone());
+                }
+                Err(error) => findings.push(ArchiveFinding {
+                    path: path.to_path_buf(),
+                    line: line_no,
+                    kind: ArchiveFindingKind::InvalidRecord,
+                    id: None,
+                    detail: error.to_string(),
+                }),
+            },
+            Some(RecordKind::Delta) => match serde_json::from_str::<DeltaRecord>(line) {
+                Ok(delta) => {
+                    // A delta before any snapshot for its id cannot
+                    // fold — loud finding.
+                    if !seen_snapshot.contains(&delta.id) {
+                        findings.push(ArchiveFinding {
+                            path: path.to_path_buf(),
+                            line: line_no,
+                            kind: ArchiveFindingKind::OrphanDelta,
+                            id: Some(delta.id),
+                            detail: "delta appears before any snapshot for this id".to_string(),
+                        });
+                    }
+                }
+                Err(error) => findings.push(ArchiveFinding {
+                    path: path.to_path_buf(),
+                    line: line_no,
+                    kind: ArchiveFindingKind::InvalidRecord,
+                    id: None,
+                    detail: format!("invalid delta record: {error}"),
+                }),
+            },
+            None => findings.push(ArchiveFinding {
+                path: path.to_path_buf(),
+                line: line_no,
+                kind: ArchiveFindingKind::BadKind,
+                id: None,
+                detail: "the `kind` field must be \"snapshot\", \"delta\", or absent".to_string(),
+            }),
+        }
+    }
+    Ok(())
 }
 
 /// The result of one archive log compaction pass.
