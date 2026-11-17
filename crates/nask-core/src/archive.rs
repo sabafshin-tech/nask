@@ -205,9 +205,13 @@ pub const RETIRED_ARCHIVE_KEYS: &[RetiredArchiveKey] = &[
 ];
 
 /// The message a retired key fails with: the key, that it is retired, why,
-/// what bounds the archive now, the sanctioned repair, and the reassurance
-/// that the upgrade removed nothing.
-fn retired_key_message(retired: &RetiredArchiveKey) -> String {
+/// what bounds the archive (once rotation lands) and what bounds it now, the
+/// sanctioned repair, and the reassurance that the upgrade removed nothing.
+///
+/// The sentence must not put a key this tree rejects in the "set this"
+/// position: byte-size rotation is named as a future mode, and the current
+/// state (one unbounded log) is stated plainly.
+pub(crate) fn retired_key_message(retired: &RetiredArchiveKey) -> String {
     let path = format!("archive.{}", retired.key);
     let recovery = if retired.key == "retention" {
         " Records already removed by an earlier retention run are recoverable from version \
@@ -216,12 +220,24 @@ fn retired_key_message(retired: &RetiredArchiveKey) -> String {
         ""
     };
     format!(
-        "{path} is retired — {why}. Nothing was deleted by this upgrade; the archive is bounded \
-         per file by byte-size rotation (`archive.segment.max_bytes`), so no record is ever \
-         evicted for its size or age.{recovery} Remove the key with \
-         `nask vault doctor fix --only archive`.",
+        "{path} is retired — {why}. Nothing was deleted by this upgrade, and no record is \
+         ever evicted for its size or age: byte-size rotation will bound each log file once \
+         its key lands, and until then the closed log is unbounded.{recovery} Remove the key \
+         with `nask vault doctor fix --only archive`.",
         why = retired.why,
     )
+}
+
+/// The retired key a `config` key path names: the exact `archive.<key>` or
+/// a nested child (`archive.retention.max_lines`). `None` for a live key or
+/// an unrelated path.
+#[must_use]
+pub(crate) fn retired_archive_key_for(key: &str) -> Option<&'static RetiredArchiveKey> {
+    let rest = key.strip_prefix("archive.")?;
+    let name = rest.split('.').next()?;
+    RETIRED_ARCHIVE_KEYS
+        .iter()
+        .find(|retired| retired.key == name)
 }
 
 /// The retired keys present in a `nask.yaml` document, in table order.

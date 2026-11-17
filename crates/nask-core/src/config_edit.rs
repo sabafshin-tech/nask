@@ -148,6 +148,18 @@ fn apply_inner(
     // recovery target. Never a bespoke local variant.
     crate::mutation::check(&current, Some(expect_version), &path.display().to_string())?;
 
+    // A retired key is refused with its retirement route, not a typo hint:
+    // the operator must see why the key is gone and what to run, exactly as
+    // the loader reports it. Nested children (`archive.retention.max_lines`)
+    // resolve to the retired ancestor.
+    if let Some(retired) = crate::archive::retired_archive_key_for(key) {
+        return Err(config::ConfigError::Refused {
+            op: op.as_str().to_string(),
+            key: key.to_string(),
+            reason: crate::archive::retired_key_message(retired),
+        });
+    }
+
     let entry = config::find_entry(key).ok_or_else(|| config::ConfigError::UnknownKey {
         key: key.to_string(),
         suggestions: config::suggestions(key),
@@ -309,12 +321,21 @@ fn nested_value(segments: &[&str], leaf: PatchValue) -> PatchValue {
 }
 
 /// Remove concrete key routes from `.nask/nask.yaml`, preserving every
-/// other byte (comments, ordering, and unrelated keys survive) through the
-/// lossless YAML patcher. Returns the dotted routes actually removed.
+/// other byte (comments, ordering, and unrelated keys survive). Returns
+/// the dotted routes actually removed.
 ///
 /// The doctor's sanctioned repair for a retired key
 /// ([`crate::archive::RETIRED_ARCHIVE_KEYS`]): a removed key is
 /// behaviour-neutral because a retired key has no surviving reader.
+///
+/// Removal is LINE-oriented, not mapping-node-oriented: only the key's own
+/// physical lines, the comment block attached directly above it, and its
+/// nested children are dropped. A comment that follows the removed node —
+/// or a blank line separating it from the next key — is not part of the
+/// node and survives byte-for-byte. The candidate is parsed before it is
+/// written, so a removal that would leave a dangling alias (the key
+/// carried an `&anchor` another key references) refuses loudly instead of
+/// producing an unloadable config.
 ///
 /// A parent mapping left with no keys is removed whole — an empty
 /// `archive:` is a null value, which no reader accepts.
@@ -322,8 +343,9 @@ fn nested_value(segments: &[&str], leaf: PatchValue) -> PatchValue {
 /// # Errors
 ///
 /// [`config::ConfigError::Config`] when the file does not parse as a
-/// mapping; [`config::ConfigError::Patch`] when the patcher cannot express
-/// a removal; [`config::ConfigError::Io`] on lock or write failure.
+/// mapping; [`config::ConfigError::Patch`] when a route cannot be located
+/// in the raw text or the patched text would not parse; [`config::ConfigError::Io`]
+/// on lock or write failure.
 pub(crate) fn remove_key_routes(
     vault: &Vault,
     routes: &[&[&str]],
@@ -370,18 +392,40 @@ pub(crate) fn remove_key_routes(
     }
     removals.sort_unstable();
     removals.dedup();
-    let doc =
-        Document::new(&text).map_err(|error| config::ConfigError::Patch(error.to_string()))?;
-    let removal_ops: Vec<Patch<'_>> = removals
+
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut dropped = vec![false; lines.len()];
+    for route in &removals {
+        let Some(key_index) = route_line_index(&lines, route) else {
+            return Err(config::ConfigError::Patch(format!(
+                "cannot locate `{}` in nask.yaml; remove the key by hand",
+                route.join(".")
+            )));
+        };
+        for flag in &mut dropped[key_node_range(&lines, key_index)] {
+            *flag = true;
+        }
+    }
+    let candidate: String = lines
         .iter()
-        .map(|route| Patch {
-            route: route_for(route),
-            operation: PatchOp::Remove,
-        })
+        .enumerate()
+        .filter(|(index, _)| !dropped[*index])
+        .map(|(_, line)| *line)
         .collect();
-    let patched = apply_yaml_patches(&doc, &removal_ops)
-        .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
-    let candidate = patched.source().to_string();
+    // Validate the RESULT before writing: a dangling alias is the case the
+    // mapping-span patcher silently produced.
+    let parses = candidate.trim().is_empty() || serde_yaml::from_str::<Mapping>(&candidate).is_ok();
+    if !parses {
+        return Err(config::ConfigError::Patch(format!(
+            "removing {} would leave nask.yaml unparseable (a dangling alias or broken \
+             indentation); remove the key by hand",
+            removals
+                .iter()
+                .map(|route| route.join("."))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     if candidate != text {
         edit_batch::write_atomic(&path, &candidate)?;
     }
@@ -389,6 +433,108 @@ pub(crate) fn remove_key_routes(
         .iter()
         .map(|route| route.join("."))
         .collect::<Vec<_>>())
+}
+
+/// The indentation of one line (the count of leading spaces).
+fn line_indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// Whether the line carries no content (a bare newline included).
+fn line_is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// Whether the line is a comment line (after its indentation).
+fn line_is_comment(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
+/// The `(indent, key)` of a `key:` mapping line, `None` for comments,
+/// blanks, list items, and anything that is not a plain mapping entry.
+fn mapping_key(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let (key, _) = trimmed.split_once(':')?;
+    let key = key.trim_end();
+    if key.is_empty() || key.contains(' ') {
+        return None;
+    }
+    Some((line.len() - trimmed.len(), key))
+}
+
+/// The index of the line declaring `route` (one or two segments). A
+/// two-segment route must sit at the parent block's child indentation; the
+/// scan stops when the block dedents, so a same-named key elsewhere is
+/// never matched.
+fn route_line_index(lines: &[&str], route: &[&str]) -> Option<usize> {
+    let is_key = |line: &str, key: &str, indent: usize| matches!(mapping_key(line), Some((at, name)) if at == indent && name == key);
+    let [parent, rest @ ..] = route else {
+        return None;
+    };
+    let parent_index = (0..lines.len()).find(|&index| is_key(lines[index], parent, 0))?;
+    if rest.is_empty() {
+        return Some(parent_index);
+    }
+    if rest.len() > 1 {
+        return None;
+    }
+    let child = rest[0];
+    // The block's child indentation is the first non-blank, non-comment
+    // line below the parent; a top-level line here means the block is empty.
+    let child_indent = lines[parent_index + 1..]
+        .iter()
+        .find(|line| !line_is_blank(line) && !line_is_comment(line))
+        .map(|line| line_indent(line))
+        .filter(|indent| *indent > 0)?;
+    (parent_index + 1..lines.len()).find(|&index| {
+        if line_is_blank(lines[index]) || line_is_comment(lines[index]) {
+            return false;
+        }
+        if line_indent(lines[index]) < child_indent {
+            return false;
+        }
+        is_key(lines[index], child, child_indent)
+    })
+}
+
+/// The physical line range a key node owns: the key line, its more-indented
+/// children, blank lines that sit between children, and the contiguous
+/// comment block attached directly above the key (no blank line between).
+/// A comment or blank line after the node is **not** included.
+fn key_node_range(lines: &[&str], key_index: usize) -> std::ops::Range<usize> {
+    let key_indent = line_indent(lines[key_index]);
+    let mut end = key_index + 1;
+    while end < lines.len() {
+        let line = lines[end];
+        if line_is_blank(line) {
+            // A blank line belongs to the node only when a more-indented
+            // line follows it before the block dedents.
+            let mut look = end + 1;
+            while look < lines.len() && line_is_blank(lines[look]) {
+                look += 1;
+            }
+            if look < lines.len() && line_indent(lines[look]) > key_indent {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+        if line_indent(line) <= key_indent {
+            break;
+        }
+        end += 1;
+    }
+    let mut start = key_index;
+    while start > 0
+        && line_is_comment(lines[start - 1])
+        && line_indent(lines[start - 1]) >= key_indent
+    {
+        start -= 1;
+    }
+    start..end
 }
 
 /// The longest existing key prefix of `segments` in a parsed mapping.

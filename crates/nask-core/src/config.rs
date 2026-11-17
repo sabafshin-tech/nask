@@ -840,12 +840,24 @@ pub fn list(vault: &Vault) -> Result<ConfigList, ConfigError> {
         .iter()
         .filter_map(|entry| entry.key.split('.').next())
         .collect();
-    let unrecognized: Vec<String> = mapping
-        .keys()
-        .filter_map(Value::as_str)
-        .filter(|key| !known_top.contains(key))
-        .map(str::to_string)
-        .collect();
+    let unrecognized: Vec<String> = {
+        let mut keys: Vec<String> = mapping
+            .keys()
+            .filter_map(Value::as_str)
+            .filter(|key| !known_top.contains(key))
+            .map(str::to_string)
+            .collect();
+        // A retired key under a KNOWN block is fatally unrecognised: the
+        // discovery surface must name it rather than report a healthy list
+        // while the vault cannot load.
+        for retired in crate::archive::retired_archive_keys(&text) {
+            let key = format!("archive.{}", retired.key);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    };
     Ok(ConfigList {
         root: vault.root.clone(),
         file: config_path(vault),

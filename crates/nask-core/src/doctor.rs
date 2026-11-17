@@ -1785,43 +1785,65 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                 )
             })
             .collect();
-        if b.fix() {
-            if b.dry_run() {
-                for key in &retired {
+        if !b.fix() {
+            b.push_check(
+                "archive",
+                Some(DoctorArea::Archive),
+                false,
+                "archive: ok".to_string(),
+                rows,
+                true,
+            );
+            return Ok(());
+        }
+        if b.dry_run() {
+            for key in &retired {
+                b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!("archive config: would remove archive.{}", key.key),
+                );
+            }
+            // A dry run writes nothing, so the config stays broken and the
+            // findings still name every retired key.
+            b.push_check(
+                "archive",
+                Some(DoctorArea::Archive),
+                false,
+                "archive: ok".to_string(),
+                rows,
+                true,
+            );
+            return Ok(());
+        }
+        let routes: Vec<Vec<&str>> = retired.iter().map(|key| vec!["archive", key.key]).collect();
+        let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
+        match crate::config_edit::remove_key_routes(vault, &borrowed) {
+            Ok(removed) => {
+                for route in &removed {
                     b.push_repair(
                         Some(DoctorArea::Archive),
-                        format!("archive config: would remove archive.{}", key.key),
+                        format!("archive config: removed {route}"),
                     );
                 }
-            } else {
-                let routes: Vec<Vec<&str>> =
-                    retired.iter().map(|key| vec!["archive", key.key]).collect();
-                let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
-                match crate::config_edit::remove_key_routes(vault, &borrowed) {
-                    Ok(removed) => {
-                        for route in &removed {
-                            b.push_repair(
-                                Some(DoctorArea::Archive),
-                                format!("archive config: removed {route}"),
-                            );
-                        }
-                        rows.clear();
-                    }
-                    Err(error) => rows.push(format!(
-                        "archive config: removing the retired keys failed ({error})"
-                    )),
-                }
+                // Fall through to the normal archive pass: one `fix` run
+                // removes the keys AND reports/compacts the area, so a
+                // second run is a real no-op.
+            }
+            Err(error) => {
+                rows.push(format!(
+                    "archive config: removing the retired keys failed ({error})"
+                ));
+                b.push_check(
+                    "archive",
+                    Some(DoctorArea::Archive),
+                    false,
+                    "archive: ok".to_string(),
+                    rows,
+                    true,
+                );
+                return Ok(());
             }
         }
-        b.push_check(
-            "archive",
-            Some(DoctorArea::Archive),
-            rows.is_empty(),
-            "archive: ok".to_string(),
-            rows,
-            true,
-        );
-        return Ok(());
     }
     let archive_config = match vault.archive_config() {
         Ok(config) => {

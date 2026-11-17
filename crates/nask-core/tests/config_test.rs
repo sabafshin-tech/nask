@@ -1358,3 +1358,24 @@ fn guard_keys_inside_known_blocks_are_loud_and_refused() {
 
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn config_list_names_retired_archive_keys_as_unrecognized() {
+    // The discovery surface must not report a healthy list while the vault
+    // cannot load: retired keys under the known `archive:` block are named.
+    let root = temp_vault("retired-unrecognized");
+    append_config(
+        &root,
+        "archive:\n  hard_limit: 1000\n  retention:\n    max_lines: 5\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let listed = config::list(&vault).unwrap();
+    for key in ["archive.hard_limit", "archive.retention"] {
+        assert!(
+            listed.unrecognized.iter().any(|listed| listed == key),
+            "unrecognized must name {key}: {:?}",
+            listed.unrecognized
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}

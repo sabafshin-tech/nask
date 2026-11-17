@@ -2176,6 +2176,18 @@ fn write_issue_inner(
     lock: bool,
     expected_version: Option<&str>,
 ) -> Result<PathBuf, IssueError> {
+    // Resolve the archive policy BEFORE any byte is written. A fatal
+    // archive config (a retired key, a malformed block) must refuse the
+    // mutation outright: writing first and loading after would leave the
+    // change on disk while reporting failure, and a refused close would
+    // leave a closed markdown file with no archive record. The one load is
+    // threaded down to the compaction step, so the whole write runs
+    // against one policy.
+    let archive_config = if compact {
+        Some(vault.archive_config()?)
+    } else {
+        None
+    };
     let target = issue_path_for(
         vault,
         issue.project.as_deref(),
@@ -2288,59 +2300,57 @@ fn write_issue_inner(
             fs::remove_file(path)?;
         }
     }
-    if compact {
-        let config = vault.archive_config()?;
-        if config.archive_statuses.contains(&issue.status) {
-            // When the caller's token bound to the ARCHIVE fold
-            // (materialization — no markdown file existed) and a token was
-            // supplied, the re-compaction revalidates the version UNDER the
-            // archive flock so a concurrent archive mutation in the
-            // read-to-append window is a loud StaleVersion, never a silent
-            // lost update. Live closes (which validated against the markdown
-            // file under the per-issue lock) keep the fast path.
-            if md_missing {
-                if let Some(expected) = expected_version {
-                    if let Err(error) =
-                        crate::archive::compact_on_close_checked(vault, issue, expected)
+    if let Some(config) = &archive_config
+        && config.archive_statuses.contains(&issue.status)
+    {
+        // When the caller's token bound to the ARCHIVE fold
+        // (materialization — no markdown file existed) and a token was
+        // supplied, the re-compaction revalidates the version UNDER the
+        // archive flock so a concurrent archive mutation in the
+        // read-to-append window is a loud StaleVersion, never a silent
+        // lost update. Live closes (which validated against the markdown
+        // file under the per-issue lock) keep the fast path.
+        if md_missing {
+            if let Some(expected) = expected_version {
+                if let Err(error) = crate::archive::compact_on_close_checked(vault, issue, expected)
+                {
+                    // Abort-residue cleanup. A loud stale
+                    // precondition from the checked re-compaction means
+                    // the materialization LOST the archive race — the
+                    // markdown written above carries a divergent lineage
+                    // (the fold, not this file, is authoritative). Left on
+                    // disk it resurfaces as a live issue (live-first
+                    // resolver + md-first read), and a later md-lineage
+                    // mutation re-snapshots it through the UNCHECKED
+                    // `compact_on_close` fast path, whose fold reset
+                    // silently drops the concurrent record that won.
+                    // The cleanup is best-effort — the abort's
+                    // error class (the stale precondition) must survive even when
+                    // removing the divergent materialization fails with a
+                    // non-NotFound fs error (a caller branching on
+                    // precondition must keep its retry semantics, not see
+                    // a misleading Io). On failure the orphan is warned to
+                    // stderr and re-swept by the stale-copy scan of the
+                    // next per-issue write or doctor's layout
+                    // normalization; the abort error always propagates
+                    // unchanged.
+                    if let Err(cleanup) = fs::remove_file(&target)
+                        && cleanup.kind() != std::io::ErrorKind::NotFound
                     {
-                        // Abort-residue cleanup. A loud stale
-                        // precondition from the checked re-compaction means
-                        // the materialization LOST the archive race — the
-                        // markdown written above carries a divergent lineage
-                        // (the fold, not this file, is authoritative). Left on
-                        // disk it resurfaces as a live issue (live-first
-                        // resolver + md-first read), and a later md-lineage
-                        // mutation re-snapshots it through the UNCHECKED
-                        // `compact_on_close` fast path, whose fold reset
-                        // silently drops the concurrent record that won.
-                        // The cleanup is best-effort — the abort's
-                        // error class (the stale precondition) must survive even when
-                        // removing the divergent materialization fails with a
-                        // non-NotFound fs error (a caller branching on
-                        // precondition must keep its retry semantics, not see
-                        // a misleading Io). On failure the orphan is warned to
-                        // stderr and re-swept by the stale-copy scan of the
-                        // next per-issue write or doctor's layout
-                        // normalization; the abort error always propagates
-                        // unchanged.
-                        if let Err(cleanup) = fs::remove_file(&target)
-                            && cleanup.kind() != std::io::ErrorKind::NotFound
-                        {
-                            eprintln!(
-                                "nask: abort-residue cleanup failed to remove {}: {cleanup} \
+                        eprintln!(
+                            "nask: abort-residue cleanup failed to remove {}: {cleanup} \
                                  (divergent materialization left on disk; re-swept by the \
                                  next write)",
-                                target.display()
-                            );
-                        }
-                        return Err(error.into());
+                            target.display()
+                        );
                     }
-                } else {
-                    crate::archive::compact_on_close(vault, issue)?;
+                    return Err(error.into());
                 }
             } else {
                 crate::archive::compact_on_close(vault, issue)?;
             }
+        } else {
+            crate::archive::compact_on_close(vault, issue)?;
         }
     }
     Ok(target)

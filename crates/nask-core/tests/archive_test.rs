@@ -819,7 +819,8 @@ fn delta_fn(action: &archive::DeltaAction, id: &str, at: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Every retired key's message: names the key, says it is retired, says
-/// what bounds the archive now, and names the sanctioned repair.
+/// what bounds the archive, and names the sanctioned repair — without
+/// naming a key this tree rejects.
 fn assert_retired_key_route(err: &archive::ArchiveError, key: &str) {
     let message = err.to_string();
     assert!(message.contains(key), "must name {key}: {message}");
@@ -828,8 +829,13 @@ fn assert_retired_key_route(err: &archive::ArchiveError, key: &str) {
         "must say it is retired: {message}"
     );
     assert!(
-        message.contains("archive.segment.max_bytes"),
-        "must name the replacement bound: {message}"
+        message.contains("byte-size rotation") && message.contains("unbounded"),
+        "must say rotation will bound each file once its key lands and that the log is \
+         unbounded until then: {message}"
+    );
+    assert!(
+        !message.contains("archive.segment"),
+        "must not name a key this tree rejects in the replacement position: {message}"
     );
     assert!(
         message.contains("nask vault doctor fix --only archive"),

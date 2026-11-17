@@ -579,3 +579,152 @@ fn doctor_fix_removes_retired_archive_keys() {
     fs::remove_dir_all(&only.root).ok();
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// the retired-key repair is byte-preserving and completes in one run
+// ---------------------------------------------------------------------------
+
+/// Write a raw config and return its path.
+fn write_raw_config(vault: &Vault, text: &str) -> PathBuf {
+    let path = vault.root.join(".nask").join("nask.yaml");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn doctor_fix_keeps_the_comment_after_a_removed_mapping() {
+    let vault = init_vault("retired-comment-after-mapping");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  retention:\n    max_lines: 500\n# trailing comment - must survive\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.retention")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n# trailing comment - must survive\nindex:\n  auto: true\n",
+        "a comment after the removed mapping is not part of the node"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_keeps_the_comment_after_a_removed_block() {
+    let vault = init_vault("retired-comment-after-block");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  hard_limit: 1000\n  retention:\n    max_lines: 500\n# trailing comment - must survive\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("removed archive")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\n# trailing comment - must survive\nindex:\n  auto: true\n",
+        "a comment after the removed whole block survives"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
+    let vault = init_vault("retired-dangling-alias");
+    let before = "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: &hl 1000\nref: *hl\n";
+    let path = write_raw_config(&vault, before);
+    let (rows, _) = archive_area_run(&vault, true, false);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("removing the retired keys failed")
+                && row.contains("unparseable")),
+        "the refusal names the unparseable result: {rows:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused repair writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_the_comment_attached_above_a_retired_key() {
+    let vault = init_vault("retired-leading-comment");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  # retention was meant as a safety net\n  retention:\n    max_lines: 500\nindex:\n  auto: true\n",
+    );
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.retention")),
+        "{repairs:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\nindex:\n  auto: true\n",
+        "the comment attached directly above the removed key goes with it"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_completes_the_archive_area_in_one_run() {
+    let vault = init_vault("retired-single-run");
+    let issue = issue::create_issue(&vault, "Dirty log", Some("body")).unwrap();
+    // Three superseded snapshots: dirty ratio 2/3, over the 0.5 threshold.
+    let mut resnapped = issue.clone();
+    let first = archive::archive_line(&issue).unwrap();
+    resnapped.labels.push("one".to_string());
+    let second = archive::archive_line(&resnapped).unwrap();
+    resnapped.labels.push("two".to_string());
+    let third = archive::archive_line(&resnapped).unwrap();
+    let log = vault.issues_dir().join(".archive").join("closed.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, format!("{first}\n{second}\n{third}\n")).unwrap();
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: 1000\n",
+    );
+
+    // ONE fix run removes the keys AND compacts the dirty log.
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "the removal is reported: {repairs:?}"
+    );
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("archive compact:") && row.contains("3 -> 1 lines")),
+        "the same run compacts the area: {repairs:?}"
+    );
+    let compacted = fs::read_to_string(&log).unwrap();
+    assert_eq!(compacted.lines().count(), 1, "{compacted}");
+
+    // The second run is a real no-op: no repair, no byte change.
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.is_empty(),
+        "a second run repairs nothing: {repairs:?}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), compacted);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n",
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the archive area is healthy: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
