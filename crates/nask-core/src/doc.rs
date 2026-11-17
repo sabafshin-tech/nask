@@ -2209,6 +2209,11 @@ pub fn set_doc_category(
     // in opposite orders and block forever.
     let _file_keys =
         crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
+    // Then the plan's issue keys, ascending, held to the end for the same
+    // reason: the batch's preflight and its issue writes must be one
+    // critical section per issue, or a concurrent issue mutation can land
+    // between them after a path-keyed target has already been rewritten.
+    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
     // Re-read the source under its held key so the move binds to the
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
@@ -2263,13 +2268,14 @@ pub fn set_doc_category(
 /// inner write cannot produce a lost update (the writer re-checks the
 /// token against the bytes on disk).
 ///
-/// The inbound-link rewrite cycle runs under the transaction's file-key
-/// pass — the source, the destination, and every planned inbound
-/// doc/plain-Markdown target, acquired ascending — with the same
-/// all-or-nothing semantics as the rename against stale tokens: a stale
-/// inbound token blocks the move with no path-keyed inbound file
-/// written. Issue-keyed inbound targets are revalidated at write time
-/// and can abort the batch after the path-keyed files are rewritten.
+/// The inbound-link rewrite cycle runs under the transaction's key
+/// passes — the source, the destination, and every planned inbound
+/// doc/plain-Markdown target, acquired ascending, then the plan's issue
+/// keys, ascending — with the same all-or-nothing semantics as the
+/// rename: a stale inbound token blocks the move with no inbound file
+/// written, and a concurrent issue mutation either lands before the
+/// held revalidation (which aborts the batch before any write) or is
+/// blocked until the transaction completes.
 ///
 /// # Errors
 ///
@@ -2387,6 +2393,11 @@ fn set_doc_category_checked_inner(
     // in opposite orders and block forever.
     let _file_keys =
         crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
+    // Then the plan's issue keys, ascending, held to the end: the batch's
+    // preflight and its issue writes must be one critical section per
+    // issue, or a concurrent issue mutation can land between them after a
+    // path-keyed target has already been rewritten.
+    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
@@ -2437,8 +2448,8 @@ fn set_doc_category_checked_inner(
 /// happen). The rename itself is a filesystem-level atomic move; the
 /// inbound-link rewrites are committed BEFORE the move so a failure
 /// leaves the doc at its original path with the inbound links unchanged
-/// (the rewrite batch is all-or-nothing against stale tokens on the
-/// path-keyed targets; one stale inbound file blocks the move).
+/// (the rewrite batch is all-or-nothing; one stale inbound file blocks
+/// the move).
 ///
 /// Duplicate-stem aliasing (the exact-path contract): the
 /// rename binds to the resolved `current.path` (exact path under
@@ -2451,7 +2462,8 @@ fn set_doc_category_checked_inner(
 /// destination check. After the plan, the transaction acquires its
 /// whole file-key set in one ascending pass — the source file, the
 /// destination file, and every planned inbound doc or plain-Markdown
-/// target — and holds it to the end; the source is re-read and
+/// target — then its planned issue keys in one ascending pass, and
+/// holds both to the end; the source is re-read and
 /// revalidated under it, and the writers inside the transaction never
 /// re-acquire a held key.
 ///
@@ -2555,6 +2567,11 @@ pub fn doc_rename_checked(
     // take the same two keys in opposite orders and block forever.
     let _file_keys =
         crate::edit_batch::lock_transaction_file_keys(vault, &current.path, &new_path, &rewrites)?;
+    // Then the plan's issue keys, ascending, held to the end: the batch's
+    // preflight and its issue writes must be one critical section per
+    // issue, or a concurrent issue mutation can land between them after a
+    // path-keyed target has already been rewritten.
+    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
@@ -2574,10 +2591,9 @@ pub fn doc_rename_checked(
     }
 
     // Step 5: commit the inbound-link rewrites through the lock-held
-    // writers. The batch is all-or-nothing against stale tokens: a stale
-    // token on any inbound file blocks the rename with NO inbound file
-    // written, so the doc stays at its original path with every inbound
-    // link unchanged.
+    // writers. The batch is all-or-nothing: a stale token on any inbound
+    // file blocks the rename with NO inbound file written, so the doc
+    // stays at its original path with every inbound link unchanged.
     apply_inbound_rewrites_locked(vault, &rewrites)?;
 
     // Step 6: rename the target doc. This is a single filesystem rename,
@@ -2638,8 +2654,8 @@ pub enum InboundRewrite {
 
 impl InboundRewrite {
     /// The file this target is written under, when the target is a
-    /// path-keyed file. Issue targets are keyed by id and acquired per
-    /// file after the transaction's path pass.
+    /// path-keyed file. Issue targets are keyed by id and acquired in the
+    /// transaction's issue-key pass, after its path pass.
     pub(crate) fn path_target(&self) -> Option<&Path> {
         match self {
             Self::Doc(path) | Self::PlainMarkdown(path) => Some(path),
@@ -2769,33 +2785,35 @@ fn plan_inbound_rewrites(
 }
 
 /// Commit precomputed inbound-link rewrites through the per-file checked
-/// writer, ALL OR NOTHING against stale-token aborts and lock-respecting
-/// writers: every planned file is re-validated against its captured
-/// version first, and a single stale token aborts the batch with no
-/// inbound file written. Each rewrite carries its own precomputed
+/// writer, ALL OR NOTHING: every planned file is re-validated against its
+/// captured version first, and a single stale token aborts the batch with
+/// no inbound file written. Each rewrite carries its own precomputed
 /// version token; a stale token surfaces a [`DocError::Precondition`]
 /// error naming the offending file, and the move does NOT happen.
 ///
-/// Issue-keyed targets are the exception: their preflight runs without
-/// the issue key, and [`crate::issue::write_issue_checked`] revalidates
-/// at write time, so a concurrent issue mutation can abort the batch
-/// after the path-keyed inbound files have been rewritten. The atomicity
-/// claim covers the path-keyed targets, which is the set the move's file
-/// pass holds.
+/// The atomicity covers every target kind. Path-keyed targets are
+/// revalidated and written under the file keys the batch's pass holds.
+/// Issue-keyed targets are the same transaction's issue keys, acquired
+/// ascending after the path pass and held to the batch's end: a
+/// concurrent issue mutation either lands before the pass — the held
+/// revalidation aborts before any file is written — or is blocked until
+/// the transaction completes. No writer inside the batch acquires a key
+/// the batch holds.
 ///
-/// The preflight pass is what makes the abort atomic for that set.
-/// Committing file by file would leave the earlier files rewritten to
-/// the new destination while the move itself was blocked — every one of
-/// those links would then point at a path that does not exist.
+/// The preflight pass is what makes the abort atomic. Committing file by
+/// file would leave the earlier files rewritten to the new destination
+/// while the move itself was blocked — every one of those links would
+/// then point at a path that does not exist.
 ///
 /// Use [`plan_inbound_rewrites`] plus the public [`doc_rename_checked`] /
 /// [`set_doc_category_checked`] seams for the full cycle; this helper is
 /// the per-batch commit step both seams share. It acquires the plan's
-/// doc and plain-Markdown file keys in one ascending pass; a caller that
-/// already holds them uses [`apply_inbound_rewrites_locked`]. The
-/// plan-only set is complete only because no production caller uses this
-/// batch: a move transaction must include its source and destination, and
-/// it goes through the locked body under its own pass.
+/// doc and plain-Markdown file keys in one ascending pass, then its
+/// issue keys in one ascending pass; a caller that already holds them
+/// uses [`apply_inbound_rewrites_locked`]. The plan-only set is complete
+/// only because no production caller uses this batch: a move transaction
+/// must include its source and destination, and it goes through the
+/// locked body under its own pass.
 pub(crate) fn apply_inbound_rewrites(
     vault: &Vault,
     rewrites: &InboundPlan,
@@ -2805,13 +2823,14 @@ pub(crate) fn apply_inbound_rewrites(
         .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
+    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, rewrites)?;
     apply_inbound_rewrites_locked(vault, rewrites)
 }
 
 /// The lock-held body of [`apply_inbound_rewrites`]: preflight, then
 /// commit through the lock-held writers. Every path-keyed target's file
-/// key must already be held by the caller; no writer here re-acquires
-/// one.
+/// key and every issue-keyed target's issue key must already be held by
+/// the caller; no writer here re-acquires one.
 pub(crate) fn apply_inbound_rewrites_locked(
     vault: &Vault,
     rewrites: &InboundPlan,
@@ -2853,10 +2872,11 @@ pub(crate) fn apply_inbound_rewrites_locked(
                 // Re-read the issue so the write binds to the current
                 // bytes (the same preflight the issue writer runs); then
                 // rewrite the body in place and persist through the
-                // canonical issue writer.
+                // canonical issue writer, which must not re-acquire the
+                // issue key this batch holds.
                 let mut issue = crate::issue::read_issue(vault, id).map_err(map_issue_error)?;
                 issue.body.clone_from(body);
-                crate::issue::write_issue_checked(vault, &issue, version)
+                crate::issue::write_issue_checked_lockheld(vault, &issue, version)
                     .map_err(map_issue_error)?;
             }
         }
@@ -2917,7 +2937,8 @@ fn map_issue_error(error: crate::issue::IssueError) -> DocError {
 
 /// Test-only seam mirroring [`apply_inbound_rewrites`]; exposed for
 /// the inbound-file abort regression test. It acquires the plan's
-/// path-keyed file keys itself, exactly as a move transaction does.
+/// path-keyed file keys and its issue keys itself, exactly as a move
+/// transaction does.
 #[doc(hidden)]
 pub fn apply_inbound_rewrites_for_test(
     vault: &Vault,
@@ -4077,6 +4098,42 @@ mod control_fixtures {
         )
     }
 
+    /// A vault holding one plain doc under `docs/`, a doc that links it,
+    /// and one live issue that links it. A move of the plain doc plans a
+    /// path-keyed inbound rewrite (the doc) and an issue-keyed one (the
+    /// issue), so a control can hold the issue key and observe whether the
+    /// transaction takes it.
+    pub(super) fn mixed_plan_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, crate::issue::Issue, PathBuf), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-mixed-control-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let plain = vault.docs_dir().join("plain-doc.md");
+        fs::write(&plain, plain_doc_text("NASK-mix001", "Plain Doc", None))?;
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(
+            &linker,
+            plain_doc_text("NASK-mix002", "Linker", Some("[[plain-doc]]")),
+        )?;
+        let issue = crate::issue::create_issue(
+            &vault,
+            "Mixed plan linker",
+            Some("links to [[plain-doc]]"),
+        )?;
+        Ok((vault, plain, issue, linker))
+    }
+
+    /// The live markdown path of `id` — the file an inbound issue rewrite
+    /// lands in.
+    pub(super) fn live_issue_path(vault: &Vault, id: &str) -> Result<PathBuf, Box<dyn Error>> {
+        Ok(crate::issue::find_issue_path(vault, id)?)
+    }
+
     /// A vault holding one plain doc under `docs/` and one research-note
     /// under `docs/research/cat-src/`.
     pub(super) fn controls_vault(leaf: &str) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
@@ -4120,12 +4177,15 @@ mod control_fixtures {
 mod move_key_mutual_exclusion_tests {
     //! Every key a landing transaction holds, and the entry point that key
     //! must exclude: the destination directory key (create and rename on
-    //! `docs/`, both category arms on `research/<category>`), and the
-    //! source and destination file keys (rename and the checked category
-    //! arm). The destination directory key is the whole of create-vs-move
+    //! `docs/`, both category arms on `research/<category>`), the source and
+    //! destination file keys (rename and the checked category arm), and the
+    //! issue key of a planned issue-keyed inbound target (rename). The
+    //! destination directory key is the whole of create-vs-move
     //! exclusion — `create_doc` takes no file key and writes after a plain
     //! existence check — while the file keys are what keep two concurrent
-    //! moves from sharing a path.
+    //! moves from sharing a path, and the issue key is what keeps a
+    //! concurrent issue mutation out of the batch's preflight-to-write
+    //! window.
     //!
     //! A key-hold control is deterministic in both directions: the test
     //! holds exactly one key and acquires nothing under it, so an entry
@@ -4133,9 +4193,10 @@ mod move_key_mutual_exclusion_tests {
     //! A stripped member is therefore observed as a completion while the
     //! hold is live, never inferred from a timing guess.
 
-    use super::control_fixtures::controls_vault;
+    use super::control_fixtures::{controls_vault, live_issue_path, mixed_plan_vault};
     use super::{
-        create_doc, doc_rename_checked, read_doc, set_doc_category, set_doc_category_checked,
+        DocError, InboundRewrite, apply_inbound_rewrites_for_test, create_doc, doc_rename_checked,
+        plan_inbound_rewrites_for_test, read_doc, set_doc_category, set_doc_category_checked,
         set_doc_category_checked_inner,
     };
     use crate::vault::Vault;
@@ -4157,8 +4218,19 @@ mod move_key_mutual_exclusion_tests {
         phase_file: Option<&Path>,
         operation: impl FnOnce(&Vault) -> Result<(), String> + Send + 'static,
     ) -> Result<(), Box<dyn Error>> {
-        let before = phase_file.map(fs::read).transpose()?;
         let hold = crate::edit_batch::lock_target_path(vault, key)?;
+        assert_hold_excludes(hold, vault, phase_file, operation)
+    }
+
+    /// [`assert_key_excludes`] for a key the caller acquired through the
+    /// issue seam: the same control, over `issue:<id>` instead of a path.
+    fn assert_hold_excludes(
+        hold: std::fs::File,
+        vault: &Vault,
+        phase_file: Option<&Path>,
+        operation: impl FnOnce(&Vault) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), Box<dyn Error>> {
+        let before = phase_file.map(fs::read).transpose()?;
         let root = vault.root.clone();
         let (sender, receiver) = mpsc::channel();
         let handle = thread::spawn(move || {
@@ -4373,6 +4445,98 @@ mod move_key_mutual_exclusion_tests {
         })?;
         assert!(!research.exists(), "the move leaves no copy at its source");
         assert!(destination.is_file(), "the move lands at its destination");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_rename_checked_waits_for_a_planned_issue_key() -> Result<(), Box<dyn Error>> {
+        // The transaction holds its planned issue keys, so a concurrent
+        // issue writer cannot land between the batch preflight and the
+        // issue's write — the window a path-keyed target written earlier
+        // would otherwise be committed across. The control holds the issue
+        // key and observes the path-keyed inbound file: an untouched file
+        // while the hold is live means the transaction took the key before
+        // any rewrite committed.
+        let (vault, plain, issue, linker) = mixed_plan_vault("rename-issue")?;
+        let token = read_doc(&vault, &plain.display().to_string())?.version();
+        let issue_path = live_issue_path(&vault, &issue.id)?;
+        let hold = crate::edit_batch::lock_issue(&vault, &issue.id)?;
+        let source = plain.clone();
+        assert_hold_excludes(hold, &vault, Some(&linker), move |vault| {
+            doc_rename_checked(
+                vault,
+                &source.display().to_string(),
+                "plain-doc-two",
+                &token,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })?;
+        assert!(!plain.exists(), "the rename leaves no copy at its source");
+        assert!(
+            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            "the rename lands at its destination"
+        );
+        let linker_after = fs::read_to_string(&linker)?;
+        assert!(
+            linker_after.contains("plain-doc-two"),
+            "the path-keyed inbound file is rewritten after the hold is released: {linker_after}"
+        );
+        let issue_after = fs::read_to_string(&issue_path)?;
+        assert!(
+            issue_after.contains("plain-doc-two"),
+            "the issue-keyed inbound file is rewritten after the hold is released: {issue_after}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn inbound_batch_aborts_before_any_path_write_when_the_issue_target_moved()
+    -> Result<(), Box<dyn Error>> {
+        // A mutation that lands before the batch's preflight aborts the
+        // batch with NO path-keyed inbound file written. With the issue
+        // keys held by the transaction, the same abort is the only outcome
+        // of a concurrent issue mutation: it lands before the pass and
+        // aborts here, or it is blocked until the transaction completes —
+        // there is no window in which it lands after path-keyed rewrites
+        // have committed.
+        let (vault, _plain, issue, linker) = mixed_plan_vault("issue-abort")?;
+        let plan =
+            plan_inbound_rewrites_for_test(&vault, "docs/plain-doc.md", "docs/plain-doc-two.md")?;
+        assert!(
+            plan.iter()
+                .any(|(address, _, _)| matches!(address, InboundRewrite::Issue(_))),
+            "the plan carries the issue target: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|(address, _, _)| matches!(address, InboundRewrite::Doc(_))),
+            "the plan carries a path-keyed target: {plan:?}"
+        );
+        let linker_before = fs::read(&linker)?;
+
+        let issue_path = live_issue_path(&vault, &issue.id)?;
+        let issue_text = fs::read_to_string(&issue_path)?;
+        fs::write(
+            &issue_path,
+            issue_text.replace("links to", "concurrently edited links to"),
+        )?;
+
+        let err = match apply_inbound_rewrites_for_test(&vault, &plan) {
+            Ok(()) => return Err("a stale issue token must abort the batch".into()),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(err, DocError::Precondition(_)),
+            "expected the precondition class, got: {err:?}"
+        );
+        assert_eq!(
+            fs::read(&linker)?,
+            linker_before,
+            "no path-keyed inbound file may be written when the batch aborts"
+        );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
     }
