@@ -1915,6 +1915,42 @@ pub fn write_issue_checked(
     issue: &Issue,
     expected_version: &str,
 ) -> Result<PathBuf, IssueError> {
+    write_issue_checked_inner(vault, issue, expected_version, true)
+}
+
+/// Write an issue to its canonical location only when its current bytes
+/// match a caller version token, while the caller ALREADY holds the
+/// per-issue lock. Every check of [`write_issue_checked`] runs; the only
+/// difference is the nested per-issue acquisition, which is skipped — a
+/// second `flock` on the already-held key from this process blocks
+/// forever.
+///
+/// A caller reaches this writer only when its own key pass acquired
+/// `issue:<id>` and holds it across the checks and the write, so the
+/// preflight and the write bind to one critical section: a concurrent
+/// issue mutation that requests this key cannot land between them.
+///
+/// # Errors
+///
+/// Same as [`write_issue_checked`].
+pub(crate) fn write_issue_checked_lockheld(
+    vault: &crate::vault::Vault,
+    issue: &Issue,
+    expected_version: &str,
+) -> Result<PathBuf, IssueError> {
+    write_issue_checked_inner(vault, issue, expected_version, false)
+}
+
+/// The shared body of [`write_issue_checked`] and
+/// [`write_issue_checked_lockheld`]. `lock` gates the per-issue lock
+/// acquisition inside `write_issue_inner`; it is `true` when this body
+/// owns the key and `false` when the caller's key pass already holds it.
+fn write_issue_checked_inner(
+    vault: &crate::vault::Vault,
+    issue: &Issue,
+    expected_version: &str,
+    lock: bool,
+) -> Result<PathBuf, IssueError> {
     if expected_version.is_empty() {
         return Err(IssueError::Precondition(
             crate::mutation::PreconditionError::required(&issue.id),
@@ -1942,8 +1978,9 @@ pub fn write_issue_checked(
     // file bytes are validated as one critical section. The same
     // `expected_version` is threaded into the inner writer so the
     // lock-held re-read and the outer preflight bind to the same file
-    // (no internal fresh-version substitution).
-    write_issue_inner(vault, issue, true, true, Some(expected_version))
+    // (no internal fresh-version substitution). A caller that already
+    // holds the key passes `lock=false`.
+    write_issue_inner(vault, issue, true, lock, Some(expected_version))
 }
 
 /// Write an issue to its canonical location `issues/<status>/<id>.md`,

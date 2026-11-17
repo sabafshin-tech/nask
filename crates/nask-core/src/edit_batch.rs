@@ -2979,10 +2979,18 @@ fn lock_keyed(vault: &Vault, key: &str) -> std::io::Result<File> {
 
 pub(crate) fn lock_target(vault: &Vault, target: &Target) -> std::io::Result<File> {
     let key = match target {
-        Target::LiveIssue { id, .. } => format!("issue:{id}"),
+        Target::LiveIssue { id, .. } => issue_key(id),
         _ => format!("path:{}", target.path().display()),
     };
     lock_keyed(vault, &key)
+}
+
+/// The one construction of a per-issue lock key. Every issue-keyed surface
+/// — the per-issue writer, the transaction's issue-key pass — builds its
+/// key here, so a key held for a transaction and a key a writer requests
+/// are literally one lock file.
+fn issue_key(id: &str) -> String {
+    format!("issue:{id}")
 }
 
 pub(crate) fn lock_target_path(vault: &Vault, target_path: &Path) -> std::io::Result<File> {
@@ -3019,9 +3027,10 @@ fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
 /// after the pass binds to the file only because this key guards it —
 /// the binding is the mechanism, not a third property.
 ///
-/// Issue-keyed inbound targets are excluded: they are acquired per file
-/// by the issue writer after the path pass, and no path ever holds an
-/// entity key and then requests a doc-side path key.
+/// Issue-keyed inbound targets are excluded from this set: they are a
+/// separate key class the same transaction acquires in
+/// [`transaction_issue_keys`] after the path pass, and no holder of an
+/// issue key requests a doc-side path key.
 fn transaction_file_keys(
     source: &Path,
     destination: &Path,
@@ -3065,6 +3074,38 @@ pub(crate) fn lock_transaction_file_keys(
     lock_keys_sorted(vault, &transaction_file_keys(source, destination, plan))
 }
 
+/// The issue-key set of a move transaction: every planned inbound
+/// issue-keyed target, ascending and deduplicated, each built by
+/// [`issue_key`] so it is the key the per-issue writer takes.
+///
+/// The set is a separate acquisition pass from
+/// [`transaction_file_keys`]: the transaction takes its path keys first,
+/// then these, and holds both to its end. No holder of an issue key
+/// requests a doc-side path key, so the order cannot close a cycle.
+fn transaction_issue_keys(plan: &crate::doc::InboundPlan) -> Vec<String> {
+    let mut keys = plan
+        .iter()
+        .filter_map(|(address, _, _)| match address {
+            crate::doc::InboundRewrite::Issue(id) => Some(issue_key(id)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Acquire a move transaction's whole issue-key set (see
+/// [`transaction_issue_keys`]) in one ascending, deduplicated pass and
+/// return the guards. The caller binds them to a named variable so they
+/// live to the end of the transaction.
+pub(crate) fn lock_issue_keys_sorted(
+    vault: &Vault,
+    plan: &crate::doc::InboundPlan,
+) -> std::io::Result<Vec<File>> {
+    lock_keys_sorted(vault, &transaction_issue_keys(plan))
+}
+
 fn lock_keys_sorted(vault: &Vault, keys: &[String]) -> std::io::Result<Vec<File>> {
     let mut guards = Vec::with_capacity(keys.len());
     for key in keys {
@@ -3074,7 +3115,7 @@ fn lock_keys_sorted(vault: &Vault, keys: &[String]) -> std::io::Result<Vec<File>
 }
 
 pub(crate) fn lock_issue(vault: &Vault, id: &str) -> std::io::Result<File> {
-    lock_keyed(vault, &format!("issue:{id}"))
+    lock_keyed(vault, &issue_key(id))
 }
 
 /// Per-archive-path flock shared by every archive writer across all
@@ -3647,7 +3688,7 @@ mod lock_key_tests {
     //! the acquisition order: the integration deadlock test is the
     //! repetition-based regression signal.
 
-    use super::{sorted_path_keys, transaction_file_keys};
+    use super::{issue_key, sorted_path_keys, transaction_file_keys, transaction_issue_keys};
     use crate::doc::{InboundPlan, InboundRewrite};
     use std::path::PathBuf;
 
@@ -3714,5 +3755,52 @@ mod lock_key_tests {
             "issue-keyed targets stay out of the path pass: {keys:?}"
         );
         assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "ascending");
+    }
+
+    #[test]
+    fn transaction_issue_keys_are_ascending_deduped_and_hold_the_issue_lock_key() {
+        // The issue set carries only issue-keyed targets, ascending and
+        // deduplicated, and every member is built by the same `issue_key`
+        // the per-issue writer uses — so a key held for the transaction and
+        // a key a writer requests are one lock file.
+        let plan: InboundPlan = vec![
+            (
+                InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
+                "version-inbound".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::Issue("NASK-0005".to_string()),
+                "version-issue-five".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::PlainMarkdown(PathBuf::from("/vault/docs/bb-plain.md")),
+                "version-plain".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::Issue("NASK-0002".to_string()),
+                "version-issue-two".to_string(),
+                String::new(),
+            ),
+            (
+                InboundRewrite::Issue("NASK-0005".to_string()),
+                "version-issue-five".to_string(),
+                String::new(),
+            ),
+        ];
+        let keys = transaction_issue_keys(&plan);
+        assert_eq!(
+            keys,
+            vec!["issue:NASK-0002".to_string(), "issue:NASK-0005".to_string(),]
+        );
+        assert_eq!(keys[0], issue_key("NASK-0002"));
+        assert_eq!(keys[1], issue_key("NASK-0005"));
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "ascending");
+        assert!(
+            !keys.iter().any(|key| key.starts_with("path:")),
+            "path-keyed targets stay out of the issue pass: {keys:?}"
+        );
     }
 }
