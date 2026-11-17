@@ -1422,9 +1422,11 @@ fn resolve_trash_path_for_id(vault: &Vault, id: &str) -> Option<PathBuf> {
 }
 
 /// The folded effective record for `id` in ONE archive log path — the
-/// per-path sibling of [`read_archived`] used by target resolution, which
-/// must find an archived id even when the log's most recent lines for it
-/// are deltas (a snapshot-only parse would skip them).
+/// per-file sibling of [`effective_record_in_log`], used by the TRASH path
+/// of target resolution (`last_archive_record`): trash is never segmented,
+/// so the per-file read is its complete fold, and the fold still resolves
+/// an id whose most recent lines are deltas. A closed log must go through
+/// [`effective_record_in_log`].
 pub(crate) fn effective_record_in(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
     last_record_for(path, id)
 }
@@ -2881,10 +2883,13 @@ pub struct ArchivedRecordRow {
     /// The archive file carrying the id's LAST record line in total order
     /// (a segment or the current file; display path).
     pub log: String,
-    /// Snapshot lines for the id in the carrying log, including
-    /// superseded ones (a chain is compacted away by `run`/`doctor fix`).
+    /// Snapshot lines for the id across the WHOLE logical log (every
+    /// segment plus the current file), including superseded ones (a chain
+    /// is compacted away by `run`/`doctor fix`). Not a count within
+    /// [`Self::log`], which names only the carrier of the last line.
     pub snapshots: usize,
-    /// Delta lines folded onto the id's last snapshot.
+    /// Delta lines for the id across the whole logical log, folded onto
+    /// its last snapshot.
     pub deltas: usize,
     /// Whether a live markdown file exists for the id (shadowed record).
     pub shadowed: bool,
@@ -3270,15 +3275,19 @@ pub struct ArchiveVerifyReport {
 /// detect orphan deltas, duplicate chains, and cross-log id overlap, and
 /// report per-log counts, sizes, and dirty ratios.
 ///
-/// Scope: every closed and trash log by default, or exactly `log` when
-/// given (a named log that does not exist is a loud usage error).
-/// Report-only — nothing is rewritten; repair stays manual (doctor
-/// refuses corrupt logs loudly).
+/// Scope: every closed and trash log by default, or one logical log when
+/// a closed-log path is named — the current `closed.jsonl` or any sealed
+/// segment; an absent current file is an empty group member, so the
+/// canonical name always addresses its own log. A named path that no
+/// discovery rule claims is a loud usage error, never read: the explicit
+/// request cannot widen the read contract. Report-only — nothing is
+/// rewritten; repair stays manual (doctor refuses corrupt logs loudly).
 ///
 /// # Errors
 ///
-/// [`ArchiveError::Usage`] when a named `log` does not exist;
-/// [`ArchiveError::Io`] on filesystem errors.
+/// [`ArchiveError::Usage`] when a named `log` does not exist, is not an
+/// archive log, or is a file outside the discovery pattern
+/// (`UnexpectedArchiveFile`); [`ArchiveError::Io`] on filesystem errors.
 pub fn verify_archives(
     vault: &Vault,
     log: Option<&Path>,
@@ -3290,16 +3299,41 @@ pub fn verify_archives(
     // own group (trash is never segmented).
     let mut groups: Vec<(Vec<PathBuf>, bool)> = Vec::new();
     if let Some(path) = log {
-        if !path.is_file() {
+        if let Some(closed) = closed_log_containing(path) {
+            // A named segment — or the logical current, present or
+            // absent — verifies its whole logical log, in fold order.
+            groups.push((closed.paths(), false));
+        } else if is_trash_log(path) {
+            // Trash is never segmented: one file, one group.
+            if !path.is_file() {
+                return Err(ArchiveError::Usage(format!(
+                    "no such archive log: {}",
+                    path.display()
+                )));
+            }
+            groups.push((vec![path.to_path_buf()], true));
+        } else if path.is_file() {
+            // A file no discovery rule claims is never read as a log: an
+            // explicit request cannot widen the read contract.
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            return Err(ArchiveError::Usage(if is_closed_log_name(name) {
+                format!(
+                    "unexpected archive file: {} is not read (UnexpectedArchiveFile); \
+                     the closed log is `{CLOSED_LOG_NAME}` plus \
+                     `closed-<YYYY>-<MM>-<NNN>.jsonl` segments",
+                    path.display()
+                )
+            } else {
+                format!("not an archive log: {}", path.display())
+            }));
+        } else {
             return Err(ArchiveError::Usage(format!(
                 "no such archive log: {}",
                 path.display()
             )));
-        }
-        match closed_log_containing(path) {
-            // A named segment verifies its whole logical log, in order.
-            Some(closed) => groups.push((closed.paths(), false)),
-            None => groups.push((vec![path.to_path_buf()], is_trash_log(path))),
         }
     } else {
         for closed in all_closed_logs(vault) {

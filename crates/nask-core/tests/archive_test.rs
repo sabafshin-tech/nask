@@ -5370,3 +5370,66 @@ fn unexpected_archive_file_is_not_read_and_is_reported() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+#[test]
+fn verify_refuses_a_stray_closed_file_it_never_reads() {
+    let vault = temp_vault("segments-verify-stray");
+    let issue = create_and_close(&vault, "Stray verify", "done");
+    write_log(
+        &vault,
+        "closed-foo.jsonl",
+        &[archive::archive_line(&issue).unwrap()],
+    );
+    let stray = archive_path(&vault, "closed-foo.jsonl");
+
+    let error = archive::verify_archives(&vault, Some(&stray)).unwrap_err();
+    assert!(
+        matches!(error, archive::ArchiveError::Usage(_)),
+        "a stray is refused, never verified: {error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("UnexpectedArchiveFile"),
+        "the refusal names the discovery diagnostic: {message}"
+    );
+    assert!(message.contains("closed-foo.jsonl"), "{message}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn verify_accepts_the_logical_current_when_the_current_file_is_absent() {
+    let vault = temp_vault("segments-verify-segment-only");
+    let issue = close_into_segment(&vault, "closed-2026-10-001.jsonl", "Segment-only verify");
+    let comment = archive::delta_line(
+        &issue.id,
+        "2026-09-02T10:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "verify comment".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    write_log(&vault, "closed-2026-11-001.jsonl", &[comment]);
+    let current = archive_path(&vault, "closed.jsonl");
+    assert!(!current.is_file(), "the fixture has no current file");
+
+    let report = archive::verify_archives(&vault, Some(&current))
+        .expect("the canonical name addresses its own log");
+    assert_eq!(
+        report.logs.len(),
+        2,
+        "the whole logical log verifies: {:?}",
+        report.logs
+    );
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+
+    // A name that addresses nothing stays a loud usage error.
+    let missing = archive_path(&vault, "closed-2029-01-001.jsonl");
+    let error = archive::verify_archives(&vault, Some(&missing)).unwrap_err();
+    assert!(
+        matches!(error, archive::ArchiveError::Usage(_)),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

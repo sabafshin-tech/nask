@@ -862,8 +862,14 @@ pub enum VaultArchiveCommands {
     /// repair stays manual. Exit codes: 0 = clean; 1 = findings;
     /// 2 = error.
     Verify {
-        /// Verify only this log file (default: every closed and trash
-        /// log)
+        /// Verify this log (default: every closed and trash log)
+        ///
+        /// A closed-log path — the current `closed.jsonl` or any sealed
+        /// `closed-<YYYY>-<MM>-<NNN>.jsonl` segment — verifies the WHOLE
+        /// logical log in fold order (segments ascending, then the current
+        /// file), not one file. A name that does not exist, or a file
+        /// outside the archive's discovery pattern, is a usage error and is
+        /// never read.
         #[arg(long, value_name = "PATH")]
         log: Option<std::path::PathBuf>,
         /// Emit typed JSON
