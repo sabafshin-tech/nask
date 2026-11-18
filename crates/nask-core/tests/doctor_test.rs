@@ -1250,6 +1250,278 @@ fn doctor_dry_run_plans_the_seal_and_writes_nothing() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The facts one doctor seal row states: the segment names it would
+/// create, and the lines it would leave in the current file.
+fn planned_seal(row: &str) -> (Vec<String>, usize) {
+    let (_, after) = row
+        .split_once("segment(s) (")
+        .unwrap_or_else(|| panic!("a seal row names its segments: {row}"));
+    let (names, rest) = after
+        .split_once(") and keep ")
+        .unwrap_or_else(|| panic!("a seal row names its remainder: {row}"));
+    let names = names.split(", ").map(str::to_string).collect();
+    let (lines, _) = rest
+        .split_once(" line(s)")
+        .unwrap_or_else(|| panic!("a seal row counts its remainder lines: {row}"));
+    (names, lines.parse().unwrap())
+}
+
+/// The archived closed-log files, current last: `(name, bytes)`.
+fn archive_files(vault: &Vault) -> Vec<(String, Vec<u8>)> {
+    archive_shape(vault)
+        .into_iter()
+        .map(|(name, bytes, _)| (name, bytes))
+        .collect()
+}
+
+/// The names of the segments in the archive directory.
+fn archive_segments(vault: &Vault) -> Vec<String> {
+    archive_files(vault)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name != "closed.jsonl")
+        .collect()
+}
+
+/// Whether the archive area's run reports its residual state healthy.
+fn archive_area_healthy(vault: &Vault, fix: bool, dry_run: bool) -> bool {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[nask_core::doctor::DoctorArea::Archive],
+        fix,
+        dry_run,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    doctor_run(vault, &options).unwrap().healthy
+}
+
+#[test]
+fn doctor_plan_matches_the_run_when_compaction_changes_the_seal() {
+    let vault = init_vault("plan-after-chop");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Post-chop template");
+    // Nine 1,000-byte snapshots; line 2 re-snapshots line 1's id, so the
+    // chop drops one line. The eight survivors pack tighter than nine: one
+    // segment and a four-line remainder, not two segments and one line.
+    let mut lines = vec![
+        snapshot_line(&template, "NASK-pcAA01", 1000),
+        snapshot_line(&template, "NASK-pcAA01", 1000),
+    ];
+    for index in 1..=7 {
+        lines.push(snapshot_line(
+            &template,
+            &format!("NASK-pcB{index:03}"),
+            1000,
+        ));
+    }
+    write_closed_log(&vault, "closed.jsonl", &lines);
+
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert!(
+        planned
+            .iter()
+            .any(|row| row.contains("would compact") && row.contains("9 -> 8")),
+        "the plan states the compaction the run performs: {planned:?}"
+    );
+    let seal_rows: Vec<&String> = planned
+        .iter()
+        .filter(|row| row.starts_with("archive seal:"))
+        .collect();
+    assert_eq!(seal_rows.len(), 1, "one seal plan: {planned:?}");
+    let (planned_names, planned_remainder) = planned_seal(seal_rows[0]);
+    assert_eq!(
+        planned_names.len(),
+        1,
+        "the chop leaves eight lines, which seal into one segment: {planned:?}"
+    );
+    assert_eq!(
+        planned_remainder, 4,
+        "the plan keeps the post-chop remainder: {planned:?}"
+    );
+
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    let segments = archive_segments(&vault);
+    assert_eq!(
+        segments, planned_names,
+        "the plan names the segments the run creates: {repairs:?}"
+    );
+    let current = archive_files(&vault)
+        .into_iter()
+        .find(|(name, _)| name == "closed.jsonl")
+        .expect("the current file remains")
+        .1;
+    assert_eq!(
+        String::from_utf8_lossy(&current).lines().count(),
+        planned_remainder,
+        "the plan states the lines the run keeps: {repairs:?}"
+    );
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.starts_with("archive seal:") && row.contains(&segments[0])),
+        "the run reports the planned seal: {repairs:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_plan_skips_the_seal_the_run_skips_after_compaction() {
+    let vault = init_vault("plan-skip-seal");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Skip template");
+    // Six 1,200-byte snapshots of three ids (7,200 B): the chop keeps one
+    // snapshot per id (3,600 B), which is under the bound, so the seal has
+    // nothing to do.
+    let mut lines = Vec::new();
+    for id in ["NASK-sk0001", "NASK-sk0002", "NASK-sk0003"] {
+        lines.push(snapshot_line(&template, id, 1200));
+        lines.push(snapshot_line(&template, id, 1200));
+    }
+    write_closed_log(&vault, "closed.jsonl", &lines);
+
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert!(
+        planned
+            .iter()
+            .any(|row| row.contains("would compact") && row.contains("6 -> 3")),
+        "the plan states the compaction the run performs: {planned:?}"
+    );
+    assert!(
+        planned.iter().all(|row| !row.starts_with("archive seal:")),
+        "the post-chop file is under the bound, so the plan names no seal: {planned:?}"
+    );
+
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().all(|row| !row.starts_with("archive seal:")),
+        "the run seals nothing: {repairs:?}"
+    );
+    assert!(archive_segments(&vault).is_empty(), "no segment is created");
+    let current = archive_files(&vault)
+        .into_iter()
+        .find(|(name, _)| name == "closed.jsonl")
+        .expect("the current file remains")
+        .1;
+    assert_eq!(
+        String::from_utf8_lossy(&current).lines().count(),
+        3,
+        "the run keeps the three retained snapshots"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_over_bound_row_names_the_remainder_when_a_record_cannot_fit() {
+    let vault = init_vault("over-bound-remainder");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Remainder template");
+    // 1,000 + 1,000 + 5,000 B at 4,096: the seal packs the two small
+    // records and leaves the oversized one. The row must say the remainder
+    // still breaches, not that nothing can be sealed.
+    let lines = vec![
+        snapshot_line(&template, "NASK-rm0001", 1000),
+        snapshot_line(&template, "NASK-rm0002", 1000),
+        snapshot_line(&template, "NASK-rm0003", 5000),
+    ];
+    write_closed_log(&vault, "closed.jsonl", &lines);
+
+    let (rows, planned) = archive_area_run(&vault, true, true);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("to seal it into ordered segments"))
+        .unwrap_or_else(|| panic!("the over-bound row is reported: {rows:?}"));
+    assert!(
+        !row.contains("nothing can be sealed"),
+        "the seal reclaims the packable lines, so the row must not deny it: {row}"
+    );
+    assert!(
+        row.contains("remainder"),
+        "the row names the remainder that still breaches the bound: {row}"
+    );
+    assert!(
+        planned
+            .iter()
+            .any(|row| row.starts_with("archive seal:") && row.contains("keep 1 line(s)")),
+        "the plan states the seal the run performs: {planned:?}"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, true),
+        "a record larger than the bound is not projected healthy"
+    );
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.starts_with("archive seal:") && row.contains("2 line(s)")),
+        "the run seals the two packable lines: {repairs:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("record is 5000 bytes")),
+        "the oversized record is still named after the seal: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains("to seal it into ordered segments")),
+        "the file now holds only the indivisible record, so no file-level row remains: {rows:?}"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, false),
+        "the run cannot clear an indivisible record"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_dry_run_projection_is_honest_about_a_permanent_dirty_ratio() {
+    let vault = init_vault("ratio-permanent");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Ratio template");
+    // One snapshot and three retained deltas: ratio 0.750. The chop keeps
+    // every line (the deltas fold onto the last snapshot), so compaction
+    // cannot bring the set under the 0.5 threshold.
+    let lines = vec![
+        snapshot_line(&template, "NASK-rp0001", 600),
+        comment_delta("NASK-rp0001", "2026-08-05T01:00:00Z"),
+        comment_delta("NASK-rp0001", "2026-08-05T02:00:00Z"),
+        comment_delta("NASK-rp0001", "2026-08-05T03:00:00Z"),
+    ];
+    write_closed_log(&vault, "closed.jsonl", &lines);
+    let before = archive_shape(&vault);
+
+    let (rows, planned) = archive_area_run(&vault, true, true);
+    assert!(
+        rows.iter().any(|row| row.contains("dirty ratio 0.750")),
+        "the ratio row is reported: {rows:?}"
+    );
+    assert!(
+        planned.iter().all(|row| !row.contains("would compact")),
+        "the chop drops no line: {planned:?}"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, true),
+        "the dry run must not project a health the run cannot reach"
+    );
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(repairs.is_empty(), "no repair runs: {repairs:?}");
+    assert!(
+        rows.iter().any(|row| row.contains("dirty ratio 0.750")),
+        "the ratio row survives the repair: {rows:?}"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, false),
+        "the run leaves the permanent ratio in place"
+    );
+    assert_eq!(
+        archive_shape(&vault),
+        before,
+        "a log with nothing to reclaim is left untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn doctor_leaves_a_clean_under_bound_log_byte_identical() {
     let vault = init_vault("clean-under-bound");

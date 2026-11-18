@@ -37,8 +37,8 @@
 //! working tree for a size or age reason: there is no markdown-count cap
 //! and no retention bound. Compaction removes superseded lines only — it
 //! never drops an effective record, and a seal changes no record at all
-//! ([`compact_log`]). Superseded `archive:` keys are refused at config
-//! load rather than accepted and ignored.
+//! ([`compact_closed_log`]). Superseded `archive:` keys are refused at
+//! config load rather than accepted and ignored.
 //!
 //! # The per-file byte bound
 //!
@@ -2858,6 +2858,40 @@ pub fn plan_seal(
             path.display()
         )));
     }
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    plan_seal_text(vault, path, &text, now)
+}
+
+/// Plan [`seal_log`]'s layout for `text` as `path`'s content, WITHOUT
+/// writing.
+///
+/// [`plan_seal`] is the file-reading form. The repair plan passes the
+/// current file's projected post-compaction text, because the run compacts
+/// before it seals: planning against the file as it stands would name a
+/// layout the run never creates.
+///
+/// # Errors
+///
+/// [`ArchiveError::Usage`] when `path` is not a log's current file;
+/// [`ArchiveError::Config`] when the archive config does not load;
+/// [`ArchiveError::InvalidRecord`] on a corrupt line in `text`;
+/// [`ArchiveError::Io`] on filesystem errors.
+pub(crate) fn plan_seal_text(
+    vault: &Vault,
+    path: &Path,
+    text: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SealPlan, ArchiveError> {
+    if !is_closed_current(path) {
+        return Err(ArchiveError::Usage(format!(
+            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            path.display()
+        )));
+    }
     let bound = vault
         .archive_config()
         .map_err(|error| ArchiveError::Config(error.to_string()))?
@@ -2866,12 +2900,7 @@ pub fn plan_seal(
     if bound == 0 {
         return Ok(SealPlan::empty(path, &period, bound));
     }
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.into()),
-    };
-    let entries = parse_line_entries(path, &text)?;
+    let entries = parse_line_entries(path, text)?;
     if entries.is_empty() {
         return Ok(SealPlan::empty(path, &period, bound));
     }
@@ -4692,9 +4721,10 @@ fn archive_findings_for_file(
 pub struct ClosedLogState {
     /// The logical log, in fold order.
     pub log: ClosedLog,
-    /// The log's structural findings, in fold order. Every one of them is a
-    /// maintenance signal; only a file-level bound breach is also
-    /// repair-able, and the bound term owns that repair.
+    /// The log's findings, in fold order. Every one of them is a
+    /// maintenance signal; the file-level bound breach is the bound term's
+    /// input rather than a structural finding, and every other finding is
+    /// report-only.
     pub findings: Vec<ArchiveFinding>,
     /// The set-scoped dirty ratio (see [`dirty_ratio_in_log`]).
     pub dirty_ratio: f64,
@@ -4721,10 +4751,15 @@ pub struct ClosedLogState {
 }
 
 impl ClosedLogState {
-    /// The structural term: the log carries findings.
+    /// The structural term: the log carries a finding other than the
+    /// file-level bound breach, whose repair the bound term owns. The two
+    /// terms are independent: a file over the bound holding several records
+    /// is a bound breach, not a structural finding.
     #[must_use]
-    pub const fn structural_due(&self) -> bool {
-        !self.findings.is_empty()
+    pub fn structural_due(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| !finding.is_repairable_bound_breach())
     }
 
     /// The compaction term: the SET ratio exceeds the threshold.
@@ -4747,10 +4782,11 @@ impl ClosedLogState {
 
     /// The union `doctor` reports and `doctor fix` acts on: structural
     /// findings, a set ratio over the threshold, superseded lines, or a
-    /// file over the bound. A clean canonical log under the bound matches
-    /// none of them and is left byte-identical. Residue is deliberately
-    /// outside the union — it is history to report, not a condition a
-    /// repair may act on.
+    /// file over the bound. The four terms are independent — a file-level
+    /// bound breach feeds the bound term, never the structural one. A clean
+    /// canonical log under the bound matches none of them and is left
+    /// byte-identical. Residue is deliberately outside the union — it is
+    /// history to report, not a condition a repair may act on.
     #[must_use]
     pub fn due(&self) -> bool {
         self.structural_due() || self.ratio_due() || self.superseded_due() || self.bound_due()
@@ -4858,70 +4894,15 @@ pub struct CompactReport {
     pub after_lines: usize,
 }
 
-/// The archive dirty ratio of one log (Kafka `min.cleanable.dirty.ratio`
-/// analogue), exactly per the documented formula:
-/// `(deltas + superseded-records) / total lines`. A superseded snapshot is
-/// any snapshot line that is not the last snapshot for its id; **every
-/// delta counts as dirty** — that is the Kafka-like reading of "dirty", the
-/// small mutation records amassed over the log's lifetime, whether or not
-/// compaction retains them (a retained delta is still a `DeltaDirty`-class
-/// segment; the ratio measures how much of the log is non-canonical, not
-/// how much a chop would delete). Computed on a single O(file) walk —
-/// doctor-safe.
+/// The archive dirty ratio of one **logical log** — the number the
+/// doctor's trigger reads.
 ///
-/// # Errors
-///
-/// [`ArchiveError::InvalidRecord`] when any line fails to parse (the ratio
-/// of a corrupt log is undefined).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a ratio of line counts; usize counts never approach f64's 52-bit mantissa in practice"
-)]
-pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
-    if !path.is_file() {
-        return Ok(0.0);
-    }
-    let text = fs::read_to_string(path)?;
-    let mut total = 0usize;
-    let mut dirty = 0usize;
-    let mut snapshot_count: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    for (idx, line) in text.lines().enumerate() {
-        let line_no = idx + 1;
-        if line.trim().is_empty() {
-            continue;
-        }
-        total += 1;
-        match parse_archive_record(&path.display().to_string(), line_no, line)? {
-            ParsedRecord::Snapshot(parsed) => {
-                let count = snapshot_count.entry(parsed.id.clone()).or_insert(0);
-                *count += 1;
-                if *count > 1 {
-                    dirty += 1; // a superseded snapshot (not the last)
-                }
-            }
-            ParsedRecord::Delta(_) => {
-                // Deltas are dirty by definition (they fold onto the log).
-                dirty += 1;
-            }
-        }
-    }
-    if total == 0 {
-        Ok(0.0)
-    } else {
-        Ok(dirty as f64 / total as f64)
-    }
-}
-
-/// The archive dirty ratio of one **logical log** — the set-scoped sibling
-/// of [`dirty_ratio`], and the number the doctor's trigger reads.
-///
-/// Segments defeat a per-file ratio in both directions: a file holding only
-/// deltas scores 1.000 and reads as a compaction emergency, while a
-/// snapshot-only file scores 0.000 and never fires. The ratio is therefore
-/// computed over the ordered set: `(deltas + snapshots that are not the
-/// last snapshot for their id) / total lines`, where "last" means last in
-/// fold order across every file of the log.
+/// A per-file ratio cannot answer the question: a file holding only deltas
+/// scores 1.000 and reads as a compaction emergency, while a snapshot-only
+/// file scores 0.000 and never fires. The ratio is therefore computed over
+/// the ordered set: `(deltas + snapshots that are not the last snapshot for
+/// their id) / total lines`, where "last" means last in fold order across
+/// every file of the log.
 ///
 /// Memory is O(distinct ids), not O(lines): one index pass locates every
 /// id's last snapshot, one counting pass adds up the totals. A missing file
@@ -4961,6 +4942,47 @@ pub fn dirty_ratio_in_log(log: &ClosedLog) -> Result<f64, ArchiveError> {
             }
             global += 1;
         }
+    }
+    if total == 0 {
+        Ok(0.0)
+    } else {
+        Ok(dirty as f64 / total as f64)
+    }
+}
+
+/// The dirty ratio the set-level chop of `log` would leave.
+///
+/// The chop retains exactly the fold's reachable lines, so the projected
+/// ratio is the retained deltas over the retained lines: every retained
+/// delta stays non-canonical by definition, and no retained snapshot is
+/// superseded. A ratio the chop cannot bring under the threshold is
+/// therefore a statement about deltas — appending a snapshot for an id is
+/// what lowers it — not about lines a repair could reclaim.
+///
+/// # Errors
+///
+/// [`ArchiveError::InvalidRecord`] when any line fails to parse (the ratio
+/// of a corrupt log is undefined); [`ArchiveError::Io`] on filesystem
+/// errors.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a ratio of line counts; usize counts never approach f64's 52-bit mantissa in practice"
+)]
+pub(crate) fn dirty_ratio_after_compaction_in_log(log: &ClosedLog) -> Result<f64, ArchiveError> {
+    let index = LogIndex::walk(log)?;
+    let mut total = 0usize;
+    let mut dirty = 0usize;
+    let mut offset = 0usize;
+    for path in log.paths() {
+        let text = read_archive_text(&path)?;
+        let entries = compact_entries(&path, &text)?;
+        for position in retained_indices(&entries, offset, &index) {
+            total += 1;
+            if !entries[position].is_snapshot {
+                dirty += 1;
+            }
+        }
+        offset = offset.saturating_add(entries.len());
     }
     if total == 0 {
         Ok(0.0)
@@ -5058,6 +5080,14 @@ fn superseded_line_count(log: &ClosedLog, index: &LogIndex) -> Result<usize, Arc
     }
     Ok(dropped)
 }
+
+/// Emit the pending-journal upserts one rewritten file's surviving ids
+/// need: every id still present in the file upserts (the index re-reads
+/// the effective record), and no id ever deletes — compaction removes no
+/// effective record. The caller invokes this AFTER the rewrite has
+/// persisted: a journal failure never fails the completed mutation, whose
+/// net is the index fingerprint. All ops land in one coalesced
+/// `pending.json` write.
 fn journal_compaction(vault: &Vault, path: &Path, entries: &[CompactEntry<'_>], kept: &[usize]) {
     let kept_set: std::collections::HashSet<usize> = kept.iter().copied().collect();
     let mut surviving_ids: Vec<String> = Vec::new();
@@ -5199,42 +5229,67 @@ pub struct CompactionPlan {
     pub after_lines: usize,
 }
 
-/// Plan the set-level chop of `log` WITHOUT writing: one entry per file the
-/// real run would rewrite, in fold order. Files the chop leaves unchanged
-/// are absent — they are not rewritten at all, so their mtime never moves.
+/// The set-level chop of one log, planned without writing: the file
+/// rewrites the run would make and the current file's post-chop text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionProjection {
+    /// One entry per file the run would rewrite, in fold order. Files the
+    /// chop leaves unchanged are absent — they are not rewritten at all, so
+    /// their mtime never moves.
+    pub plans: Vec<CompactionPlan>,
+    /// The text the current file holds after the chop; `None` when the
+    /// chop leaves it byte-identical.
+    pub current: Option<String>,
+}
+
+/// Plan the set-level chop of `log` and project the current file's
+/// post-chop text, WITHOUT writing.
+///
+/// A repair compacts first and seals the post-compaction current, so a
+/// seal plan computed from the file as it stands can name a layout the run
+/// never creates. The projection is the content the seal will actually
+/// pack.
 ///
 /// # Errors
 ///
 /// [`ArchiveError::InvalidRecord`] when any line does not parse (a corrupt
 /// log rejects the chop loudly); [`ArchiveError::Io`] on filesystem errors.
-pub fn plan_compaction_in_log(log: &ClosedLog) -> Result<Vec<CompactionPlan>, ArchiveError> {
+pub fn project_compaction_in_log(log: &ClosedLog) -> Result<CompactionProjection, ArchiveError> {
     let index = LogIndex::walk(log)?;
+    let current = log.current();
     let mut plans = Vec::new();
+    let mut projected = None;
     let mut offset = 0usize;
     for path in log.paths() {
         let text = read_archive_text(&path)?;
         let outcome = chop_file(&path, &text, offset, &index)?;
         offset = offset.saturating_add(outcome.before);
-        if outcome.output.is_some() {
-            plans.push(CompactionPlan {
-                path,
-                before_lines: outcome.before,
-                after_lines: outcome.after,
-            });
+        let Some(output) = outcome.output else {
+            continue;
+        };
+        if path == current {
+            projected = Some(output.clone());
         }
+        plans.push(CompactionPlan {
+            path,
+            before_lines: outcome.before,
+            after_lines: outcome.after,
+        });
     }
-    Ok(plans)
+    Ok(CompactionProjection {
+        plans,
+        current: projected,
+    })
 }
 
 /// Compact a whole logical log: keep the last snapshot per id **in fold
 /// order**, every delta after it, and every orphan chain, dropping the
 /// lines the fold already skips.
 ///
-/// This is the set-level form of [`compact_log`]. The two differ exactly
-/// where segments make them differ: a snapshot superseded by a record in a
-/// LATER file is the last one in its own file, so the per-file chop keeps
-/// it and this one drops it. Both are fold-preserving — the fold takes the
-/// last snapshot in total order either way — and neither evicts a record.
+/// The chop is set-scoped: a snapshot superseded by a record in a LATER
+/// file is dropped even though it is the last one in its own file, because
+/// the fold skips it either way. The chop is fold-preserving — the fold
+/// takes the last snapshot in total order — and never evicts a record.
 ///
 /// **Only files whose lines actually change are rewritten.** A sealed
 /// segment is never appended to, never re-chunked, and never opened for
@@ -5279,90 +5334,6 @@ pub fn compact_closed_log(
         });
     }
     Ok(reports)
-}
-
-/// Compact one archive log file: keep the LAST snapshot per id and every
-/// delta after it (dropping superseded records — the append-log line order
-/// is preserved so the fold semantics stay intact), and rewrite the whole
-/// file through the validated temp+rename path under the per-archive-path
-/// flock.
-///
-/// **A file whose lines do not change is not rewritten** — no bytes, no
-/// mtime, no journal op. That is what keeps a doctor repair from churning
-/// the sealed set. The set-level form is [`compact_closed_log`]; this
-/// per-file form keeps its shipped meaning for callers that address one
-/// file.
-///
-/// Ids whose chain HAS a snapshot are retained verbatim (byte-stable);
-/// chains with no snapshot at all (orphan deltas, doctor-flagged) are kept
-/// verbatim too — folds cannot reconstruct them, so they are never
-/// laundered or dropped.
-///
-/// Compaction never evicts a record: an id whose chain exists in the file
-/// keeps a retained line, so the effective record set is identical before
-/// and after. Per-file compaction is fold-preserving by construction: a
-/// snapshot is always written to the current file, so a delta in an
-/// EARLIER file than its snapshot is one the fold skips anyway, and a
-/// delta in a LATER file sits in an orphan chain this chop keeps verbatim.
-///
-/// Mixed-chain nuance: a delta that appears BEFORE its id's FIRST snapshot
-/// in the same log is a pre-snapshot orphan — it does NOT satisfy the
-/// "after the last snapshot" retain rule, so compaction drops it, exactly
-/// as the read fold skips pre-snapshot deltas. Only delta lines that follow
-/// the retained (last) snapshot survive.
-///
-/// # Errors
-///
-/// [`ArchiveError::InvalidRecord`] when any pre-existing line does not
-/// parse (a corrupt log rejects compaction loudly);
-/// [`ArchiveError::Io`] on filesystem errors.
-pub fn compact_log(vault: &Vault, path: &Path) -> Result<CompactReport, ArchiveError> {
-    if !path.is_file() {
-        return Ok(CompactReport {
-            path: path.to_path_buf(),
-            before_lines: 0,
-            after_lines: 0,
-        });
-    }
-    let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
-    let text = fs::read_to_string(path)?;
-    let entries = compact_entries(path, &text)?;
-    let mut index = LogIndex {
-        last_snapshot: std::collections::HashMap::new(),
-        last_status: std::collections::HashMap::new(),
-    };
-    for (position, entry) in entries.iter().enumerate() {
-        if entry.is_snapshot {
-            index.last_snapshot.insert(entry.id.clone(), position);
-        }
-    }
-    let kept = retained_indices(&entries, 0, &index);
-    let before_lines = entries.len();
-    let mut output = String::with_capacity(text.len());
-    for &index in &kept {
-        output.push_str(entries[index].line);
-        output.push('\n');
-    }
-    if output == text {
-        return Ok(CompactReport {
-            path: path.to_path_buf(),
-            before_lines,
-            after_lines: before_lines,
-        });
-    }
-    crate::edit_batch::write_atomic_prefixed(path, &output, "nask-archive")?;
-    let after_lines = kept.len();
-    // Pending-journal emission: every surviving id upserts (re-read the
-    // effective record). Compaction removes no effective record, so it
-    // never emits a delete. AFTER the rewrite has persisted: a journal
-    // failure NEVER fails the completed mutation (the index fingerprint is
-    // the net). All ops land in ONE coalesced `pending.json` write.
-    journal_compaction(vault, path, &entries, &kept);
-    Ok(CompactReport {
-        path: path.to_path_buf(),
-        before_lines,
-        after_lines,
-    })
 }
 
 /// One pending-journal index op: the payload value

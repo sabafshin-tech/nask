@@ -1905,8 +1905,10 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     let healthy = rows.is_empty();
     // Report-only rows survive any repair: no rewrite may launder a corrupt
     // line, split an indivisible record, seal a file whose ordinals are
-    // spent, re-chunk a sealed segment or hydrate history. Ratio and
-    // current-file bound rows are what the repair clears.
+    // spent, re-chunk a sealed segment, hydrate history, or lower a ratio
+    // the retained deltas hold above the threshold. The repair clears a
+    // current-file bound row only when the seal can bring the remainder
+    // under the bound.
     let fixable = healthy || !report_only;
     b.push_check(
         "archive",
@@ -1921,13 +1923,16 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
 
 /// The archive repair the real run would perform, as plan rows: the
 /// compaction the shared trigger selects and the seal an over-bound current
-/// needs. The seal half shares [`crate::archive::plan_seal`] with the run,
-/// so the plan names the segments the real run creates.
+/// needs.
 ///
-/// The seal row is planned against the current file as it stands. The run
-/// compacts first, so a chop that brings the file under the bound makes the
-/// seal unnecessary — the plan can name a seal the run then skips. The seal
-/// plan also reads the vault's live archive config, so a dry run that
+/// The run compacts first and seals the post-compaction current, so the
+/// seal half is planned against the chop's projection of the current file:
+/// [`crate::archive::project_compaction_in_log`] yields both the rewrite
+/// rows and the current file's post-chop text, and the seal layout is
+/// computed over that text. The plan therefore names the segments the real
+/// run creates, and names no seal a chop makes unnecessary.
+///
+/// The seal plan reads the vault's live archive config, so a dry run that
 /// previews a retired-key removal reports the seal as failing until those
 /// keys are gone.
 fn plan_archive_repairs(
@@ -1938,10 +1943,13 @@ fn plan_archive_repairs(
 ) -> Result<(), DoctorError> {
     let state = crate::archive::archive_state(vault, config)?;
     for log in &state.logs {
+        // The content the seal will pack: the chop's projection when this
+        // run compacts, the file as it stands otherwise.
+        let mut projected: Option<String> = None;
         if log.due() {
-            match crate::archive::plan_compaction_in_log(&log.log) {
-                Ok(plans) => {
-                    for plan in plans {
+            match crate::archive::project_compaction_in_log(&log.log) {
+                Ok(projection) => {
+                    for plan in &projection.plans {
                         b.push_repair(
                             Some(DoctorArea::Archive),
                             format!(
@@ -1952,6 +1960,7 @@ fn plan_archive_repairs(
                             ),
                         );
                     }
+                    projected = projection.current;
                 }
                 Err(error) => b.push_repair(
                     Some(DoctorArea::Archive),
@@ -1963,11 +1972,21 @@ fn plan_archive_repairs(
             }
         }
         let current = log.log.current();
-        let over = log.bound > 0 && fs::metadata(current).is_ok_and(|meta| meta.len() > log.bound);
-        if !over {
-            continue;
-        }
-        match crate::archive::plan_seal(vault, current, now) {
+        let plan = if let Some(text) = &projected {
+            let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if log.bound == 0 || bytes <= log.bound {
+                continue;
+            }
+            crate::archive::plan_seal_text(vault, current, text, now)
+        } else {
+            let over =
+                log.bound > 0 && fs::metadata(current).is_ok_and(|meta| meta.len() > log.bound);
+            if !over {
+                continue;
+            }
+            crate::archive::plan_seal(vault, current, now)
+        };
+        match plan {
             Ok(plan) if plan.seals_anything() => b.push_repair(
                 Some(DoctorArea::Archive),
                 format!(
@@ -2132,19 +2151,38 @@ fn archive_report_rows(
     }
     for log in &state.logs {
         if log.ratio_due() {
+            // The ratio counts every delta as non-canonical, and a
+            // retained delta stays so after any chop. When the chop cannot
+            // bring the set under the threshold, the row is a report, not
+            // a repair: appending a snapshot for an id is what lowers it.
+            let clears = crate::archive::dirty_ratio_after_compaction_in_log(&log.log)
+                .is_ok_and(|ratio| ratio <= log.threshold);
+            let route = if clears {
+                "; run `nask vault doctor fix` to compact"
+            } else {
+                " — the retained deltas are permanently non-canonical, so compaction cannot \
+                 clear this row; appending snapshots lowers it"
+            };
             rows.push(format!(
                 "[ARCHIVE] {}: dirty ratio {:.3} over the whole log set exceeds the compaction \
-                 threshold ({:.3}); run `nask vault doctor fix` to compact",
+                 threshold ({:.3}){route}",
                 log.log.current().display(),
                 log.dirty_ratio,
                 log.threshold
             ));
+            if !clears {
+                report_only = true;
+            }
         }
     }
     for log in &state.logs {
         for path in &log.over_bound {
             let bytes = fs::metadata(path).map_or(0, |meta| meta.len());
             if path == log.log.current() {
+                // The chop only drops lines, and the file's last line is
+                // always retained by the fold, so a remainder that breaches
+                // the bound pre-chop breaches it post-chop too: this plan
+                // answers the same fixability question the repair will.
                 let plan = crate::archive::plan_seal(vault, path, now);
                 let repairable = plan
                     .as_ref()
@@ -2158,10 +2196,14 @@ fn archive_report_rows(
                 );
                 if !repairable {
                     row.push_str(match plan {
+                        Ok(plan) if plan.seals_anything() => {
+                            " (the seal cannot bring the file under the bound: the remainder \
+                             still exceeds it — a JSONL record cannot be split; raise \
+                             `archive.segment.max_bytes` or set it to 0)"
+                        }
                         Ok(_) => {
-                            " (nothing can be sealed here — one indivisible record, or the \
-                             month's 999-segment ceiling: raise `archive.segment.max_bytes` or \
-                             set it to 0)"
+                            " (nothing can be sealed here — this month's 999-segment name \
+                             space is spent: raise `archive.segment.max_bytes` or set it to 0)"
                         }
                         Err(_) => {
                             " (the seal cannot be planned while a line does not parse — see \

@@ -888,7 +888,7 @@ fn retired_retention_keys_are_config_errors_with_the_route() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn compact_log_keeps_last_snapshot_and_post_deltas_drops_earlier_records() {
+fn compaction_keeps_the_last_snapshot_and_post_deltas_drops_superseded_records() {
     let vault = temp_vault("compact-chop");
     let issue = create_and_close(&vault, "Chop base", "closed");
     let id = issue.id.clone();
@@ -929,14 +929,15 @@ fn compact_log_keeps_last_snapshot_and_post_deltas_drops_earlier_records() {
     );
     write_archive_lines(&vault, "closed.jsonl", &[s1, d1, s2, d_after, s3, d3]);
 
-    let before = archive::dirty_ratio(&archive_path(&vault, "closed.jsonl")).unwrap();
+    let before = archive::dirty_ratio_in_log(&global_closed_log(&vault)).unwrap();
     // 3 deltas + 1 superseded snapshot (s1, before the re-snapshot) over
     // 6 lines = 4/6 dirty.
     assert!((before - (2.0 / 3.0)).abs() < 1e-9, "dirty ratio: {before}");
 
-    let report = archive::compact_log(&vault, &archive_path(&vault, "closed.jsonl")).unwrap();
-    assert_eq!(report.before_lines, 6);
-    assert_eq!(report.after_lines, 4, "{report:?}");
+    let reports = compact_global_log(&vault);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].before_lines, 6);
+    assert_eq!(reports[0].after_lines, 4, "{reports:?}");
 
     let text = archive_text(&vault, "closed.jsonl");
     assert_eq!(text.lines().count(), 4, "{text}");
@@ -979,7 +980,7 @@ fn compact_log_keeps_last_snapshot_and_post_deltas_drops_earlier_records() {
 }
 
 #[test]
-fn compact_log_rejects_corrupt_pre_existing_line_loudly() {
+fn compaction_rejects_corrupt_pre_existing_line_loudly() {
     // The rewrite path keeps the validated-JSONL contract: a corrupt line
     // is a loud error, never laundered away by a compaction.
     let vault = temp_vault("compact-corrupt");
@@ -991,7 +992,8 @@ fn compact_log_rejects_corrupt_pre_existing_line_loudly() {
     file.write_all(b"{not json\n").unwrap();
     drop(file);
 
-    let err = archive::compact_log(&vault, &path).expect_err("corrupt line must reject compaction");
+    let err = archive::compact_closed_log(&vault, &global_closed_log(&vault))
+        .expect_err("corrupt line must reject compaction");
     assert!(err.to_string().contains("invalid archive record"), "{err}");
     let text = archive_text(&vault, "closed.jsonl");
     assert!(text.contains("{not json"), "no silent corruption cleanup");
@@ -1013,8 +1015,8 @@ fn effective_record_set(vault: &Vault) -> std::collections::BTreeMap<String, Str
 /// never an effective record. The fixture carries superseded snapshots,
 /// post-snapshot deltas, a pre-snapshot orphan delta, and an id whose
 /// chain spans a sealed segment (its snapshot) and the current file (its
-/// deltas) — the per-file chop keeps the orphan chain verbatim, and the
-/// cross-segment fold is unchanged.
+/// deltas) — the chop keeps a chain with no snapshot anywhere verbatim,
+/// and the cross-segment fold is unchanged.
 #[test]
 fn compaction_preserves_the_effective_record_set() {
     let vault = temp_vault("fold-preserved");
@@ -1092,8 +1094,13 @@ fn compaction_preserves_the_effective_record_set() {
 
     // Compaction never removes an effective record: the chop drops A's
     // superseded first snapshot and its pre-snapshot delta only.
-    let report = archive::compact_log(&vault, &archive_path(&vault, "closed.jsonl")).unwrap();
-    assert!(report.before_lines > report.after_lines, "{report:?}");
+    let reports = compact_global_log(&vault);
+    assert!(
+        reports
+            .iter()
+            .any(|report| report.before_lines > report.after_lines),
+        "{reports:?}"
+    );
     assert_eq!(
         effective_record_set(&vault),
         before,
@@ -1108,20 +1115,24 @@ fn compaction_preserves_the_effective_record_set() {
     );
 
     // Idempotent: a second pass over an already-canonical log changes no
-    // record and no line.
-    let second = archive::compact_log(&vault, &archive_path(&vault, "closed.jsonl")).unwrap();
-    assert_eq!(second.before_lines, second.after_lines, "{second:?}");
+    // record and no line, and rewrites no file.
+    let second = compact_global_log(&vault);
+    assert!(
+        second.is_empty(),
+        "a second pass changes no file: {second:?}"
+    );
     assert_eq!(
         effective_record_set(&vault),
         before,
         "a no-op compaction must not disturb the fold"
     );
 
-    // And the segment is untouched by a per-file chop.
+    // And the segment's own lines all fold, so the set-level chop leaves it
+    // byte-identical.
     assert_eq!(
         fs::read_to_string(&segment).unwrap(),
         format!("{b_snapshot}\n"),
-        "compaction never rewrites a sealed segment"
+        "a segment whose lines all fold is not rewritten"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3003,12 +3014,11 @@ fn compact_250k_line_archive_stays_within_perf_budget() {
     fs::write(&path, out).unwrap();
 
     let start = std::time::Instant::now();
-    let report = archive::compact_log(&vault, &path).unwrap();
+    let reports = compact_global_log(&vault);
     let elapsed = start.elapsed();
-    assert_eq!(report.before_lines, 250_000);
-    assert_eq!(
-        report.after_lines, 250_000,
-        "a canonical log compacts to itself"
+    assert!(
+        reports.is_empty(),
+        "a canonical log compacts to itself: {reports:?}"
     );
     // Discriminating: the retained records still fold to the same count.
     assert_eq!(
@@ -3824,7 +3834,7 @@ fn doctor_compact_threshold_defaults_and_config_override() {
 }
 
 #[test]
-fn compact_log_emits_pending_journal_upserts_for_surviving_ids() {
+fn compaction_emits_pending_journal_upserts_for_surviving_ids() {
     let vault = temp_vault("compact-journal-survivors");
     let issue = create_and_close(&vault, "Chop journal", "closed");
     let id = issue.id.clone();
@@ -3845,8 +3855,9 @@ fn compact_log_emits_pending_journal_upserts_for_surviving_ids() {
     let s3 = archive::archive_line(&other).unwrap();
     write_archive_lines(&vault, "closed.jsonl", &[s1, d1, s2, s3]);
 
-    let report = archive::compact_log(&vault, &archive_path(&vault, "closed.jsonl")).unwrap();
-    assert_eq!(report.after_lines, 2, "{report:?}");
+    let reports = compact_global_log(&vault);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].after_lines, 2, "{reports:?}");
 
     let journal_path = vault.root.join(".nask").join("index").join("pending.json");
     let text = fs::read_to_string(&journal_path).unwrap();
@@ -3879,7 +3890,7 @@ fn compaction_succeeds_when_the_pending_journal_is_unwritable() {
     let issue = create_and_close(&vault, "Failsafe", "closed");
     // Two snapshots of the same id: the first is superseded, so compaction
     // is a real chop (to the last snapshot) — NOT a delta-only log, which
-    // compact_log retains by design.
+    // the chop retains by design.
     let mut resnapped = issue.clone();
     resnapped.labels.push("post".to_string());
     write_archive_lines(
@@ -3894,9 +3905,10 @@ fn compaction_succeeds_when_the_pending_journal_is_unwritable() {
     // journal RMW read and the temp+rename journal write fail.
     fs::create_dir_all(vault.root.join(".nask").join("index").join("pending.json")).unwrap();
 
-    let report = archive::compact_log(&vault, &archive_path(&vault, "closed.jsonl")).unwrap();
+    let reports = compact_global_log(&vault);
     // The invariant: a journal failure NEVER fails the mutation.
-    assert_eq!(report.after_lines, 1, "{report:?}");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].after_lines, 1, "{reports:?}");
     assert_eq!(archive_text(&vault, "closed.jsonl").lines().count(), 1);
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -6335,6 +6347,12 @@ fn global_closed_log(vault: &Vault) -> archive::ClosedLog {
     logs.remove(0)
 }
 
+/// The set-level chop of `vault`'s one logical closed log: one report per
+/// rewritten file, empty when the chop changes nothing.
+fn compact_global_log(vault: &Vault) -> Vec<archive::CompactReport> {
+    archive::compact_closed_log(vault, &global_closed_log(vault)).unwrap()
+}
+
 #[test]
 fn dirty_ratio_in_log_is_set_scoped() {
     let vault = temp_vault("set-ratio");
@@ -6359,8 +6377,8 @@ fn dirty_ratio_in_log_is_set_scoped() {
 
     let delta_only = archive_path(&vault, "closed-2026-11-001.jsonl");
     assert!(
-        (archive::dirty_ratio(&delta_only).unwrap() - 1.0).abs() < 1e-9,
-        "the per-file ratio reads the delta-only segment as fully dirty"
+        delta_only.is_file(),
+        "the fixture keeps the delta in its own segment"
     );
 
     let log = global_closed_log(&vault);
@@ -6417,7 +6435,40 @@ fn archive_state_reports_superseded_lines_at_a_low_ratio() {
 }
 
 #[test]
-fn compact_log_leaves_an_unchanged_file_untouched() {
+fn bound_term_is_independent_of_the_structural_term() {
+    let vault = temp_vault("state-bound-independent");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Bound template", "done");
+    // Six 1,200-byte records: the current file is over the bound and holds
+    // more than one record — the file-level bound breach, which is the
+    // bound term's input rather than a structural finding.
+    let lines: Vec<String> = (0..6)
+        .map(|index| fixture_line(&template, &format!("NASK-bd{index:04}"), 1200))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+
+    let state = archive::archive_state(&vault, &vault.archive_config().unwrap()).unwrap();
+    assert_eq!(state.logs.len(), 1, "{state:?}");
+    let log = &state.logs[0];
+    assert!(log.bound_due(), "the file is over the bound");
+    assert!(
+        log.findings
+            .iter()
+            .any(archive::ArchiveFinding::is_repairable_bound_breach),
+        "the file-level breach is reported: {:?}",
+        log.findings
+    );
+    assert!(
+        !log.structural_due(),
+        "the bound breach is not a structural finding: {:?}",
+        log.findings
+    );
+    assert!(log.due(), "the bound term alone keeps the union due");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compaction_leaves_an_unchanged_file_untouched() {
     let vault = temp_vault("compact-unchanged");
     let template = create_and_close(&vault, "Unchanged template", "done");
     let lines: Vec<String> = ["A", "B"]
@@ -6429,9 +6480,11 @@ fn compact_log_leaves_an_unchanged_file_untouched() {
     let before_bytes = fs::read(&path).unwrap();
     let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
 
-    let report = archive::compact_log(&vault, &path).unwrap();
-    assert_eq!(report.before_lines, 2);
-    assert_eq!(report.after_lines, 2);
+    let reports = compact_global_log(&vault);
+    assert!(
+        reports.is_empty(),
+        "a canonical log rewrites no file: {reports:?}"
+    );
     assert_eq!(
         fs::read(&path).unwrap(),
         before_bytes,
