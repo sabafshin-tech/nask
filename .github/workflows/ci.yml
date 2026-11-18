@@ -48,7 +48,13 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift || true
+          sudo rm -rf /opt/hostedtoolcache /usr/lib/llvm-* /usr/lib/jvm /usr/local/julia* \
+            /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium || true
+          sudo rm -rf /opt/az /opt/google /opt/microsoft /opt/pipx /usr/lib/google-cloud-sdk \
+            /usr/lib/firefox /usr/local/aws-cli /usr/local/aws-sam-cli \
+            /usr/local/lib/node_modules || true
+          sudo rm -rf /home/packer || true
           df -h /
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         if: steps.changes.outputs.rust == 'true'
