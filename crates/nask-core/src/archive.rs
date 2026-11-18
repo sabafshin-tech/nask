@@ -635,10 +635,12 @@ pub enum ArchiveFindingKind {
     /// a typo fails loudly. `ArchiveFinding::line` is `0` — a file-level
     /// finding, not a line finding.
     UnexpectedArchiveFile,
-    /// A record larger than `archive.segment.max_bytes`. A JSONL line is
-    /// indivisible and an append batch is one atomic write, so the write
-    /// is isolated in a fresh current file that legitimately exceeds the
-    /// bound — never split, never truncated, always reported.
+    /// A bound breach. Two shapes, one kind: a **record** larger than
+    /// `archive.segment.max_bytes` (a JSONL line is indivisible, so it is
+    /// kept whole and never truncated — `line` and `id` name it), and a
+    /// **file** over the bound that holds more than one record (a lowered
+    /// bound, an atomic multi-record append, or a seal degraded at the
+    /// month's ordinal ceiling — a file-level finding, `line` is `0`).
     SegmentOverflow,
 }
 
@@ -2008,21 +2010,19 @@ fn last_record_for(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
 /// ordered line sequence every fold consumer reads through, so no second
 /// ordering rule exists in the crate.
 ///
-/// The walk is **snapshot-stable**, which matters because a seal commits
-/// by renaming new segments into the directory and only THEN rewriting the
-/// current file. A reader whose *listing* predates the seal and whose
-/// current-file read postdates it would see the new remainder without the
-/// records the seal moved out — a *gap*, not the duplicate superset the
-/// commit order gives a reader that starts after the seal. Two cheap
-/// guards close it, with no lock: the walk re-discovers the log from disk
-/// before reading (so a stale `ClosedLog` view is simply replaced), and it
-/// compares the set's stamp before and after the read, running once more
-/// when it moved.
+/// It is the INNER walker: one file is resident at a time (`read_to_string`
+/// per file), so a walk is O(largest file) in memory. Consistency across
+/// the whole set is [`stable_fold`]'s job, which is what every consumer
+/// calls — never this directly.
 fn walk_log_lines(
     log: &ClosedLog,
     mut visit: impl FnMut(&Path, usize, &str),
 ) -> Result<(), IssueError> {
-    for (path, text) in stable_log_files(log)? {
+    for path in log.paths() {
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
         for (idx, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
@@ -2062,9 +2062,9 @@ fn log_stamp(current: &Path) -> (Vec<String>, Option<(u64, Option<u128>)>) {
     (segments, current_meta)
 }
 
-/// The log set as it stands on disk now — what a retried walk re-discovers.
-/// A log whose files have all vanished falls back to the bare current path
-/// (a fold over nothing, which is the truth).
+/// The log set as it stands on disk now — what each fold attempt runs
+/// against. A log whose files have all vanished falls back to the bare
+/// current path (a fold over nothing, which is the truth).
 fn closed_log_for(current: &Path) -> ClosedLog {
     current
         .parent()
@@ -2075,38 +2075,59 @@ fn closed_log_for(current: &Path) -> ClosedLog {
         })
 }
 
-/// Read every file of `log` in total order into memory, retrying ONCE when
-/// the log set changed underneath the read (see [`walk_log_lines`]).
+/// How many stable-fold attempts run before the read is refused. A seal is
+/// rare; three consecutive seals landing inside three consecutive fold
+/// windows is a burst, and the caller can retry.
+const STABLE_FOLD_ATTEMPTS: usize = 3;
+
+/// Run one ordered fold of `log` against a **stable** view of the log set.
 ///
-/// Buffering is what makes the retry safe: the visitor runs exactly once,
-/// after the lines are known to come from one consistent set, so a delta
-/// can never be applied twice.
-fn stable_log_files(log: &ClosedLog) -> Result<Vec<(PathBuf, String)>, IssueError> {
-    // The caller's `ClosedLog` may itself be a listing taken BEFORE a seal
-    // committed — the torn-listing case. Start from what is on disk now:
-    // one `read_dir`, no read, and the stale-listing gap is closed before
-    // any line is folded.
-    let mut view = closed_log_for(&log.current);
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
-    for _attempt in 0..2 {
-        let before = log_stamp(&view.current);
-        files.clear();
-        for path in view.paths() {
-            match fs::read_to_string(&path) {
-                Ok(text) => files.push((path, text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+/// A seal commits by renaming new segments into the directory and only
+/// THEN rewriting the current file. A reader whose listing predates the seal
+/// and whose current-file read postdates it would see the new remainder
+/// without the records the seal moved out — a *gap*, not the duplicate
+/// superset the commit order gives a reader that starts after the seal. So
+/// each attempt:
+///
+/// 1. samples the set's stamp (segment names + current `(length, modified)`)
+///    — **before** the discovery, so a seal landing in that window is
+///    caught too;
+/// 2. discovers the log from disk (a caller's stale `ClosedLog` is simply
+///    replaced);
+/// 3. runs `fold` into its OWN accumulator;
+/// 4. samples the stamp again and returns the accumulator only when it is
+///    unchanged.
+///
+/// A changed stamp discards the accumulator and runs again: the visitor is
+/// applied exactly once per accepted attempt, and memory stays
+/// O(largest file) plus the accumulator — never the whole log set. When
+/// every attempt is disturbed, the read is REFUSED rather than returning a
+/// possibly-mixed view; the caller retries.
+///
+/// # Errors
+///
+/// The fold's own error, or an I/O error when the set never held still for
+/// [`STABLE_FOLD_ATTEMPTS`] attempts.
+fn stable_fold<T, E>(
+    log: &ClosedLog,
+    mut fold: impl FnMut(&ClosedLog) -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<std::io::Error>,
+{
+    for _attempt in 0..STABLE_FOLD_ATTEMPTS {
+        let before = log_stamp(&log.current);
+        let view = closed_log_for(&log.current);
+        let result = fold(&view)?;
+        if log_stamp(&log.current) == before {
+            return Ok(result);
         }
-        if log_stamp(&view.current) == before {
-            return Ok(files);
-        }
-        // The set moved underneath the read itself (a seal committed, or
-        // one is committing): fold once more against the set as it now
-        // stands.
-        view = closed_log_for(&view.current);
     }
-    Ok(files)
+    Err(E::from(std::io::Error::other(format!(
+        "the archive log set at {} changed under {STABLE_FOLD_ATTEMPTS} consecutive fold \
+         attempts; refusing to return a possibly-mixed view — retry",
+        log.current.display()
+    ))))
 }
 
 /// The effective record for `id` in `log`: the last snapshot for the id in
@@ -2115,25 +2136,27 @@ fn stable_log_files(log: &ClosedLog) -> Result<Vec<(PathBuf, String)>, IssueErro
 /// **last-line-in-total-order-wins**. Orphan deltas and unparseable lines
 /// are skipped (doctor flags them); a later snapshot resets the chain.
 fn last_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue>, IssueError> {
-    let mut state: Option<Issue> = None;
-    walk_log_lines(log, |path, line_no, line| {
-        if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
-            match record {
-                ParsedRecord::Snapshot(parsed) if parsed.id == id => {
-                    state = Some(*parsed);
-                }
-                ParsedRecord::Delta(delta) if delta.id == id => {
-                    if let Some(issue) = state.as_mut() {
-                        // Apply only when a snapshot base exists; an orphan
-                        // delta (doctor-flagged) folds to nothing.
-                        let _ = delta.action.apply(&delta.at, issue);
+    stable_fold(log, |view| {
+        let mut state: Option<Issue> = None;
+        walk_log_lines(view, |path, line_no, line| {
+            if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
+                match record {
+                    ParsedRecord::Snapshot(parsed) if parsed.id == id => {
+                        state = Some(*parsed);
                     }
+                    ParsedRecord::Delta(delta) if delta.id == id => {
+                        if let Some(issue) = state.as_mut() {
+                            // Apply only when a snapshot base exists; an
+                            // orphan delta (doctor-flagged) folds to nothing.
+                            let _ = delta.action.apply(&delta.at, issue);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-    })?;
-    Ok(state)
+        })?;
+        Ok(state)
+    })
 }
 
 /// The effective record for `id` across one logical closed log — the
@@ -2150,24 +2173,27 @@ pub fn effective_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue
 /// whole set): the last snapshot per id, with every delta after it applied
 /// in total order. Output is sorted by id.
 fn effective_records_in_log(log: &ClosedLog) -> Result<Vec<Issue>, IssueError> {
-    let mut records: std::collections::BTreeMap<String, Issue> = std::collections::BTreeMap::new();
-    walk_log_lines(log, |path, line_no, line| {
-        if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
-            match record {
-                ParsedRecord::Snapshot(parsed) => {
-                    // Last-line-in-total-order-wins for snapshots: `insert`
-                    // returns the superseded record, deliberately dropped.
-                    let _ = records.insert(parsed.id.clone(), *parsed);
-                }
-                ParsedRecord::Delta(delta) => {
-                    if let Some(issue) = records.get_mut(&delta.id) {
-                        let _ = delta.action.apply(&delta.at, issue);
+    stable_fold(log, |view| {
+        let mut records: std::collections::BTreeMap<String, Issue> =
+            std::collections::BTreeMap::new();
+        walk_log_lines(view, |path, line_no, line| {
+            if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
+                match record {
+                    ParsedRecord::Snapshot(parsed) => {
+                        // Last-line-in-total-order-wins for snapshots:
+                        // `insert` returns the superseded record, dropped.
+                        let _ = records.insert(parsed.id.clone(), *parsed);
+                    }
+                    ParsedRecord::Delta(delta) => {
+                        if let Some(issue) = records.get_mut(&delta.id) {
+                            let _ = delta.action.apply(&delta.at, issue);
+                        }
                     }
                 }
             }
-        }
-    })?;
-    Ok(records.into_values().collect())
+        })?;
+        Ok(records.into_values().collect())
+    })
 }
 
 /// Every effective record in one archive file (the fold): the last
@@ -2418,15 +2444,20 @@ fn next_segment_ordinal(path: &Path, period: &str) -> Result<u32, ArchiveError> 
 /// with [`crate::edit_batch::write_atomic_prefixed`]'s own `sync_all` on
 /// the file, that is the seal's durability argument.
 ///
-/// **What it does not establish:** anything about a filesystem that
-/// refuses a directory fsync (`EINVAL` / `ENOTSUP`). Such a refusal is not
-/// an error here; it degrades the guarantee to **process-crash safety**,
-/// which is what the seal proved before this landed. The two are not the
-/// same claim, and the code does not pretend they are.
+/// **What it does not establish:** anything about a platform or filesystem
+/// that refuses a directory fsync — `EINVAL` / `ENOTSUP` on Unix, and any
+/// non-Unix target at all (std exposes no directory-fsync primitive there;
+/// see the non-Unix arm). Such a refusal is not an error here; it degrades
+/// the guarantee to **process-crash safety**, which is what the seal proved
+/// before this landed. The two are not the same claim, and the code does
+/// not pretend they are.
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     match fs::File::open(dir) {
         Ok(handle) => match handle.sync_all() {
             Ok(()) => Ok(()),
+            // A filesystem that refuses a directory fsync is not an error:
+            // the guarantee degrades to the process-crash ordering below.
             Err(error)
                 if matches!(
                     error.kind(),
@@ -2435,11 +2466,32 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
             {
                 Ok(())
             }
+            // A genuine permission failure still surfaces.
             Err(error) => Err(error),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is the platform-neutral durability seam; the non-Unix arm is a documented no-op"
+)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    let _ = dir;
+    // NO directory durability on Windows, by construction, not by error
+    // tolerance: std has no primitive for it. Opening a directory handle
+    // needs `FILE_FLAG_BACKUP_SEMANTICS`, which `File::open` does not pass
+    // (it fails with ACCESS_DENIED -> PermissionDenied), and the correct
+    // primitive — `FlushFileBuffers` on that handle — is not exposed by
+    // std. Treating the refused OPEN as the "cannot fsync this directory"
+    // case is right; letting it fail the append is not, because it would
+    // make every archive write fail on both shipped Windows targets. On
+    // Windows the seal therefore guarantees process-crash ordering only,
+    // exactly as it did before the directory fsyncs landed.
+    Ok(())
 }
 
 /// Write the segments of one seal and report what moved.
@@ -2687,9 +2739,27 @@ fn append_line(
     append_line_impl(vault, path, lines, now)
 }
 
+/// The one line a completed over-bound write says out loud.
+///
+/// Every production seam discards the [`SealReport`], so without this the
+/// silent state would be the default: an append that lands over the bound
+/// (an indivisible record, an atomic batch, or a seal degraded at the
+/// month's ordinal ceiling) would be visible only to a caller that reads
+/// the report — and none does. The record is always kept whole; the file is
+/// what breaches the bound, and this says so with both numbers and the
+/// remedy.
+fn over_bound_warning(path: &Path, bytes: u64, bound: u64) -> String {
+    format!(
+        "nask: {} is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound; the record was kept whole (nothing was split or dropped). Raise `archive.segment.max_bytes` (or set it to 0), or seal the log once an ordinal is free",
+        path.display()
+    )
+}
+
 /// Append through [`append_line`] and discard the seal report — the
 /// mutation seams that do not surface it (a close, a delta append, trash
-/// compaction).
+/// compaction). Discarding the report does NOT make an over-bound write
+/// silent: [`append_line_impl`] warns on stderr when a write lands over
+/// the bound.
 fn append_line_silent(
     vault: &Vault,
     path: &Path,
@@ -2714,7 +2784,8 @@ pub(crate) fn append_archive_line_impl(
 
 /// The locked [`append_line_impl`] with the seal report discarded — the
 /// callers that already hold the per-archive-path flock and do not
-/// surface the report.
+/// surface the report. The over-bound warning still fires; only the
+/// structured report is dropped.
 fn append_line_impl_silent(
     vault: &Vault,
     path: &Path,
@@ -2816,6 +2887,10 @@ fn append_line_impl(
     // Either way nothing is split, nothing is truncated, and the report
     // names every record that shares the over-bound file.
     if bound > 0 && final_bytes > bound {
+        // Say it out loud: the report is discarded by every production
+        // seam, and a silent permanent violation is worse than the loud
+        // refusal the degradation replaced.
+        eprintln!("{}", over_bound_warning(path, final_bytes, bound));
         let mut record_ids: Vec<String> = entries[keep_from..]
             .iter()
             .map(|entry| entry.id.clone())
@@ -3459,10 +3534,14 @@ pub fn inspect_archived(
     // Closed logs first, in fold order (segments ascending, then the
     // current file), then the trash logs — the log set, not one file.
     for log in all_closed_logs(vault) {
-        walk_log_lines(&log, |path, line_no, line| {
-            push_inspect_line(&mut lines, path, line_no, line, id);
-        })
-        .map_err(ArchiveError::Issue)?;
+        let mut log_lines = stable_fold::<_, ArchiveError>(&log, |view| {
+            let mut log_lines = Vec::new();
+            walk_log_lines(view, |path, line_no, line| {
+                push_inspect_line(&mut log_lines, path, line_no, line, id);
+            })?;
+            Ok(log_lines)
+        })?;
+        lines.append(&mut log_lines);
     }
     for path in all_trash_archive_paths(vault) {
         if !path.is_file() {
@@ -3619,43 +3698,47 @@ pub fn list_archive_records(
     for log in all_closed_logs(vault) {
         // Fold across the whole log set while counting the record lines the
         // fold consumed and remembering the file that carried the id's
-        // LAST line in total order.
-        let mut fold: std::collections::BTreeMap<String, FoldedRow> =
-            std::collections::BTreeMap::new();
-        walk_log_lines(&log, |path, line_no, line| {
-            let display = path.display().to_string();
-            let Ok(record) = parse_archive_record(&display, line_no, line) else {
-                return;
-            };
-            match record {
-                ParsedRecord::Snapshot(parsed) => {
-                    let id = parsed.id.clone();
-                    if let Some(entry) = fold.get_mut(&id) {
-                        entry.record = *parsed;
-                        entry.snapshots += 1;
-                        entry.carrier.clone_from(&display);
-                    } else {
-                        fold.insert(
-                            id,
-                            FoldedRow {
-                                record: *parsed,
-                                snapshots: 1,
-                                deltas: 0,
-                                carrier: display,
-                            },
-                        );
+        // LAST line in total order. The accumulator is rebuilt per attempt
+        // (the stable fold discards a disturbed one), so a retry can never
+        // double-count.
+        let fold = stable_fold::<_, ArchiveError>(&log, |view| {
+            let mut fold: std::collections::BTreeMap<String, FoldedRow> =
+                std::collections::BTreeMap::new();
+            walk_log_lines(view, |path, line_no, line| {
+                let display = path.display().to_string();
+                let Ok(record) = parse_archive_record(&display, line_no, line) else {
+                    return;
+                };
+                match record {
+                    ParsedRecord::Snapshot(parsed) => {
+                        let id = parsed.id.clone();
+                        if let Some(entry) = fold.get_mut(&id) {
+                            entry.record = *parsed;
+                            entry.snapshots += 1;
+                            entry.carrier.clone_from(&display);
+                        } else {
+                            fold.insert(
+                                id,
+                                FoldedRow {
+                                    record: *parsed,
+                                    snapshots: 1,
+                                    deltas: 0,
+                                    carrier: display,
+                                },
+                            );
+                        }
+                    }
+                    ParsedRecord::Delta(delta) => {
+                        if let Some(entry) = fold.get_mut(&delta.id) {
+                            let _ = delta.action.apply(&delta.at, &mut entry.record);
+                            entry.deltas += 1;
+                            entry.carrier.clone_from(&display);
+                        }
                     }
                 }
-                ParsedRecord::Delta(delta) => {
-                    if let Some(entry) = fold.get_mut(&delta.id) {
-                        let _ = delta.action.apply(&delta.at, &mut entry.record);
-                        entry.deltas += 1;
-                        entry.carrier.clone_from(&display);
-                    }
-                }
-            }
-        })
-        .map_err(ArchiveError::Issue)?;
+            })?;
+            Ok(fold)
+        })?;
         for (id, entry) in fold {
             let record = entry.record;
             if filter.id.as_deref().is_some_and(|wanted| wanted != id) {
@@ -3800,17 +3883,29 @@ pub fn archive_log_stats(
     vault: &Vault,
     include_trash: bool,
 ) -> Result<Vec<ArchiveLogStats>, ArchiveError> {
-    let mut paths = all_closed_archive_paths(vault);
-    if include_trash {
-        paths.extend(all_trash_archive_paths(vault));
-    }
     let live_stems = live_issue_stems(vault)?;
     let mut stats = Vec::new();
-    for path in paths {
-        if !path.is_file() {
-            continue;
+    // One row per file, over a stable file set per logical log: a seal
+    // committing mid-scan would otherwise let a segment appear (or the
+    // current shrink) between the listing and the reads.
+    for log in all_closed_logs(vault) {
+        let mut rows = stable_fold::<_, ArchiveError>(&log, |view| {
+            let mut rows = Vec::new();
+            for path in view.paths() {
+                if path.is_file() {
+                    rows.push(log_stats_for(&path, &live_stems)?);
+                }
+            }
+            Ok(rows)
+        })?;
+        stats.append(&mut rows);
+    }
+    if include_trash {
+        for path in all_trash_archive_paths(vault) {
+            if path.is_file() {
+                stats.push(log_stats_for(&path, &live_stems)?);
+            }
         }
-        stats.push(log_stats_for(&path, &live_stems)?);
     }
     Ok(stats)
 }
@@ -3955,6 +4050,12 @@ pub struct ArchiveVerifyReport {
 /// [`ArchiveError::Usage`] when a named `log` does not exist, is not an
 /// archive log, or is a file outside the discovery pattern
 /// (`UnexpectedArchiveFile`); [`ArchiveError::Io`] on filesystem errors.
+/// **Moment-in-time scan.** It takes one listing per group and reads it;
+/// a seal committing during the scan can transiently show a duplicate row
+/// or omit a segment, which a re-run clears. The record read paths
+/// (`read`/`list`/`inspect`) fold through [`stable_fold`] and do not have
+/// this window; verify's own cross-group accumulators (hash checks,
+/// duplicate and cross-log id sets) are what keep it a single pass.
 pub fn verify_archives(
     vault: &Vault,
     log: Option<&Path>,
@@ -4195,26 +4296,73 @@ pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveErr
         .filter(|bound| *bound > 0);
     // Groups, not bare files: the orphan-delta check follows the TOTAL
     // order, so a delta in one segment after a snapshot in an earlier one
-    // is not an orphan. The closed groups carry the rotation bound; a
-    // trash log never rotates.
-    let mut groups: Vec<(Vec<PathBuf>, bool)> = all_closed_logs(vault)
-        .into_iter()
-        .map(|log| (log.paths(), true))
-        .collect();
-    for path in all_trash_archive_paths(vault) {
-        groups.push((vec![path], false));
-    }
-    for (paths, closed) in groups {
-        let mut seen_snapshot: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for path in paths {
-            if !path.is_file() {
-                continue;
+    // is not an orphan. Each closed log is scanned through the stable fold
+    // (the per-attempt accumulator is rebuilt, so a retry cannot duplicate
+    // a finding), and it carries the rotation bound; a trash log never
+    // rotates.
+    for log in all_closed_logs(vault) {
+        let mut log_findings = stable_fold::<_, ArchiveError>(&log, |view| {
+            let mut seen_snapshot: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut log_findings = Vec::new();
+            for path in view.paths() {
+                if !path.is_file() {
+                    continue;
+                }
+                archive_findings_for_file(&path, &mut seen_snapshot, bound, &mut log_findings)?;
+                push_over_bound_file_finding(&path, bound, &mut log_findings)?;
             }
-            let file_bound = if closed { bound } else { None };
-            archive_findings_for_file(&path, &mut seen_snapshot, file_bound, &mut findings)?;
+            Ok(log_findings)
+        })?;
+        findings.append(&mut log_findings);
+    }
+    for path in all_trash_archive_paths(vault) {
+        if !path.is_file() {
+            continue;
         }
+        let mut seen_snapshot: std::collections::HashSet<String> = std::collections::HashSet::new();
+        archive_findings_for_file(&path, &mut seen_snapshot, None, &mut findings)?;
     }
     Ok(findings)
+}
+
+/// A closed-log FILE over the bound that holds more than one record.
+///
+/// A file holding exactly one record over the bound is the *indivisible*
+/// case, and the per-record finding already names that record; a file
+/// holding several is over the bound for a repairable reason — a lowered
+/// bound, one atomic multi-record append, or a seal that degraded at the
+/// month's ordinal ceiling — and no diagnostic may call that healthy. This
+/// is the file-level half of [`ArchiveFindingKind::SegmentOverflow`]; S4's
+/// repair seals the file once the journal's trigger includes it.
+fn push_over_bound_file_finding(
+    path: &Path,
+    bound: Option<u64>,
+    findings: &mut Vec<ArchiveFinding>,
+) -> Result<(), ArchiveError> {
+    let Some(bound) = bound else {
+        return Ok(());
+    };
+    let bytes = fs::metadata(path)?.len();
+    if bytes <= bound {
+        return Ok(());
+    }
+    let text = fs::read_to_string(path)?;
+    let records = text.lines().filter(|line| !line.trim().is_empty()).count();
+    if records <= 1 {
+        // One indivisible record: the record-level finding carries it.
+        return Ok(());
+    }
+    findings.push(ArchiveFinding {
+        path: path.to_path_buf(),
+        line: 0,
+        kind: ArchiveFindingKind::SegmentOverflow,
+        id: None,
+        detail: format!(
+            "archive file is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound and holding {records} records: sealing it needs a free ordinal (a seal degrades at the month's 999-segment ceiling) or a larger bound. Raise `archive.segment.max_bytes` (or set it to 0) to stop breaching the bound"
+        ),
+    });
+    Ok(())
 }
 
 /// The per-file findings walk. `seen_snapshot` is the GROUP's scope (one
@@ -4678,6 +4826,7 @@ mod rotation_read_stability {
 
     /// The durability helper is a plain fsync: it works on a directory and
     /// tolerates one that is gone.
+    #[cfg(unix)]
     #[test]
     fn sync_dir_tolerates_a_missing_directory() {
         let dir =
@@ -4687,5 +4836,85 @@ mod rotation_read_stability {
         sync_dir(&dir).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         sync_dir(&dir).unwrap();
+    }
+
+    /// Off Unix `sync_dir` is a documented no-op, not an error: std exposes
+    /// no directory-fsync primitive there (a Windows directory open needs
+    /// `FILE_FLAG_BACKUP_SEMANTICS`, which `File::open` does not pass), and
+    /// treating that refusal as an append failure would break every archive
+    /// write on the shipped Windows targets. This test only compiles and
+    /// runs on a non-Unix host; the Unix job asserts the same contract by
+    /// construction (that arm is `Ok(())` with no filesystem access).
+    #[cfg(not(unix))]
+    #[test]
+    fn sync_dir_is_a_documented_no_op_off_unix() {
+        sync_dir(Path::new("/definitely/not/a/real/archive/directory")).unwrap();
+        sync_dir(&std::env::temp_dir()).unwrap();
+    }
+
+    /// The fold's attempt budget is a refusal, not a mixed view: when the
+    /// log set moves in every attempt, the read errors instead of returning
+    /// a result stitched from incompatible attempts.
+    #[test]
+    fn a_fold_that_never_holds_still_is_refused() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-archive-unstable-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let vault = Vault::init(&dir, "NASK").unwrap();
+        let archive = vault.issues_dir().join(".archive");
+        fs::create_dir_all(&archive).unwrap();
+        let template = crate::issue::create_issue(&vault, "Unstable", Some("body")).unwrap();
+        let line = |n: usize| {
+            let mut issue = template.clone();
+            issue.id = format!("NASK-{n:06}");
+            format!("{}\n", archive_line(&issue).unwrap())
+        };
+        fs::write(archive.join("closed.jsonl"), line(0)).unwrap();
+        fs::write(archive.join("closed-2026-11-001.jsonl"), line(1)).unwrap();
+        let log = closed_log_in(&archive).0.expect("the log is discovered");
+
+        let mut ordinal = 2usize;
+        let error = stable_fold::<(), IssueError>(&log, |view| {
+            // Every attempt commits a new segment, so the set never holds
+            // still for the whole read window.
+            fs::write(
+                archive.join(format!("closed-2026-11-{ordinal:03}.jsonl")),
+                line(ordinal),
+            )
+            .unwrap();
+            ordinal += 1;
+            let mut lines = 0usize;
+            walk_log_lines(view, |_, _, _| lines += 1)?;
+            Ok(())
+        })
+        .expect_err("a fold that never holds still must be refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("changed under 3 consecutive fold attempts"),
+            "the refusal says why: {message}"
+        );
+        assert!(message.contains("possibly-mixed"), "{message}");
+        assert_eq!(
+            ordinal, 5,
+            "three attempts ran, each committing one segment"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The over-bound warning is one clean operator-facing line: both the
+    /// numbers, the remedy, and none of the folded-literal whitespace a
+    /// multi-line source string can leave behind.
+    #[test]
+    fn the_over_bound_warning_is_one_clean_line() {
+        let message = over_bound_warning(Path::new("issues/.archive/closed.jsonl"), 5463, 4096);
+        assert!(!message.contains("  "), "{message:?}");
+        assert!(!message.contains('\n'), "{message:?}");
+        assert!(message.contains("5463"), "{message}");
+        assert!(message.contains("4096"), "{message}");
+        assert!(message.contains("archive.segment.max_bytes"), "{message}");
+        assert!(message.contains("set it to 0"), "{message}");
     }
 }

@@ -5810,6 +5810,22 @@ fn a_record_larger_than_the_bound_is_isolated_and_reported() {
         detail.contains("archive.segment.max_bytes"),
         "it names the bound's key: {detail}"
     );
+    // One indivisible record is the RECORD-level case only: exactly one
+    // finding for the current, and it names the record — no file-level
+    // duplicate of the same fact.
+    let current_findings: Vec<&archive::ArchiveFinding> = findings
+        .iter()
+        .filter(|finding| {
+            finding.kind == ArchiveFindingKind::SegmentOverflow
+                && finding.path == archive_path(&vault, "closed.jsonl")
+        })
+        .collect();
+    assert_eq!(
+        current_findings.len(),
+        1,
+        "one record, one finding: {current_findings:?}"
+    );
+    assert_eq!(current_findings[0].id.as_deref(), Some(big_id));
 
     // The next write moves the oversized record into its own file: it is
     // isolated wherever it sits, never merged with a later record.
@@ -6145,6 +6161,31 @@ fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
     assert!(
         !dir.join("closed-2026-11-1000.jsonl").exists(),
         "no wrapped name"
+    );
+
+    // ... and the violation is no longer silent: the structural scan
+    // reports the over-bound FILE. No individual record is over the bound
+    // here, so this is the file-level half of SegmentOverflow — the state
+    // the degraded seal leaves.
+    let findings = archive::archive_findings(&vault).unwrap();
+    let file_level = findings
+        .iter()
+        .find(|finding| {
+            finding.kind == ArchiveFindingKind::SegmentOverflow
+                && finding.path == current
+                && finding.id.is_none()
+                && finding.line == 0
+        })
+        .unwrap_or_else(|| panic!("the over-bound file is reported: {findings:?}"));
+    assert!(
+        file_level.detail.contains("4096"),
+        "the file-level finding names the bound: {}",
+        file_level.detail
+    );
+    assert!(
+        !file_level.detail.contains("  "),
+        "and carries no folded-literal whitespace: {:?}",
+        file_level.detail
     );
 
     // The whole close flow commits too: the issue leaves issues/closed and
