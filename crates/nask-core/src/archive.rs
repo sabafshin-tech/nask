@@ -193,9 +193,9 @@ pub struct ArchiveConfig {
 /// highlighting and keep rendering as a reviewable diff in a git host's
 /// pull-request view; a size chosen to sit just under a server-side
 /// ceiling is the worst case for a human reader. 5 MiB keeps one file to
-/// a few hundred records, which both surfaces still render, and it stays
-/// under the host's per-file push ceiling as an incidental consequence —
-/// never as the reason.
+/// a few hundred records, which both surfaces still render. (It also fits
+/// under a git host's per-file size ceiling; that is a side effect of the
+/// value, not the reason it was chosen.)
 ///
 /// Records are large and long: a mean of roughly 9,615 bytes, a p99 of
 /// roughly 69,650 and a maximum of roughly 135,881, so 5 MiB is about 546
@@ -2007,15 +2007,22 @@ fn last_record_for(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
 /// then the current file; line order within a file. This is the single
 /// ordered line sequence every fold consumer reads through, so no second
 /// ordering rule exists in the crate.
+///
+/// The walk is **snapshot-stable**, which matters because a seal commits
+/// by renaming new segments into the directory and only THEN rewriting the
+/// current file. A reader whose *listing* predates the seal and whose
+/// current-file read postdates it would see the new remainder without the
+/// records the seal moved out — a *gap*, not the duplicate superset the
+/// commit order gives a reader that starts after the seal. Two cheap
+/// guards close it, with no lock: the walk re-discovers the log from disk
+/// before reading (so a stale `ClosedLog` view is simply replaced), and it
+/// compares the set's stamp before and after the read, running once more
+/// when it moved.
 fn walk_log_lines(
     log: &ClosedLog,
     mut visit: impl FnMut(&Path, usize, &str),
 ) -> Result<(), IssueError> {
-    for path in log.paths() {
-        if !path.is_file() {
-            continue;
-        }
-        let text = fs::read_to_string(&path)?;
+    for (path, text) in stable_log_files(log)? {
         for (idx, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
@@ -2024,6 +2031,82 @@ fn walk_log_lines(
         }
     }
     Ok(())
+}
+
+/// The identity of a log's file set: its sealed segment names plus the
+/// current file's `(length, modified)`. Deliberately cheap — one directory
+/// listing and one stat.
+fn log_stamp(current: &Path) -> (Vec<String>, Option<(u64, Option<u128>)>) {
+    let mut segments: Vec<String> = Vec::new();
+    if let Some(dir) = current.parent()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if name != CLOSED_LOG_NAME && is_segment_name(&name) {
+                segments.push(name);
+            }
+        }
+    }
+    segments.sort();
+    let current_meta = fs::metadata(current).ok().map(|meta| {
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|stamp| stamp.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos());
+        (meta.len(), modified)
+    });
+    (segments, current_meta)
+}
+
+/// The log set as it stands on disk now — what a retried walk re-discovers.
+/// A log whose files have all vanished falls back to the bare current path
+/// (a fold over nothing, which is the truth).
+fn closed_log_for(current: &Path) -> ClosedLog {
+    current
+        .parent()
+        .and_then(|dir| closed_log_in(dir).0)
+        .unwrap_or_else(|| ClosedLog {
+            current: current.to_path_buf(),
+            segments: Vec::new(),
+        })
+}
+
+/// Read every file of `log` in total order into memory, retrying ONCE when
+/// the log set changed underneath the read (see [`walk_log_lines`]).
+///
+/// Buffering is what makes the retry safe: the visitor runs exactly once,
+/// after the lines are known to come from one consistent set, so a delta
+/// can never be applied twice.
+fn stable_log_files(log: &ClosedLog) -> Result<Vec<(PathBuf, String)>, IssueError> {
+    // The caller's `ClosedLog` may itself be a listing taken BEFORE a seal
+    // committed — the torn-listing case. Start from what is on disk now:
+    // one `read_dir`, no read, and the stale-listing gap is closed before
+    // any line is folded.
+    let mut view = closed_log_for(&log.current);
+    let mut files: Vec<(PathBuf, String)> = Vec::new();
+    for _attempt in 0..2 {
+        let before = log_stamp(&view.current);
+        files.clear();
+        for path in view.paths() {
+            match fs::read_to_string(&path) {
+                Ok(text) => files.push((path, text)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if log_stamp(&view.current) == before {
+            return Ok(files);
+        }
+        // The set moved underneath the read itself (a seal committed, or
+        // one is committing): fold once more against the set as it now
+        // stands.
+        view = closed_log_for(&view.current);
+    }
+    Ok(files)
 }
 
 /// The effective record for `id` in `log`: the last snapshot for the id in
@@ -2126,8 +2209,10 @@ fn effective_records(path: &Path) -> Result<Vec<Issue>, IssueError> {
 ///
 /// A JSONL line is indivisible and an append batch is one atomic write,
 /// so the file holding it legitimately exceeds the bound: never split,
-/// never truncated, always reported here and by
-/// [`ArchiveFindingKind::SegmentOverflow`].
+/// never truncated. Every occurrence is reported in the seal's
+/// [`SealReport`]; a single *record* over the bound is additionally
+/// reported by [`ArchiveFindingKind::SegmentOverflow`] on the structural
+/// scan, wherever it sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentOverflow {
     /// The file that exceeds the bound.
@@ -2143,9 +2228,10 @@ pub struct SegmentOverflow {
 /// The outcome of one seal: which ordered segments were created and which
 /// lines moved out of the current file.
 ///
-/// A seal changes no effective record, so it emits no journal operation —
-/// the report serves the surfaces that describe the operation (the repair
-/// path and the observability rows), never the index.
+/// A seal changes no effective record, so it emits no journal operation.
+/// The report is returned to the caller; **no surface consumes it in this
+/// tree yet** — the doctor repair path (S4) and the archive observability
+/// rows (S5) are the consumers this shape exists for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::module_name_repetitions)]
 pub struct SealReport {
@@ -2207,9 +2293,45 @@ fn is_closed_current(path: &Path) -> bool {
 }
 
 /// The `YYYY-MM` period of a seal — the UTC month of the seal, never of
-/// the records inside.
-fn seal_period(now: chrono::DateTime<chrono::Utc>) -> String {
-    now.format("%Y-%m").to_string()
+/// the records inside — clamped so the fold's primary key can never move
+/// **backwards**.
+///
+/// A clock rollback (VM snapshot restore, a vault written from two
+/// machines with skewed clocks) would otherwise emit a period older than a
+/// segment already on disk; that segment would sort after the new one, and
+/// every later delta would become an orphan. The clamp makes a backward
+/// clock harmless: the seal simply continues the newest month present.
+fn seal_period(path: &Path, now: chrono::DateTime<chrono::Utc>) -> String {
+    let now_period = now.format("%Y-%m").to_string();
+    match newest_segment_period(path) {
+        Some(newest) => newest.max(now_period),
+        None => now_period,
+    }
+}
+
+/// The newest `YYYY-MM` period among the segments already in `path`'s
+/// directory. Fixed-width, zero-padded names make lexicographic order
+/// chronological order.
+fn newest_segment_period(path: &Path) -> Option<String> {
+    let dir = path.parent()?;
+    let mut newest: Option<String> = None;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !is_segment_name(&name) {
+                continue;
+            }
+            // `closed-` + `YYYY-MM` — the period slice of a valid name.
+            let period = name[SEGMENT_PREFIX.len()..SEGMENT_PREFIX.len() + 7].to_string();
+            newest = Some(match newest {
+                Some(current) => current.max(period),
+                None => period,
+            });
+        }
+    }
+    newest
 }
 
 /// Validate every non-empty line of `text` as an archive record and
@@ -2287,21 +2409,62 @@ fn next_segment_ordinal(path: &Path, period: &str) -> Result<u32, ArchiveError> 
     Ok(max + 1)
 }
 
+/// fsync a directory so the renames it received are durable in an order.
+///
+/// **What this establishes:** once this returns, a power loss cannot leave
+/// a later rename visible while an earlier one is missing — which is
+/// exactly what the seal's chunk-before-current ordering needs, because a
+/// rename is only durable when its parent directory entry is. Combined
+/// with [`crate::edit_batch::write_atomic_prefixed`]'s own `sync_all` on
+/// the file, that is the seal's durability argument.
+///
+/// **What it does not establish:** anything about a filesystem that
+/// refuses a directory fsync (`EINVAL` / `ENOTSUP`). Such a refusal is not
+/// an error here; it degrades the guarantee to **process-crash safety**,
+/// which is what the seal proved before this landed. The two are not the
+/// same claim, and the code does not pretend they are.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    match fs::File::open(dir) {
+        Ok(handle) => match handle.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Write the segments of one seal and report what moved.
 ///
-/// **The ordering is load-bearing.** Every chunk is written and renamed
-/// durably BEFORE the caller replaces the current file, and the current is
-/// never truncated. Any interleaving — a crash between the last chunk
-/// rename and the current rewrite, two writers racing — therefore leaves a
-/// duplicate SUPERSET with identical records, and because the current file
-/// is last in the fold order its copies win: the effective fold is
-/// unchanged, and a re-run converges.
+/// **The ordering is load-bearing.** Every chunk is written, fsynced and
+/// renamed, and the directory is fsynced, BEFORE the caller replaces the
+/// current file (which is itself temp+fsync+rename, then a second directory
+/// fsync) — and the current is never truncated. A process crash between the
+/// last chunk rename and the current rewrite, or two writers racing,
+/// therefore leaves a duplicate SUPERSET with identical records, and
+/// because the current file is last in the fold order its copies win: the
+/// effective fold is unchanged, and a re-run converges. With the directory
+/// fsyncs the same holds across a power loss on a filesystem that honours
+/// them; see [`sync_dir`] for what it does not promise.
 ///
 /// Returns the report and the index of the first line kept in the current
 /// file (`entries.len()` when the seal consumed all of it). `reserve_bytes`
 /// is the size of an append that is about to land in the current: the
 /// trailing chunk stays as the current only when it still fits with that
 /// write.
+///
+/// Never fails for capacity: when a month's three-digit ordinals run out,
+/// the seal creates what it can and leaves the rest in the current file.
+/// The caller's over-bound check is what reports that degraded state, so a
+/// record is never refused, split or lost for size.
 fn seal_entries(
     path: &Path,
     entries: &[LineEntry<'_>],
@@ -2312,7 +2475,7 @@ fn seal_entries(
     let dir = path
         .parent()
         .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
-    let period = seal_period(now);
+    let period = seal_period(path, now);
     let chunks = chunk_entries(entries, bound);
     // The trailing chunk stays as the current file when there is no
     // pending write (the migration case) or when that write still fits
@@ -2321,30 +2484,28 @@ fn seal_entries(
         Some((_, _, bytes)) => reserve_bytes == 0 || bytes.saturating_add(reserve_bytes) <= bound,
         None => true,
     };
-    let seal_count = if keep_last {
+    let wanted = if keep_last {
         chunks.len().saturating_sub(1)
     } else {
         chunks.len()
     };
     let mut report = SealReport::empty(path, &period);
+    let first_ordinal = next_segment_ordinal(path, &period)?;
+    // Ordinal exhaustion DEGRADES, it does not fail: a size bound is never a
+    // reason to refuse a write or to leave a record out of the log. What the
+    // three-digit name space can hold is sealed; everything else stays in
+    // the current file, which the caller writes over the bound and reports
+    // as an overflow. A wrapped name is never produced.
+    let available = usize::try_from(1000u32.saturating_sub(first_ordinal)).unwrap_or(usize::MAX);
+    let seal_count = wanted.min(available);
     if seal_count == 0 {
         return Ok((report, 0));
     }
-    let keep_from = if keep_last {
+    let keep_from = if seal_count < chunks.len() {
         chunks[seal_count].0
     } else {
         entries.len()
     };
-    let needed = u32::try_from(seal_count).unwrap_or(u32::MAX);
-    let first_ordinal = next_segment_ordinal(path, &period)?;
-    if first_ordinal.saturating_add(needed).saturating_sub(1) > 999 {
-        return Err(ArchiveError::Config(format!(
-            "archive segment ordinals exhausted for {period}: this seal needs {needed} more \
-             and the three-digit name space ends at 999. Raise `archive.segment.max_bytes` \
-             (or set it to 0) so a seal creates fewer, larger files — the remedy is a larger \
-             bound, never a wrapped name"
-        )));
-    }
     for (index, (start, end, bytes)) in chunks.iter().take(seal_count).enumerate() {
         let ordinal = first_ordinal + u32::try_from(index).unwrap_or(u32::MAX);
         let segment = dir.join(format!(
@@ -2379,6 +2540,10 @@ fn seal_entries(
         report.bytes += bytes;
         report.files.push(segment);
     }
+    // The chunk renames must be durable BEFORE the caller replaces the
+    // current file, or a power loss could keep the current's replacement
+    // and lose a chunk only it still held.
+    sync_dir(dir)?;
     Ok((report, keep_from))
 }
 
@@ -2389,16 +2554,21 @@ fn seal_entries(
 ///
 /// The append seam calls the same core automatically (see
 /// [`append_archive_line_impl`]); this entry point is the deterministic
-/// one — `now` is the seal's UTC period — and the repair path
-/// `doctor fix --only archive` uses.
+/// one — `now` is the seal's UTC period, clamped so a clock cannot move
+/// the fold backwards. It has no caller in this tree yet: S4's repair
+/// (`doctor fix --only archive`) is the path that will call it.
+///
+/// Ordinal exhaustion is not an error here: the seal creates what the
+/// month's name space holds, leaves the rest in the current file, and
+/// reports the over-bound remainder through [`SealReport::overflow`].
 ///
 /// # Errors
 ///
 /// [`ArchiveError::Usage`] when `path` is not a logical log's current
 /// file (a segment is immutable, and its own path is not the lock key);
-/// [`ArchiveError::Config`] when the archive config does not load or a
-/// month's ordinals are exhausted; [`ArchiveError::InvalidRecord`] on a
-/// corrupt pre-existing line; [`ArchiveError::Io`] on filesystem errors.
+/// [`ArchiveError::Config`] when the archive config does not load;
+/// [`ArchiveError::InvalidRecord`] on a corrupt pre-existing line;
+/// [`ArchiveError::Io`] on filesystem errors.
 pub fn seal_log(
     vault: &Vault,
     path: &Path,
@@ -2414,10 +2584,13 @@ pub fn seal_log(
         .archive_config()
         .map_err(|error| ArchiveError::Config(error.to_string()))?
         .segment_max_bytes;
-    let period = seal_period(now);
+    let period = seal_period(path, now);
     if bound == 0 {
         return Ok(SealReport::empty(path, &period));
     }
+    let dir = path
+        .parent()
+        .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
     let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -2428,18 +2601,36 @@ pub fn seal_log(
     if entries.is_empty() {
         return Ok(SealReport::empty(path, &period));
     }
-    let (report, keep_from) = seal_entries(path, &entries, bound, now, 0)?;
-    if !report.sealed_anything() {
-        return Ok(report);
+    let (mut report, keep_from) = seal_entries(path, &entries, bound, now, 0)?;
+    if report.sealed_anything() {
+        // The current file is replaced LAST, after every chunk is durable:
+        // it is never absent and never truncated.
+        let mut remainder = String::new();
+        for entry in &entries[keep_from..] {
+            remainder.push_str(entry.line);
+            remainder.push('\n');
+        }
+        crate::edit_batch::write_atomic_prefixed(path, &remainder, "nask-archive")?;
+        sync_dir(dir)?;
     }
-    // The current file is replaced LAST, after every chunk is durable: it
-    // is never absent and never truncated.
-    let mut remainder = String::new();
-    for entry in &entries[keep_from..] {
-        remainder.push_str(entry.line);
-        remainder.push('\n');
+    // Whatever stayed in the current file is its new content. When that
+    // alone exceeds the bound — one oversized trailing record, or a seal
+    // degraded by the ordinal ceiling — the report names it; a caller that
+    // only reads `files`/`bytes` would otherwise miss the breach.
+    let remainder_bytes = entries[keep_from..]
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
+    if remainder_bytes > bound {
+        report.overflow.push(SegmentOverflow {
+            path: path.to_path_buf(),
+            bytes: remainder_bytes,
+            bound,
+            record_ids: entries[keep_from..]
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect(),
+        });
     }
-    crate::edit_batch::write_atomic_prefixed(path, &remainder, "nask-archive")?;
     Ok(report)
 }
 
@@ -2617,24 +2808,29 @@ fn append_line_impl(
         });
     crate::edit_batch::write_atomic_prefixed(path, &full, "nask-archive")
         .map_err(ArchiveError::Io)?;
+    sync_dir(dir)?;
 
-    // A record — or one atomic append batch — larger than the bound is
-    // indivisible: the file it lands in legitimately exceeds the bound and
-    // says so. Nothing is split, nothing is truncated.
+    // The write is indivisible — one record, or one atomic batch — so the
+    // file it lands in can exceed the bound. It also exceeds it when the
+    // seal degraded at the ordinal ceiling and left whole chunks behind.
+    // Either way nothing is split, nothing is truncated, and the report
+    // names every record that shares the over-bound file.
     if bound > 0 && final_bytes > bound {
+        let mut record_ids: Vec<String> = entries[keep_from..]
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        record_ids.extend(lines.iter().filter_map(|line| incoming_record_id(line)));
         let overflow = SegmentOverflow {
             path: path.to_path_buf(),
             bytes: final_bytes,
             bound,
-            record_ids: lines
-                .iter()
-                .filter_map(|line| incoming_record_id(line))
-                .collect(),
+            record_ids,
         };
         if let Some(report) = &mut report {
             report.overflow.push(overflow);
         } else {
-            let mut fresh = SealReport::empty(path, &seal_period(now));
+            let mut fresh = SealReport::empty(path, &seal_period(path, now));
             fresh.overflow.push(overflow);
             report = Some(fresh);
         }
@@ -4049,8 +4245,8 @@ fn archive_findings_for_file(
                 kind: ArchiveFindingKind::SegmentOverflow,
                 id: Some(overflow_id),
                 detail: format!(
-                    "record is {} bytes, over the {bound}-byte archive.segment.max_bytes bound;                      it cannot be split, so the file holding it is legitimately larger than the                      bound (raise the bound, or accept one record per file)",
-                    u64::try_from(line.len()).unwrap_or(u64::MAX) + 1
+                    "record is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound: a JSONL record cannot be split, so it is kept whole and never truncated; any file holding it may exceed the bound. Raise `archive.segment.max_bytes` (or set it to 0) to hold this record under a bound",
+                    bytes = u64::try_from(line.len()).unwrap_or(u64::MAX) + 1
                 ),
             });
         }
@@ -4401,4 +4597,95 @@ fn journal_record_many(vault: &Vault, ops: &[(String, JournalOp)]) {
         Ok(())
     })();
     let _ = result;
+}
+
+#[cfg(test)]
+mod rotation_read_stability {
+    #![expect(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "unit tests exercise failure paths and unwrap freely"
+    )]
+
+    use super::*;
+
+    /// A torn listing is a *gap*, not a duplicate superset: a reader that
+    /// lists the log set before a seal and reads the current file after it
+    /// sees the new remainder without the records the seal moved out. The
+    /// fold must detect that the set moved and run again.
+    #[test]
+    fn a_fold_over_a_pre_seal_listing_still_sees_every_record() {
+        let dir =
+            crate::test_support::scratch_path(format!("nask-archive-torn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let vault = Vault::init(&dir, "NASK").unwrap();
+        let archive = vault.issues_dir().join(".archive");
+        fs::create_dir_all(&archive).unwrap();
+
+        let template = crate::issue::create_issue(&vault, "Torn template", Some("body")).unwrap();
+        let line = |n: usize| {
+            let mut issue = template.clone();
+            issue.id = format!("NASK-{n:06}");
+            format!("{}\n", archive_line(&issue).unwrap())
+        };
+
+        // The pre-seal state: one segment holding records 0..6, the current
+        // holding 6..12.
+        fs::write(
+            archive.join("closed-2026-11-001.jsonl"),
+            (0..6).map(line).collect::<String>(),
+        )
+        .unwrap();
+        fs::write(
+            archive.join("closed.jsonl"),
+            (6..12).map(line).collect::<String>(),
+        )
+        .unwrap();
+        // The reader's listing, taken BEFORE the seal commits.
+        let stale = closed_log_in(&archive)
+            .0
+            .expect("the pre-seal log is discovered");
+        assert_eq!(stale.segments().len(), 1, "one segment before the seal");
+
+        // A seal commits: records 6..12 rename into a new segment, and the
+        // current is rewritten to a remainder holding one new record.
+        fs::write(
+            archive.join("closed-2026-11-002.jsonl"),
+            (6..12).map(line).collect::<String>(),
+        )
+        .unwrap();
+        fs::write(archive.join("closed.jsonl"), line(12)).unwrap();
+
+        // Folding through the STALE listing must still see all thirteen.
+        let effective = effective_records_in_log(&stale).unwrap();
+        let ids: Vec<&str> = effective.iter().map(|issue| issue.id.as_str()).collect();
+        assert_eq!(ids.len(), 13, "the gap would show as 7 records: {ids:?}");
+        for n in 6..12 {
+            let id = format!("NASK-{n:06}");
+            assert!(
+                ids.contains(&id.as_str()),
+                "{id} lives in the segment the stale listing never saw: {ids:?}"
+            );
+        }
+        // The same guard covers a mutation's resolve step.
+        assert!(
+            last_record_in_log(&stale, "NASK-000009").unwrap().is_some(),
+            "a record in the unseen segment still resolves"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The durability helper is a plain fsync: it works on a directory and
+    /// tolerates one that is gone.
+    #[test]
+    fn sync_dir_tolerates_a_missing_directory() {
+        let dir =
+            crate::test_support::scratch_path(format!("nask-archive-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        sync_dir(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        sync_dir(&dir).unwrap();
+    }
 }

@@ -408,6 +408,7 @@ fn additional_properties_false_sites_are_the_strict_blocks() {
     let expected: std::collections::BTreeSet<String> = [
         "",
         "archive",
+        "archive.segment",
         "conformance",
         "deps",
         "doc_sections.*",

@@ -28,12 +28,12 @@ archive:
   format: jsonl
   archive_statuses: [closed]
   hydrate_statuses: [open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed]
-  # The per-file byte bound of the closed logs: a write that would take the
-  # current file past it seals whole lines into ordered
-  # `closed-<YYYY>-<MM>-<NNN>.jsonl` segments first, so no file breaches the
-  # bound. A record larger than the bound is isolated in its own file and
-  # reported, never split. Sized so an editor with syntax highlighting and a
-  # pull-request diff view still render the file. 0 disables rotation (one
-  # unbounded log); any other value must be at least 4096.
+  # The per-file byte bound of the closed logs: a write past it seals
+  # ordered `closed-<YYYY>-<MM>-<NNN>.jsonl` segments first, so no file
+  # breaches the bound unless one record alone does — that record is kept
+  # whole and reported, never split. 0 disables rotation (one unbounded
+  # log); any other value must be at least 4096.
+  # Sized so an editor with syntax highlighting and a pull-request diff
+  # still render it.
   segment:
     max_bytes: 5242880

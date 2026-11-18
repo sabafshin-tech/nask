@@ -1283,6 +1283,16 @@ fn init_write_full_writes_archive_block() {
             "missing {fragment:?} in --write-full: {yaml}"
         );
     }
+    // The rotation bound is pinned LITERALLY, independent of the function
+    // that renders it: dropping the block from the generator must fail
+    // here, not silently keep both the golden and the generator green.
+    assert!(
+        yaml.contains("  segment:\n    max_bytes: 5242880\n"),
+        "--write-full must write the archive segment bound: {yaml}"
+    );
+    // ... and the written config resolves to the default bound.
+    let written = ArchiveConfig::load_from_config(&yaml).unwrap();
+    assert_eq!(written.segment_max_bytes, SEAL_BOUND);
     // Still no schema.yaml even with --write-full.
     assert!(
         !dir.join(".nask").join("schema.yaml").exists(),
@@ -5785,7 +5795,21 @@ fn a_record_larger_than_the_bound_is_isolated_and_reported() {
         .unwrap_or_else(|| panic!("the overflow must be reported: {findings:?}"));
     assert_eq!(overflow.id.as_deref(), Some(big_id));
     assert_eq!(overflow.path, archive_path(&vault, "closed.jsonl"));
-    assert!(overflow.detail.contains("4096"), "{}", overflow.detail);
+    let detail = &overflow.detail;
+    assert!(detail.contains("4096"), "{detail}");
+    assert!(
+        !detail.contains("  "),
+        "the operator-facing detail carries no runs of whitespace from a folded literal: \
+         {detail:?}"
+    );
+    assert!(
+        detail.contains("record") && detail.contains("cannot be split"),
+        "it says the RECORD is over the bound and cannot be split: {detail}"
+    );
+    assert!(
+        detail.contains("archive.segment.max_bytes"),
+        "it names the bound's key: {detail}"
+    );
 
     // The next write moves the oversized record into its own file: it is
     // isolated wherever it sits, never merged with a later record.
@@ -6050,22 +6074,24 @@ fn seal_names_segments_by_period_and_ordinal() {
     );
 
     // A restart mid-month keeps counting from the directory: the ordinals
-    // are derived, never remembered.
+    // are derived, never remembered. Its clock now reads an earlier month
+    // than the newest segment (the December seal wrote one), so the period
+    // is CLAMPED to December — a seal may never move the fold backwards.
     let restarted = Vault::discover(&vault.root).unwrap();
     write_log(&vault, "closed.jsonl", &lines);
     let after_restart =
         archive::seal_log(&restarted, &current, seal_at("2026-11-25T00:00:00Z")).unwrap();
-    assert_eq!(after_restart.period, "2026-11");
-    assert_eq!(after_restart.ordinals, vec![3]);
+    assert_eq!(after_restart.period, "2026-12");
+    assert_eq!(after_restart.ordinals, vec![2]);
     assert_eq!(
         after_restart.files,
-        vec![archive_path(&vault, "closed-2026-11-003.jsonl")]
+        vec![archive_path(&vault, "closed-2026-12-002.jsonl")]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]
-fn seal_ordinals_exhaust_loudly_naming_the_remedy() {
+fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
     let vault = temp_vault("seal-ordinal-exhausted");
     set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
     let template = create_and_close(&vault, "Exhausted template", "done");
@@ -6073,29 +6099,172 @@ fn seal_ordinals_exhaust_loudly_naming_the_remedy() {
     for ordinal in 1..=999 {
         fs::write(dir.join(format!("closed-2026-11-{ordinal:03}.jsonl")), "").unwrap();
     }
+
+    // A month's name space is full. A size bound must never refuse a write
+    // or lose a record: the append lands over the bound and reports it.
     let lines: Vec<String> = (0..8)
         .map(|n| fixture_line(&template, &format!("NASK-{n:06}"), 600))
         .collect();
     write_log(&vault, "closed.jsonl", &lines);
+    let overflow_line = fixture_line(&template, "NASK-exh001", 600);
+    append_closed_line(&vault, &overflow_line);
+    let current = archive_path(&vault, "closed.jsonl");
+    assert!(
+        fs::read_to_string(&current)
+            .unwrap()
+            .contains("NASK-exh001"),
+        "the write commits over the bound instead of failing"
+    );
+    // The seal's own report names the over-bound current: no ordinal is
+    // available, so nothing is sealed and everything stays in the file.
+    let report = archive::seal_log(&vault, &current, seal_at("2026-11-17T00:00:00Z")).unwrap();
+    assert!(
+        report.files.is_empty(),
+        "no ordinal is available, so no segment is created: {report:?}"
+    );
+    let overflow = report
+        .overflow
+        .iter()
+        .find(|overflow| overflow.path == current)
+        .unwrap_or_else(|| panic!("the over-bound current is reported: {report:?}"));
+    assert_eq!(overflow.bound, 4096);
+    assert!(
+        overflow.bytes > 4096,
+        "the file holds what could not be sealed plus the write: {overflow:?}"
+    );
+    assert!(
+        overflow.record_ids.iter().any(|id| id == "NASK-exh001"),
+        "the written record is named: {overflow:?}"
+    );
+    assert!(
+        fs::read_to_string(&current)
+            .unwrap()
+            .contains("NASK-exh001"),
+        "the record is on disk — nothing is refused, split or truncated"
+    );
+    assert!(
+        !dir.join("closed-2026-11-1000.jsonl").exists(),
+        "no wrapped name"
+    );
 
-    let error = archive::seal_log(
+    // The whole close flow commits too: the issue leaves issues/closed and
+    // its record exists in the archive, so `nask issue archive` never has a
+    // half-closed issue to recover.
+    let issue = create_and_close(&vault, "Degraded close", "done");
+    let markdown = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(
+        !markdown.exists(),
+        "the close compacted the markdown: {markdown:?}"
+    );
+    assert!(
+        archive::read_closed_archived(&vault, &issue.id)
+            .unwrap()
+            .is_some(),
+        "the record exists in the archive"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_backwards_clock_cannot_move_the_fold_backwards() {
+    let vault = temp_vault("seal-clock-rollback");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Clock template", "done");
+    let id = "NASK-clock1";
+    let current = archive_path(&vault, "closed.jsonl");
+
+    // The record's snapshot is sealed in DECEMBER.
+    let mut lines = vec![fixture_line(&template, id, 800)];
+    lines.extend((0..5).map(|n| fixture_line(&template, &format!("NASK-fill{n:02}"), 800)));
+    write_log(&vault, "closed.jsonl", &lines);
+    let first = archive::seal_log(&vault, &current, seal_at("2026-12-02T00:00:00Z")).unwrap();
+    assert_eq!(first.period, "2026-12");
+    assert_eq!(first.ordinals, vec![1]);
+
+    // A later comment delta arrives, and the clock has moved BACK a month.
+    let delta = archive::delta_line(
+        id,
+        "2026-12-03T00:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "a delta after the rollback".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    lines = vec![delta];
+    lines.extend((0..5).map(|n| fixture_line(&template, &format!("NASK-more{n:02}"), 800)));
+    write_log(&vault, "closed.jsonl", &lines);
+    let second = archive::seal_log(&vault, &current, seal_at("2026-11-20T00:00:00Z")).unwrap();
+
+    // The clamp: the seal continues the newest month present, never an
+    // older one that would sort before the snapshot's segment.
+    assert_eq!(
+        second.period, "2026-12",
+        "a backward clock may not emit an earlier period"
+    );
+    assert_eq!(second.ordinals, vec![2]);
+    assert_eq!(
+        second.files,
+        vec![archive_path(&vault, "closed-2026-12-002.jsonl")]
+    );
+
+    // And the fold is intact: the delta still resolves onto its snapshot.
+    let effective = archive::read_closed_archived(&vault, id)
+        .unwrap()
+        .expect("the record resolves across both segments");
+    assert!(
+        effective
+            .comments
+            .iter()
+            .any(|comment| comment.body.contains("a delta after the rollback")),
+        "the post-rollback delta still folds onto the record: {effective:?}"
+    );
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.kind == ArchiveFindingKind::OrphanDelta),
+        "no delta was orphaned by the rollback: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_log_reports_a_trailing_record_over_the_bound() {
+    let vault = temp_vault("seal-trailing-overflow");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Trailing template", "done");
+    let big = fixture_line(&template, "NASK-tail001", 5000);
+    write_log(&vault, "closed.jsonl", std::slice::from_ref(&big));
+
+    let report = archive::seal_log(
         &vault,
         &archive_path(&vault, "closed.jsonl"),
         seal_at("2026-11-17T00:00:00Z"),
     )
-    .expect_err("a wrapped name is never produced");
-    let message = error.to_string();
+    .unwrap();
     assert!(
-        message.contains("999"),
-        "the refusal names the ceiling: {message}"
+        !report.sealed_anything(),
+        "the single oversized record stays in the current: {report:?}"
     );
-    assert!(
-        message.contains("archive.segment.max_bytes"),
-        "the refusal names the remedy: {message}"
+    assert_eq!(
+        report.overflow.len(),
+        1,
+        "the exit path reports the breach instead of returning empty: {report:?}"
     );
-    assert!(
-        !dir.join("closed-2026-11-1000.jsonl").exists(),
-        "no wrapped name is written"
+    assert_eq!(
+        report.overflow[0].path,
+        archive_path(&vault, "closed.jsonl")
+    );
+    assert_eq!(report.overflow[0].bound, 4096);
+    assert_eq!(report.overflow[0].bytes, 5000);
+    assert_eq!(
+        report.overflow[0].record_ids,
+        vec!["NASK-tail001".to_string()]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
