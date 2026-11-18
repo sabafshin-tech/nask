@@ -426,6 +426,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
     entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
     entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
+    entry("archive.segment.max_bytes", ConfigDomain::Archive, ConfigKind::Int, Some("5242880"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096)"),
     // ── index / graph / gating / git links ──────────────────────────
     entry("index.auto", ConfigDomain::Index, ConfigKind::Bool, Some("true"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-refresh the FTS index before searches"),
     entry("graph.stale_policy", ConfigDomain::Graph, ConfigKind::Enum(&["rebuild", "notify", "off"]), Some("rebuild"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Graph cache staleness policy"),
@@ -569,6 +570,9 @@ pub struct EffectiveArchive {
     pub hydrate_statuses: Vec<String>,
     /// The dirty-ratio compaction trigger, when configured.
     pub compact_dirty_ratio: Option<f64>,
+    /// The per-file byte bound of the closed logs; `0` means rotation is
+    /// disabled (one unbounded log).
+    pub segment_max_bytes: u64,
 }
 
 /// The resolved gating set (tools section of [`EffectiveConfig`]).
@@ -1029,6 +1033,7 @@ fn effective_archive(vault: &Vault) -> Result<EffectiveArchive, ConfigError> {
         archive_statuses: as_strings(&config.archive_statuses),
         hydrate_statuses: as_strings(&config.hydrate_statuses),
         compact_dirty_ratio: config.compact_dirty_ratio,
+        segment_max_bytes: config.segment_max_bytes,
     })
 }
 

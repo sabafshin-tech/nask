@@ -142,6 +142,9 @@ pub struct ConfigArchiveDto {
     pub hydrate_statuses: Vec<String>,
     /// The dirty-ratio compaction trigger, when configured.
     pub compact_dirty_ratio: Option<f64>,
+    /// The maximum size in bytes of any single closed-log file; `0`
+    /// disables rotation.
+    pub segment_max_bytes: u64,
 }
 
 /// The resolved gating set.
@@ -281,6 +284,7 @@ impl From<&nask_core::config::EffectiveConfig> for ConfigEffectiveResult {
                 archive_statuses: effective.archive.archive_statuses.clone(),
                 hydrate_statuses: effective.archive.hydrate_statuses.clone(),
                 compact_dirty_ratio: effective.archive.compact_dirty_ratio,
+                segment_max_bytes: effective.archive.segment_max_bytes,
             },
             index_auto: effective.index_auto,
             graph_stale_policy: effective.graph_stale_policy.clone(),

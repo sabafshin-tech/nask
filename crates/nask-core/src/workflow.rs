@@ -776,15 +776,34 @@ pub fn default_config_fragment(machine: &StatusMachine) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!(
+    let mut fragment = format!(
         "{types}# Archive policy (config-driven): archive_statuses compact on write;\n\
          # hydrate_statuses may materialize to markdown on edit.\n\
          archive:\n  format: {}\n  archive_statuses: [{}]\n  hydrate_statuses: [{}]\n",
         config.format,
         join(&config.archive_statuses),
         join(&config.hydrate_statuses),
-    )
+    );
+    let _ = std::fmt::Write::write_fmt(
+        &mut fragment,
+        format_args!(
+            "{SEGMENT_COMMENT}  segment:\n    max_bytes: {}\n",
+            config.segment_max_bytes
+        ),
+    );
+    fragment
 }
+
+/// The `archive.segment:` comment of the written fragment. `default-config.yaml`
+/// carries this text BYTE-FOR-BYTE — the full-config fragment's byte-equality
+/// test is the contract, and a comment changed in one place only fails it.
+const SEGMENT_COMMENT: &str = "  # The per-file byte bound of the closed logs: a write past it seals\n  \
+     # ordered `closed-<YYYY>-<MM>-<NNN>.jsonl` segments first, so no file\n  \
+     # breaches the bound unless one record alone does — that record is kept\n  \
+     # whole and reported, never split. 0 disables rotation (one unbounded\n  \
+     # log); any other value must be at least 4096.\n  \
+     # Sized so an editor with syntax highlighting and a pull-request diff\n  \
+     # still render it.\n";
 
 /// The effective per-type machine of one configured issue type.
 ///

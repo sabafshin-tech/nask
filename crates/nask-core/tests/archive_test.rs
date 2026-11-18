@@ -829,13 +829,12 @@ fn assert_retired_key_route(err: &archive::ArchiveError, key: &str) {
         "must say it is retired: {message}"
     );
     assert!(
-        message.contains("byte-size rotation") && message.contains("unbounded"),
-        "must say rotation will bound each file once its key lands and that the log is \
-         unbounded until then: {message}"
+        message.contains("archive.segment.max_bytes") && message.contains("5242880"),
+        "must name the live bound that replaced it, with its default: {message}"
     );
     assert!(
-        !message.contains("archive.segment"),
-        "must not name a key this tree rejects in the replacement position: {message}"
+        message.contains("set it to 0"),
+        "must name the supported disabled form: {message}"
     );
     assert!(
         message.contains("nask vault doctor fix --only archive"),
@@ -1284,6 +1283,16 @@ fn init_write_full_writes_archive_block() {
             "missing {fragment:?} in --write-full: {yaml}"
         );
     }
+    // The rotation bound is pinned LITERALLY, independent of the function
+    // that renders it: dropping the block from the generator must fail
+    // here, not silently keep both the golden and the generator green.
+    assert!(
+        yaml.contains("  segment:\n    max_bytes: 5242880\n"),
+        "--write-full must write the archive segment bound: {yaml}"
+    );
+    // ... and the written config resolves to the default bound.
+    let written = ArchiveConfig::load_from_config(&yaml).unwrap();
+    assert_eq!(written.segment_max_bytes, SEAL_BOUND);
     // Still no schema.yaml even with --write-full.
     assert!(
         !dir.join(".nask").join("schema.yaml").exists(),
@@ -5449,6 +5458,854 @@ fn verify_accepts_the_logical_current_when_the_current_file_is_absent() {
     assert!(
         matches!(error, archive::ArchiveError::Usage(_)),
         "{error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// rotation at the append seam: `archive.segment.max_bytes`
+//
+// The bound is an invariant of the write seam, not a state a caller must
+// remember to check: any append that would take the current file past the
+// bound seals whole lines into ordered segments first. `0` is a
+// first-class disabled mode (one unbounded log, no segment ever created).
+// ---------------------------------------------------------------------------
+
+/// The default seal bound: sized for editor and diff-view renderability.
+const SEAL_BOUND: u64 = 5_242_880;
+
+/// Append one valid record through the public, lock-acquiring seam.
+fn append_closed_line(vault: &Vault, line: &str) {
+    nask_core::edit_batch::append_archive_line(vault, std::path::Path::new("closed.jsonl"), line)
+        .expect("the append seam accepts a valid record");
+}
+
+/// Every `closed*.jsonl` file of the vault's global archive in fold order
+/// (segments ascending, then the current) — a plain name sort, which is
+/// exactly the fold order the `-` separator guarantees.
+fn closed_files(vault: &Vault) -> Vec<std::path::PathBuf> {
+    let dir = vault.issues_dir().join(".archive");
+    let mut files: Vec<std::path::PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("closed") && name.to_ascii_lowercase().ends_with(".jsonl")
+                })
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A valid snapshot line whose canonical JSONL form is exactly
+/// `target_bytes` bytes including its terminating newline. Padding the
+/// body is byte-for-byte (ASCII, no escapes), so the target is hit
+/// exactly.
+fn fixture_line(template: &nask_core::issue::Issue, id: &str, target_bytes: u64) -> String {
+    let mut issue = template.clone();
+    issue.id = id.to_string();
+    let base = u64::try_from(archive::archive_line(&issue).unwrap().len()).unwrap() + 1;
+    assert!(
+        target_bytes > base,
+        "target {target_bytes} B must exceed the {base} B base line"
+    );
+    let pad = usize::try_from(target_bytes - base).unwrap();
+    issue.body.push_str(&"x".repeat(pad));
+    let line = archive::archive_line(&issue).unwrap();
+    assert_eq!(
+        u64::try_from(line.len()).unwrap() + 1,
+        target_bytes,
+        "the fixture line must be exactly its target size"
+    );
+    line
+}
+
+/// The effective record set of the closed archive as canonical lines —
+/// the fold identity a seal must never change.
+fn effective_lines(vault: &Vault) -> Vec<String> {
+    archive::closed_effective_records(vault)
+        .unwrap()
+        .iter()
+        .map(|issue| archive::archive_line(issue).unwrap())
+        .collect()
+}
+
+#[test]
+fn bound_zero_is_accepted() {
+    let config = ArchiveConfig::load_from_config("archive:\n  segment:\n    max_bytes: 0\n")
+        .expect("0 disables rotation and is a supported configuration");
+    assert_eq!(config.segment_max_bytes, 0);
+}
+
+#[test]
+fn bound_below_the_floor_is_rejected() {
+    for bound in [1, 4095] {
+        let error = ArchiveConfig::load_from_config(&format!(
+            "archive:\n  segment:\n    max_bytes: {bound}\n"
+        ))
+        .expect_err("a bound below one page is a typo-class value");
+        let message = error.to_string();
+        assert!(
+            message.contains("4096"),
+            "the refusal names the floor: {message}"
+        );
+        assert!(
+            message.contains(&format!("{bound}")),
+            "the refusal names the rejected value: {message}"
+        );
+    }
+    // The floor itself is valid.
+    let floor = ArchiveConfig::load_from_config("archive:\n  segment:\n    max_bytes: 4096\n")
+        .expect("4096 is the floor, and the floor is allowed");
+    assert_eq!(floor.segment_max_bytes, 4096);
+}
+
+#[test]
+fn default_segment_bound_is_five_mebibytes() {
+    let defaults = ArchiveConfig::load_from_config("version: \"1\"\nprefix: NASK\n").unwrap();
+    assert_eq!(defaults.segment_max_bytes, SEAL_BOUND);
+
+    // The key is strict about its shape: a negative, a float, a string, a
+    // list, and an unknown child all refuse loudly.
+    for bad in [
+        "archive:\n  segment:\n    max_bytes: -1\n",
+        "archive:\n  segment:\n    max_bytes: 1.5\n",
+        "archive:\n  segment:\n    max_bytes: nope\n",
+        "archive:\n  segment:\n    max_bytes: [1]\n",
+        "archive:\n  segment:\n    max_size: 4096\n",
+        "archive:\n  segment: nope\n",
+    ] {
+        assert!(
+            ArchiveConfig::load_from_config(bad).is_err(),
+            "{bad:?} must refuse loudly"
+        );
+    }
+}
+
+#[test]
+fn segment_bound_is_registered_and_in_the_schema() {
+    use nask_core::config::{self, ConfigDomain, ConfigKind, ConfigSetAbility, ConfigStrictness};
+    let entry = config::find_entry("archive.segment.max_bytes")
+        .expect("the bound is a registered archive key");
+    assert_eq!(entry.domain, ConfigDomain::Archive);
+    assert_eq!(entry.kind, ConfigKind::Int);
+    assert_eq!(entry.default, Some("5242880"));
+    assert_eq!(entry.strictness, ConfigStrictness::Fatal);
+    assert_eq!(entry.set_ability, ConfigSetAbility::Set);
+
+    let schema = nask_core::editor::nask_yaml_json_schema();
+    let segment = &schema["properties"]["archive"]["properties"]["segment"];
+    assert_eq!(segment["type"], "object");
+    assert_eq!(segment["additionalProperties"], false);
+    let bound = &segment["properties"]["max_bytes"];
+    assert_eq!(
+        bound["anyOf"],
+        serde_json::json!([
+            {"const": 0},
+            {"type": "integer", "minimum": 4096},
+        ]),
+        "the schema admits exactly the two supported forms: {bound}"
+    );
+
+    // Both first-class modes load, and the effective view carries the
+    // resolved bound.
+    let vault = temp_vault("segment-schema");
+    for (yaml, expected) in [
+        ("archive:\n  segment:\n    max_bytes: 0\n", 0),
+        ("archive:\n  segment:\n    max_bytes: 4096\n", 4096),
+        ("archive:\n  segment:\n    max_bytes: 5242880\n", 5_242_880),
+    ] {
+        set_archive_config(&vault, yaml.trim_end());
+        let findings = nask_core::config::validate_text(&vault, yaml, &[]);
+        assert!(
+            findings.is_empty(),
+            "{yaml:?} must validate cleanly: {findings:?}"
+        );
+        let effective = nask_core::config::effective(&vault, &[], &[]).unwrap();
+        assert_eq!(effective.archive.segment_max_bytes, expected);
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_keeps_every_file_at_or_under_the_bound() {
+    let vault = temp_vault("seal-bound");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Seal template", "done");
+    fs::write(archive_path(&vault, "closed.jsonl"), "").unwrap();
+
+    // 120 lines of 300 B: ~36 KB, far past a 4096 B bound.
+    let mut expected = String::new();
+    for n in 0..120 {
+        let line = fixture_line(&template, &format!("NASK-{n:06}"), 600);
+        expected.push_str(&line);
+        expected.push('\n');
+        append_closed_line(&vault, &line);
+    }
+
+    let files = closed_files(&vault);
+    assert!(
+        files.len() > 2,
+        "a 4096 B bound on 36 KB of records must have sealed segments: {files:?}"
+    );
+    for file in &files {
+        let bytes = fs::metadata(file).unwrap().len();
+        assert!(
+            bytes <= 4096,
+            "{} is {bytes} B, over the 4096 B bound",
+            file.display()
+        );
+    }
+    // Fold order — segments ascending, then the current — still carries
+    // every line, in order, with nothing split or lost.
+    let mut actual = String::new();
+    for file in &files {
+        actual.push_str(&fs::read_to_string(file).unwrap());
+    }
+    assert_eq!(actual, expected, "the sealed log set is byte-preserving");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rotation_disabled_keeps_one_unbounded_log() {
+    let vault = temp_vault("seal-off");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 0");
+    let template = create_and_close(&vault, "Off template", "done");
+
+    // A current file well past the default bound: `0` means no bound.
+    let lines: Vec<String> = (0..700)
+        .map(|n| fixture_line(&template, &format!("NASK-{n:06}"), 9000))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+    let before = fs::metadata(archive_path(&vault, "closed.jsonl"))
+        .unwrap()
+        .len();
+    assert!(before > SEAL_BOUND, "the fixture is over the default bound");
+
+    append_closed_line(&vault, &fixture_line(&template, "NASK-off001", 600));
+
+    let files = closed_files(&vault);
+    assert_eq!(
+        files,
+        vec![archive_path(&vault, "closed.jsonl")],
+        "0 disables rotation: no segment is ever created"
+    );
+    let after = fs::metadata(archive_path(&vault, "closed.jsonl"))
+        .unwrap()
+        .len();
+    assert!(
+        after > before && after > SEAL_BOUND,
+        "one file grows as large as it needs to: {before} -> {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rotation_enabled_after_off_seals_on_the_next_write() {
+    let vault = temp_vault("seal-on-after-off");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 0");
+    let template = create_and_close(&vault, "Enable template", "done");
+    fs::write(archive_path(&vault, "closed.jsonl"), "").unwrap();
+
+    for n in 0..60 {
+        append_closed_line(
+            &vault,
+            &fixture_line(&template, &format!("NASK-{n:06}"), 600),
+        );
+    }
+    assert_eq!(
+        closed_files(&vault).len(),
+        1,
+        "rotation off: the log is the one current file"
+    );
+
+    // Flip the bound on: the NEXT write is bounded, with no other trigger.
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    append_closed_line(&vault, &fixture_line(&template, "NASK-late01", 600));
+
+    let files = closed_files(&vault);
+    assert!(
+        files.len() > 1,
+        "the next write seals the over-bound current: {files:?}"
+    );
+    assert!(
+        files.iter().any(|file| file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("closed-"))),
+        "a segment was created: {files:?}"
+    );
+    for file in &files {
+        let bytes = fs::metadata(file).unwrap().len();
+        assert!(bytes <= 4096, "{} is {bytes} B", file.display());
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_record_larger_than_the_bound_is_isolated_and_reported() {
+    let vault = temp_vault("seal-overflow");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Overflow template", "done");
+    fs::write(archive_path(&vault, "closed.jsonl"), "").unwrap();
+
+    let normal = fixture_line(&template, "NASK-norm01", 600);
+    append_closed_line(&vault, &normal);
+    let big_id = "NASK-big001";
+    let big = fixture_line(&template, big_id, 5000);
+    append_closed_line(&vault, &big);
+
+    // The oversized record is isolated in the current file — never split,
+    // never truncated: exactly one intact line.
+    let current = fs::read_to_string(archive_path(&vault, "closed.jsonl")).unwrap();
+    assert_eq!(
+        current.lines().count(),
+        1,
+        "the oversized record is alone in the current: {current:?}"
+    );
+    assert_eq!(current.lines().next(), Some(big.as_str()));
+    assert!(
+        u64::try_from(current.len()).unwrap() > 4096,
+        "the isolated file legitimately exceeds the bound"
+    );
+    // The line before it was sealed, not lost.
+    let segments: Vec<std::path::PathBuf> = closed_files(&vault)
+        .into_iter()
+        .filter(|path| path.file_name().and_then(|name| name.to_str()) != Some("closed.jsonl"))
+        .collect();
+    assert_eq!(
+        segments.len(),
+        1,
+        "the small record was sealed alone: {segments:?}"
+    );
+    let segment = fs::read_to_string(&segments[0]).unwrap();
+    assert_eq!(segment.lines().count(), 1);
+    assert!(segment.contains("NASK-norm01"));
+
+    // Reported: the record-level overflow finding names the file, the
+    // record, and the bound.
+    let findings = archive::archive_findings(&vault).unwrap();
+    let overflow = findings
+        .iter()
+        .find(|finding| finding.kind == ArchiveFindingKind::SegmentOverflow)
+        .unwrap_or_else(|| panic!("the overflow must be reported: {findings:?}"));
+    assert_eq!(overflow.id.as_deref(), Some(big_id));
+    assert_eq!(overflow.path, archive_path(&vault, "closed.jsonl"));
+    let detail = &overflow.detail;
+    assert!(detail.contains("4096"), "{detail}");
+    assert!(
+        !detail.contains("  "),
+        "the operator-facing detail carries no runs of whitespace from a folded literal: \
+         {detail:?}"
+    );
+    assert!(
+        detail.contains("record") && detail.contains("cannot be split"),
+        "it says the RECORD is over the bound and cannot be split: {detail}"
+    );
+    assert!(
+        detail.contains("archive.segment.max_bytes"),
+        "it names the bound's key: {detail}"
+    );
+    // One indivisible record is the RECORD-level case only: exactly one
+    // finding for the current, and it names the record — no file-level
+    // duplicate of the same fact.
+    let current_findings: Vec<&archive::ArchiveFinding> = findings
+        .iter()
+        .filter(|finding| {
+            finding.kind == ArchiveFindingKind::SegmentOverflow
+                && finding.path == archive_path(&vault, "closed.jsonl")
+        })
+        .collect();
+    assert_eq!(
+        current_findings.len(),
+        1,
+        "one record, one finding: {current_findings:?}"
+    );
+    assert_eq!(current_findings[0].id.as_deref(), Some(big_id));
+
+    // The next write moves the oversized record into its own file: it is
+    // isolated wherever it sits, never merged with a later record.
+    append_closed_line(&vault, &fixture_line(&template, "NASK-after1", 600));
+    let oversized: Vec<std::path::PathBuf> = closed_files(&vault)
+        .into_iter()
+        .filter(|path| {
+            fs::read_to_string(path)
+                .is_ok_and(|text| text.contains(big_id) && text.lines().count() == 1)
+        })
+        .collect();
+    assert_eq!(
+        oversized.len(),
+        1,
+        "the oversized record is alone in exactly one file: {:?}",
+        closed_files(&vault)
+    );
+    assert!(
+        fs::read_to_string(archive_path(&vault, "closed.jsonl"))
+            .unwrap()
+            .contains("NASK-after1"),
+        "the later record landed in the current file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_crash_between_chunk_and_current_leaves_a_duplicate_superset_and_converges() {
+    let vault = temp_vault("seal-crash");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Crash template", "done");
+
+    // A small durable record set, and the bytes a crash would leave
+    // behind: the segments renamed, the current not yet replaced.
+    let lines: Vec<String> = (0..40)
+        .map(|n| fixture_line(&template, &format!("NASK-{n:06}"), 600))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+    let pre_seal = fs::read(archive_path(&vault, "closed.jsonl")).unwrap();
+    let fold_before = effective_lines(&vault);
+
+    // The clean run: one append triggers the seal.
+    let clean_extra = fixture_line(&template, "NASK-extra1", 600);
+    append_closed_line(&vault, &clean_extra);
+    let fold_after_clean = effective_lines(&vault);
+    assert_ne!(
+        fold_before, fold_after_clean,
+        "the appended record joined the fold"
+    );
+
+    // The crash interleaving: every chunk is present, the current still
+    // holds the whole pre-seal content (duplicate superset).
+    fs::write(archive_path(&vault, "closed.jsonl"), &pre_seal).unwrap();
+    let duplicates = closed_files(&vault);
+    assert!(duplicates.len() > 1, "chunks exist beside the current");
+    assert_eq!(
+        effective_lines(&vault),
+        fold_before,
+        "the current is last in fold order, so its copies win: the fold is unchanged"
+    );
+
+    // Convergence: the retried write seals again and lands the same fold.
+    append_closed_line(&vault, &clean_extra);
+    assert_eq!(
+        effective_lines(&vault),
+        fold_after_clean,
+        "a re-run converges on the same effective record set"
+    );
+    for file in closed_files(&vault) {
+        let bytes = fs::metadata(&file).unwrap().len();
+        assert!(bytes <= 4096, "{} is {bytes} B", file.display());
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_emits_no_journal_ops() {
+    let vault = temp_vault("seal-no-journal");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Journal template", "done");
+    let pending = vault.root.join(".nask").join("index").join("pending.json");
+    let _ = fs::remove_file(&pending);
+
+    for n in 0..40 {
+        append_closed_line(
+            &vault,
+            &fixture_line(&template, &format!("NASK-{n:06}"), 600),
+        );
+    }
+    assert!(
+        closed_files(&vault).len() > 1,
+        "the fixture sealed at least once"
+    );
+    assert!(
+        !pending.exists(),
+        "a seal changes no effective record, so it emits no journal op: {}",
+        fs::read_to_string(&pending).unwrap_or_default()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_preserves_the_effective_record_set() {
+    let vault = temp_vault("seal-fold-preserved");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Fold template", "done");
+
+    // Snapshot + deltas per id, interleaved so at least one chain spans
+    // the seal boundary.
+    let mut lines: Vec<String> = Vec::new();
+    for n in 0..6 {
+        let id = format!("NASK-{n:06}");
+        lines.push(fixture_line(&template, &id, 800));
+        lines.push(delta_fn(
+            &archive::DeltaAction::CommentAdd {
+                body: "sealed comment".to_string(),
+                author: "tester".to_string(),
+                reply_to: None,
+            },
+            &id,
+            "2026-08-05T01:00:00Z",
+        ));
+        lines.push(fixture_line(&template, &id, 800));
+    }
+    write_log(&vault, "closed.jsonl", &lines);
+    let before = effective_lines(&vault);
+
+    // One append crosses the bound and seals the whole file.
+    append_closed_line(&vault, &fixture_line(&template, "NASK-push01", 600));
+
+    let files = closed_files(&vault);
+    assert!(files.len() > 2, "the log spans several files: {files:?}");
+    let after: Vec<String> = archive::closed_effective_records(&vault)
+        .unwrap()
+        .iter()
+        .filter(|issue| issue.id != "NASK-push01")
+        .map(|issue| archive::archive_line(issue).unwrap())
+        .collect();
+    assert_eq!(
+        after, before,
+        "every id resolves to the same effective record after the seal"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A seal's UTC instant for the deterministic `seal_log` entry point.
+fn seal_at(stamp: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(stamp)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+}
+
+/// A log shaped like the live archive: 1099 lines / 10,677,728 bytes split
+/// 629 / 459 / 11 at a 5 MiB bound, with the exact chunk byte totals the
+/// design measured (5,237,878 + 5,109,792 + 330,058).
+fn write_live_shaped_log(vault: &Vault, template: &nask_core::issue::Issue) -> String {
+    let mut sizes: Vec<u64> = Vec::with_capacity(1099);
+    // 629 lines / 5,237,878 B — the next chunk line would not fit.
+    sizes.extend(std::iter::repeat_n(8_328, 628));
+    sizes.push(7_894);
+    // 459 lines / 5,109,792 B.
+    sizes.extend(std::iter::repeat_n(11_134, 458));
+    sizes.push(10_420);
+    // 11 lines / 330,058 B, led by a line large enough that the chunker
+    // must close the second segment instead of packing it.
+    sizes.push(140_000);
+    sizes.extend(std::iter::repeat_n(19_006, 9));
+    sizes.push(19_004);
+    assert_eq!(sizes.len(), 1099);
+    assert_eq!(sizes.iter().sum::<u64>(), 10_677_728);
+
+    let mut text = String::new();
+    for (index, size) in sizes.into_iter().enumerate() {
+        text.push_str(&fixture_line(template, &format!("NASK-{index:06}"), size));
+        text.push('\n');
+    }
+    write_log(
+        vault,
+        "closed.jsonl",
+        &text.lines().map(str::to_string).collect::<Vec<_>>(),
+    );
+    text
+}
+
+#[test]
+fn seal_splits_an_oversized_current_into_ordered_chunks() {
+    let vault = temp_vault("seal-split");
+    let template = create_and_close(&vault, "Split template", "done");
+    let original = write_live_shaped_log(&vault, &template);
+
+    let current = archive_path(&vault, "closed.jsonl");
+    let report = archive::seal_log(&vault, &current, seal_at("2026-11-17T12:00:00Z")).unwrap();
+    assert_eq!(report.period, "2026-11");
+    assert_eq!(report.ordinals, vec![1, 2]);
+    assert_eq!(report.lines, 629 + 459);
+    assert_eq!(report.bytes, 5_237_878 + 5_109_792);
+    assert!(report.overflow.is_empty(), "{:?}", report.overflow);
+
+    let first = archive_path(&vault, "closed-2026-11-001.jsonl");
+    let second = archive_path(&vault, "closed-2026-11-002.jsonl");
+    assert_eq!(report.files, vec![first.clone(), second.clone()]);
+    assert_eq!(fs::metadata(&first).unwrap().len(), 5_237_878);
+    assert_eq!(fs::read_to_string(&first).unwrap().lines().count(), 629);
+    assert_eq!(fs::metadata(&second).unwrap().len(), 5_109_792);
+    assert_eq!(fs::read_to_string(&second).unwrap().lines().count(), 459);
+    assert_eq!(fs::metadata(&current).unwrap().len(), 330_058);
+    assert_eq!(fs::read_to_string(&current).unwrap().lines().count(), 11);
+
+    // Byte total preserved, fold order preserved, nothing over the bound.
+    let files = closed_files(&vault);
+    let mut rebuilt = String::new();
+    let mut total = 0u64;
+    for file in &files {
+        let bytes = fs::metadata(file).unwrap().len();
+        assert!(bytes <= SEAL_BOUND, "{} is {bytes} B", file.display());
+        total += bytes;
+        rebuilt.push_str(&fs::read_to_string(file).unwrap());
+    }
+    assert_eq!(total, 10_677_728, "the byte total is preserved exactly");
+    assert_eq!(rebuilt, original, "the ordered log set is byte-preserving");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_names_segments_by_period_and_ordinal() {
+    let vault = temp_vault("seal-ordinals");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Ordinal template", "done");
+    // The records carry the template's close date (2026-08-04); the
+    // segment period must be the SEAL's UTC month, not theirs.
+    let lines: Vec<String> = (0..8)
+        .map(|n| fixture_line(&template, &format!("NASK-{n:06}"), 600))
+        .collect();
+    let current = archive_path(&vault, "closed.jsonl");
+
+    let seal = |stamp: &str| {
+        write_log(&vault, "closed.jsonl", &lines);
+        archive::seal_log(&vault, &current, seal_at(stamp)).unwrap()
+    };
+
+    let november = seal("2026-11-05T00:00:00Z");
+    assert_eq!(november.period, "2026-11");
+    assert_eq!(november.ordinals, vec![1]);
+    assert_eq!(
+        november.files,
+        vec![archive_path(&vault, "closed-2026-11-001.jsonl")]
+    );
+
+    let later_in_november = seal("2026-11-20T00:00:00Z");
+    assert_eq!(later_in_november.ordinals, vec![2]);
+    assert_eq!(
+        later_in_november.files,
+        vec![archive_path(&vault, "closed-2026-11-002.jsonl")]
+    );
+
+    let december = seal("2026-12-01T00:00:00Z");
+    assert_eq!(december.period, "2026-12");
+    assert_eq!(december.ordinals, vec![1], "a new month starts at 001");
+    assert_eq!(
+        december.files,
+        vec![archive_path(&vault, "closed-2026-12-001.jsonl")]
+    );
+
+    // A restart mid-month keeps counting from the directory: the ordinals
+    // are derived, never remembered. Its clock now reads an earlier month
+    // than the newest segment (the December seal wrote one), so the period
+    // is CLAMPED to December — a seal may never move the fold backwards.
+    let restarted = Vault::discover(&vault.root).unwrap();
+    write_log(&vault, "closed.jsonl", &lines);
+    let after_restart =
+        archive::seal_log(&restarted, &current, seal_at("2026-11-25T00:00:00Z")).unwrap();
+    assert_eq!(after_restart.period, "2026-12");
+    assert_eq!(after_restart.ordinals, vec![2]);
+    assert_eq!(
+        after_restart.files,
+        vec![archive_path(&vault, "closed-2026-12-002.jsonl")]
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
+    let vault = temp_vault("seal-ordinal-exhausted");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Exhausted template", "done");
+    let dir = vault.issues_dir().join(".archive");
+    for ordinal in 1..=999 {
+        fs::write(dir.join(format!("closed-2026-11-{ordinal:03}.jsonl")), "").unwrap();
+    }
+
+    // A month's name space is full. A size bound must never refuse a write
+    // or lose a record: the append lands over the bound and reports it.
+    let lines: Vec<String> = (0..8)
+        .map(|n| fixture_line(&template, &format!("NASK-{n:06}"), 600))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+    let overflow_line = fixture_line(&template, "NASK-exh001", 600);
+    append_closed_line(&vault, &overflow_line);
+    let current = archive_path(&vault, "closed.jsonl");
+    assert!(
+        fs::read_to_string(&current)
+            .unwrap()
+            .contains("NASK-exh001"),
+        "the write commits over the bound instead of failing"
+    );
+    // The seal's own report names the over-bound current: no ordinal is
+    // available, so nothing is sealed and everything stays in the file.
+    let report = archive::seal_log(&vault, &current, seal_at("2026-11-17T00:00:00Z")).unwrap();
+    assert!(
+        report.files.is_empty(),
+        "no ordinal is available, so no segment is created: {report:?}"
+    );
+    let overflow = report
+        .overflow
+        .iter()
+        .find(|overflow| overflow.path == current)
+        .unwrap_or_else(|| panic!("the over-bound current is reported: {report:?}"));
+    assert_eq!(overflow.bound, 4096);
+    assert!(
+        overflow.bytes > 4096,
+        "the file holds what could not be sealed plus the write: {overflow:?}"
+    );
+    assert!(
+        overflow.record_ids.iter().any(|id| id == "NASK-exh001"),
+        "the written record is named: {overflow:?}"
+    );
+    assert!(
+        fs::read_to_string(&current)
+            .unwrap()
+            .contains("NASK-exh001"),
+        "the record is on disk — nothing is refused, split or truncated"
+    );
+    assert!(
+        !dir.join("closed-2026-11-1000.jsonl").exists(),
+        "no wrapped name"
+    );
+
+    // ... and the violation is no longer silent: the structural scan
+    // reports the over-bound FILE. No individual record is over the bound
+    // here, so this is the file-level half of SegmentOverflow — the state
+    // the degraded seal leaves.
+    let findings = archive::archive_findings(&vault).unwrap();
+    let file_level = findings
+        .iter()
+        .find(|finding| {
+            finding.kind == ArchiveFindingKind::SegmentOverflow
+                && finding.path == current
+                && finding.id.is_none()
+                && finding.line == 0
+        })
+        .unwrap_or_else(|| panic!("the over-bound file is reported: {findings:?}"));
+    assert!(
+        file_level.detail.contains("4096"),
+        "the file-level finding names the bound: {}",
+        file_level.detail
+    );
+    assert!(
+        !file_level.detail.contains("  "),
+        "and carries no folded-literal whitespace: {:?}",
+        file_level.detail
+    );
+
+    // The whole close flow commits too: the issue leaves issues/closed and
+    // its record exists in the archive, so `nask issue archive` never has a
+    // half-closed issue to recover.
+    let issue = create_and_close(&vault, "Degraded close", "done");
+    let markdown = vault
+        .issues_dir()
+        .join("closed")
+        .join(format!("{}-{}.md", issue.id, issue.slug));
+    assert!(
+        !markdown.exists(),
+        "the close compacted the markdown: {markdown:?}"
+    );
+    assert!(
+        archive::read_closed_archived(&vault, &issue.id)
+            .unwrap()
+            .is_some(),
+        "the record exists in the archive"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_backwards_clock_cannot_move_the_fold_backwards() {
+    let vault = temp_vault("seal-clock-rollback");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Clock template", "done");
+    let id = "NASK-clock1";
+    let current = archive_path(&vault, "closed.jsonl");
+
+    // The record's snapshot is sealed in DECEMBER.
+    let mut lines = vec![fixture_line(&template, id, 800)];
+    lines.extend((0..5).map(|n| fixture_line(&template, &format!("NASK-fill{n:02}"), 800)));
+    write_log(&vault, "closed.jsonl", &lines);
+    let first = archive::seal_log(&vault, &current, seal_at("2026-12-02T00:00:00Z")).unwrap();
+    assert_eq!(first.period, "2026-12");
+    assert_eq!(first.ordinals, vec![1]);
+
+    // A later comment delta arrives, and the clock has moved BACK a month.
+    let delta = archive::delta_line(
+        id,
+        "2026-12-03T00:00:00Z",
+        &archive::DeltaAction::CommentAdd {
+            body: "a delta after the rollback".to_string(),
+            author: "tester".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap();
+    lines = vec![delta];
+    lines.extend((0..5).map(|n| fixture_line(&template, &format!("NASK-more{n:02}"), 800)));
+    write_log(&vault, "closed.jsonl", &lines);
+    let second = archive::seal_log(&vault, &current, seal_at("2026-11-20T00:00:00Z")).unwrap();
+
+    // The clamp: the seal continues the newest month present, never an
+    // older one that would sort before the snapshot's segment.
+    assert_eq!(
+        second.period, "2026-12",
+        "a backward clock may not emit an earlier period"
+    );
+    assert_eq!(second.ordinals, vec![2]);
+    assert_eq!(
+        second.files,
+        vec![archive_path(&vault, "closed-2026-12-002.jsonl")]
+    );
+
+    // And the fold is intact: the delta still resolves onto its snapshot.
+    let effective = archive::read_closed_archived(&vault, id)
+        .unwrap()
+        .expect("the record resolves across both segments");
+    assert!(
+        effective
+            .comments
+            .iter()
+            .any(|comment| comment.body.contains("a delta after the rollback")),
+        "the post-rollback delta still folds onto the record: {effective:?}"
+    );
+    let findings = archive::archive_findings(&vault).unwrap();
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.kind == ArchiveFindingKind::OrphanDelta),
+        "no delta was orphaned by the rollback: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn seal_log_reports_a_trailing_record_over_the_bound() {
+    let vault = temp_vault("seal-trailing-overflow");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Trailing template", "done");
+    let big = fixture_line(&template, "NASK-tail001", 5000);
+    write_log(&vault, "closed.jsonl", std::slice::from_ref(&big));
+
+    let report = archive::seal_log(
+        &vault,
+        &archive_path(&vault, "closed.jsonl"),
+        seal_at("2026-11-17T00:00:00Z"),
+    )
+    .unwrap();
+    assert!(
+        !report.sealed_anything(),
+        "the single oversized record stays in the current: {report:?}"
+    );
+    assert_eq!(
+        report.overflow.len(),
+        1,
+        "the exit path reports the breach instead of returning empty: {report:?}"
+    );
+    assert_eq!(
+        report.overflow[0].path,
+        archive_path(&vault, "closed.jsonl")
+    );
+    assert_eq!(report.overflow[0].bound, 4096);
+    assert_eq!(report.overflow[0].bytes, 5000);
+    assert_eq!(
+        report.overflow[0].record_ids,
+        vec!["NASK-tail001".to_string()]
     );
     fs::remove_dir_all(&vault.root).ok();
 }

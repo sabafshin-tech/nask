@@ -592,7 +592,7 @@ fn a_retired_archive_key_is_refused_with_its_retirement_route() {
         let message = err.to_string();
         assert!(message.contains("is retired"), "{key}: {message}");
         assert!(
-            message.contains("byte-size rotation"),
+            message.contains("archive.segment.max_bytes"),
             "{key}: the route explains the replacement: {message}"
         );
         assert!(
