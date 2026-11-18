@@ -40,7 +40,6 @@ jobs:
               - 'xtask/**'
               - 'scripts/**'
               - 'wiki/**'
-              - 'README.md'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -51,6 +50,8 @@ jobs:
               - 'mise.toml'
               - 'mise.lock'
               - '!crates/**/CHANGELOG.md'
+            readme:
+              - 'README.md'
       - name: Format
         if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all -- --check
@@ -63,3 +64,6 @@ jobs:
       - name: Test
         if: steps.changes.outputs.rust == 'true'
         run: cargo test --workspace --locked --no-fail-fast
+      - name: README tests
+        if: steps.changes.outputs.rust != 'true' && steps.changes.outputs.readme == 'true'
+        run: cargo test -p nask --test vocabulary_gate_test --test cli_help_snapshot --locked
