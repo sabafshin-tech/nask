@@ -24331,11 +24331,12 @@ fn edit_anchor_only_reaches_the_per_class_counters() {
     fs::remove_dir_all(&dir).ok();
 }
 
-// doctor archive-compaction hygiene: `doctor --fix` runs compaction when
-// a closed log's dirty ratio exceeds `archive.compact_dirty_ratio`, and
-// leaves a below-threshold log untouched. Core seam covered in nask-core
-// archive_test.rs; these prove
-// the doctor wiring end to end.
+// doctor archive-compaction hygiene: `doctor --fix` runs compaction when a
+// closed log carries superseded records — whether the set dirty ratio
+// exceeds `archive.compact_dirty_ratio` or not — and leaves a log with
+// nothing to reclaim untouched. Core seam covered in nask-core
+// archive_test.rs and doctor_test.rs; these prove the doctor wiring end to
+// end.
 // ---------------------------------------------------------------------------
 
 /// Append `archive.compact_dirty_ratio` to a freshly-initialized vault's
@@ -24498,24 +24499,44 @@ fn doctor_fix_compacts_archive_when_dirty_ratio_exceeds_threshold() {
 }
 
 #[test]
-fn doctor_fix_does_not_compact_archive_below_the_dirty_ratio_threshold() {
+fn doctor_fix_compacts_a_below_threshold_archive_with_superseded_records() {
     let dir = temp_dir("doctor-archive-compact-below");
     init_ok(&dir);
-    // Threshold 0.9; the same 2/3-dirty log (0.667) is below it.
+    // Threshold 0.9 keeps the same 2/3-dirty ratio below the compaction
+    // threshold. The superseded snapshots are the reclaim term, so the
+    // repair chops them regardless of the ratio.
     cli_set_archive_dirty_ratio(&dir, 0.9);
-    cli_seed_superseded_archive(&dir, 3);
+    let id = cli_seed_superseded_archive(&dir, 3);
     let before = cli_closed_archive_lines(&dir);
     assert_eq!(before.len(), 3);
 
-    let _fix = nask()
+    let fix = nask()
         .current_dir(&dir)
         .args(["vault", "doctor", "fix"])
         .output()
         .unwrap();
+    let fix_report = {
+        let mut r = String::from_utf8_lossy(&fix.stdout).to_string();
+        r.push_str(&String::from_utf8_lossy(&fix.stderr));
+        r
+    };
+    assert!(
+        fix.status.success(),
+        "doctor --fix must succeed on a repairable archive: {fix_report}"
+    );
+    assert!(
+        fix_report.contains("archive compact:"),
+        "the repair names the compaction: {fix_report}"
+    );
     let after = cli_closed_archive_lines(&dir);
     assert_eq!(
-        after, before,
-        "below-threshold log must be byte-identical after doctor --fix"
+        after.len(),
+        1,
+        "the superseded snapshots are reclaimed below the ratio: {after:?}"
+    );
+    assert!(
+        after[0].contains(&id),
+        "the surviving snapshot must carry the id: {after:?}"
     );
     fs::remove_dir_all(&dir).ok();
 }

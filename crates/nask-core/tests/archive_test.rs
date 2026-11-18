@@ -6309,3 +6309,249 @@ fn seal_log_reports_a_trailing_record_over_the_bound() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Set-scoped compaction: one decision per logical log
+// ---------------------------------------------------------------------------
+
+/// A comment delta for `id`, folding onto a snapshot in an earlier file.
+fn comment_delta(id: &str, at: &str) -> String {
+    archive::delta_line(
+        id,
+        at,
+        &archive::DeltaAction::CommentAdd {
+            body: "a note".to_string(),
+            author: "sabafshin".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap()
+}
+
+/// The one logical closed log of `vault` (the global `.archive/`).
+fn global_closed_log(vault: &Vault) -> archive::ClosedLog {
+    let mut logs = archive::all_closed_logs(vault);
+    assert_eq!(logs.len(), 1, "the fixture holds one closed log: {logs:?}");
+    logs.remove(0)
+}
+
+#[test]
+fn dirty_ratio_in_log_is_set_scoped() {
+    let vault = temp_vault("set-ratio");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Ratio template", "done");
+    let snapshots: Vec<String> = ["A", "B", "C", "D"]
+        .iter()
+        .map(|suffix| fixture_line(&template, &format!("NASK-set0000{suffix}"), 600))
+        .collect();
+    // The snapshots live in one segment; a following segment carries a
+    // single delta for one of them — the delta-only file the per-file
+    // ratio reads as 1.000 dirty.
+    write_log(&vault, "closed-2026-10-001.jsonl", &snapshots);
+    write_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[comment_delta("NASK-set0000A", "2026-11-02T00:00:00Z")],
+    );
+    // The close flow left the template's own snapshot in the current; the
+    // fixture owns the whole set, so clear it.
+    write_log(&vault, "closed.jsonl", &[]);
+
+    let delta_only = archive_path(&vault, "closed-2026-11-001.jsonl");
+    assert!(
+        (archive::dirty_ratio(&delta_only).unwrap() - 1.0).abs() < 1e-9,
+        "the per-file ratio reads the delta-only segment as fully dirty"
+    );
+
+    let log = global_closed_log(&vault);
+    assert_eq!(log.segments().len(), 2);
+    let ratio = archive::dirty_ratio_in_log(&log).unwrap();
+    assert!(
+        (ratio - 0.2).abs() < 1e-9,
+        "the set ratio counts one dirty line out of five, got {ratio}"
+    );
+    let threshold = archive::doctor_compact_threshold(&ArchiveConfig::default());
+    assert!(
+        ratio <= threshold,
+        "one delta in a snapshot set is not a compaction signal: {ratio} vs {threshold}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_state_reports_superseded_lines_at_a_low_ratio() {
+    let vault = temp_vault("state-superseded");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "State template", "done");
+    let line = |id: &str| fixture_line(&template, id, 600);
+    // One superseded snapshot among six lines: the ratio is 1/6, far below
+    // the 0.5 threshold, and the chop would drop exactly that line.
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            line("NASK-st0001"),
+            line("NASK-st0001"),
+            line("NASK-st0002"),
+            line("NASK-st0003"),
+            line("NASK-st0004"),
+            line("NASK-st0005"),
+        ],
+    );
+    let state = archive::archive_state(&vault, &vault.archive_config().unwrap()).unwrap();
+    assert_eq!(state.logs.len(), 1, "{state:?}");
+    let state = &state.logs[0];
+    assert_eq!(state.superseded_lines, 1, "the chop drops one line");
+    assert!(state.superseded_due(), "the reclaim term fires");
+    assert!(
+        !state.ratio_due(),
+        "one superseded line in six is under the threshold: {} vs {}",
+        state.dirty_ratio,
+        state.threshold
+    );
+    assert!(
+        state.due(),
+        "the reclaim term alone is a total-trigger match"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_log_leaves_an_unchanged_file_untouched() {
+    let vault = temp_vault("compact-unchanged");
+    let template = create_and_close(&vault, "Unchanged template", "done");
+    let lines: Vec<String> = ["A", "B"]
+        .iter()
+        .map(|suffix| fixture_line(&template, &format!("NASK-keep000{suffix}"), 600))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+    let path = archive_path(&vault, "closed.jsonl");
+    let before_bytes = fs::read(&path).unwrap();
+    let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+
+    let report = archive::compact_log(&vault, &path).unwrap();
+    assert_eq!(report.before_lines, 2);
+    assert_eq!(report.after_lines, 2);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before_bytes,
+        "a canonical file is not rewritten"
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        before_mtime,
+        "a canonical file keeps its mtime (no churn on the sealed set)"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn compact_closed_log_drops_cross_segment_supersession() {
+    let vault = temp_vault("set-compact");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Set compact template", "done");
+    let line = |id: &str| fixture_line(&template, id, 600);
+    // A re-snapshot chain per id across three files: every per-file ratio
+    // is 0.000, so only the set-scoped chop can reclaim the two earlier
+    // snapshots (the fold already skips them).
+    write_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[line("NASK-set0000A"), line("NASK-set0000B")],
+    );
+    write_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[line("NASK-set0000A"), line("NASK-set0000B")],
+    );
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[line("NASK-set0000A"), line("NASK-set0000B")],
+    );
+    let log = global_closed_log(&vault);
+    let before = effective_lines(&vault);
+
+    let reports = archive::compact_closed_log(&vault, &log).unwrap();
+    assert_eq!(
+        reports.len(),
+        2,
+        "both superseded segments are rewritten: {reports:?}"
+    );
+    for report in &reports {
+        assert_eq!(report.before_lines, 2, "{report:?}");
+        assert_eq!(
+            report.after_lines, 0,
+            "fold-invisible lines are dropped: {report:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(archive_path(&vault, "closed-2026-10-001.jsonl")).unwrap(),
+        "",
+        "the superseded segment is left empty, not deleted"
+    );
+    assert_eq!(
+        effective_lines(&vault),
+        before,
+        "compaction never changes the effective record set"
+    );
+
+    // A second pass finds nothing to do: every file is unchanged.
+    let again = archive::compact_closed_log(&vault, &global_closed_log(&vault)).unwrap();
+    assert!(again.is_empty(), "the set chop is idempotent: {again:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn plan_seal_matches_the_real_seal() {
+    let vault = temp_vault("seal-plan");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Plan template", "done");
+    let sizes: [u64; 7] = [3000, 3000, 3000, 1000, 1000, 1000, 1500];
+    let lines: Vec<String> = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, size)| fixture_line(&template, &format!("NASK-plan{index:05}"), *size))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+
+    let current = archive_path(&vault, "closed.jsonl");
+    let stamp = seal_at("2026-11-17T00:00:00Z");
+    let before_bytes = fs::read(&current).unwrap();
+    let before_mtime = fs::metadata(&current).unwrap().modified().unwrap();
+    let plan = archive::plan_seal(&vault, &current, stamp).unwrap();
+    assert!(
+        !plan.files.is_empty(),
+        "the plan sees the over-bound current"
+    );
+    assert_eq!(
+        fs::read(&current).unwrap(),
+        before_bytes,
+        "planning writes nothing"
+    );
+    assert_eq!(
+        fs::metadata(&current).unwrap().modified().unwrap(),
+        before_mtime,
+        "planning does not touch the file"
+    );
+
+    let report = archive::seal_log(&vault, &current, stamp).unwrap();
+    assert_eq!(
+        report.files, plan.files,
+        "the plan names the segments the seal creates"
+    );
+    assert_eq!(
+        report.lines, plan.lines,
+        "the plan counts the lines that move"
+    );
+    assert_eq!(
+        report.bytes, plan.bytes,
+        "the plan counts the bytes that move"
+    );
+    assert_eq!(
+        fs::read_to_string(&current).unwrap().lines().count(),
+        plan.remainder_lines,
+        "the plan states what stays in the current file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

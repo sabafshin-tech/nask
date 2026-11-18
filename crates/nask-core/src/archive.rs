@@ -51,6 +51,12 @@
 //! one fold order (segments ascending, then the current), never a single
 //! file. A record larger than the bound cannot be split: it is isolated in
 //! a fresh current file and reported ([`ArchiveFindingKind::SegmentOverflow`]).
+//! A log that ARRIVED over the bound (a migrated vault, a lowered bound) is
+//! repaired by `doctor fix --only archive`, which seals the current file;
+//! the same command evaluates the shared trigger — structural findings, a
+//! set-scoped dirty ratio, superseded lines, or any file over the bound —
+//! so its report and its repair cannot drift ([`archive_state`],
+//! [`compact_closed_log`]).
 //!
 //! # Compaction rules (config-driven)
 //!
@@ -204,8 +210,8 @@ pub struct ArchiveConfig {
 /// *line* — one record is one JSONL line, so a 546-line file is trivial
 /// in line count and heavy in line length — not the line count itself.
 ///
-/// A sealed segment is immutable, so its diff cost is paid once at seal
-/// time; the *current* file is what recurs in diffs. That asymmetry is
+/// A sealed segment is never appended to, so its diff cost is paid once at
+/// seal time; the *current* file is what recurs in diffs. That asymmetry is
 /// what makes a bound this size acceptable even though a full segment is
 /// one large single addition.
 pub const DEFAULT_SEGMENT_MAX_BYTES: u64 = 5_242_880;
@@ -635,13 +641,33 @@ pub enum ArchiveFindingKind {
     /// a typo fails loudly. `ArchiveFinding::line` is `0` — a file-level
     /// finding, not a line finding.
     UnexpectedArchiveFile,
-    /// A bound breach. Two shapes, one kind: a **record** larger than
-    /// `archive.segment.max_bytes` (a JSONL line is indivisible, so it is
-    /// kept whole and never truncated — `line` and `id` name it), and a
-    /// **file** over the bound that holds more than one record (a lowered
-    /// bound, an atomic multi-record append, or a seal degraded at the
-    /// month's ordinal ceiling — a file-level finding, `line` is `0`).
+    /// A bound breach. Two shapes, one kind, and only one of them is
+    /// repairable: a **file** over the bound holding more than one record
+    /// (a lowered bound, an atomic multi-record append, or a seal degraded
+    /// at the month's ordinal ceiling — a file-level finding, `line` is
+    /// `0`) is repaired by the seal, while a **record** larger than
+    /// `archive.segment.max_bytes` is indivisible — a JSONL line cannot be
+    /// split, so it is kept whole, never truncated, and only its own bound
+    /// can clear it (`line` and `id` name it).
     SegmentOverflow,
+}
+
+impl ArchiveFindingKind {
+    /// Whether a repair can clear a finding of this kind.
+    ///
+    /// Only [`Self::SegmentOverflow`] has a repair, and only its file-level
+    /// shape (see [`ArchiveFinding::is_repairable_bound_breach`]): the seal
+    /// splits the file into ordered segments. Every other finding is
+    /// **report-only** — a corrupt line cannot be laundered, an unexpected
+    /// file has no fold position to restore, an orphan chain has no
+    /// snapshot anywhere a rewrite could reconstruct, and an indivisible
+    /// record cannot be split. A report-only finding still counts as a
+    /// maintenance signal in [`ClosedLogState::due`]; the repair simply
+    /// cannot clear it, so the area stays unfixable after the run.
+    #[must_use]
+    pub const fn repairable(self) -> bool {
+        matches!(self, Self::SegmentOverflow)
+    }
 }
 
 /// One doctor/lint finding about the JSONL archive.
@@ -658,6 +684,16 @@ pub struct ArchiveFinding {
     pub id: Option<String>,
     /// Human-readable detail.
     pub detail: String,
+}
+
+impl ArchiveFinding {
+    /// Whether this finding is the one shape a repair clears: a FILE over
+    /// the bound holding more than one record, which the seal splits into
+    /// ordered segments. Everything else is report-only.
+    #[must_use]
+    pub const fn is_repairable_bound_breach(&self) -> bool {
+        self.kind.repairable() && self.line == 0
+    }
 }
 
 /// The record-kind discriminator carried by every v3 archive line.
@@ -2255,9 +2291,9 @@ pub struct SegmentOverflow {
 /// lines moved out of the current file.
 ///
 /// A seal changes no effective record, so it emits no journal operation.
-/// The report is returned to the caller; **no surface consumes it in this
-/// tree yet** — the doctor repair path (S4) and the archive observability
-/// rows (S5) are the consumers this shape exists for.
+/// The repair path (`doctor fix --only archive`) consumes the report to say
+/// what it sealed; the archive observability rows are the second consumer
+/// this shape exists for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::module_name_repetitions)]
 pub struct SealReport {
@@ -2311,8 +2347,8 @@ struct LineEntry<'a> {
 }
 
 /// Whether `path` is a logical log's current (append-target) file. Only
-/// the current file rotates: a segment is immutable, and
-/// [`CLOSED_LOG_NAME`] is the one name every closed log's append target
+/// the current file rotates: a segment is never appended to or re-chunked,
+/// and [`CLOSED_LOG_NAME`] is the one name every closed log's append target
 /// carries.
 fn is_closed_current(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some(CLOSED_LOG_NAME)
@@ -2499,6 +2535,94 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// One seal's deterministic layout: the period, the chunk boundaries, how
+/// many leading chunks become segments, and where the current file's
+/// remainder starts. [`seal_entries`] writes it; [`plan_seal`] describes it.
+/// One layout function means a `--dry-run` cannot promise a different seal
+/// from the run it plans.
+struct SealLayout {
+    /// The UTC month (clamped) the segments are named for.
+    period: String,
+    /// `(start, end, bytes)` per chunk, in file order.
+    chunks: Vec<(usize, usize, u64)>,
+    /// How many leading chunks become segments.
+    seal_count: usize,
+    /// Index of the first entry the current file keeps.
+    keep_from: usize,
+    /// The first ordinal this seal may use in `period`.
+    first_ordinal: u32,
+    /// The segment paths the seal creates, in creation order.
+    segments: Vec<PathBuf>,
+}
+
+/// Compute the layout a seal of `path` performs against `entries`.
+///
+/// Never fails for capacity: when a month's three-digit ordinals run out,
+/// the layout seals what the name space holds and leaves the rest in the
+/// current file. The caller's over-bound check reports that degraded state,
+/// so a record is never refused, split or lost for size.
+fn seal_layout(
+    path: &Path,
+    entries: &[LineEntry<'_>],
+    bound: u64,
+    now: chrono::DateTime<chrono::Utc>,
+    reserve_bytes: u64,
+) -> Result<SealLayout, ArchiveError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
+    let period = seal_period(path, now);
+    let chunks = chunk_entries(entries, bound);
+    // The trailing chunk stays as the current file when there is no
+    // pending write (the migration case) or when that write still fits
+    // beside it; otherwise it is sealed too and the current starts empty.
+    let keep_last = match chunks.last() {
+        Some((_, _, bytes)) => reserve_bytes == 0 || bytes.saturating_add(reserve_bytes) <= bound,
+        None => true,
+    };
+    let wanted = if keep_last {
+        chunks.len().saturating_sub(1)
+    } else {
+        chunks.len()
+    };
+    let first_ordinal = next_segment_ordinal(path, &period)?;
+    // Ordinal exhaustion DEGRADES, it does not fail: a size bound is never a
+    // reason to refuse a write or to leave a record out of the log. What the
+    // three-digit name space can hold is sealed; everything else stays in
+    // the current file, which the caller writes over the bound and reports
+    // as an overflow. A wrapped name is never produced.
+    let available = usize::try_from(1000u32.saturating_sub(first_ordinal)).unwrap_or(usize::MAX);
+    let seal_count = wanted.min(available);
+    let keep_from = if seal_count < chunks.len() {
+        chunks[seal_count].0
+    } else {
+        entries.len()
+    };
+    let mut segments = Vec::with_capacity(seal_count);
+    for index in 0..seal_count {
+        let ordinal = first_ordinal + u32::try_from(index).unwrap_or(u32::MAX);
+        let segment = dir.join(format!(
+            "{SEGMENT_PREFIX}{period}-{ordinal:03}{JSONL_SUFFIX}"
+        ));
+        if segment.exists() {
+            return Err(ArchiveError::Io(std::io::Error::other(format!(
+                "refusing to overwrite the existing segment {} — ordinal allocation is \
+                 max(existing) + 1 under the log's lock, so this name space is corrupt",
+                segment.display()
+            ))));
+        }
+        segments.push(segment);
+    }
+    Ok(SealLayout {
+        period,
+        chunks,
+        seal_count,
+        keep_from,
+        first_ordinal,
+        segments,
+    })
+}
+
 /// Write the segments of one seal and report what moved.
 ///
 /// **The ordering is load-bearing.** Every chunk is written, fsynced and
@@ -2517,11 +2641,6 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// is the size of an append that is about to land in the current: the
 /// trailing chunk stays as the current only when it still fits with that
 /// write.
-///
-/// Never fails for capacity: when a month's three-digit ordinals run out,
-/// the seal creates what it can and leaves the rest in the current file.
-/// The caller's over-bound check is what reports that degraded state, so a
-/// record is never refused, split or lost for size.
 fn seal_entries(
     path: &Path,
     entries: &[LineEntry<'_>],
@@ -2532,55 +2651,19 @@ fn seal_entries(
     let dir = path
         .parent()
         .ok_or_else(|| ArchiveError::Io(std::io::Error::other("archive path has no parent")))?;
-    let period = seal_period(path, now);
-    let chunks = chunk_entries(entries, bound);
-    // The trailing chunk stays as the current file when there is no
-    // pending write (the migration case) or when that write still fits
-    // beside it; otherwise it is sealed too and the current starts empty.
-    let keep_last = match chunks.last() {
-        Some((_, _, bytes)) => reserve_bytes == 0 || bytes.saturating_add(reserve_bytes) <= bound,
-        None => true,
-    };
-    let wanted = if keep_last {
-        chunks.len().saturating_sub(1)
-    } else {
-        chunks.len()
-    };
-    let mut report = SealReport::empty(path, &period);
-    let first_ordinal = next_segment_ordinal(path, &period)?;
-    // Ordinal exhaustion DEGRADES, it does not fail: a size bound is never a
-    // reason to refuse a write or to leave a record out of the log. What the
-    // three-digit name space can hold is sealed; everything else stays in
-    // the current file, which the caller writes over the bound and reports
-    // as an overflow. A wrapped name is never produced.
-    let available = usize::try_from(1000u32.saturating_sub(first_ordinal)).unwrap_or(usize::MAX);
-    let seal_count = wanted.min(available);
-    if seal_count == 0 {
-        return Ok((report, 0));
+    let layout = seal_layout(path, entries, bound, now, reserve_bytes)?;
+    let mut report = SealReport::empty(path, &layout.period);
+    if layout.seal_count == 0 {
+        return Ok((report, layout.keep_from));
     }
-    let keep_from = if seal_count < chunks.len() {
-        chunks[seal_count].0
-    } else {
-        entries.len()
-    };
-    for (index, (start, end, bytes)) in chunks.iter().take(seal_count).enumerate() {
-        let ordinal = first_ordinal + u32::try_from(index).unwrap_or(u32::MAX);
-        let segment = dir.join(format!(
-            "{SEGMENT_PREFIX}{period}-{ordinal:03}{JSONL_SUFFIX}"
-        ));
-        if segment.exists() {
-            return Err(ArchiveError::Io(std::io::Error::other(format!(
-                "refusing to overwrite the existing segment {} — ordinal allocation is \
-                 max(existing) + 1 under the log's lock, so this name space is corrupt",
-                segment.display()
-            ))));
-        }
+    for (index, (start, end, bytes)) in layout.chunks.iter().take(layout.seal_count).enumerate() {
+        let segment = &layout.segments[index];
         let mut text = String::with_capacity(usize::try_from(*bytes).unwrap_or(0));
         for entry in &entries[*start..*end] {
             text.push_str(entry.line);
             text.push('\n');
         }
-        crate::edit_batch::write_atomic_prefixed(&segment, &text, "nask-archive")?;
+        crate::edit_batch::write_atomic_prefixed(segment, &text, "nask-archive")?;
         if *bytes > bound {
             report.overflow.push(SegmentOverflow {
                 path: segment.clone(),
@@ -2592,16 +2675,18 @@ fn seal_entries(
                     .collect(),
             });
         }
-        report.ordinals.push(ordinal);
+        report
+            .ordinals
+            .push(layout.first_ordinal + u32::try_from(index).unwrap_or(u32::MAX));
         report.lines += end - start;
         report.bytes += bytes;
-        report.files.push(segment);
+        report.files.push(segment.clone());
     }
     // The chunk renames must be durable BEFORE the caller replaces the
     // current file, or a power loss could keep the current's replacement
     // and lose a chunk only it still held.
     sync_dir(dir)?;
-    Ok((report, keep_from))
+    Ok((report, layout.keep_from))
 }
 
 /// Seal the closed log whose current file is `path`: pack its whole lines
@@ -2612,8 +2697,9 @@ fn seal_entries(
 /// The append seam calls the same core automatically (see
 /// `append_archive_line_impl`); this entry point is the deterministic
 /// one — `now` is the seal's UTC period, clamped so a clock cannot move
-/// the fold backwards. It has no caller in this tree yet: S4's repair
-/// (`doctor fix --only archive`) is the path that will call it.
+/// the fold backwards. The repair path (`doctor fix --only archive`) calls
+/// it for a log that arrived over the bound; [`plan_seal`] is the read-only
+/// form of the same layout.
 ///
 /// Ordinal exhaustion is not an error here: the seal creates what the
 /// month's name space holds, leaves the rest in the current file, and
@@ -2622,7 +2708,8 @@ fn seal_entries(
 /// # Errors
 ///
 /// [`ArchiveError::Usage`] when `path` is not a logical log's current
-/// file (a segment is immutable, and its own path is not the lock key);
+/// file (a segment is never appended to or re-chunked, and its own path is
+/// not the lock key);
 /// [`ArchiveError::Config`] when the archive config does not load;
 /// [`ArchiveError::InvalidRecord`] on a corrupt pre-existing line;
 /// [`ArchiveError::Io`] on filesystem errors.
@@ -2689,6 +2776,141 @@ pub fn seal_log(
         });
     }
     Ok(report)
+}
+
+/// What a seal of one log would do, computed without writing anything.
+///
+/// [`seal_log`] performs exactly this layout, so a `doctor --fix --dry-run`
+/// plan states what the real run will do rather than an approximation of
+/// it. `files`/`ordinals`/`lines`/`bytes` describe the segments the seal
+/// would create; the `remainder_*` fields describe what stays in the
+/// current file; `overflow` names every record (or remainder) that would
+/// still exceed the bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealPlan {
+    /// The logical log's current file.
+    pub log: PathBuf,
+    /// The UTC month (clamped) the segments would be named for.
+    pub period: String,
+    /// The bound in force; `0` disables rotation, and then the plan is empty.
+    pub bound: u64,
+    /// The segment files the seal would create, in creation order.
+    pub files: Vec<PathBuf>,
+    /// Their ordinals, in creation order.
+    pub ordinals: Vec<u32>,
+    /// The lines that would move out of the current file.
+    pub lines: usize,
+    /// The bytes that would move out of the current file.
+    pub bytes: u64,
+    /// The lines that would stay in the current file.
+    pub remainder_lines: usize,
+    /// The bytes that would stay in the current file.
+    pub remainder_bytes: u64,
+    /// The records (or remaining lines) that would still exceed the bound.
+    pub overflow: Vec<SegmentOverflow>,
+}
+
+impl SealPlan {
+    /// An empty plan for `log` in `period`.
+    fn empty(log: &Path, period: &str, bound: u64) -> Self {
+        Self {
+            log: log.to_path_buf(),
+            period: period.to_string(),
+            bound,
+            files: Vec::new(),
+            ordinals: Vec::new(),
+            lines: 0,
+            bytes: 0,
+            remainder_lines: 0,
+            remainder_bytes: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    /// Whether the plan would create at least one segment.
+    #[must_use]
+    pub const fn seals_anything(&self) -> bool {
+        !self.files.is_empty()
+    }
+}
+
+/// Plan the seal [`seal_log`] would perform on `path`, WITHOUT writing.
+///
+/// The plan and the run share one layout function, so they cannot drift; the
+/// only difference is that this entry point does not take the log's lock
+/// and writes nothing. A dry run is advisory: the real run re-derives the
+/// layout under the lock.
+///
+/// # Errors
+///
+/// [`ArchiveError::Usage`] when `path` is not a log's current file;
+/// [`ArchiveError::Config`] when the archive config does not load;
+/// [`ArchiveError::InvalidRecord`] on a corrupt pre-existing line;
+/// [`ArchiveError::Io`] on filesystem errors.
+pub fn plan_seal(
+    vault: &Vault,
+    path: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SealPlan, ArchiveError> {
+    if !is_closed_current(path) {
+        return Err(ArchiveError::Usage(format!(
+            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            path.display()
+        )));
+    }
+    let bound = vault
+        .archive_config()
+        .map_err(|error| ArchiveError::Config(error.to_string()))?
+        .segment_max_bytes;
+    let period = seal_period(path, now);
+    if bound == 0 {
+        return Ok(SealPlan::empty(path, &period, bound));
+    }
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let entries = parse_line_entries(path, &text)?;
+    if entries.is_empty() {
+        return Ok(SealPlan::empty(path, &period, bound));
+    }
+    let layout = seal_layout(path, &entries, bound, now, 0)?;
+    let mut plan = SealPlan::empty(path, &layout.period, bound);
+    plan.files.clone_from(&layout.segments);
+    for (index, (start, end, bytes)) in layout.chunks.iter().take(layout.seal_count).enumerate() {
+        plan.ordinals
+            .push(layout.first_ordinal + u32::try_from(index).unwrap_or(u32::MAX));
+        plan.lines += end - start;
+        plan.bytes += bytes;
+        if *bytes > bound {
+            plan.overflow.push(SegmentOverflow {
+                path: layout.segments[index].clone(),
+                bytes: *bytes,
+                bound,
+                record_ids: entries[*start..*end]
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect(),
+            });
+        }
+    }
+    plan.remainder_lines = entries.len() - plan.lines;
+    plan.remainder_bytes = entries[layout.keep_from..]
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
+    if plan.remainder_bytes > bound {
+        plan.overflow.push(SegmentOverflow {
+            path: path.to_path_buf(),
+            bytes: plan.remainder_bytes,
+            bound,
+            record_ids: entries[layout.keep_from..]
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect(),
+        });
+    }
+    Ok(plan)
 }
 
 /// The record id of one incoming line, when it parses. Used only to name
@@ -4217,7 +4439,10 @@ fn verify_log_lines(
                             line: line_no,
                             kind: ArchiveVerifyFindingKind::OrphanDelta,
                             id: Some(delta.id.clone()),
-                            detail: "delta appears before any snapshot for this id".to_string(),
+                            detail: format!(
+                                "delta for {} appears before any snapshot for this id",
+                                delta.id
+                            ),
                         });
                     }
                     if hash_check(line) == Some(false) {
@@ -4338,8 +4563,9 @@ pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveErr
 /// holding several is over the bound for a repairable reason — a lowered
 /// bound, one atomic multi-record append, or a seal that degraded at the
 /// month's ordinal ceiling — and no diagnostic may call that healthy. This
-/// is the file-level half of [`ArchiveFindingKind::SegmentOverflow`]; S4's
-/// repair seals the file once the journal's trigger includes it.
+/// is the file-level half of [`ArchiveFindingKind::SegmentOverflow`]; a
+/// repair seals it, which is what makes [`ArchiveFinding::is_repairable_bound_breach`]
+/// the seal's predicate.
 fn push_over_bound_file_finding(
     path: &Path,
     bound: Option<u64>,
@@ -4425,8 +4651,11 @@ fn archive_findings_for_file(
                             path: path.to_path_buf(),
                             line: line_no,
                             kind: ArchiveFindingKind::OrphanDelta,
-                            id: Some(delta.id),
-                            detail: "delta appears before any snapshot for this id".to_string(),
+                            id: Some(delta.id.clone()),
+                            detail: format!(
+                                "delta for {} appears before any snapshot for this id",
+                                delta.id
+                            ),
                         });
                     }
                 }
@@ -4448,6 +4677,173 @@ fn archive_findings_for_file(
         }
     }
     Ok(())
+}
+
+/// One closed log's repair state — the shared predicate that plain
+/// `doctor` evaluates and `doctor fix` acts on.
+///
+/// Both sides call [`archive_state`], so the report and the repair cannot
+/// drift: whatever term a row names is the term the fix evaluates, and the
+/// fix's post-run report is computed from the same function. The report
+/// renders the terms that are conditions (findings, a ratio over the
+/// threshold, an over-bound file, residue); [`Self::due`] additionally
+/// carries the reclaim term, which is tidy-up rather than a finding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedLogState {
+    /// The logical log, in fold order.
+    pub log: ClosedLog,
+    /// The log's structural findings, in fold order. Every one of them is a
+    /// maintenance signal; only a file-level bound breach is also
+    /// repair-able, and the bound term owns that repair.
+    pub findings: Vec<ArchiveFinding>,
+    /// The set-scoped dirty ratio (see [`dirty_ratio_in_log`]).
+    pub dirty_ratio: f64,
+    /// The ratio `archive.compact_dirty_ratio` asks for.
+    pub threshold: f64,
+    /// The lines a set-level chop would drop: snapshots superseded in a
+    /// later file, pre-snapshot orphan deltas, and other fold-invisible
+    /// lines. These are the lines a compaction reclaims, so their presence
+    /// fires the trigger even when the ratio does not — a handful of
+    /// superseded snapshots in a large canonical log scores far below any
+    /// threshold.
+    pub superseded_lines: usize,
+    /// Files over the bound that hold more than one record — the bound
+    /// term's repair candidates. A single indivisible record is the
+    /// record-level finding instead, and cannot be repaired by any rewrite.
+    pub over_bound: Vec<PathBuf>,
+    /// Archived records whose stored status is not in
+    /// `archive.archive_statuses`: historical residue from the retired cap
+    /// (or a hand-edited log). Reported with `vault archive hydrate` as the
+    /// recovery path; never repaired automatically.
+    pub residue: Vec<(String, IssueStatus)>,
+    /// The rotation bound in force; `0` disables the bound term.
+    pub bound: u64,
+}
+
+impl ClosedLogState {
+    /// The structural term: the log carries findings.
+    #[must_use]
+    pub const fn structural_due(&self) -> bool {
+        !self.findings.is_empty()
+    }
+
+    /// The compaction term: the SET ratio exceeds the threshold.
+    #[must_use]
+    pub fn ratio_due(&self) -> bool {
+        self.dirty_ratio > self.threshold
+    }
+
+    /// The reclaim term: the set-level chop would drop at least one line.
+    #[must_use]
+    pub const fn superseded_due(&self) -> bool {
+        self.superseded_lines > 0
+    }
+
+    /// The bound term: a file is over `archive.segment.max_bytes`.
+    #[must_use]
+    pub const fn bound_due(&self) -> bool {
+        !self.over_bound.is_empty()
+    }
+
+    /// The union `doctor` reports and `doctor fix` acts on: structural
+    /// findings, a set ratio over the threshold, superseded lines, or a
+    /// file over the bound. A clean canonical log under the bound matches
+    /// none of them and is left byte-identical. Residue is deliberately
+    /// outside the union — it is history to report, not a condition a
+    /// repair may act on.
+    #[must_use]
+    pub fn due(&self) -> bool {
+        self.structural_due() || self.ratio_due() || self.superseded_due() || self.bound_due()
+    }
+}
+
+/// The repair state of the whole archive: one entry per closed log, plus
+/// the stray `closed*.jsonl` names that belong to no log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArchiveState {
+    /// One entry per closed log, in discovery order.
+    pub logs: Vec<ClosedLogState>,
+    /// Names matching `closed*.jsonl` that are neither the current log nor a
+    /// well-formed segment: never read, report-only.
+    pub stray: Vec<ArchiveFinding>,
+}
+
+/// Collect the archive's repair state: findings, set-scoped ratios,
+/// superseded lines, over-bound files, and historical residue, per logical
+/// log.
+///
+/// The O(total) walk the doctor already pays, done once for both the report
+/// and the repair. Findings come from [`archive_findings`]; the ratio,
+/// superseded count, and residue share one index walk.
+///
+/// A log that cannot be parsed is still REPORTABLE: its corrupt lines come
+/// back as findings, and the three measurements that need a parse (ratio,
+/// superseded count, residue) are the terms they can be — `0`, `0`, and
+/// empty — because no ratio is defined over a line that does not fold. The
+/// repair is where corruption is loud: a compaction or a seal of that log
+/// fails with [`ArchiveError::InvalidRecord`] and the doctor names the
+/// failure.
+///
+/// # Errors
+///
+/// [`ArchiveError::Io`] on filesystem errors.
+pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveState, ArchiveError> {
+    let findings = archive_findings(vault)?;
+    let bound = config.segment_max_bytes;
+    let threshold = doctor_compact_threshold(config);
+    let mut logs: Vec<ClosedLogState> = Vec::new();
+    let mut stray: Vec<ArchiveFinding> = Vec::new();
+    for log in all_closed_logs(vault) {
+        let paths = log.paths();
+        let mut log_findings: Vec<ArchiveFinding> = Vec::new();
+        let mut over_bound: Vec<PathBuf> = Vec::new();
+        for path in &paths {
+            // The file-level bound finding IS the over-bound predicate: it
+            // fires on a file over the bound holding more than one record.
+            if findings
+                .iter()
+                .any(|finding| finding.is_repairable_bound_breach() && &finding.path == path)
+            {
+                over_bound.push(path.clone());
+            }
+        }
+        for finding in &findings {
+            if paths.iter().any(|path| path == &finding.path) {
+                log_findings.push(finding.clone());
+            }
+        }
+        let index = LogIndex::walk(&log).ok();
+        let dirty_ratio = dirty_ratio_in_log(&log).unwrap_or(0.0);
+        let superseded_lines = index
+            .as_ref()
+            .map_or(0, |index| superseded_line_count(&log, index).unwrap_or(0));
+        let mut residue: Vec<(String, IssueStatus)> = index
+            .map(|index| {
+                index
+                    .last_status
+                    .into_iter()
+                    .filter(|(_, status)| !config.archive_statuses.contains(status))
+                    .collect()
+            })
+            .unwrap_or_default();
+        residue.sort_by(|left, right| left.0.cmp(&right.0));
+        logs.push(ClosedLogState {
+            log,
+            findings: log_findings,
+            dirty_ratio,
+            threshold,
+            superseded_lines,
+            over_bound,
+            residue,
+            bound,
+        });
+    }
+    for finding in findings {
+        if !logs.iter().any(|state| state.log.contains(&finding.path)) {
+            stray.push(finding);
+        }
+    }
+    Ok(ArchiveState { logs, stray })
 }
 
 /// The result of one archive log compaction pass.
@@ -4517,14 +4913,390 @@ pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
     }
 }
 
-/// Compact one archive log: keep the LAST snapshot per id and every
+/// The archive dirty ratio of one **logical log** — the set-scoped sibling
+/// of [`dirty_ratio`], and the number the doctor's trigger reads.
+///
+/// Segments defeat a per-file ratio in both directions: a file holding only
+/// deltas scores 1.000 and reads as a compaction emergency, while a
+/// snapshot-only file scores 0.000 and never fires. The ratio is therefore
+/// computed over the ordered set: `(deltas + snapshots that are not the
+/// last snapshot for their id) / total lines`, where "last" means last in
+/// fold order across every file of the log.
+///
+/// Memory is O(distinct ids), not O(lines): one index pass locates every
+/// id's last snapshot, one counting pass adds up the totals. A missing file
+/// reads as empty (a seal can race the discovery).
+///
+/// # Errors
+///
+/// [`ArchiveError::InvalidRecord`] when any line fails to parse (the ratio
+/// of a corrupt log is undefined).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a ratio of line counts; usize counts never approach f64's 52-bit mantissa in practice"
+)]
+pub fn dirty_ratio_in_log(log: &ClosedLog) -> Result<f64, ArchiveError> {
+    let index = LogIndex::walk(log)?;
+    let mut total = 0usize;
+    let mut dirty = 0usize;
+    let mut global = 0usize;
+    for path in log.paths() {
+        let text = read_archive_text(&path)?;
+        let display = path.display().to_string();
+        for (position, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match parse_archive_record(&display, position + 1, line)? {
+                ParsedRecord::Snapshot(parsed) => {
+                    total += 1;
+                    if index.last_snapshot.get(&parsed.id) != Some(&global) {
+                        dirty += 1;
+                    }
+                }
+                ParsedRecord::Delta(_) => {
+                    total += 1;
+                    dirty += 1;
+                }
+            }
+            global += 1;
+        }
+    }
+    if total == 0 {
+        Ok(0.0)
+    } else {
+        Ok(dirty as f64 / total as f64)
+    }
+}
+
+/// One parsed archive line, as compaction sees it: the fold-relevant id
+/// and whether the line is a snapshot.
+struct CompactEntry<'a> {
+    /// The line text, without its newline.
+    line: &'a str,
+    /// Whether this line is a snapshot (rather than a delta).
+    is_snapshot: bool,
+    /// The id the line folds onto.
+    id: String,
+}
+
+/// Parse `text` into compaction entries. Blank lines are skipped; a line
+/// that does not parse rejects the chop loudly (a corrupt log is never
+/// rewritten).
+fn compact_entries<'a>(path: &Path, text: &'a str) -> Result<Vec<CompactEntry<'a>>, ArchiveError> {
+    let display = path.display().to_string();
+    let mut entries = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse_archive_record(&display, index + 1, line)? {
+            ParsedRecord::Snapshot(parsed) => entries.push(CompactEntry {
+                line,
+                is_snapshot: true,
+                id: parsed.id.clone(),
+            }),
+            ParsedRecord::Delta(delta) => entries.push(CompactEntry {
+                line,
+                is_snapshot: false,
+                id: delta.id.clone(),
+            }),
+        }
+    }
+    Ok(entries)
+}
+
+/// The indices of `entries` a chop retains, given the log-wide maps of the
+/// LAST snapshot's fold index per id and the snapshot count per id.
+///
+/// `offset` is the fold index of `entries[0]`; a single-file chop passes
+/// `0` with maps built from that file's own entries, which reproduces the
+/// per-file rule exactly. A set-level chop passes the log-wide maps, so a
+/// snapshot superseded by a later file is dropped even though it is the
+/// last one *in its file* — the fold skips it either way.
+///
+/// Retained: the last snapshot per id (in fold order); every delta after
+/// that snapshot; and every delta whose id never had a snapshot anywhere
+/// (an orphan chain, kept verbatim — no fold can reconstruct it).
+fn retained_indices(entries: &[CompactEntry<'_>], offset: usize, index: &LogIndex) -> Vec<usize> {
+    let mut retained = Vec::new();
+    for (position, entry) in entries.iter().enumerate() {
+        let global = offset.saturating_add(position);
+        if entry.is_snapshot {
+            if index.last_snapshot.get(&entry.id) == Some(&global) {
+                retained.push(position);
+            }
+        } else {
+            let after_last = index
+                .last_snapshot
+                .get(&entry.id)
+                .is_some_and(|last| global > *last);
+            if !index.last_snapshot.contains_key(&entry.id) || after_last {
+                retained.push(position);
+            }
+        }
+    }
+    retained
+}
+
+/// Count the lines a set-level chop of `log` would drop — the reclaim term
+/// of [`ClosedLogState::due`], computed from the index
+/// [`archive_state`] already walked.
+///
+/// # Errors
+///
+/// [`ArchiveError::InvalidRecord`] when a line does not parse;
+/// [`ArchiveError::Io`] on filesystem errors.
+fn superseded_line_count(log: &ClosedLog, index: &LogIndex) -> Result<usize, ArchiveError> {
+    let mut dropped = 0usize;
+    let mut offset = 0usize;
+    for path in log.paths() {
+        let text = read_archive_text(&path)?;
+        let entries = compact_entries(&path, &text)?;
+        dropped += entries.len() - retained_indices(&entries, offset, index).len();
+        offset = offset.saturating_add(entries.len());
+    }
+    Ok(dropped)
+}
+fn journal_compaction(vault: &Vault, path: &Path, entries: &[CompactEntry<'_>], kept: &[usize]) {
+    let kept_set: std::collections::HashSet<usize> = kept.iter().copied().collect();
+    let mut surviving_ids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if kept_set.contains(&index) && seen.insert(entry.id.clone()) {
+            surviving_ids.push(entry.id.clone());
+        }
+    }
+    let vault_rel = path
+        .strip_prefix(&vault.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string();
+    let ops: Vec<(String, JournalOp)> = surviving_ids
+        .iter()
+        .map(|id| (format!("{vault_rel}#{id}"), JournalOp::Upsert))
+        .collect();
+    journal_record_many(vault, &ops);
+}
+
+/// What one file's chop would do.
+struct ChopOutcome {
+    /// Record lines before the chop.
+    before: usize,
+    /// Record lines after it.
+    after: usize,
+    /// The new text, or `None` when the chop changes nothing (no write, no
+    /// journal op, no mtime churn).
+    output: Option<String>,
+    /// The retained line indices, for the journal's surviving-id set.
+    kept: Vec<usize>,
+}
+
+/// Chop one file under the log-wide maps. Reads and parses one file at a
+/// time, so memory stays O(largest file) rather than O(log set).
+fn chop_file(
+    path: &Path,
+    text: &str,
+    offset: usize,
+    index: &LogIndex,
+) -> Result<ChopOutcome, ArchiveError> {
+    let entries = compact_entries(path, text)?;
+    if entries.is_empty() {
+        return Ok(ChopOutcome {
+            before: 0,
+            after: 0,
+            output: None,
+            kept: Vec::new(),
+        });
+    }
+    let kept = retained_indices(&entries, offset, index);
+    let before = entries.len();
+    if kept.len() == before {
+        return Ok(ChopOutcome {
+            before,
+            after: before,
+            output: None,
+            kept,
+        });
+    }
+    let mut output = String::with_capacity(text.len());
+    for &index in &kept {
+        output.push_str(entries[index].line);
+        output.push('\n');
+    }
+    if output == text {
+        return Ok(ChopOutcome {
+            before,
+            after: before,
+            output: None,
+            kept,
+        });
+    }
+    Ok(ChopOutcome {
+        before,
+        after: kept.len(),
+        output: Some(output),
+        kept,
+    })
+}
+
+/// The fold facts one logical log yields in a single streaming pass:
+/// every id's LAST snapshot index in fold order, and the status that
+/// snapshot stores. Memory is O(distinct ids), never O(lines).
+struct LogIndex {
+    /// Id -> the fold index of its last snapshot.
+    last_snapshot: std::collections::HashMap<String, usize>,
+    /// Id -> the status its last snapshot stores.
+    last_status: std::collections::HashMap<String, IssueStatus>,
+}
+
+impl LogIndex {
+    /// Walk `log`'s ordered files once, collecting both maps.
+    fn walk(log: &ClosedLog) -> Result<Self, ArchiveError> {
+        let mut index = Self {
+            last_snapshot: std::collections::HashMap::new(),
+            last_status: std::collections::HashMap::new(),
+        };
+        let mut global = 0usize;
+        for path in log.paths() {
+            let text = read_archive_text(&path)?;
+            let display = path.display().to_string();
+            for (position, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let ParsedRecord::Snapshot(parsed) =
+                    parse_archive_record(&display, position + 1, line)?
+                {
+                    index.last_status.insert(parsed.id.clone(), parsed.status);
+                    index.last_snapshot.insert(parsed.id.clone(), global);
+                }
+                global += 1;
+            }
+        }
+        Ok(index)
+    }
+}
+
+/// Read one log file, treating a missing file as empty (a segment-only log
+/// has no current file yet, and a discovery can race a seal).
+fn read_archive_text(path: &Path) -> Result<String, ArchiveError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// One planned file rewrite of a set-level chop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionPlan {
+    /// The file the chop would rewrite.
+    pub path: PathBuf,
+    /// Record lines before the chop.
+    pub before_lines: usize,
+    /// Record lines after it.
+    pub after_lines: usize,
+}
+
+/// Plan the set-level chop of `log` WITHOUT writing: one entry per file the
+/// real run would rewrite, in fold order. Files the chop leaves unchanged
+/// are absent — they are not rewritten at all, so their mtime never moves.
+///
+/// # Errors
+///
+/// [`ArchiveError::InvalidRecord`] when any line does not parse (a corrupt
+/// log rejects the chop loudly); [`ArchiveError::Io`] on filesystem errors.
+pub fn plan_compaction_in_log(log: &ClosedLog) -> Result<Vec<CompactionPlan>, ArchiveError> {
+    let index = LogIndex::walk(log)?;
+    let mut plans = Vec::new();
+    let mut offset = 0usize;
+    for path in log.paths() {
+        let text = read_archive_text(&path)?;
+        let outcome = chop_file(&path, &text, offset, &index)?;
+        offset = offset.saturating_add(outcome.before);
+        if outcome.output.is_some() {
+            plans.push(CompactionPlan {
+                path,
+                before_lines: outcome.before,
+                after_lines: outcome.after,
+            });
+        }
+    }
+    Ok(plans)
+}
+
+/// Compact a whole logical log: keep the last snapshot per id **in fold
+/// order**, every delta after it, and every orphan chain, dropping the
+/// lines the fold already skips.
+///
+/// This is the set-level form of [`compact_log`]. The two differ exactly
+/// where segments make them differ: a snapshot superseded by a record in a
+/// LATER file is the last one in its own file, so the per-file chop keeps
+/// it and this one drops it. Both are fold-preserving — the fold takes the
+/// last snapshot in total order either way — and neither evicts a record.
+///
+/// **Only files whose lines actually change are rewritten.** A sealed
+/// segment is never appended to, never re-chunked, and never opened for
+/// writing when its own retained set is unchanged: the chop writes a file
+/// only when a line inside it becomes unreachable in the fold. A file whose
+/// every line is superseded is left EMPTY rather than deleted — its path
+/// stays in the fold (an empty file contributes nothing) and history keeps
+/// the bytes.
+///
+/// The chop does not fsync the directory: a lost compaction is harmless
+/// (re-running it converges), unlike a lost seal, which is why the seal
+/// pays for that durability and this does not.
+///
+/// # Errors
+///
+/// [`ArchiveError::InvalidRecord`] when any line does not parse;
+/// [`ArchiveError::Io`] on filesystem errors.
+pub fn compact_closed_log(
+    vault: &Vault,
+    log: &ClosedLog,
+) -> Result<Vec<CompactReport>, ArchiveError> {
+    let _lock = crate::edit_batch::lock_archive_path(vault, log.current())?;
+    // Re-discover under the lock: the caller's view may predate a seal.
+    let log = closed_log_for(log.current());
+    let index = LogIndex::walk(&log)?;
+    let mut reports = Vec::new();
+    let mut offset = 0usize;
+    for path in log.paths() {
+        let text = read_archive_text(&path)?;
+        let outcome = chop_file(&path, &text, offset, &index)?;
+        offset = offset.saturating_add(outcome.before);
+        let Some(output) = outcome.output else {
+            continue;
+        };
+        crate::edit_batch::write_atomic_prefixed(&path, &output, "nask-archive")?;
+        let entries = compact_entries(&path, &text)?;
+        journal_compaction(vault, &path, &entries, &outcome.kept);
+        reports.push(CompactReport {
+            path,
+            before_lines: outcome.before,
+            after_lines: outcome.after,
+        });
+    }
+    Ok(reports)
+}
+
+/// Compact one archive log file: keep the LAST snapshot per id and every
 /// delta after it (dropping superseded records — the append-log line order
-/// is preserved so the fold semantics stay intact), and rewrite the
-/// whole file through the validated temp+rename path under the
-/// per-archive-path flock. Ids whose chain HAS a snapshot are retained
-/// verbatim (byte-stable); chains with no snapshot at all (orphan deltas,
-/// doctor-flagged) are kept verbatim too — folds cannot reconstruct them,
-/// so they are never laundered or dropped.
+/// is preserved so the fold semantics stay intact), and rewrite the whole
+/// file through the validated temp+rename path under the per-archive-path
+/// flock.
+///
+/// **A file whose lines do not change is not rewritten** — no bytes, no
+/// mtime, no journal op. That is what keeps a doctor repair from churning
+/// the sealed set. The set-level form is [`compact_closed_log`]; this
+/// per-file form keeps its shipped meaning for callers that address one
+/// file.
+///
+/// Ids whose chain HAS a snapshot are retained verbatim (byte-stable);
+/// chains with no snapshot at all (orphan deltas, doctor-flagged) are kept
+/// verbatim too — folds cannot reconstruct them, so they are never
+/// laundered or dropped.
 ///
 /// Compaction never evicts a record: an id whose chain exists in the file
 /// keeps a retained line, so the effective record set is identical before
@@ -4533,11 +5305,11 @@ pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
 /// EARLIER file than its snapshot is one the fold skips anyway, and a
 /// delta in a LATER file sits in an orphan chain this chop keeps verbatim.
 ///
-/// Mixed-chain nuance: a delta that appears
-/// BEFORE its id's FIRST snapshot in the same log is a pre-snapshot orphan
-/// — it does NOT satisfy the "after the last snapshot" retain rule, so
-/// compaction drops it, exactly as the read fold skips pre-snapshot deltas.
-/// Only delta lines that follow the retained (last) snapshot survive.
+/// Mixed-chain nuance: a delta that appears BEFORE its id's FIRST snapshot
+/// in the same log is a pre-snapshot orphan — it does NOT satisfy the
+/// "after the last snapshot" retain rule, so compaction drops it, exactly
+/// as the read fold skips pre-snapshot deltas. Only delta lines that follow
+/// the retained (last) snapshot survive.
 ///
 /// # Errors
 ///
@@ -4545,13 +5317,6 @@ pub fn dirty_ratio(path: &Path) -> Result<f64, ArchiveError> {
 /// parse (a corrupt log rejects compaction loudly);
 /// [`ArchiveError::Io`] on filesystem errors.
 pub fn compact_log(vault: &Vault, path: &Path) -> Result<CompactReport, ArchiveError> {
-    // A parsed archive line carrying the fold-relevant id (snapshots and
-    // deltas both join on it).
-    struct Entry {
-        line: String,
-        is_snapshot: bool,
-        id: String,
-    }
     if !path.is_file() {
         return Ok(CompactReport {
             path: path.to_path_buf(),
@@ -4561,115 +5326,42 @@ pub fn compact_log(vault: &Vault, path: &Path) -> Result<CompactReport, ArchiveE
     }
     let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
     let text = fs::read_to_string(path)?;
-
-    // Parse every line up front (loud on corruption) into entries.
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut last_snapshot_index: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    let mut snapshot_count: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line_no = entries.len() + 1;
-        match parse_archive_record(&path.display().to_string(), line_no, line)? {
-            ParsedRecord::Snapshot(parsed) => {
-                let id = parsed.id.clone();
-                let count = snapshot_count.entry(id.clone()).or_insert(0);
-                *count += 1;
-                last_snapshot_index.insert(id.clone(), entries.len());
-                entries.push(Entry {
-                    line: line.to_string(),
-                    is_snapshot: true,
-                    id,
-                });
-            }
-            ParsedRecord::Delta(delta) => {
-                let id = delta.id.clone();
-                let _ = last_snapshot_index.entry(id.clone()).or_insert(0);
-                let _ = snapshot_count.entry(id.clone()).or_insert(0);
-                entries.push(Entry {
-                    line: line.to_string(),
-                    is_snapshot: false,
-                    id,
-                });
-            }
-        }
-    }
-
-    let before_lines = entries.len();
-
-    // Retained = last snapshot per id + deltas after it; orphan-only chains
-    // (a delta whose id never had a snapshot) are retained verbatim.
-    let mut retained: Vec<usize> = Vec::new();
-    for (idx, entry) in entries.iter().enumerate() {
+    let entries = compact_entries(path, &text)?;
+    let mut index = LogIndex {
+        last_snapshot: std::collections::HashMap::new(),
+        last_status: std::collections::HashMap::new(),
+    };
+    for (position, entry) in entries.iter().enumerate() {
         if entry.is_snapshot {
-            if last_snapshot_index.get(&entry.id) == Some(&idx)
-                && snapshot_count.get(&entry.id).copied().unwrap_or(0) > 0
-            {
-                // This is the LAST snapshot for the id — but only when the
-                // id had at least two entries total? No: a single snapshot
-                // is also the last. Retained.
-                retained.push(idx);
-            }
-        } else {
-            // Delta: retained when it is after the id's last snapshot, or
-            // when the id never had a snapshot (orphan chain, kept).
-            let has_snapshot = snapshot_count.get(&entry.id).map_or(0, |c| *c) > 0;
-            let after_last = last_snapshot_index.get(&entry.id).is_some_and(|i| idx > *i);
-            if !has_snapshot || after_last {
-                retained.push(idx);
-            }
+            index.last_snapshot.insert(entry.id.clone(), position);
         }
     }
-
-    // Emit retained lines in the original file order.
-    let mut kept_indices: Vec<usize> = retained;
-    kept_indices.sort_unstable();
+    let kept = retained_indices(&entries, 0, &index);
+    let before_lines = entries.len();
     let mut output = String::with_capacity(text.len());
-    for &idx in &kept_indices {
-        output.push_str(&entries[idx].line);
+    for &index in &kept {
+        output.push_str(entries[index].line);
         output.push('\n');
     }
-    crate::edit_batch::write_atomic_prefixed(path, &output, "nask-archive")?;
-
-    let after_lines_count = output.lines().filter(|l| !l.trim().is_empty()).count();
-    // Pending-journal emission: every surviving id
-    // upserts (re-read the effective record). Compaction removes no
-    // effective record, so it never emits a delete. AFTER the rewrite has
-    // persisted: a journal failure NEVER fails the
-    // completed mutation; the index fingerprint is the net). A
-    // no-op compaction changes no
-    // effective record, so no journal entries are emitted; otherwise all
-    // ops land in ONE coalesced pending.json write (never one rewrite per
-    // id — the perf pin).
-    if after_lines_count != before_lines {
-        let kept: std::collections::HashSet<usize> = kept_indices.into_iter().collect();
-        let mut surviving_ids: Vec<String> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (idx, entry) in entries.iter().enumerate() {
-            if kept.contains(&idx) && seen.insert(entry.id.clone()) {
-                surviving_ids.push(entry.id.clone());
-            }
-        }
-        let vault_rel = path
-            .strip_prefix(&vault.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .to_string();
-        let mut journal_ops: Vec<(String, JournalOp)> = Vec::with_capacity(surviving_ids.len());
-        for id in &surviving_ids {
-            journal_ops.push((format!("{vault_rel}#{id}"), JournalOp::Upsert));
-        }
-        journal_record_many(vault, &journal_ops);
+    if output == text {
+        return Ok(CompactReport {
+            path: path.to_path_buf(),
+            before_lines,
+            after_lines: before_lines,
+        });
     }
-
+    crate::edit_batch::write_atomic_prefixed(path, &output, "nask-archive")?;
+    let after_lines = kept.len();
+    // Pending-journal emission: every surviving id upserts (re-read the
+    // effective record). Compaction removes no effective record, so it
+    // never emits a delete. AFTER the rewrite has persisted: a journal
+    // failure NEVER fails the completed mutation (the index fingerprint is
+    // the net). All ops land in ONE coalesced `pending.json` write.
+    journal_compaction(vault, path, &entries, &kept);
     Ok(CompactReport {
         path: path.to_path_buf(),
         before_lines,
-        after_lines: after_lines_count,
+        after_lines,
     })
 }
 

@@ -26,6 +26,10 @@
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
 
 use std::fs;
 use std::path::PathBuf;
@@ -678,7 +682,8 @@ fn doctor_fix_removes_the_comment_attached_above_a_retired_key() {
 #[test]
 fn doctor_fix_completes_the_archive_area_in_one_run() {
     let vault = init_vault("retired-single-run");
-    let issue = issue::create_issue(&vault, "Dirty log", Some("body")).unwrap();
+    let mut issue = issue::create_issue(&vault, "Dirty log", Some("body")).unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
     // Three superseded snapshots: dirty ratio 2/3, over the 0.5 threshold.
     let mut resnapped = issue.clone();
     let first = archive::archive_line(&issue).unwrap();
@@ -1002,5 +1007,591 @@ fn doctor_fix_is_byte_identical_or_leaves_no_retired_key() {
             }
         }
     }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The archive repair: the total trigger and the report-only classes
+// ---------------------------------------------------------------------------
+
+/// One archive file's name, bytes, and mtime — the "did a repair write?"
+/// shape. An unchanged vec means the repair changed no byte and bumped no
+/// mtime.
+type FileShape = Vec<(String, Vec<u8>, std::time::SystemTime)>;
+
+fn archive_shape(vault: &Vault) -> FileShape {
+    let dir = vault.issues_dir().join(".archive");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("closed"))
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            (
+                path.file_name().unwrap().to_string_lossy().to_string(),
+                fs::read(&path).unwrap(),
+                fs::metadata(&path).unwrap().modified().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn archive_log_path(vault: &Vault, file: &str) -> PathBuf {
+    vault.issues_dir().join(".archive").join(file)
+}
+
+fn write_closed_log(vault: &Vault, file: &str, lines: &[String]) {
+    let path = archive_log_path(vault, file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(path, text).unwrap();
+}
+
+/// A closed issue in memory — the template every fixture line is built
+/// from. The markdown it creates is irrelevant: the runs below select the
+/// `archive` area only.
+fn closed_template(vault: &Vault, title: &str) -> nask_core::issue::Issue {
+    let mut issue = issue::create_issue(vault, title, Some("body text")).unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    issue
+}
+
+/// A valid snapshot line of exactly `target_bytes` including its newline.
+fn snapshot_line(template: &nask_core::issue::Issue, id: &str, target_bytes: u64) -> String {
+    let mut issue = template.clone();
+    issue.id = id.to_string();
+    let base = u64::try_from(archive::archive_line(&issue).unwrap().len()).unwrap() + 1;
+    assert!(
+        target_bytes > base,
+        "target {target_bytes} B must exceed the {base} B base line"
+    );
+    let pad = usize::try_from(target_bytes - base).unwrap();
+    issue.body.push_str(&"x".repeat(pad));
+    let line = archive::archive_line(&issue).unwrap();
+    assert_eq!(
+        u64::try_from(line.len()).unwrap() + 1,
+        target_bytes,
+        "the fixture line must be exactly its target size"
+    );
+    line
+}
+
+/// A comment delta for `id`, folding onto a snapshot in an earlier file.
+fn comment_delta(id: &str, at: &str) -> String {
+    archive::delta_line(
+        id,
+        at,
+        &archive::DeltaAction::CommentAdd {
+            body: "a note".to_string(),
+            author: "sabafshin".to_string(),
+            reply_to: None,
+        },
+    )
+    .unwrap()
+}
+
+/// Every effective archived id, sorted — the fold identity a repair must
+/// not change.
+fn closed_log_ids(vault: &Vault) -> Vec<String> {
+    let mut ids: Vec<String> = archive::closed_effective_records(vault)
+        .unwrap()
+        .iter()
+        .map(|issue| issue.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The over-bound fixture: six 1,200-byte records (7,200 B) against the
+/// 4,096-byte floor bound.
+fn over_bound_log(vault: &Vault) {
+    let template = closed_template(vault, "Over-bound template");
+    let lines: Vec<String> = (0..6)
+        .map(|index| snapshot_line(&template, &format!("NASK-{index:06}"), 1200))
+        .collect();
+    write_closed_log(vault, "closed.jsonl", &lines);
+}
+
+#[test]
+fn doctor_reports_an_over_bound_log() {
+    let vault = init_vault("over-bound-report");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    over_bound_log(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, false, false);
+    assert!(repairs.is_empty(), "a report writes nothing: {repairs:?}");
+    let bound_rows: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.contains("archive.segment.max_bytes"))
+        .collect();
+    assert_eq!(
+        bound_rows.len(),
+        1,
+        "the over-bound fact is one row, not a finding row plus a term row: {rows:?}"
+    );
+    assert!(
+        bound_rows[0].contains("7200"),
+        "the row carries the measured size: {bound_rows:?}"
+    );
+    assert!(
+        bound_rows[0].contains("nask vault doctor fix --only archive"),
+        "the row names the repair: {bound_rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_seals_an_over_bound_log() {
+    let vault = init_vault("over-bound-fix");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    over_bound_log(&vault);
+    let before_ids = closed_log_ids(&vault);
+    let before_total: u64 = archive_shape(&vault)
+        .iter()
+        .map(|(_, bytes, _)| u64::try_from(bytes.len()).unwrap())
+        .sum();
+    assert_eq!(before_total, 7200);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("archive seal:")),
+        "the repair reports the seal: {repairs:?}"
+    );
+    let shape = archive_shape(&vault);
+    assert_eq!(shape.len(), 2, "one segment plus the current: {shape:?}");
+    for (name, bytes, _) in &shape {
+        assert!(
+            u64::try_from(bytes.len()).unwrap() <= 4096,
+            "{name} is over the bound"
+        );
+    }
+    let after_total: u64 = shape
+        .iter()
+        .map(|(_, bytes, _)| u64::try_from(bytes.len()).unwrap())
+        .sum();
+    assert_eq!(
+        after_total, before_total,
+        "the seal preserves the byte total"
+    );
+    assert_eq!(
+        closed_log_ids(&vault),
+        before_ids,
+        "every archived id still resolves"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the post-repair report is clean: {rows:?}"
+    );
+
+    let after = archive_shape(&vault);
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert_eq!(archive_shape(&vault), after, "a second run writes no byte");
+    assert!(
+        repairs.is_empty(),
+        "a second run repairs nothing: {repairs:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "{rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_dry_run_plans_the_seal_and_writes_nothing() {
+    let vault = init_vault("over-bound-dry-run");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    over_bound_log(&vault);
+    let before = archive_shape(&vault);
+
+    let (_, planned) = archive_area_run(&vault, true, true);
+    assert_eq!(
+        archive_shape(&vault),
+        before,
+        "a dry run writes no byte and bumps no mtime"
+    );
+    let plan_row = planned
+        .iter()
+        .find(|row| row.contains("would seal"))
+        .unwrap_or_else(|| panic!("the plan states the seal: {planned:?}"));
+
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    let segment = archive_shape(&vault)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .find(|name| name != "closed.jsonl")
+        .expect("the real run creates the segment");
+    assert!(
+        plan_row.contains(&segment),
+        "the plan names the segment the real run creates ({segment}): {plan_row}"
+    );
+    assert_eq!(
+        repairs.len(),
+        1,
+        "the real run performs the one planned repair: {repairs:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_leaves_a_clean_under_bound_log_byte_identical() {
+    let vault = init_vault("clean-under-bound");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Clean template");
+    let lines: Vec<String> = (0..5)
+        .map(|index| snapshot_line(&template, &format!("NASK-{index:06}"), 1200))
+        .collect();
+    write_closed_log(&vault, "closed.jsonl", &lines);
+    let before = archive_shape(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert_eq!(
+        archive_shape(&vault),
+        before,
+        "a clean under-bound log is not touched"
+    );
+    assert!(repairs.is_empty(), "{repairs:?}");
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "{rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_compacts_when_superseded_records_exist_even_at_a_low_dirty_ratio() {
+    let vault = init_vault("superseded-low-ratio");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Superseded template");
+    // One superseded snapshot among six lines: the set ratio is 1/6, far
+    // below the 0.5 threshold, and the fold already skips that line.
+    let ids = ["NASK-u0000A", "NASK-u0000A", "NASK-u0000B"];
+    let mut lines: Vec<String> = ids
+        .iter()
+        .map(|id| snapshot_line(&template, id, 600))
+        .collect();
+    for id in ["NASK-u0000C", "NASK-u0000D", "NASK-u0000E"] {
+        lines.push(snapshot_line(&template, id, 600));
+    }
+    write_closed_log(&vault, "closed.jsonl", &lines);
+    let before_ids = closed_log_ids(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("archive compact:")),
+        "the reclaim term fires the compaction: {repairs:?}"
+    );
+    assert!(
+        repairs.iter().all(|row| !row.contains("archive seal:")),
+        "the log is under the bound, so no seal runs: {repairs:?}"
+    );
+    assert_eq!(
+        closed_log_ids(&vault),
+        before_ids,
+        "compaction keeps every effective record"
+    );
+    let total_lines: usize = archive_shape(&vault)
+        .iter()
+        .map(|(_, bytes, _)| String::from_utf8_lossy(bytes).lines().count())
+        .sum();
+    assert_eq!(total_lines, 5, "the superseded snapshot is reclaimed");
+    assert!(
+        rows.iter().all(|row| !row.contains("dirty ratio")),
+        "the ratio never exceeded the threshold: {rows:?}"
+    );
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.is_empty(),
+        "a second run repairs nothing: {repairs:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "{rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_compacts_when_a_finding_names_a_droppable_line() {
+    let vault = init_vault("finding-droppable");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Droppable template");
+    // A delta that precedes its id's first snapshot: the fold skips it,
+    // doctor flags it, and the chop drops it. The ratio alone (1/5) is
+    // under the threshold, so only the structural term can send the log
+    // through the chop.
+    let mut lines = vec![comment_delta("NASK-orpha1", "2026-11-01T00:00:00Z")];
+    for (index, id) in ["NASK-orpha1", "NASK-b00001", "NASK-b00002", "NASK-b00003"]
+        .iter()
+        .enumerate()
+    {
+        lines.push(snapshot_line(
+            &template,
+            id,
+            1200 + u64::try_from(index).unwrap(),
+        ));
+    }
+    write_closed_log(&vault, "closed.jsonl", &lines);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the repairable finding clears in the same run: {rows:?}"
+    );
+    assert!(
+        repairs.iter().any(|row| row.contains("archive compact:")),
+        "the structural term fires the compaction: {repairs:?}"
+    );
+    let total_lines: usize = archive_shape(&vault)
+        .iter()
+        .map(|(_, bytes, _)| String::from_utf8_lossy(bytes).lines().count())
+        .sum();
+    assert_eq!(total_lines, 4, "the fold-invisible delta is dropped");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_leaves_a_report_only_finding() {
+    let vault = init_vault("report-only-file");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Report-only file template");
+    // A name matching `closed*.jsonl` that is neither the current log nor a
+    // segment has no fold position: it is never read, and no repair may
+    // touch it.
+    write_closed_log(
+        &vault,
+        "closed-typo.jsonl",
+        &[snapshot_line(&template, "NASK-typ000", 600)],
+    );
+    let before = archive_shape(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("closed-typo.jsonl") && row.contains("unexpected")),
+        "the stray file is reported: {rows:?}"
+    );
+    assert!(repairs.is_empty(), "no repair touches it: {repairs:?}");
+    assert_eq!(archive_shape(&vault), before, "the file is left in place");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_a_corrupt_archive_line() {
+    let vault = init_vault("corrupt-line");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    // The line cannot parse as an issue record: doctor reports it, and the
+    // repair refuses to rewrite the log rather than laundering the line.
+    write_closed_log(
+        &vault,
+        "closed.jsonl",
+        &["{\"kind\":\"snapshot\"}".to_string()],
+    );
+    let before = archive_shape(&vault);
+
+    let (rows, _) = archive_area_run(&vault, false, false);
+    assert!(
+        rows.iter().any(|row| row.contains("closed.jsonl:1:")),
+        "the corrupt line is a reportable finding: {rows:?}"
+    );
+    let (rows, _) = archive_area_run(&vault, true, false);
+    assert!(
+        rows.iter().any(|row| row.contains("closed.jsonl:1:")),
+        "the finding survives the repair: {rows:?}"
+    );
+    assert_eq!(archive_shape(&vault), before, "the log is not rewritten");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_compaction_needs_the_set_ratio_not_one_segment() {
+    let vault = init_vault("set-ratio-no-trigger");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Set ratio template");
+    write_closed_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[
+            snapshot_line(&template, "NASK-s0000A", 600),
+            snapshot_line(&template, "NASK-s0000B", 600),
+        ],
+    );
+    write_closed_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[comment_delta("NASK-s0000A", "2026-11-02T00:00:00Z")],
+    );
+    write_closed_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            snapshot_line(&template, "NASK-s0000C", 600),
+            snapshot_line(&template, "NASK-s0000D", 600),
+        ],
+    );
+    let before = archive_shape(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert_eq!(
+        archive_shape(&vault),
+        before,
+        "a delta-only segment does not trigger compaction on its own"
+    );
+    assert!(repairs.is_empty(), "{repairs:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains("dirty ratio")),
+        "the per-segment 1.000 is not reported: {rows:?}"
+    );
+    let (rows, _) = archive_area_run(&vault, false, false);
+    assert!(
+        rows.iter().all(|row| !row.contains("dirty ratio")),
+        "the report uses the same set ratio: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_compacts_a_log_whose_set_ratio_exceeds_the_threshold() {
+    let vault = init_vault("set-ratio-trigger");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Set trigger template");
+    let line = |id: &str| snapshot_line(&template, id, 600);
+    write_closed_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[line("NASK-t0000A"), line("NASK-t0000B")],
+    );
+    write_closed_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[line("NASK-t0000A"), line("NASK-t0000B")],
+    );
+    write_closed_log(
+        &vault,
+        "closed.jsonl",
+        &[line("NASK-t0000A"), line("NASK-t0000B")],
+    );
+    let before_ids = closed_log_ids(&vault);
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("archive compact:")),
+        "the set ratio fires the compaction: {repairs:?}"
+    );
+    assert_eq!(
+        closed_log_ids(&vault),
+        before_ids,
+        "compaction keeps every effective record"
+    );
+    let total_lines: usize = archive_shape(&vault)
+        .iter()
+        .map(|(_, bytes, _)| String::from_utf8_lossy(bytes).lines().count())
+        .sum();
+    assert_eq!(total_lines, 2, "the superseded snapshots are reclaimed");
+    assert!(
+        rows.iter().all(|row| !row.contains("dirty ratio")),
+        "the ratio clears in the same run: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_skips_unchanged_segments() {
+    let vault = init_vault("skip-unchanged");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = closed_template(&vault, "Skip template");
+    // The segment holds its id's only snapshot plus three deltas after it:
+    // nothing a chop would remove, so the file must not be rewritten.
+    write_closed_log(
+        &vault,
+        "closed-2026-10-001.jsonl",
+        &[
+            snapshot_line(&template, "NASK-k0000B", 600),
+            comment_delta("NASK-k0000B", "2026-10-02T00:00:00Z"),
+            comment_delta("NASK-k0000B", "2026-10-03T00:00:00Z"),
+            comment_delta("NASK-k0000B", "2026-10-04T00:00:00Z"),
+        ],
+    );
+    // The current holds a superseded snapshot: the set ratio is 4/6 and
+    // the chop removes exactly that line.
+    write_closed_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            snapshot_line(&template, "NASK-k0000A", 600),
+            snapshot_line(&template, "NASK-k0000A", 601),
+        ],
+    );
+    let before = archive_shape(&vault);
+    let segment_before = before
+        .iter()
+        .find(|(name, _, _)| name != "closed.jsonl")
+        .cloned()
+        .expect("the fixture segment exists");
+
+    let (_, repairs) = archive_area_run(&vault, true, false);
+    let after = archive_shape(&vault);
+    let segment_after = after
+        .iter()
+        .find(|(name, _, _)| name != "closed.jsonl")
+        .cloned()
+        .expect("the fixture segment still exists");
+    assert_eq!(
+        segment_after, segment_before,
+        "the unchanged segment is not rewritten (bytes and mtime stable)"
+    );
+    let current_after = after
+        .iter()
+        .find(|(name, _, _)| name == "closed.jsonl")
+        .expect("the current file exists");
+    assert_eq!(
+        String::from_utf8_lossy(&current_after.1).lines().count(),
+        1,
+        "the current loses exactly the superseded snapshot: {current_after:?}"
+    );
+    assert_eq!(
+        repairs
+            .iter()
+            .filter(|row| row.contains("archive compact:"))
+            .count(),
+        1,
+        "only the rewritten file is reported: {repairs:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_the_eviction_residue() {
+    let vault = init_vault("archive-residue");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let mut issue = issue::create_issue(&vault, "Residue", Some("body text")).unwrap();
+    issue.status = IssueStatus::InProgress;
+    let line = archive::archive_line(&issue).unwrap();
+    write_closed_log(&vault, "closed.jsonl", std::slice::from_ref(&line));
+
+    let (rows, _) = archive_area_run(&vault, false, false);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("historical residue")
+                && row.contains("nask vault archive hydrate")),
+        "residue is reported with its recovery path: {rows:?}"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
