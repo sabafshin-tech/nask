@@ -2444,13 +2444,17 @@ fn next_segment_ordinal(path: &Path, period: &str) -> Result<u32, ArchiveError> 
 /// with [`crate::edit_batch::write_atomic_prefixed`]'s own `sync_all` on
 /// the file, that is the seal's durability argument.
 ///
-/// **What it does not establish:** anything about a platform or filesystem
-/// that refuses a directory fsync — `EINVAL` / `ENOTSUP` on Unix, and any
-/// non-Unix target at all (std exposes no directory-fsync primitive there;
-/// see the non-Unix arm). Such a refusal is not an error here; it degrades
-/// the guarantee to **process-crash safety**, which is what the seal proved
-/// before this landed. The two are not the same claim, and the code does
-/// not pretend they are.
+/// **What it does not establish:** power-loss ordering where this call is
+/// not taken — `EINVAL` / `ENOTSUP` on Unix, and every non-Unix target.
+/// The non-Unix arm is a deliberate trade, not a platform impossibility:
+/// Windows reaches the primitive through
+/// `std::os::windows::fs::OpenOptionsExt::custom_flags` with
+/// `FILE_FLAG_BACKUP_SEMANTICS`, followed by `sync_all` on the handle. That
+/// flag is not re-exported by std, so taking the path means a `windows-sys`
+/// (or `windows`) dependency, or a hand-declared constant. Until that trade
+/// is revisited, non-Unix gets **process-crash ordering only** — what the
+/// seal proved before this landed. The two are not the same claim, and the
+/// code does not pretend they are.
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     match fs::File::open(dir) {
@@ -2481,16 +2485,17 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 )]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     let _ = dir;
-    // NO directory durability on Windows, by construction, not by error
-    // tolerance: std has no primitive for it. Opening a directory handle
-    // needs `FILE_FLAG_BACKUP_SEMANTICS`, which `File::open` does not pass
-    // (it fails with ACCESS_DENIED -> PermissionDenied), and the correct
-    // primitive — `FlushFileBuffers` on that handle — is not exposed by
-    // std. Treating the refused OPEN as the "cannot fsync this directory"
-    // case is right; letting it fail the append is not, because it would
-    // make every archive write fail on both shipped Windows targets. On
-    // Windows the seal therefore guarantees process-crash ordering only,
-    // exactly as it did before the directory fsyncs landed.
+    // NO directory durability on non-Unix, as a DELIBERATE trade — not
+    // because the platform forbids it. Windows can fsync a directory
+    // through `OpenOptionsExt::custom_flags(FILE_FLAG_BACKUP_SEMANTICS)`
+    // plus `sync_all` on the handle; std does not re-export that flag, so
+    // taking the path means a `windows-sys` (or `windows`) dependency, or
+    // a hand-declared constant. Until that is worth its weight, this arm
+    // is a documented no-op, and the seal guarantees **process-crash
+    // ordering only** on non-Unix — exactly as it did before the directory
+    // fsyncs landed. Letting a refused directory OPEN fail the append is
+    // the outcome this arm exists to prevent: it broke every archive write
+    // on both shipped Windows targets.
     Ok(())
 }
 
@@ -2504,8 +2509,8 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// therefore leaves a duplicate SUPERSET with identical records, and
 /// because the current file is last in the fold order its copies win: the
 /// effective fold is unchanged, and a re-run converges. With the directory
-/// fsyncs the same holds across a power loss on a filesystem that honours
-/// them; see [`sync_dir`] for what it does not promise.
+/// fsyncs the same holds across a power loss where they are taken (Unix);
+/// see [`sync_dir`] for the deliberate non-Unix trade.
 ///
 /// Returns the report and the index of the first line kept in the current
 /// file (`entries.len()` when the seal consumed all of it). `reserve_bytes`
@@ -4838,13 +4843,14 @@ mod rotation_read_stability {
         sync_dir(&dir).unwrap();
     }
 
-    /// Off Unix `sync_dir` is a documented no-op, not an error: std exposes
-    /// no directory-fsync primitive there (a Windows directory open needs
-    /// `FILE_FLAG_BACKUP_SEMANTICS`, which `File::open` does not pass), and
-    /// treating that refusal as an append failure would break every archive
-    /// write on the shipped Windows targets. This test only compiles and
-    /// runs on a non-Unix host; the Unix job asserts the same contract by
-    /// construction (that arm is `Ok(())` with no filesystem access).
+    /// Off Unix `sync_dir` is a documented no-op by deliberate trade, not
+    /// by platform impossibility: Windows reaches the primitive through
+    /// `OpenOptionsExt::custom_flags` + `sync_all` (see `sync_dir`'s doc).
+    /// What must not happen is treating a refused directory open as an
+    /// append failure — that broke every archive write on the shipped
+    /// Windows targets. This test only compiles and runs on a non-Unix
+    /// host; the Unix job asserts the same contract by construction (that
+    /// arm is `Ok(())` with no filesystem access).
     #[cfg(not(unix))]
     #[test]
     fn sync_dir_is_a_documented_no_op_off_unix() {
