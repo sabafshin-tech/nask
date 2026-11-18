@@ -1523,6 +1523,77 @@ fn doctor_dry_run_projection_is_honest_about_a_permanent_dirty_ratio() {
 }
 
 #[test]
+fn doctor_dry_run_projects_a_ratio_the_compaction_clears() {
+    let vault = init_vault("ratio-clearable");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Clearable ratio template");
+    // Three files, six snapshots, two ids: the last snapshot per id is in
+    // the current file, so the four earlier ones are superseded and the
+    // chop clears the ratio (0.667 -> 0.0).
+    for file in [
+        "closed-2026-09-001.jsonl",
+        "closed-2026-10-001.jsonl",
+        "closed.jsonl",
+    ] {
+        write_closed_log(
+            &vault,
+            file,
+            &[
+                snapshot_line(&template, "NASK-cl0001", 600),
+                snapshot_line(&template, "NASK-cl0002", 600),
+            ],
+        );
+    }
+    let before = archive_shape(&vault);
+
+    let (rows, planned) = archive_area_run(&vault, true, true);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("dirty ratio"))
+        .unwrap_or_else(|| panic!("the ratio row is reported: {rows:?}"));
+    assert!(
+        row.contains("dirty ratio 0.667"),
+        "the set ratio counts the four superseded snapshots: {row}"
+    );
+    assert!(
+        row.contains("run `nask vault doctor fix` to compact"),
+        "a clearable ratio keeps the repair route: {row}"
+    );
+    assert!(
+        !row.contains("cannot clear"),
+        "the permanence clause belongs to a ratio the chop cannot clear: {row}"
+    );
+    assert!(
+        planned.iter().any(|row| row.contains("would compact")),
+        "the plan names the compaction: {planned:?}"
+    );
+    assert!(
+        archive_area_healthy(&vault, true, true),
+        "the dry run projects the health the repair reaches (the exit-code driver)"
+    );
+    assert_eq!(archive_shape(&vault), before, "a dry run writes no byte");
+
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs.iter().any(|row| row.contains("archive compact:")),
+        "the run performs the compaction: {repairs:?}"
+    );
+    assert!(
+        archive_area_healthy(&vault, true, false),
+        "the run clears the ratio (exit 0): {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row.contains("archive: ok")),
+        "the post-repair report is clean: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("dirty ratio")),
+        "the ratio row is gone: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn doctor_leaves_a_clean_under_bound_log_byte_identical() {
     let vault = init_vault("clean-under-bound");
     write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
