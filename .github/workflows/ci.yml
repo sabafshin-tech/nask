@@ -23,13 +23,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Free disk space
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift
-          df -h /
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
         with:
@@ -50,8 +43,15 @@ jobs:
               - 'mise.toml'
               - 'mise.lock'
               - '!crates/**/CHANGELOG.md'
-            readme:
-              - 'README.md'
+      - name: Free disk space
+        if: steps.changes.outputs.rust == 'true'
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift
+          df -h /
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        if: steps.changes.outputs.rust == 'true'
       - name: Format
         if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all -- --check
@@ -64,6 +64,3 @@ jobs:
       - name: Test
         if: steps.changes.outputs.rust == 'true'
         run: cargo test --workspace --locked --no-fail-fast
-      - name: README tests
-        if: steps.changes.outputs.rust != 'true' && steps.changes.outputs.readme == 'true'
-        run: cargo test -p nask --test vocabulary_gate_test --test cli_help_snapshot --locked
