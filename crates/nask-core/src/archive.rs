@@ -2610,7 +2610,7 @@ fn seal_entries(
 /// current file.
 ///
 /// The append seam calls the same core automatically (see
-/// [`append_archive_line_impl`]); this entry point is the deterministic
+/// `append_archive_line_impl`); this entry point is the deterministic
 /// one — `now` is the seal's UTC period, clamped so a clock cannot move
 /// the fold backwards. It has no caller in this tree yet: S4's repair
 /// (`doctor fix --only archive`) is the path that will call it.
@@ -4058,7 +4058,7 @@ pub struct ArchiveVerifyReport {
 /// **Moment-in-time scan.** It takes one listing per group and reads it;
 /// a seal committing during the scan can transiently show a duplicate row
 /// or omit a segment, which a re-run clears. The record read paths
-/// (`read`/`list`/`inspect`) fold through [`stable_fold`] and do not have
+/// (`read`/`list`/`inspect`) fold through `stable_fold` and do not have
 /// this window; verify's own cross-group accumulators (hash checks,
 /// duplicate and cross-log id sets) are what keep it a single pass.
 pub fn verify_archives(
