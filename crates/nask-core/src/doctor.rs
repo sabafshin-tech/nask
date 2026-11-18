@@ -1811,7 +1811,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             if let Ok(Some(candidate)) = crate::config_edit::removal_candidate(vault, &borrowed)
                 && let Ok(config) = crate::archive::ArchiveConfig::load_from_config(&candidate)
             {
-                preview_compaction(vault, b, &config)?;
+                plan_archive_repairs(vault, b, &config, chrono::Utc::now())?;
             }
             // The config stays broken, so the findings still name every
             // retired key.
@@ -1887,51 +1887,29 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
         }
     };
 
-    // Archive-compaction hygiene — the manual trigger: compact through
-    // `archive::compact_log`, the SAME validated rewrite path.
+    // The archive repair, then the report. `archive_state` is the one
+    // predicate: the plan names what the fix will do, the fix performs the
+    // same evaluation, and the rows below are computed from the state as it
+    // stands afterwards.
+    let now = chrono::Utc::now();
     if b.fix()
         && let Some(config) = &archive_config
     {
         if b.dry_run() {
-            preview_compaction(vault, b, config)?;
+            plan_archive_repairs(vault, b, config, now)?;
         } else {
-            compact_due_logs(vault, b, config)?;
+            apply_archive_repairs(vault, b, config, now)?;
         }
     }
-    let archive_findings = crate::archive::archive_findings(vault)?;
-    let mut rows: Vec<String> = archive_findings
-        .iter()
-        .map(|finding| {
-            format!(
-                "[ARCHIVE] {}:{}: {}",
-                finding.path.display(),
-                finding.line,
-                finding.detail
-            )
-        })
-        .collect();
-    let structural_rows = rows.len();
-    // The dirty-ratio compaction finding for the plain (non-fix) visitor.
-    if !b.fix()
-        && let Some(config) = &archive_config
-    {
-        let threshold = crate::archive::doctor_compact_threshold(config);
-        for path in crate::archive::all_closed_archive_paths(vault) {
-            let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
-            let has_findings = archive_findings.iter().any(|finding| finding.path == path);
-            if !has_findings && ratio > threshold {
-                rows.push(format!(
-                    "[ARCHIVE] {}: dirty ratio {ratio:.3} exceeds the compaction threshold \
-                     ({threshold:.3}); run `nask vault doctor fix` to compact",
-                    path.display()
-                ));
-            }
-        }
-    }
+    let (rows, report_only) = archive_report_rows(vault, archive_config.as_ref(), now)?;
     let healthy = rows.is_empty();
-    // Structural findings survive compaction (corrupt logs are never
-    // rewritten); ratio-only candidates are repairable.
-    let fixable = healthy || (structural_rows == 0);
+    // Report-only rows survive any repair: no rewrite may launder a corrupt
+    // line, split an indivisible record, seal a file whose ordinals are
+    // spent, re-chunk a sealed segment, hydrate history, or lower a ratio
+    // the retained deltas hold above the threshold. The repair clears a
+    // current-file bound row only when the seal can bring the remainder
+    // under the bound.
+    let fixable = healthy || !report_only;
     b.push_check(
         "archive",
         Some(DoctorArea::Archive),
@@ -1943,60 +1921,337 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     Ok(())
 }
 
-/// Plan the compaction the manual trigger selects, against a config the
-/// caller supplies (on a dry run with retired keys, the post-removal one).
-fn preview_compaction(
+/// The archive repair the real run would perform, as plan rows: the
+/// compaction the shared trigger selects and the seal an over-bound current
+/// needs.
+///
+/// The run compacts first and seals the post-compaction current, so the
+/// seal half is planned against the chop's projection of the current file:
+/// [`crate::archive::project_compaction_in_log`] yields both the rewrite
+/// rows and the current file's post-chop text, and the seal layout is
+/// computed over that text. The plan therefore names the segments the real
+/// run creates, and names no seal a chop makes unnecessary.
+///
+/// The seal plan reads the vault's live archive config, so a dry run that
+/// previews a retired-key removal reports the seal as failing until those
+/// keys are gone.
+fn plan_archive_repairs(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     config: &crate::archive::ArchiveConfig,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), DoctorError> {
-    let findings = crate::archive::archive_findings(vault)?;
-    let threshold = crate::archive::doctor_compact_threshold(config);
-    for path in crate::archive::all_closed_archive_paths(vault) {
-        let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
-        let has_findings = findings.iter().any(|finding| finding.path == path);
-        if !has_findings && ratio <= threshold {
-            continue;
+    let state = crate::archive::archive_state(vault, config)?;
+    for log in &state.logs {
+        // The content the seal will pack: the chop's projection when this
+        // run compacts, the file as it stands otherwise.
+        let mut projected: Option<String> = None;
+        if log.due() {
+            match crate::archive::project_compaction_in_log(&log.log) {
+                Ok(projection) => {
+                    for plan in &projection.plans {
+                        b.push_repair(
+                            Some(DoctorArea::Archive),
+                            format!(
+                                "archive compact: would compact {} ({} -> {} lines)",
+                                plan.path.display(),
+                                plan.before_lines,
+                                plan.after_lines
+                            ),
+                        );
+                    }
+                    projected = projection.current;
+                }
+                Err(error) => b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!(
+                        "archive compact: {} would fail ({error})",
+                        log.log.current().display()
+                    ),
+                ),
+            }
         }
-        b.push_repair(
-            Some(DoctorArea::Archive),
-            format!("archive compact: would compact {}", path.display()),
-        );
+        let current = log.log.current();
+        let plan = if let Some(text) = &projected {
+            let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if log.bound == 0 || bytes <= log.bound {
+                continue;
+            }
+            crate::archive::plan_seal_text(vault, current, text, now)
+        } else {
+            let over =
+                log.bound > 0 && fs::metadata(current).is_ok_and(|meta| meta.len() > log.bound);
+            if !over {
+                continue;
+            }
+            crate::archive::plan_seal(vault, current, now)
+        };
+        match plan {
+            Ok(plan) if plan.seals_anything() => b.push_repair(
+                Some(DoctorArea::Archive),
+                format!(
+                    "archive seal: would seal {} into {} segment(s) ({}) and keep {} line(s) \
+                     ({} bytes) in the current",
+                    current.display(),
+                    plan.files.len(),
+                    segment_names(&plan.files),
+                    plan.remainder_lines,
+                    plan.remainder_bytes
+                ),
+            ),
+            Ok(_) => {}
+            Err(error) => b.push_repair(
+                Some(DoctorArea::Archive),
+                format!("archive seal: {} would fail ({error})", current.display()),
+            ),
+        }
     }
     Ok(())
 }
 
-/// Compact every closed log the manual trigger selects.
-fn compact_due_logs(
+/// Perform the archive repair: compact a log the shared trigger selects
+/// (rewriting only the files whose lines change), then seal an over-bound
+/// current file.
+///
+/// Compaction runs first so the seal packs tidied lines, and the current is
+/// re-measured after it: a chop can bring the file under the bound and make
+/// the seal unnecessary. The compaction half evaluates
+/// [`crate::archive::ClosedLogState::due`] — findings, the set ratio,
+/// superseded lines, or an over-bound file — so a clean snapshot-only log
+/// whose superseded records the ratio never registers is still reclaimed. A
+/// finding a rewrite cannot clear stays reported; the compaction simply
+/// changes no line it cannot drop.
+fn apply_archive_repairs(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     config: &crate::archive::ArchiveConfig,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), DoctorError> {
-    let findings_before = crate::archive::archive_findings(vault)?;
-    let threshold = crate::archive::doctor_compact_threshold(config);
-    for path in crate::archive::all_closed_archive_paths(vault) {
-        let ratio = crate::archive::dirty_ratio(&path).unwrap_or_default();
-        let has_findings = findings_before.iter().any(|finding| finding.path == path);
-        if !has_findings && ratio <= threshold {
+    let state = crate::archive::archive_state(vault, config)?;
+    for log in &state.logs {
+        if log.due() {
+            match crate::archive::compact_closed_log(vault, &log.log) {
+                Ok(reports) => {
+                    for report in reports {
+                        b.push_repair(
+                            Some(DoctorArea::Archive),
+                            format!(
+                                "archive compact: {} ({} -> {} lines)",
+                                report.path.display(),
+                                report.before_lines,
+                                report.after_lines
+                            ),
+                        );
+                    }
+                }
+                Err(error) => b.push_repair(
+                    Some(DoctorArea::Archive),
+                    format!(
+                        "archive compact: {} failed ({error})",
+                        log.log.current().display()
+                    ),
+                ),
+            }
+        }
+        let current = log.log.current();
+        let Ok(meta) = fs::metadata(current) else {
+            continue;
+        };
+        if log.bound == 0 || meta.len() <= log.bound {
             continue;
         }
-        match crate::archive::compact_log(vault, &path) {
-            Ok(report) => b.push_repair(
+        match crate::archive::seal_log(vault, current, now) {
+            Ok(report) if report.sealed_anything() => b.push_repair(
                 Some(DoctorArea::Archive),
                 format!(
-                    "archive compact: {} ({} -> {} lines)",
-                    report.path.display(),
-                    report.before_lines,
-                    report.after_lines
+                    "archive seal: sealed {} into {} segment(s) ({}); {} line(s) / {} byte(s) \
+                     moved",
+                    current.display(),
+                    report.files.len(),
+                    segment_names(&report.files),
+                    report.lines,
+                    report.bytes,
                 ),
             ),
+            Ok(_) => {}
             Err(error) => b.push_repair(
                 Some(DoctorArea::Archive),
-                format!("archive compact: {} failed ({error})", path.display()),
+                format!("archive seal: {} failed ({error})", current.display()),
             ),
         }
     }
     Ok(())
+}
+
+/// The comma-joined file names of `files`, for a plan/repair row.
+fn segment_names(files: &[PathBuf]) -> String {
+    files
+        .iter()
+        .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The report rows of the archive area and whether any of them is
+/// report-only (a row no automatic repair can clear).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the five row families render in one ordered pass, so a row's position is stable"
+)]
+fn archive_report_rows(
+    vault: &Vault,
+    config: Option<&crate::archive::ArchiveConfig>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<String>, bool), DoctorError> {
+    let Some(config) = config else {
+        // A broken config still reports the structural findings it can see;
+        // every one of them is report-only, and the config error has its own
+        // row.
+        let rows = crate::archive::archive_findings(vault)?
+            .iter()
+            .map(|finding| {
+                format!(
+                    "[ARCHIVE] {}:{}: {}",
+                    finding.path.display(),
+                    finding.line,
+                    finding.detail
+                )
+            })
+            .collect();
+        return Ok((rows, true));
+    };
+    let state = crate::archive::archive_state(vault, config)?;
+    let mut rows: Vec<String> = Vec::new();
+    let mut report_only = false;
+    // Stray names belong to no log: never read, and no repair touches them.
+    for finding in &state.stray {
+        rows.push(format!(
+            "[ARCHIVE] {}:{}: {}",
+            finding.path.display(),
+            finding.line,
+            finding.detail
+        ));
+        report_only = true;
+    }
+    for log in &state.logs {
+        for finding in &log.findings {
+            // A file-level bound breach is reported by the bound term below,
+            // with the repair named; anything else is structural.
+            if finding.is_repairable_bound_breach() {
+                continue;
+            }
+            rows.push(format!(
+                "[ARCHIVE] {}:{}: {}",
+                finding.path.display(),
+                finding.line,
+                finding.detail
+            ));
+            report_only = true;
+        }
+    }
+    for log in &state.logs {
+        if log.ratio_due() {
+            // The ratio counts every delta as non-canonical, and a
+            // retained delta stays so after any chop. When the chop cannot
+            // bring the set under the threshold, the row is a report, not
+            // a repair: appending a snapshot for an id is what lowers it.
+            let clears = crate::archive::dirty_ratio_after_compaction_in_log(&log.log)
+                .is_ok_and(|ratio| ratio <= log.threshold);
+            let route = if clears {
+                "; run `nask vault doctor fix` to compact"
+            } else {
+                " — the retained deltas are permanently non-canonical, so compaction cannot \
+                 clear this row; appending snapshots lowers it"
+            };
+            rows.push(format!(
+                "[ARCHIVE] {}: dirty ratio {:.3} over the whole log set exceeds the compaction \
+                 threshold ({:.3}){route}",
+                log.log.current().display(),
+                log.dirty_ratio,
+                log.threshold
+            ));
+            if !clears {
+                report_only = true;
+            }
+        }
+    }
+    for log in &state.logs {
+        for path in &log.over_bound {
+            let bytes = fs::metadata(path).map_or(0, |meta| meta.len());
+            if path == log.log.current() {
+                // The chop only drops lines, and the file's last line is
+                // always retained by the fold, so a remainder that breaches
+                // the bound pre-chop breaches it post-chop too: this plan
+                // answers the same fixability question the repair will.
+                let plan = crate::archive::plan_seal(vault, path, now);
+                let repairable = plan
+                    .as_ref()
+                    .is_ok_and(|plan| plan.seals_anything() && plan.remainder_bytes <= log.bound);
+                let mut row = format!(
+                    "[ARCHIVE] {}: {bytes} bytes, over the {}-byte archive.segment.max_bytes \
+                     bound; run `nask vault doctor fix --only archive` to seal it into ordered \
+                     segments",
+                    path.display(),
+                    log.bound
+                );
+                if !repairable {
+                    row.push_str(match plan {
+                        Ok(plan) if plan.seals_anything() => {
+                            " (the seal cannot bring the file under the bound: the remainder \
+                             still exceeds it — a JSONL record cannot be split; raise \
+                             `archive.segment.max_bytes` or set it to 0)"
+                        }
+                        Ok(_) => {
+                            " (nothing can be sealed here — this month's 999-segment name \
+                             space is spent: raise `archive.segment.max_bytes` or set it to 0)"
+                        }
+                        Err(_) => {
+                            " (the seal cannot be planned while a line does not parse — see \
+                             the findings above)"
+                        }
+                    });
+                    report_only = true;
+                }
+                rows.push(row);
+            } else {
+                rows.push(format!(
+                    "[ARCHIVE] {}: {bytes} bytes, over the {}-byte archive.segment.max_bytes \
+                     bound; a sealed segment is never re-chunked, so raise \
+                     `archive.segment.max_bytes` (or set it to 0) to clear this row",
+                    path.display(),
+                    log.bound
+                ));
+                report_only = true;
+            }
+        }
+    }
+    for log in &state.logs {
+        if log.residue.is_empty() {
+            continue;
+        }
+        let statuses = log
+            .residue
+            .iter()
+            .map(|(_, status)| status.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let example = log
+            .residue
+            .first()
+            .map(|(id, _)| id.as_str())
+            .unwrap_or_default();
+        rows.push(format!(
+            "[ARCHIVE] {}: {} archived record(s) carry a status outside \
+             archive.archive_statuses (stored: {statuses}) — historical residue, not an \
+             eviction; recover one with `nask vault archive hydrate {example}`",
+            log.log.current().display(),
+            log.residue.len()
+        ));
+        report_only = true;
+    }
+    Ok((rows, report_only))
 }
 
 /// The subtask consistency check (cross-cutting, report-only).
