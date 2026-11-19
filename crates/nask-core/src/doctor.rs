@@ -213,6 +213,9 @@ pub enum DoctorError {
     /// The lint context could not be collected.
     #[error(transparent)]
     Lint(#[from] lint::LintError),
+    /// Id generation failed during a repair.
+    #[error(transparent)]
+    Ids(#[from] crate::ids::IdsError),
     /// A document carries no frontmatter `type` to resolve its manifest.
     #[error("missing `type` in the document frontmatter")]
     MissingType,
@@ -388,7 +391,20 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
 
     let mut parse_errors: Vec<String> = Vec::new();
     let mut value_errors: Vec<String> = Vec::new();
-    for path in all_docs.iter().chain(issue_paths.iter()) {
+    // The same parse that validates a document carries its frontmatter id,
+    // so the collision check below costs no extra read.
+    let mut doc_ids: Vec<(PathBuf, String)> = Vec::new();
+    for path in &all_docs {
+        match check_parse(path) {
+            Ok(document) => {
+                if let Some(id) = crate::ids::frontmatter_id_of(&document) {
+                    doc_ids.push((path.clone(), id));
+                }
+            }
+            Err(report) => parse_errors.push(report),
+        }
+    }
+    for path in &issue_paths {
         if let Err(report) = check_parse(path) {
             parse_errors.push(report);
         }
@@ -451,6 +467,14 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
             value_errors,
             false,
         );
+    }
+
+    // ── Id collisions (cross-cutting) ──────────────────────────────────
+    // Run after the issue records (including archived ones) are complete:
+    // the collision set needs every issue identity the vault holds.
+    if full {
+        id_collisions_check(vault, &mut b, &doc_ids, &parsed_issues);
+        issue_id_duplicates_check(vault, &mut b, &parsed_issues);
     }
 
     // ── Schema docs (cross-cutting) ─────────────────────────────────────
@@ -2690,13 +2714,156 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
     Ok(())
 }
 
-/// Check that a file parses as markdown + frontmatter.
-fn check_parse(path: &Path) -> Result<(), String> {
+/// Flag a document whose frontmatter id equals an issue id — live or
+/// archived — and, on a fix run, re-generate the DOCUMENT's id.
+///
+/// Generated ids are unique by construction (`ids::existing_ids` reads the
+/// identity field of both namespaces), so a collision means the vault was
+/// written before that guarantee held. The issue side is the tracker's
+/// primary key and never moves; the document is the side that is
+/// re-generated. A duplicate between two DOCUMENTS is deliberately not
+/// repaired here: both sides are documents, the resolution already refuses
+/// the name loudly, and choosing which one loses its id is a product
+/// decision, not a repair.
+fn id_collisions_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    doc_ids: &[(PathBuf, String)],
+    issues: &[(PathBuf, issue::Issue)],
+) {
+    let issue_ids: HashSet<&str> = issues.iter().map(|(_, issue)| issue.id.as_str()).collect();
+    let collisions: Vec<(&Path, &str)> = doc_ids
+        .iter()
+        .filter(|(_, id)| issue_ids.contains(id.as_str()))
+        .map(|(path, id)| (path.as_path(), id.as_str()))
+        .collect();
+    if collisions.is_empty() {
+        b.push_check(
+            "id-collisions",
+            None,
+            true,
+            "id collisions: none".to_string(),
+            Vec::new(),
+            true,
+        );
+        return;
+    }
+
+    let mut remaining: Vec<String> = Vec::new();
+    let mut regenerated = 0usize;
+    for (path, id) in &collisions {
+        let row = format!(
+            "[ID-COLLISION] {}: id {id} is also an issue id",
+            path.display()
+        );
+        if !b.fix() {
+            remaining.push(row);
+            continue;
+        }
+        if b.dry_run() {
+            b.push_repair(
+                None,
+                format!(
+                    "id collision: would re-generate {} (id {id} -> a fresh id)",
+                    path.display()
+                ),
+            );
+            remaining.push(row);
+            continue;
+        }
+        match remint_colliding_doc_id(vault, path, id) {
+            Ok(fresh) => {
+                regenerated += 1;
+                b.push_repair(
+                    None,
+                    format!(
+                        "id collision: re-generated {} (id {id} -> {fresh})",
+                        path.display()
+                    ),
+                );
+            }
+            Err(error) => remaining.push(format!("{row} (re-generation failed: {error})")),
+        }
+    }
+    let healthy = remaining.is_empty();
+    let ok_line = if regenerated == 0 {
+        "id collisions: none".to_string()
+    } else {
+        format!("id collisions: none ({regenerated} re-generated)")
+    };
+    b.push_check("id-collisions", None, healthy, ok_line, remaining, true);
+}
+
+/// Flag two LIVE issue files claiming one id. Report-only: re-generating
+/// an issue's id means rewriting the cross-references that name it, which
+/// is a migration rather than a frontmatter edit — the finding names both
+/// files so the repair can be decided. Archived records are excluded: a
+/// compacted record and a leftover live file with the same id are an
+/// archive-hygiene condition, not an identity collision.
+fn issue_id_duplicates_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    issues: &[(PathBuf, issue::Issue)],
+) {
+    let mut by_id: std::collections::BTreeMap<&str, Vec<&Path>> = std::collections::BTreeMap::new();
+    for (path, issue) in issues {
+        if path.starts_with(vault.issues_dir()) {
+            by_id
+                .entry(issue.id.as_str())
+                .or_default()
+                .push(path.as_path());
+        }
+    }
+    let rows: Vec<String> = by_id
+        .iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .map(|(id, paths)| {
+            format!(
+                "[ID-DUPLICATE] {id}: claimed by {}",
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
+    let healthy = rows.is_empty();
+    b.push_check(
+        "issue-id-duplicates",
+        None,
+        healthy,
+        "issue id duplicates: none".to_string(),
+        rows,
+        false,
+    );
+}
+
+/// Re-generate one document's frontmatter id, keeping every other field
+/// and the body byte-for-byte. The fresh id comes from the same generator
+/// every writer uses, so the repair cannot mint a second collision.
+fn remint_colliding_doc_id(
+    vault: &Vault,
+    path: &Path,
+    old_id: &str,
+) -> Result<String, DoctorError> {
+    let text = fs::read_to_string(path)?;
+    let fresh = crate::ids::generate_unique_id(
+        vault,
+        &format!("doctor:id-collision:{old_id}:{}", crate::ids::fresh_salt()),
+    )?;
+    let updated = parse::set_frontmatter_key(&text, "id", fresh.clone())?;
+    fs::write(path, updated)?;
+    Ok(fresh)
+}
+
+/// Check that a file parses as markdown + frontmatter, returning the
+/// parsed document so a caller that needs its frontmatter (the id
+/// collision check) does not read the file a second time.
+fn check_parse(path: &Path) -> Result<Document, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("{}: io error: {error}", path.display()))?;
-    Document::parse(&text)
-        .map(|_| ())
-        .map_err(|error| format!("{}: parse error: {error}", path.display()))
+    Document::parse(&text).map_err(|error| format!("{}: parse error: {error}", path.display()))
 }
 
 /// Check an issue file's `status`/`priority` field values.

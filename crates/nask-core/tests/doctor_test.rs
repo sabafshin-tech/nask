@@ -1938,3 +1938,195 @@ fn doctor_reports_the_eviction_residue() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The full-catalogue doctor options.
+const fn full_options(fix: bool, dry_run: bool) -> DoctorOptions<'static> {
+    DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix,
+        dry_run,
+        skeleton_only: false,
+        annotations: &[],
+    }
+}
+
+/// The state a pre-fix generator could write: a live issue and a document
+/// whose frontmatter id is that issue's id.
+fn seed_issue_id_collision(vault: &Vault) -> issue::Issue {
+    let issue = issue::create_issue(vault, "Colliding issue", None).unwrap();
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        vault.docs_dir().join("collides.md"),
+        format!(
+            "---\nid: {}\ntype: doc\ntitle: Collides\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# Collides\n\nbody\n",
+            issue.id
+        ),
+    )
+    .unwrap();
+    issue
+}
+
+/// A vault written before the id generator read issue ids can hold a
+/// document whose frontmatter id is a live issue's id. Doctor flags the
+/// collision and re-generates the DOCUMENT's id: the issue id is the
+/// tracker's primary key and never moves, and the document keeps its type
+/// and its body.
+#[test]
+fn doctor_flags_and_repairs_a_document_sharing_an_issue_id() {
+    let vault = init_vault("id-collision");
+    let issue = seed_issue_id_collision(&vault);
+    let doc_path = vault.docs_dir().join("collides.md");
+    let options = full_options;
+
+    // Diagnose: the collision is named, with both the file and the id.
+    let diagnose = doctor_run(&vault, &options(false, false)).unwrap();
+    let check = diagnose
+        .events
+        .iter()
+        .find(|event| event.id == "id-collisions")
+        .expect("the collision check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "a collision is a finding: {check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-COLLISION]")
+            && row.contains("collides.md")
+            && row.contains(&issue.id)),
+        "the finding names the file and the id: {:?}",
+        check.lines
+    );
+
+    // Dry run: the plan is reported, nothing is written.
+    let planned = doctor_run(&vault, &options(true, true)).unwrap();
+    assert!(
+        planned
+            .events
+            .iter()
+            .any(|event| event.lines.iter().any(|line| {
+                line.contains("would re-generate") && line.contains("collides.md")
+            })),
+        "the dry run plans the re-generation"
+    );
+    assert!(
+        fs::read_to_string(&doc_path).unwrap().contains(&issue.id),
+        "a dry run must not rewrite the document"
+    );
+
+    // Fix: the document's id is re-generated and reported.
+    let fixed = doctor_run(&vault, &options(true, false)).unwrap();
+    let repairs: Vec<String> = fixed
+        .events
+        .iter()
+        .filter(|event| event.id == "hygiene")
+        .flat_map(|event| event.lines.clone())
+        .collect();
+    assert!(
+        repairs
+            .iter()
+            .any(|line| line.contains("re-generated") && line.contains(&issue.id)),
+        "the repair names the old id: {repairs:?}"
+    );
+
+    let text = fs::read_to_string(&doc_path).unwrap();
+    let document = parse::Document::parse(&text).unwrap();
+    let frontmatter = document.frontmatter.as_ref().expect("frontmatter present");
+    let fresh = frontmatter
+        .get(Value::String("id".to_string()))
+        .and_then(Value::as_str)
+        .expect("the document still carries an id");
+    assert_ne!(fresh, issue.id, "the collision is gone");
+    assert!(
+        fresh.strip_prefix("NASK-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
+        "the fresh id has the vault contract shape: {fresh:?}"
+    );
+    assert_eq!(
+        frontmatter
+            .get(Value::String("type".to_string()))
+            .and_then(Value::as_str),
+        Some("doc"),
+        "the document's type survives the repair"
+    );
+    assert!(
+        text.contains("# Collides\n\nbody"),
+        "the body survives the repair: {text}"
+    );
+
+    // The issue is untouched, and a second diagnose is clean.
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    assert!(issue_path.is_file(), "the issue must survive the repair");
+    let after = doctor_run(&vault, &options(false, false)).unwrap();
+    let check = after
+        .events
+        .iter()
+        .find(|event| event.id == "id-collisions")
+        .unwrap();
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the collision is gone after the repair: {check:?}"
+    );
+}
+
+/// Two live issue files claiming one id are flagged (report-only: the
+/// repair is a cross-reference migration, not a frontmatter edit).
+#[test]
+fn doctor_flags_two_live_issues_sharing_an_id() {
+    let vault = init_vault("issue-id-duplicate");
+    let first = issue::create_issue(&vault, "First", None).unwrap();
+    let second = issue::create_issue(&vault, "Second", None).unwrap();
+    // Hand-craft the duplicate: a copy of the second issue's file carrying
+    // the first issue's id, which no writer would produce.
+    let second_path = issue::issue_path_for(&vault, None, second.status, &second.id, &second.slug);
+    let text = fs::read_to_string(&second_path).unwrap();
+    let duplicated = text.replace(&second.id, &first.id);
+    let duplicate_path = second_path
+        .parent()
+        .unwrap()
+        .join(format!("{}-duplicate-of-first.md", first.id));
+    fs::write(&duplicate_path, duplicated).unwrap();
+
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: false,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(&vault, &options).unwrap();
+    let check = run
+        .events
+        .iter()
+        .find(|event| event.id == "issue-id-duplicates")
+        .expect("the duplicate check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "a duplicate issue id is a report-only finding: {check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-DUPLICATE]")
+            && row.contains(&first.id)
+            && row.contains("duplicate-of-first")),
+        "the finding names both files: {:?}",
+        check.lines
+    );
+}

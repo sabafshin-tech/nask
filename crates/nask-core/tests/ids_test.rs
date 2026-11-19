@@ -48,6 +48,19 @@ fn seed_doc(vault: &Vault, id: &str) {
     .unwrap();
 }
 
+/// Write an issue file the way the product does: `<id>-<slug>.md`, with
+/// the id in the frontmatter. The stem carries a slug, so it never equals
+/// the id — the shape a real vault has.
+fn seed_slugged_issue(vault: &Vault, id: &str, slug: &str) {
+    let dir = vault.issues_dir().join("open");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{id}-{slug}.md")),
+        format!("---\nid: {id}\ntitle: {slug}\ntype: task\n---\n\nbody\n"),
+    )
+    .unwrap();
+}
+
 /// Append an archive record with the given id to `issues/.archive/closed.jsonl`.
 fn seed_archive(vault: &Vault, id: &str) {
     let dir = vault.issues_dir().join(".archive");
@@ -57,6 +70,14 @@ fn seed_archive(vault: &Vault, id: &str) {
         format!("{{\"id\":\"{id}\",\"status\":\"closed\"}}\n"),
     )
     .unwrap();
+}
+
+/// The id `generate_unique_id(vault, seed)` tries first. The attempt
+/// counter is part of the hashed seed, so a test that seeds
+/// `generate_id(prefix, seed)` is seeding a value the generator never
+/// proposes — and its assertion can never fail.
+fn first_candidate(vault: &Vault, seed: &str) -> String {
+    ids::generate_id(&vault.prefix, &format!("{seed}:0"), DEFAULT_ID_LENGTH)
 }
 
 fn suffix(id: &str) -> &str {
@@ -195,7 +216,7 @@ fn generate_unique_id_rejects_id_length_config_key() {
 fn generate_unique_id_retries_issue_collision() {
     let vault = temp_vault("collision");
     let seed = "issue:hello:2026-08-04T00:00:00Z";
-    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    let would_be = first_candidate(&vault, seed);
     seed_issue(&vault, &would_be);
 
     let got = ids::generate_unique_id(&vault, seed).unwrap();
@@ -211,7 +232,7 @@ fn generate_unique_id_retries_issue_collision() {
 fn generate_unique_id_skips_doc_ids() {
     let vault = temp_vault("doc-collision");
     let seed = "doc:meeting:2026-08-04T00:00:00Z";
-    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    let would_be = first_candidate(&vault, seed);
     seed_doc(&vault, &would_be);
 
     let got = ids::generate_unique_id(&vault, seed).unwrap();
@@ -222,7 +243,7 @@ fn generate_unique_id_skips_doc_ids() {
 fn generate_unique_id_skips_archive_ids() {
     let vault = temp_vault("archive-collision");
     let seed = "issue:archived:2026-08-04T00:00:00Z";
-    let would_be = ids::generate_id(&vault.prefix, seed, DEFAULT_ID_LENGTH);
+    let would_be = first_candidate(&vault, seed);
     seed_archive(&vault, &would_be);
 
     let got = ids::generate_unique_id(&vault, seed).unwrap();
@@ -395,4 +416,60 @@ fn slug_unique_same_id_is_not_a_collision() {
 
     let check = ids::check_slug_unique(&dir, "my-slug", "NASK-ab12cd").unwrap();
     assert!(check.is_unique, "same ID + same slug is not a collision");
+}
+
+// ---------------------------------------------------------------------------
+// the identity of both namespaces is the `id` field, in both directions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn existing_ids_carries_the_issue_id_beside_its_slugged_stem() {
+    let vault = temp_vault("slugged-issue");
+    seed_slugged_issue(&vault, "NASK-aaaa11", "some-issue-slug");
+
+    let ids = ids::existing_ids(&vault).unwrap();
+    assert!(
+        ids.contains("NASK-aaaa11"),
+        "the issue's frontmatter id must be in the uniqueness set: {ids:?}"
+    );
+    assert!(
+        ids.contains("NASK-aaaa11-some-issue-slug"),
+        "the stem is an address and stays in the set: {ids:?}"
+    );
+}
+
+/// A document must never be minted a live issue's id. Before the collector
+/// read frontmatter ids, a slugged issue contributed only its stem, which
+/// can never equal the id — so this mint returned the issue's id.
+#[test]
+fn a_document_is_never_minted_a_live_issue_id() {
+    let vault = temp_vault("doc-vs-issue");
+    let seed = "doc:report:2026-11-19T00:00:00Z";
+    let would_be = first_candidate(&vault, seed);
+    seed_slugged_issue(&vault, &would_be, "the-existing-issue");
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(
+        got, would_be,
+        "the mint (doc create/import) must see the issue's id and re-derive"
+    );
+    assert_eq!(suffix(&got).len(), DEFAULT_ID_LENGTH);
+}
+
+/// The same call serves `issue create`: two issues must not be minted one
+/// id either. Their stems always carry a slug, so the stems alone never
+/// close this direction.
+#[test]
+fn an_issue_is_never_minted_another_issues_id() {
+    let vault = temp_vault("issue-vs-issue");
+    let seed = "issue:second-issue:2026-11-19T00:00:00Z";
+    let would_be = first_candidate(&vault, seed);
+    seed_slugged_issue(&vault, &would_be, "the-first-issue");
+
+    let got = ids::generate_unique_id(&vault, seed).unwrap();
+    assert_ne!(
+        got, would_be,
+        "the mint (issue create) must see the first issue's id and re-derive"
+    );
+    assert_eq!(suffix(&got).len(), DEFAULT_ID_LENGTH);
 }
