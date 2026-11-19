@@ -1,5 +1,8 @@
 # nask
 
+<img src="./assets/brand/compact.svg#gh-light-mode-only" alt="nask wordmark" width="180">
+<img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
+
 [![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/Licence-MIT%20OR%20Apache--2.0-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.97](https://img.shields.io/badge/MSRV-1.97-blue)
 
 A typed, schema-enforced Markdown knowledge base for your repository. Docs and
