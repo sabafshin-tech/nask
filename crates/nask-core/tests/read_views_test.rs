@@ -2760,6 +2760,126 @@ fn markdown_and_version_views_resolve_the_reference_once() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// `read`'s issue views must serve the file the shared resolver chose.
+/// An issue id is not a path address: handing it to `issue::read_issue`
+/// re-resolves it through `find_issue_path`, a stem matcher, so a second
+/// issue file that shares the id can be served instead of the named one.
+#[test]
+fn issue_views_serve_the_resolved_file_when_two_files_share_an_id() {
+    let vault = temp_vault("issue-views-shared-id");
+    let issue = create_issue(&vault, "Original");
+    let original =
+        nask_core::issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+
+    // A second file carrying the same frontmatter id, sorting before the
+    // original and therefore winning `find_issue_path`'s prefix match.
+    let impostor_path = original
+        .parent()
+        .expect("status dir")
+        .join(format!("{}-aaa-impostor.md", issue.id));
+    let text = fs::read_to_string(&original).expect("read the original issue");
+    let impostor_text = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("title:") {
+                "title: Impostor"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&impostor_path, impostor_text).expect("write the impostor copy");
+
+    let reference = original.display().to_string();
+    let full = read(
+        &vault,
+        &reference,
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("the full view reads the named file");
+    assert!(
+        original.is_file() && original.file_name().unwrap() != "aaa-impostor.md",
+        "fixture sanity: the reference names the original file"
+    );
+
+    let markdown = markdown_of(&vault, &reference);
+    assert!(
+        markdown.content.contains("title: \"Original\""),
+        "the markdown view must serve the file the reference named: {}",
+        markdown.content
+    );
+    assert_eq!(
+        markdown.version, full.metrics.version,
+        "full and markdown must agree on the token for one reference"
+    );
+
+    let version = match read_view(
+        &vault,
+        &reference,
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("the version view reads the named file")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(
+        version.version, full.metrics.version,
+        "full and version must agree on the token for one reference"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A live issue file whose name does not start with its id is a valid
+/// state (`vault validate` reports only `SLUG-MISMATCH`). Every view
+/// must serve it from the resolved path; re-resolving the id through the
+/// stem matcher fails with `issue not found`.
+#[test]
+fn issue_views_serve_a_live_file_whose_name_does_not_match_its_id() {
+    let vault = temp_vault("issue-views-renamed");
+    let issue = create_issue(&vault, "Renamed");
+    let original =
+        nask_core::issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    let renamed = original.parent().expect("status dir").join("notes.md");
+    fs::rename(&original, &renamed).expect("rename the issue file");
+
+    let reference = renamed.display().to_string();
+    let full = read(
+        &vault,
+        &reference,
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("the full view serves the renamed file");
+
+    let markdown = markdown_of(&vault, &reference);
+    assert_eq!(
+        markdown.version, full.metrics.version,
+        "the markdown view must serve the same file as full"
+    );
+    assert!(
+        markdown.content.contains("title: \"Renamed\""),
+        "the renamed issue's text is served: {}",
+        markdown.content
+    );
+
+    let version = match read_view(
+        &vault,
+        &reference,
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("the version view serves the renamed file")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(version.version, full.metrics.version);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn markdown_view_documents_the_raw_vs_canonical_divergence_on_a_hand_edited_issue() {
     // The served content is the version preimage — the canonical render —

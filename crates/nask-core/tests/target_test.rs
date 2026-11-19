@@ -401,7 +401,7 @@ fn a_doc_surface_refuses_an_issue_that_shadows_a_doc_stem() {
     }
     let message = resolve_doc(&vault, &issue.id).unwrap_err().to_string();
     assert!(
-        message.contains(&issue.id) && message.contains("not a doc"),
+        message.contains(&issue.id) && message.contains("outside the doc family"),
         "the refusal must name the issue it found: {message}"
     );
 
@@ -511,6 +511,158 @@ fn a_schema_invalid_doc_keeps_both_its_id_and_stem_addresses() {
         resolve_doc(&vault, "widget").unwrap().kind(),
         TargetKind::PlainMarkdown
     );
+}
+
+/// The id address belongs to declared doc types only. A foreign Markdown
+/// file that merely declares a `type:` (Hugo posts, Jekyll pages) must
+/// not claim an id address, or it would outrank — and silently shadow —
+/// a real document's stem on every doc surface.
+#[test]
+fn a_foreign_type_id_never_shadows_a_document_stem() {
+    let vault = temp_vault("foreign-type-id");
+    let real = imported_doc(&vault, "Alpha Note");
+    let foreign = vault.docs_dir().join("vendor").join("widget.md");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(
+        &foreign,
+        "---\ntype: post\nid: alpha-note\ntitle: Planted Widget\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Planted Widget\n\nbody\n",
+    )
+    .unwrap();
+
+    // The stem still names the real document in every spelling.
+    for form in ["alpha-note", "docs/alpha-note.md", "docs/alpha-note"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &real.path, "form {form:?}");
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+    }
+
+    // The planted file keeps its own stem address, as plain Markdown.
+    let planted = resolve_doc(&vault, "widget").unwrap();
+    assert_eq!(planted.path(), &foreign);
+    assert_eq!(planted.kind(), TargetKind::PlainMarkdown);
+
+    // A doc-scoped write lands on the real document, never the planted
+    // file.
+    let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
+    doc::doc_rename_checked(&vault, "alpha-note", "renamed", &version).unwrap();
+    assert!(
+        vault.docs_dir().join("renamed.md").is_file(),
+        "the real document is the rename target"
+    );
+    assert!(
+        foreign.is_file(),
+        "the planted file must never be the rename target"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A symlink under `docs/` that canonically points outside the docs tree
+/// is not a doc target. A doc surface must refuse it rather than rename,
+/// move or trash the file it names — an issue file most of all.
+#[cfg(unix)]
+#[test]
+fn a_doc_symlink_escaping_the_docs_tree_is_not_a_doc_target() {
+    let vault = temp_vault("docs-escape");
+    let issue = issue::create_issue(&vault, "Sym Issue", None).unwrap();
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let link = vault.docs_dir().join("linked.md");
+    if !symlink_or_skip(&issue_path, &link) {
+        return;
+    }
+
+    let error = resolve_doc(&vault, "docs/linked.md").unwrap_err();
+    assert!(
+        matches!(error, TargetError::WrongKind { .. }),
+        "expected a wrong-kind refusal, got {error:?}"
+    );
+    let error = doc::delete_doc(&vault, "docs/linked.md").unwrap_err();
+    assert!(
+        matches!(error, doc::DocError::Resolve(TargetError::WrongKind { .. })),
+        "expected a resolution refusal, got {error:?}"
+    );
+    assert!(
+        issue_path.is_file(),
+        "an issue file must survive a doc-surface delete"
+    );
+    fs::remove_file(&link).unwrap();
+
+    // The same containment holds for a nask-shaped document kept outside
+    // the docs tree and reachable only through a docs symlink.
+    let outside = vault.root.join("notes").join("outside.md");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(
+        &outside,
+        "---\nid: NASK-out001\ntype: doc\ntitle: Outside\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Outside\n\nbody\n",
+    )
+    .unwrap();
+    let link = vault.docs_dir().join("linked2.md");
+    if !symlink_or_skip(&outside, &link) {
+        return;
+    }
+    for form in ["outside", "docs/linked2.md"] {
+        let error = resolve_doc(&vault, form).unwrap_err();
+        assert!(
+            matches!(error, TargetError::WrongKind { .. }),
+            "form {form:?}: expected a wrong-kind refusal, got {error:?}"
+        );
+    }
+    // The symlink's own name is not an address: the index keys on the
+    // canonical path, whose stem is `outside`.
+    assert!(matches!(
+        resolve_doc(&vault, "linked2"),
+        Err(TargetError::NotFound(_))
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An extension-less reference that names the docs tree is the same
+/// address with or without its `.md` suffix: `./<stem>` and the
+/// configured docs root spelling both resolve.
+#[test]
+fn extension_less_dot_prefixed_and_docs_root_stems_resolve() {
+    let vault = temp_vault("extensionless-docs-root");
+    let created = imported_doc(&vault, "Hello World");
+
+    for form in [
+        "./hello-world",
+        "./hello-world.md",
+        "hello-world",
+        "docs/hello-world",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The same spelling under a configured `paths.docs` root resolves too.
+#[test]
+fn extension_less_configured_docs_root_stem_resolves() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-target-custom-root-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let _seeded = Vault::init(&dir, "NASK").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let created = imported_doc(&vault, "Cust Note");
+
+    for form in ["notes/cust-note", "cust-note", "notes/cust-note.md"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// `issue show` (via `issue::find_issue_path`) resolves a full slug-based

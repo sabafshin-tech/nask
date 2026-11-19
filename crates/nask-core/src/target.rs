@@ -24,7 +24,7 @@ use crate::archive;
 use crate::doc;
 use crate::issue;
 use crate::parse::{self, Document};
-use crate::schema::{self, FieldKind};
+use crate::schema::{self, DocSchema, FieldKind};
 use crate::vault::Vault;
 
 struct ManagedSectionSpec {
@@ -217,7 +217,7 @@ pub enum TargetError {
     /// The input resolved, but not to a doc. A doc-scoped surface
     /// resolves through the shared precedence and then refuses by name;
     /// it never re-orders the candidates to find one of its own kind.
-    #[error("{input:?} resolves to {}, not a doc: {}", found.describe(), path.display())]
+    #[error("{input:?} is outside the doc family: {} at {}", found.describe(), path.display())]
     WrongKind {
         /// The original user input.
         input: String,
@@ -394,12 +394,14 @@ pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
     })
 }
 
-/// Whether a resolved target belongs to the doc family: an imported doc,
-/// or plain Markdown inside the docs tree.
+/// Whether a resolved target belongs to the doc family: a document whose
+/// canonical path is inside the docs tree. Both doc kinds are contained —
+/// a `docs/` entry that canonicalises outside the tree (a symlink into
+/// `issues/` or `notes/`) is not a doc, so no doc surface can address,
+/// rename or trash it.
 fn is_doc_target(vault: &Vault, target: &Target) -> bool {
     match target.kind() {
-        TargetKind::ImportedDoc => true,
-        TargetKind::PlainMarkdown => {
+        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => {
             // The target path is canonical; compare against the docs
             // tree's canonical form so a symlinked root does not defeat
             // the containment test.
@@ -807,17 +809,20 @@ fn imported_docs(vault: &Vault) -> Result<ImportedDocs, TargetError> {
         let Ok(document) = Document::parse_file(path) else {
             continue;
         };
-        let Some(id) = nask_identity_id(&document) else {
+        // One transient per-file failure — a file that vanished or became
+        // unreadable between the walk and this check — skips that file.
+        // It never aborts the index for every surface.
+        let Ok(problem) = doc::nask_doc_problem(&schema, path) else {
+            continue;
+        };
+        let Some(id) = nask_identity_id(&document, &schema) else {
             continue;
         };
         // Schema validity decides what an operation may DO, never whether
-        // the document can be FOUND: a nask-shaped document that fails
+        // the document can be FOUND: a declared-type document that fails
         // validation keeps its id address, and the operation that needs
         // conformance refuses it for the precise schema reason.
-        if doc::nask_doc_problem(&schema, path)
-            .map_err(|error| TargetError::Source(error.to_string()))?
-            .is_none()
-        {
+        if problem.is_none() {
             conformant.insert(path.clone());
         }
         ids.insert(path.clone(), id.to_string());
@@ -836,11 +841,15 @@ fn imported_docs(vault: &Vault) -> Result<ImportedDocs, TargetError> {
 }
 
 /// The frontmatter id of a nask-shaped document: a non-empty `id` beside
-/// a non-empty `type`. Schema conformance is deliberately not consulted.
-/// A file without the nask `type` has no id address at all, so an `id:`
-/// borrowed from another tool cannot shadow a real document.
-fn nask_identity_id(document: &Document) -> Option<&str> {
-    frontmatter_string(document, "type")?;
+/// a **declared** doc type. Schema conformance is deliberately not
+/// consulted — a document that fails validation keeps its address — but
+/// type membership is, because a foreign `type:` from another tool must
+/// not claim a nask id and shadow a real document's stem.
+fn nask_identity_id<'a>(document: &'a Document, schema: &DocSchema) -> Option<&'a str> {
+    let declared = frontmatter_string(document, "type")?;
+    if !schema.doc_types.contains_key(declared) {
+        return None;
+    }
     frontmatter_string(document, "id")
 }
 
@@ -1305,11 +1314,14 @@ fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
     }
     let explicit_relative = input.starts_with("./");
     let normalized = input.strip_prefix("./").unwrap_or(input);
-    if let Some(relative) = normalized.strip_prefix("docs/") {
+    // The docs tree's configured spelling (`docs/` by default, the
+    // `paths.docs` value otherwise): a docs-tree path may omit the `.md`
+    // suffix, and a file name is the same address with or without it.
+    let docs_prefix = crate::doc::docs_root_prefix(vault);
+    if !docs_prefix.is_empty()
+        && let Some(relative) = normalized.strip_prefix(docs_prefix.as_str())
+    {
         let mut candidates = vec![(vault.docs_dir().join(relative), true)];
-        // A docs-tree path may omit the `.md` suffix: the docs surfaces
-        // advertise the path-under-docs form, and a file name is the
-        // same address with or without its extension.
         if Path::new(relative).extension().is_none() {
             candidates.push((vault.docs_dir().join(format!("{relative}.md")), false));
         }
@@ -1322,6 +1334,11 @@ fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
         let mut candidates = vec![(vault.root.join(normalized), true)];
         if explicit_relative {
             candidates.push((vault.docs_dir().join(normalized), false));
+            // `./<stem>` is the docs-relative name in path clothing: the
+            // same address with or without its `.md` suffix.
+            if Path::new(normalized).extension().is_none() {
+                candidates.push((vault.docs_dir().join(format!("{normalized}.md")), false));
+            }
         }
         return candidates;
     }

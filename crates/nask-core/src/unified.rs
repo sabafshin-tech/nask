@@ -1007,15 +1007,31 @@ fn markdown_view(
     }
 }
 
-/// Read the issue a resolved target names — the live file, or the
-/// archived record by id — without resolving the caller's reference
-/// again.
+/// Read the issue a resolved target names — the live file the resolver
+/// chose, or the archived record by id — without resolving the caller's
+/// reference again.
 fn read_target_issue(
     vault: &crate::vault::Vault,
     target: &Target,
 ) -> Result<crate::issue::Issue, crate::issue::IssueError> {
-    let id = target.identifier().unwrap_or_default();
-    crate::issue::read_issue(vault, id)
+    match target.kind() {
+        // The resolver already chose the file. Never hand the id back to
+        // `issue::read_issue`: it re-resolves through `find_issue_path`,
+        // a stem matcher, so it can serve another file that shares the
+        // id or fail on a renamed file.
+        TargetKind::LiveIssue => crate::issue::read_issue_at(target.path()),
+        // The archive record is keyed by id; `target.path()` names the
+        // JSONL log, not a Markdown record.
+        TargetKind::ArchivedIssue => {
+            let id = target.identifier().unwrap_or_default();
+            crate::archive::read_archived(vault, id)?
+                .ok_or_else(|| crate::issue::IssueError::NotFound(id.to_string()))
+        }
+        // Issue-only helper: the doc kinds are refused by name.
+        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => Err(
+            crate::issue::IssueError::NotFound(target.path().display().to_string()),
+        ),
+    }
 }
 
 /// The `version` view: the bare token fetch — identity plus the current

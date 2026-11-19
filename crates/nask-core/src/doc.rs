@@ -3664,16 +3664,18 @@ fn strip_docs_prefix<'a>(vault: &Vault, reference: &'a str) -> &'a str {
 
 /// The vault-relative, `/`-separated prefix of the configured docs tree,
 /// trailing `/` included (`docs/` in the default layout).
-fn docs_root_prefix(vault: &Vault) -> String {
+pub(crate) fn docs_root_prefix(vault: &Vault) -> String {
     let root = vault.docs_dir();
     let relative = root.strip_prefix(&vault.root).unwrap_or(root.as_path());
-    format!(
-        "{}/",
-        relative
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
-            .trim_end_matches('/')
-    )
+    let relative = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let trimmed = relative.trim_matches('/');
+    if trimmed.is_empty() {
+        // The docs tree IS the vault root: no prefix to strip.
+        return String::new();
+    }
+    format!("{trimmed}/")
 }
 
 fn has_parent_component(path: &Path) -> bool {
