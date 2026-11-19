@@ -445,6 +445,10 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     } else {
         Vec::new()
     };
+    // The live walk's issue count: the archive records below carry
+    // synthetic `<archive>#<id>` paths, and a hydrated issue legitimately
+    // appears in both — the duplicate check must see the live files alone.
+    let live_issue_count = parsed_issues.len();
     parsed_issues.extend(archive_records);
     if !parse_errors.is_empty() || full {
         let healthy = parse_errors.is_empty();
@@ -471,10 +475,12 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
 
     // ── Id collisions (cross-cutting) ──────────────────────────────────
     // Run after the issue records (including archived ones) are complete:
-    // the collision set needs every issue identity the vault holds.
+    // a doc must not share ANY issue identity, archived included. The
+    // duplicate check is the live walk alone — an archived record whose id
+    // still has a markdown file is the hydrated state, not a duplicate.
     if full {
         id_collisions_check(vault, &mut b, &doc_ids, &parsed_issues);
-        issue_id_duplicates_check(vault, &mut b, &parsed_issues);
+        issue_id_duplicates_check(&mut b, &parsed_issues[..live_issue_count]);
     }
 
     // ── Schema docs (cross-cutting) ─────────────────────────────────────
@@ -2797,22 +2803,22 @@ fn id_collisions_check(
 /// Flag two LIVE issue files claiming one id. Report-only: re-generating
 /// an issue's id means rewriting the cross-references that name it, which
 /// is a migration rather than a frontmatter edit — the finding names both
-/// files so the repair can be decided. Archived records are excluded: a
-/// compacted record and a leftover live file with the same id are an
-/// archive-hygiene condition, not an identity collision.
-fn issue_id_duplicates_check(
-    vault: &Vault,
-    b: &mut ReportBuilder<'_>,
-    issues: &[(PathBuf, issue::Issue)],
-) {
+/// files so the repair can be decided.
+///
+/// The caller passes the LIVE walk only. An archived record and a live
+/// file with the same id are the hydrated state — `hydrate` re-materialises
+/// a record and keeps it in the archive — which the index already treats as
+/// legitimate ("the live file wins"), so reporting it would fail a healthy
+/// vault on a documented operation. The distinction is structural here (the
+/// slice the caller built), never a path-prefix test: the synthetic
+/// `<archive>#<id>` path sits under the issues directory too.
+fn issue_id_duplicates_check(b: &mut ReportBuilder<'_>, issues: &[(PathBuf, issue::Issue)]) {
     let mut by_id: std::collections::BTreeMap<&str, Vec<&Path>> = std::collections::BTreeMap::new();
     for (path, issue) in issues {
-        if path.starts_with(vault.issues_dir()) {
-            by_id
-                .entry(issue.id.as_str())
-                .or_default()
-                .push(path.as_path());
-        }
+        by_id
+            .entry(issue.id.as_str())
+            .or_default()
+            .push(path.as_path());
     }
     let rows: Vec<String> = by_id
         .iter()
@@ -2842,18 +2848,24 @@ fn issue_id_duplicates_check(
 /// Re-generate one document's frontmatter id, keeping every other field
 /// and the body byte-for-byte. The fresh id comes from the same generator
 /// every writer uses, so the repair cannot mint a second collision.
+/// Re-generate one document's frontmatter id through the shared atomic,
+/// locked write seam: the lock is taken before the read (so the
+/// read-modify-write is serialised against a concurrent mutation) and the
+/// write is a temp-file rename (so a crash mid-repair cannot truncate the
+/// document).
 fn remint_colliding_doc_id(
     vault: &Vault,
     path: &Path,
     old_id: &str,
 ) -> Result<String, DoctorError> {
+    let _lock = crate::edit_batch::lock_target_path(vault, path)?;
     let text = fs::read_to_string(path)?;
     let fresh = crate::ids::generate_unique_id(
         vault,
         &format!("doctor:id-collision:{old_id}:{}", crate::ids::fresh_salt()),
     )?;
     let updated = parse::set_frontmatter_key(&text, "id", fresh.clone())?;
-    fs::write(path, updated)?;
+    crate::edit_batch::write_atomic(path, &updated)?;
     Ok(fresh)
 }
 

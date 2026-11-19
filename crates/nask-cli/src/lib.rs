@@ -1071,9 +1071,12 @@ pub enum DocCommands {
     /// flagged `protected`.
     ///
     /// This is the doc-scoped alias of the unified `read` surface: the
-    /// doc id/stem/path resolves through the same target resolver as
-    /// the top-level `nask read`, so the numbered read, version token,
-    /// protected flags, and `--all`/`--range` semantics are identical.
+    /// id, stem or path resolves **within the doc family**, as `doc show`
+    /// and every other `doc` command does, so a name a document holds is
+    /// never served as another kind. The numbered read, version token,
+    /// protected flags and `--all`/`--range` semantics are shared with
+    /// `nask read`, which is the kind-agnostic surface and keeps the full
+    /// precedence.
     Read {
         /// Doc id, file stem, or path under docs/
         id: String,
@@ -1923,11 +1926,13 @@ pub enum IssueCommands {
     /// Numbered read surface for the edit loop: the issue-scoped alias
     /// of the unified `read` surface.
     ///
-    /// The issue id resolves through the same target resolver as the
-    /// top-level `nask read`, so the numbered read, version token,
-    /// protected flags, and `--all`/`--range` semantics are identical —
-    /// the target kind is always `LiveIssue` (or `ArchivedIssue` for a
-    /// closed-archived id).
+    /// The issue id resolves **within the issue family**, as `issue show`
+    /// and every other `issue` command does, so the target kind is always
+    /// `LiveIssue` (or `ArchivedIssue` for a closed-archived id) and a
+    /// reference that names only a document is refused by name. The
+    /// numbered read, version token, protected flags and `--all`/`--range`
+    /// semantics are shared with `nask read`, which is the kind-agnostic
+    /// surface and keeps the full precedence.
     Read {
         /// Issue id
         id: String,

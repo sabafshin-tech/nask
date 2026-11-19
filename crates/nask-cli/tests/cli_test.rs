@@ -26405,3 +26405,113 @@ fn doc_read_is_doc_scoped_on_a_shadowed_name() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn issue_read_is_issue_scoped() {
+    // `issue read` is an issue-scoped alias, like `issue show` and every
+    // other `issue` subcommand: it resolves within the issue family. A
+    // document is refused by name, and the token it serves is one an issue
+    // mutation accepts.
+    let dir = temp_dir("issue-read-scope");
+    let init = nask().current_dir(&dir).arg("init").output().unwrap();
+    assert!(init.status.success());
+
+    let create = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "A real issue"])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let issue_id = String::from_utf8_lossy(&create.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(issue_id.starts_with("NASK-"), "issue id: {issue_id:?}");
+
+    let doc = nask()
+        .current_dir(&dir)
+        .args(["doc", "create", "--type", "doc", "--title", "Plain doc"])
+        .output()
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "doc create: {}",
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let doc_id = listed["docs"][0]["id"].as_str().unwrap().to_string();
+
+    // A document is refused by name, by stem and by id.
+    for reference in ["plain-doc", doc_id.as_str()] {
+        let refused = nask()
+            .current_dir(&dir)
+            .args(["issue", "read", reference])
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success(),
+            "issue read must refuse the document {reference:?}: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("outside the issue family") && stderr.contains("a doc"),
+            "the refusal names what it found ({reference:?}): {stderr}"
+        );
+    }
+
+    // The issue is served, and its token drives an issue mutation.
+    let read = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", "--json", &issue_id])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "issue read: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let served: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(served["target"], "issue");
+    assert_eq!(served["id"], issue_id);
+    let token = served["version"].as_str().unwrap().to_string();
+    let update = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            "--expect-version",
+            &token,
+            "--status",
+            "in_progress",
+            &issue_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        update.status.success(),
+        "the alias token must drive an issue mutation: {}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+
+    // The kind-agnostic surface still serves the document.
+    let top = nask()
+        .current_dir(&dir)
+        .args(["read", "--json", "plain-doc"])
+        .output()
+        .unwrap();
+    assert!(top.status.success());
+    let top_parsed: serde_json::Value = serde_json::from_slice(&top.stdout).unwrap();
+    assert_eq!(top_parsed["target"], "doc");
+    fs::remove_dir_all(&dir).ok();
+}

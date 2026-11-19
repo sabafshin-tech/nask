@@ -217,10 +217,12 @@ pub enum TargetError {
     /// The input resolved, but not to a doc. A doc-scoped surface
     /// resolves through the shared precedence and then refuses by name;
     /// it never re-orders the candidates to find one of its own kind.
-    #[error("{input:?} is outside the doc family: {} at {}", found.describe(), path.display())]
+    #[error("{input:?} is outside the {family} family: {} at {}", found.describe(), path.display())]
     WrongKind {
         /// The original user input.
         input: String,
+        /// The family the surface serves.
+        family: Family,
         /// The kind the input actually resolved to.
         found: TargetKind,
         /// The resolved path, vault-relative when it could be expressed
@@ -348,13 +350,25 @@ pub fn resolve(vault: &Vault, input: &str) -> Result<Target, TargetError> {
 /// Which target kinds a surface serves. The precedence order never
 /// changes with the family — only which candidates are eligible at each
 /// rank.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Family {
-    /// Every target kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Every target kind (the kind-agnostic surfaces).
     Any,
     /// The doc family: a document whose canonical path is inside the docs
     /// tree.
     Doc,
+    /// The issue family: live and archived records.
+    Issue,
+}
+
+impl std::fmt::Display for Family {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Any => "target",
+            Self::Doc => "doc",
+            Self::Issue => "issue",
+        })
+    }
 }
 
 /// Resolve an input for a surface that serves documents.
@@ -371,18 +385,38 @@ enum Family {
 /// The errors of [`resolve`], plus [`TargetError::WrongKind`] when the
 /// input resolves only to an issue or to Markdown outside the docs tree.
 pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
-    match resolve_family(vault, input, Family::Doc) {
+    resolve_in_family(vault, input, Family::Doc)
+}
+
+/// Resolve an input for a surface that serves issues.
+///
+/// The mirror of [`resolve_doc`]: the shared precedence order, with the
+/// issue family deciding eligibility inside each rank. A reference that
+/// names only a document or plain Markdown is refused by name.
+///
+/// # Errors
+///
+/// The errors of [`resolve`], plus [`TargetError::WrongKind`] when the
+/// input resolves only to a target outside the issue family.
+pub fn resolve_issue(vault: &Vault, input: &str) -> Result<Target, TargetError> {
+    resolve_in_family(vault, input, Family::Issue)
+}
+
+/// One typed surface's resolution: the family-scoped ranks, then — on a
+/// miss — the kind-agnostic resolution so a reference that names another
+/// kind is refused by name instead of reported as missing.
+fn resolve_in_family(vault: &Vault, input: &str, family: Family) -> Result<Target, TargetError> {
+    match resolve_family(vault, input, family) {
         Ok(target) => Ok(target),
         Err(error @ (TargetError::NotFound(_) | TargetError::Source(_))) => {
-            // Nothing in the doc family matched. Resolve once more without
-            // the family so a reference that names a non-doc is refused by
-            // name instead of reported as missing. A skipped miss is a miss
-            // too: when nothing else answers, its own error (naming the
-            // files the scan could not classify) stands.
+            // Nothing in the family matched. A skipped miss is a miss too:
+            // when nothing else answers, its own error (naming the files
+            // the scan could not classify) stands.
             match resolve_family(vault, input, Family::Any) {
-                Ok(target) if is_doc_target(vault, &target) => Ok(target),
+                Ok(target) if target_in_family(family, vault, &target) => Ok(target),
                 Ok(target) => Err(TargetError::WrongKind {
                     input: input.to_string(),
+                    family,
                     found: target.kind(),
                     path: vault_relative(vault, target.path()),
                 }),
@@ -406,8 +440,9 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
     }
 
     // Issue ids are not doc addresses: a doc surface skips those ranks
-    // entirely rather than ranking a candidate it must then refuse.
-    if family == Family::Any {
+    // entirely rather than ranking a candidate it must then refuse. A doc
+    // scan never answers an issue surface either.
+    if family != Family::Doc {
         let candidates = live_issue_candidates(vault, &needle)?;
         if !candidates.is_empty() {
             return finish_candidates(input, candidates);
@@ -416,6 +451,10 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
         if !candidates.is_empty() {
             return finish_candidates(input, candidates);
         }
+    }
+
+    if family == Family::Issue {
+        return Err(TargetError::NotFound(input.to_string()));
     }
 
     let lookup = doc_lookup(vault, &needle, family)?;
@@ -452,6 +491,17 @@ fn skip_list(skipped: &[(PathBuf, String)]) -> String {
 /// a `docs/` entry that canonicalises outside the tree (a symlink into
 /// `issues/` or `notes/`) is not a doc, so no doc surface can address,
 /// rename or trash it.
+fn target_in_family(family: Family, vault: &Vault, target: &Target) -> bool {
+    match family {
+        Family::Any => true,
+        Family::Doc => is_doc_target(vault, target),
+        Family::Issue => matches!(
+            target.kind(),
+            TargetKind::LiveIssue | TargetKind::ArchivedIssue
+        ),
+    }
+}
+
 fn is_doc_target(vault: &Vault, target: &Target) -> bool {
     match target.kind() {
         TargetKind::ImportedDoc | TargetKind::PlainMarkdown => is_doc_path(vault, target.path()),
@@ -814,7 +864,7 @@ fn resolve_direct_path(
             continue;
         }
         let target = target_from_markdown_path(vault, &canonical)?;
-        if family == Family::Doc && !is_doc_target(vault, &target) {
+        if !target_in_family(family, vault, &target) {
             continue;
         }
         return Ok(Some(target));

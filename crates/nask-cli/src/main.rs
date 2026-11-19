@@ -797,12 +797,14 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             // `doc read` always returns the numbered surface.
             let _ = numbered;
             // The doc-scoped alias of the unified read surface: the doc
-            // id/stem/path resolves through the same target resolver the
-            // top-level `nask read` uses, so the numbered
-            // read, expect_version token, protected flags, and `--all`/`--range`
-            // semantics are identical. The alias stays on the numbered
-            // surface (`full` mode); `nask read --mode map|slice` is the
-            // map-first face.
+            // id/stem/path resolves within the DOC family (`resolve_doc`),
+            // as `doc show` and every other doc-scoped command does, so a
+            // name a document holds is never served as another kind. The
+            // numbered read, version token, protected flags and
+            // `--all`/`--range` semantics are shared with `nask read`, which
+            // stays kind-agnostic and keeps the full precedence. The alias
+            // stays on the numbered surface (`full` mode); `nask read --mode
+            // map|slice` is the map-first face.
             cmd_unified_read(&UnifiedReadArgs {
                 target: &id,
                 range: range.as_deref(),
@@ -951,6 +953,9 @@ enum ReadScope {
     /// Documents only (`doc read`): resolve within the doc family, as every
     /// other doc-scoped command does.
     Doc,
+    /// Issues only (`issue read`): resolve within the issue family, as every
+    /// other issue-scoped command does.
+    Issue,
 }
 
 /// The reference a read surface actually reads.
@@ -971,6 +976,12 @@ fn read_reference(
             .path()
             .display()
             .to_string()),
+        ReadScope::Issue => match nask_core::target::resolve_issue(vault, target)? {
+            // An archived issue is read by id: its path is the JSONL log,
+            // not a Markdown record.
+            nask_core::target::Target::ArchivedIssue { .. } => Ok(target.to_string()),
+            resolved => Ok(resolved.path().display().to_string()),
+        },
     }
 }
 
@@ -5462,7 +5473,7 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 edge: None,
                 direction: None,
                 to: None,
-                scope: ReadScope::Any,
+                scope: ReadScope::Issue,
             })
         }
         IssueCommands::Create {

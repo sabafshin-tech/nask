@@ -1953,18 +1953,17 @@ const fn full_options(fix: bool, dry_run: bool) -> DoctorOptions<'static> {
 
 /// The state a pre-fix generator could write: a live issue and a document
 /// whose frontmatter id is that issue's id.
+///
+/// The document is created by the product FIRST and only its id is then
+/// replaced, so it is otherwise complete: the collision check is the only
+/// repair a fix run has to make on it (and a test that watches the write
+/// sees that repair alone).
 fn seed_issue_id_collision(vault: &Vault) -> issue::Issue {
     let issue = issue::create_issue(vault, "Colliding issue", None).unwrap();
-    fs::create_dir_all(vault.docs_dir()).unwrap();
-    fs::write(
-        vault.docs_dir().join("collides.md"),
-        format!(
-            "---\nid: {}\ntype: doc\ntitle: Collides\ncreated: 2026-01-01T00:00:00Z\n\
-             updated: 2026-01-01T00:00:00Z\n---\n\n# Collides\n\nbody\n",
-            issue.id
-        ),
-    )
-    .unwrap();
+    let created = doc::create_doc(vault, "doc", "Collides", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    let collided = parse::set_frontmatter_key(&text, "id", issue.id.clone()).unwrap();
+    fs::write(&created.path, collided).unwrap();
     issue
 }
 
@@ -1978,6 +1977,7 @@ fn doctor_flags_and_repairs_a_document_sharing_an_issue_id() {
     let vault = init_vault("id-collision");
     let issue = seed_issue_id_collision(&vault);
     let doc_path = vault.docs_dir().join("collides.md");
+    let before = fs::read_to_string(&doc_path).unwrap();
     let options = full_options;
 
     // Diagnose: the collision is named, with both the file and the id.
@@ -2057,9 +2057,10 @@ fn doctor_flags_and_repairs_a_document_sharing_an_issue_id() {
         Some("doc"),
         "the document's type survives the repair"
     );
-    assert!(
-        text.contains("# Collides\n\nbody"),
-        "the body survives the repair: {text}"
+    assert_eq!(
+        text,
+        before.replace(&issue.id, fresh),
+        "the repair changes the id and nothing else"
     );
 
     // The issue is untouched, and a second diagnose is clean.
@@ -2128,5 +2129,108 @@ fn doctor_flags_two_live_issues_sharing_an_id() {
             && row.contains("duplicate-of-first")),
         "the finding names both files: {:?}",
         check.lines
+    );
+}
+
+/// `hydrate` re-materialises an archived record and keeps it in the archive,
+/// so one id has a live file and a record — a documented state, not a
+/// duplicate. The index already treats it as legitimate ("the live file
+/// wins"); doctor must agree, or a healthy vault fails `doctor` for ever
+/// with no repair that clears it.
+#[test]
+fn doctor_stays_healthy_after_a_hydrate() {
+    let vault = init_vault("hydrate-healthy");
+    // Complete the scaffold a real `init` leaves behind (the scoped ignore
+    // files and a built index), so the only thing this test measures is the
+    // hydrate.
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    let mut issue = issue::create_issue(&vault, "Archive me", None).unwrap();
+    issue.close("done", "2026-09-01T10:00:00Z", false).unwrap();
+    issue::write_issue(&vault, &issue).unwrap();
+    assert!(
+        vault
+            .issues_dir()
+            .join(".archive")
+            .join("closed.jsonl")
+            .is_file(),
+        "the close flow archives the record"
+    );
+
+    let report = archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &archive::HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.hydrated.len(), 1, "one id hydrated");
+    // Keep the derived index current, as a vault in use would be.
+    nask_core::index::build(&vault).unwrap();
+
+    let run = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let check = run
+        .events
+        .iter()
+        .find(|event| event.id == "issue-id-duplicates")
+        .expect("the duplicate check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "a hydrated issue is not a duplicate: {check:?}"
+    );
+    let unhealthy: Vec<Vec<String>> = run
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                nask_core::doctor::DoctorEventKind::Check { healthy: false, .. }
+            )
+        })
+        .map(|event| event.lines.clone())
+        .collect();
+    assert!(
+        run.healthy,
+        "doctor must report a hydrated vault healthy: {unhealthy:?}"
+    );
+}
+
+/// The id repair is a document write like any other: it must go through the
+/// shared atomic seam (same-directory temp + rename), never a bare
+/// `fs::write`, which truncates in place and can leave the document empty
+/// after a crash. A rename replaces the inode; a truncate does not.
+#[cfg(unix)]
+#[test]
+fn the_id_repair_writes_through_the_atomic_seam() {
+    use std::os::unix::fs::MetadataExt;
+
+    let vault = init_vault("id-repair-atomic");
+    let issue = seed_issue_id_collision(&vault);
+    let doc_path = vault.docs_dir().join("collides.md");
+    let before = fs::metadata(&doc_path).unwrap().ino();
+
+    let run = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(
+        run.events
+            .iter()
+            .any(|event| event.id == "hygiene"
+                && event.lines.iter().any(|l| l.contains("re-generated"))),
+        "the repair ran"
+    );
+
+    let text = fs::read_to_string(&doc_path).unwrap();
+    assert!(
+        !text.contains(&issue.id),
+        "the repair replaced the colliding id"
+    );
+    let after = fs::metadata(&doc_path).unwrap().ino();
+    assert_ne!(
+        before, after,
+        "the repair must replace the file (temp + rename), not truncate it in place"
     );
 }
