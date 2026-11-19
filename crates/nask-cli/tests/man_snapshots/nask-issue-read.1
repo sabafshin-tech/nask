@@ -8,7 +8,7 @@ nask\-issue\-read \- Numbered read surface for the edit loop: the issue\-scoped 
 .SH DESCRIPTION
 Numbered read surface for the edit loop: the issue\-scoped alias of the unified `read` surface.
 .PP
-The issue id resolves **within the issue family**, as `issue show` and every other `issue` command does, so the target kind is always `LiveIssue` (or `ArchivedIssue` for a closed\-archived id) and a reference that names only a document is refused by name. The numbered read, version token, protected flags and `\-\-all`/`\-\-range` semantics are shared with `nask read`, which is the kind\-agnostic surface and keeps the full precedence.
+The issue id resolves within the issue family, as `issue show` and every other `issue` command does, so the target kind is always `LiveIssue` (or `ArchivedIssue` for a closed\-archived id) and a reference that names only a document is refused by name. The numbered read, version token, protected flags and `\-\-all`/`\-\-range` semantics are shared with `nask read`, which is the kind\-agnostic surface and keeps the full precedence.
 .SH OPTIONS
 .TP
 \fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR

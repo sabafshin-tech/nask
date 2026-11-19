@@ -391,14 +391,26 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
 
     let mut parse_errors: Vec<String> = Vec::new();
     let mut value_errors: Vec<String> = Vec::new();
-    // The same parse that validates a document carries its frontmatter id,
-    // so the collision check below costs no extra read.
-    let mut doc_ids: Vec<(PathBuf, String)> = Vec::new();
+    // The same parse that validates a document carries its frontmatter id
+    // and declared type, so the id checks below cost no extra read.
+    let mut doc_ids: Vec<DocIdEntry> = Vec::new();
     for path in &all_docs {
         match check_parse(path) {
             Ok(document) => {
                 if let Some(id) = crate::ids::frontmatter_id_of(&document) {
-                    doc_ids.push((path.clone(), id));
+                    doc_ids.push(DocIdEntry {
+                        path: path.clone(),
+                        id,
+                        declared_type: document
+                            .frontmatter
+                            .as_ref()
+                            .and_then(|frontmatter| {
+                                frontmatter.get(Value::String("type".to_string()))
+                            })
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.trim().is_empty())
+                            .map(str::to_string),
+                    });
                 }
             }
             Err(report) => parse_errors.push(report),
@@ -481,6 +493,11 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     if full {
         id_collisions_check(vault, &mut b, &doc_ids, &parsed_issues);
         issue_id_duplicates_check(&mut b, &parsed_issues[..live_issue_count]);
+        // The id-format pass runs first: a path it re-mints can no longer
+        // be one side of a duplicate, so the duplicate report below sees
+        // the run's own repairs and does not fail a healthy fix run.
+        let repaired = doc_id_format_check(vault, &mut b, schema.as_ref(), &doc_ids);
+        doc_id_duplicates_check(vault, &mut b, schema.as_ref(), &doc_ids, &repaired);
     }
 
     // ── Schema docs (cross-cutting) ─────────────────────────────────────
@@ -2720,6 +2737,26 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
     Ok(())
 }
 
+/// One document's identity as the doctor walk saw it: the file, its
+/// frontmatter id, and the type the frontmatter declares (when it declares
+/// one). The id is recorded even when it is not a vault address, so the
+/// id-format check can name the file that carries a hand-written id.
+struct DocIdEntry {
+    path: PathBuf,
+    id: String,
+    declared_type: Option<String>,
+}
+
+/// Whether the entry's declared type is a doc type of this vault: only
+/// such a document holds a doc identity, so only it can lose an id
+/// address (a foreign file with an `id:` never had one).
+fn is_declared_doc(schema: &DocSchema, entry: &DocIdEntry) -> bool {
+    entry
+        .declared_type
+        .as_deref()
+        .is_some_and(|declared| schema.doc_types.contains_key(declared))
+}
+
 /// Flag a document whose frontmatter id equals an issue id — live or
 /// archived — and, on a fix run, re-generate the DOCUMENT's id.
 ///
@@ -2734,14 +2771,14 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
 fn id_collisions_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
-    doc_ids: &[(PathBuf, String)],
+    doc_ids: &[DocIdEntry],
     issues: &[(PathBuf, issue::Issue)],
 ) {
     let issue_ids: HashSet<&str> = issues.iter().map(|(_, issue)| issue.id.as_str()).collect();
     let collisions: Vec<(&Path, &str)> = doc_ids
         .iter()
-        .filter(|(_, id)| issue_ids.contains(id.as_str()))
-        .map(|(path, id)| (path.as_path(), id.as_str()))
+        .filter(|entry| issue_ids.contains(entry.id.as_str()))
+        .map(|entry| (entry.path.as_path(), entry.id.as_str()))
         .collect();
     if collisions.is_empty() {
         b.push_check(
@@ -2777,7 +2814,7 @@ fn id_collisions_check(
             remaining.push(row);
             continue;
         }
-        match remint_colliding_doc_id(vault, path, id) {
+        match remint_doc_id(vault, path, id) {
             Ok(fresh) => {
                 regenerated += 1;
                 b.push_repair(
@@ -2845,24 +2882,169 @@ fn issue_id_duplicates_check(b: &mut ReportBuilder<'_>, issues: &[(PathBuf, issu
     );
 }
 
-/// Re-generate one document's frontmatter id, keeping every other field
-/// and the body byte-for-byte. The fresh id comes from the same generator
-/// every writer uses, so the repair cannot mint a second collision.
+/// Flag a declared-type document whose frontmatter id is not the vault id
+/// shape. Such an id is not an address: the document keeps its kind and
+/// its path and stem addresses, and only the id address is withheld — so
+/// nothing reports the loss on use unless doctor does. On a fix run the id
+/// is re-minted through the same locked, atomic seam the issue-collision
+/// repair uses; the declared type, every other field and the body are
+/// untouched, and the document gains its id address back.
+///
+/// Returns the paths whose id this run re-mints (or would re-mint on a dry
+/// run), so the duplicate check below does not report a state this run
+/// repairs.
+fn doc_id_format_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    schema: Option<&DocSchema>,
+    docs: &[DocIdEntry],
+) -> HashSet<PathBuf> {
+    let mut repaired = HashSet::new();
+    // A broken schema is its own loud finding: the declared types cannot
+    // be classified, so the id checks stay out of it.
+    let Some(schema) = schema else {
+        return repaired;
+    };
+    let findings: Vec<&DocIdEntry> = docs
+        .iter()
+        .filter(|entry| is_declared_doc(schema, entry) && !doc::is_valid_id(vault, &entry.id))
+        .collect();
+    if findings.is_empty() {
+        b.push_check(
+            "doc-id-format",
+            None,
+            true,
+            "doc id format: ok".to_string(),
+            Vec::new(),
+            true,
+        );
+        return repaired;
+    }
+
+    let mut remaining: Vec<String> = Vec::new();
+    let mut regenerated = 0usize;
+    for entry in &findings {
+        let row = format!(
+            "[ID-FORMAT] {}: id {:?} is not a vault id: expected {}",
+            entry.path.display(),
+            entry.id,
+            doc::id_shape(vault)
+        );
+        if !b.fix() {
+            remaining.push(row);
+            continue;
+        }
+        if b.dry_run() {
+            b.push_repair(
+                None,
+                format!(
+                    "id format: would re-generate {} (id {} -> a fresh id)",
+                    entry.path.display(),
+                    entry.id
+                ),
+            );
+            repaired.insert(entry.path.clone());
+            remaining.push(row);
+            continue;
+        }
+        match remint_doc_id(vault, &entry.path, &entry.id) {
+            Ok(fresh) => {
+                regenerated += 1;
+                repaired.insert(entry.path.clone());
+                b.push_repair(
+                    None,
+                    format!(
+                        "id format: re-generated {} (id {} -> {fresh})",
+                        entry.path.display(),
+                        entry.id
+                    ),
+                );
+            }
+            Err(error) => remaining.push(format!("{row} (re-generation failed: {error})")),
+        }
+    }
+    let healthy = remaining.is_empty();
+    let ok_line = if regenerated == 0 {
+        "doc id format: ok".to_string()
+    } else {
+        format!("doc id format: ok ({regenerated} re-generated)")
+    };
+    b.push_check("doc-id-format", None, healthy, ok_line, remaining, true);
+    repaired
+}
+
+/// Flag two declared-type documents claiming one id. The id is an address
+/// whose resolution is ambiguous, and generated ids never collide — so the
+/// state comes from the pre-generator spelling or a hand edit, never from
+/// a writer. Report-only: both sides are documents, nothing marks which one
+/// should lose its id, and choosing would be a guess. The finding names the
+/// id and every claimant.
+///
+/// Only a contract-shaped id is considered: an id that is not an address
+/// cannot be ambiguous, and a shared one is the id-format check's finding
+/// (which re-mints both). The paths that check repaired are excluded for
+/// the same reason — their old id no longer exists after the repair.
+fn doc_id_duplicates_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    schema: Option<&DocSchema>,
+    docs: &[DocIdEntry],
+    repaired: &HashSet<PathBuf>,
+) {
+    let Some(schema) = schema else {
+        return;
+    };
+    let mut by_id: std::collections::BTreeMap<&str, Vec<&Path>> = std::collections::BTreeMap::new();
+    for entry in docs {
+        if !is_declared_doc(schema, entry)
+            || !doc::is_valid_id(vault, &entry.id)
+            || repaired.contains(&entry.path)
+        {
+            continue;
+        }
+        by_id
+            .entry(entry.id.as_str())
+            .or_default()
+            .push(&entry.path);
+    }
+    let rows: Vec<String> = by_id
+        .iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .map(|(id, paths)| {
+            format!(
+                "[ID-DUPLICATE] {id}: claimed by {}",
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
+    let healthy = rows.is_empty();
+    b.push_check(
+        "doc-id-duplicates",
+        None,
+        healthy,
+        "doc id duplicates: none".to_string(),
+        rows,
+        false,
+    );
+}
+
 /// Re-generate one document's frontmatter id through the shared atomic,
-/// locked write seam: the lock is taken before the read (so the
+/// locked write seam, keeping every other field and the body
+/// byte-for-byte. The lock is taken before the read (so the
 /// read-modify-write is serialised against a concurrent mutation) and the
 /// write is a temp-file rename (so a crash mid-repair cannot truncate the
-/// document).
-fn remint_colliding_doc_id(
-    vault: &Vault,
-    path: &Path,
-    old_id: &str,
-) -> Result<String, DoctorError> {
+/// document). The fresh id comes from the same generator every writer
+/// uses, so the repair cannot mint a second collision.
+fn remint_doc_id(vault: &Vault, path: &Path, old_id: &str) -> Result<String, DoctorError> {
     let _lock = crate::edit_batch::lock_target_path(vault, path)?;
     let text = fs::read_to_string(path)?;
     let fresh = crate::ids::generate_unique_id(
         vault,
-        &format!("doctor:id-collision:{old_id}:{}", crate::ids::fresh_salt()),
+        &format!("doctor:id-repair:{old_id}:{}", crate::ids::fresh_salt()),
     )?;
     let updated = parse::set_frontmatter_key(&text, "id", fresh.clone())?;
     crate::edit_batch::write_atomic(path, &updated)?;

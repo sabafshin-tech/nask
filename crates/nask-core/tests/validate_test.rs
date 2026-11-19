@@ -226,3 +226,76 @@ fn missing_targets_are_rejected() {
     .expect_err("missing path must be rejected");
     assert!(matches!(error, LintError::PathNotFound { .. }), "{error:?}");
 }
+
+/// A declared-type document carrying a non-contract id: the id is not an
+/// address (path and stem still resolve the document), and `validate` is
+/// the aggregate gate — it must name the file, the id and the expected
+/// shape rather than report the vault clean.
+#[test]
+fn validate_reports_a_non_contract_doc_id() {
+    let vault = init_vault("id-format");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("legacy-import.md");
+    std::fs::write(
+        &path,
+        "---\nid: alpha-note\ntype: doc\ntitle: Legacy Import\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Legacy Import\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n\
+         ## Related\n\n- Related docs: [[legacy-import]]\n",
+    )
+    .unwrap();
+
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        run.violations.iter().any(|violation| {
+            violation.contains("legacy-import.md")
+                && violation.contains("alpha-note")
+                && violation.contains("TEST-xxxxxx")
+        }),
+        "the violation names the file, the id and the expected shape: {:?}",
+        run.violations
+    );
+}
+
+/// Two documents claiming one contract-shaped id: the address resolves to
+/// two files, so `validate` names the id and both files.
+#[test]
+fn validate_reports_duplicate_doc_ids() {
+    let vault = init_vault("id-duplicate");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    let text = "---\nid: TEST-dup001\ntype: doc\ntitle: Claimant\n\
+                created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+                # Claimant\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n\
+                ## Related\n\n- Related docs: [[claimant]]\n";
+    std::fs::write(vault.docs_dir().join("first-claimant.md"), text).unwrap();
+    std::fs::write(
+        vault.docs_dir().join("second-claimant.md"),
+        text.replace("title: Claimant", "title: Other Claimant"),
+    )
+    .unwrap();
+
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        run.violations.iter().any(|violation| {
+            violation.contains("TEST-dup001")
+                && violation.contains("first-claimant.md")
+                && violation.contains("second-claimant.md")
+        }),
+        "the violation names the id and both files: {:?}",
+        run.violations
+    );
+}
