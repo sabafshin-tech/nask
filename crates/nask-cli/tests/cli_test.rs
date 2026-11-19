@@ -26266,12 +26266,13 @@ fn issue_comment_show_serves_issue_targets_and_rejects_docs() {
 }
 
 #[test]
-fn doc_read_refuses_a_shadowed_issue_and_points_at_read() {
-    // `doc read` is a doc-scoped alias: handing out the issue's version
-    // token on a name a document also holds gives the caller a token that
-    // every doc mutation rejects with "re-read and retry" — a loop, since
-    // re-reading returns the same token. It must refuse by name instead.
-    let dir = temp_dir("doc-read-shadow");
+fn doc_read_is_doc_scoped_on_a_shadowed_name() {
+    // `doc read` is a doc-scoped alias, like `doc show` and every other
+    // `doc` subcommand: it resolves within the doc family. A name a
+    // document holds is served as the document, and a reference that names
+    // only an issue is refused by name. The kind-agnostic `nask read` keeps
+    // the shared precedence and names the issue.
+    let dir = temp_dir("doc-read-scope");
     let init = nask().current_dir(&dir).arg("init").output().unwrap();
     assert!(init.status.success());
 
@@ -26326,63 +26327,81 @@ fn doc_read_refuses_a_shadowed_issue_and_points_at_read() {
     assert_eq!(parsed["target"], "issue");
     assert_eq!(parsed["id"], id);
 
-    // The doc-scoped alias refuses by name and points at `nask read`.
-    let refused = nask()
+    // The doc-scoped alias serves the document the name legitimately holds.
+    let scoped = nask()
         .current_dir(&dir)
         .args(["doc", "read", "--json", &id])
         .output()
         .unwrap();
     assert!(
+        scoped.status.success(),
+        "doc read must serve the document: {}",
+        String::from_utf8_lossy(&scoped.stderr)
+    );
+    let served: serde_json::Value = serde_json::from_slice(&scoped.stdout).unwrap();
+    assert_eq!(served["target"], "doc", "doc read output: {served}");
+    assert_eq!(served["title"], "Shadowed doc", "doc read output: {served}");
+    assert_ne!(
+        served["id"], id,
+        "the document keeps its own generated id: {served}"
+    );
+    let token = served["version"].as_str().unwrap().to_string();
+
+    // The token the alias serves is the document's: a doc mutation accepts
+    // it, and the issue survives.
+    let renamed = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "--expect-version",
+            &token,
+            "--new-stem",
+            "renamed",
+        ])
+        .arg(&id)
+        .output()
+        .unwrap();
+    assert!(
+        renamed.status.success(),
+        "the alias token must drive a doc mutation: {}",
+        String::from_utf8_lossy(&renamed.stderr)
+    );
+    assert!(dir.join("docs").join("renamed.md").is_file());
+    let issues: Vec<_> = fs::read_dir(dir.join("issues").join("open"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        issues.iter().any(|name| name.starts_with(&id)),
+        "the issue must survive a doc rename: {issues:?}"
+    );
+
+    // A reference that names only an issue is refused by name.
+    let only_issue = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Only an issue"])
+        .output()
+        .unwrap();
+    let only_id = String::from_utf8_lossy(&only_issue.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let refused = nask()
+        .current_dir(&dir)
+        .args(["doc", "read", &only_id])
+        .output()
+        .unwrap();
+    assert!(
         !refused.status.success(),
-        "doc read must refuse a live issue: {}",
-        String::from_utf8_lossy(&refused.stdout)
+        "doc read must refuse an issue-only reference"
     );
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("doc read"), "{stderr}");
-    assert!(stderr.contains("live issue"), "{stderr}");
     assert!(
-        stderr.contains(&format!("nask read {id}")),
-        "the refusal must point at the kind-agnostic surface: {stderr}"
-    );
-
-    // The document is untouched and still served by the doc surfaces.
-    assert!(
-        shadowed.is_file(),
-        "the refused alias must not move anything"
-    );
-    let show = nask()
-        .current_dir(&dir)
-        .args(["doc", "show", &id])
-        .output()
-        .unwrap();
-    assert!(
-        show.status.success(),
-        "doc show serves the document: {}",
-        String::from_utf8_lossy(&show.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&show.stdout).contains("Shadowed doc"),
-        "doc show: {}",
-        String::from_utf8_lossy(&show.stdout)
-    );
-
-    // A plain document still reads through the alias.
-    let doc_id = nask()
-        .current_dir(&dir)
-        .args(["doc", "list", "--json"])
-        .output()
-        .unwrap();
-    let listed: serde_json::Value = serde_json::from_slice(&doc_id.stdout).unwrap();
-    let own_id = listed["docs"][0]["id"].as_str().unwrap().to_string();
-    let aliased = nask()
-        .current_dir(&dir)
-        .args(["doc", "read", "--json", &own_id])
-        .output()
-        .unwrap();
-    assert!(
-        aliased.status.success(),
-        "doc read serves the document by its own id: {}",
-        String::from_utf8_lossy(&aliased.stderr)
+        stderr.contains("outside the doc family") && stderr.contains("a live issue"),
+        "the refusal names what it found: {stderr}"
     );
     fs::remove_dir_all(&dir).ok();
 }
