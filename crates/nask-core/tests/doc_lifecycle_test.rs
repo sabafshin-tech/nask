@@ -977,9 +977,63 @@ fn import_fills_title_and_type_when_foreign_auto_fields_are_present() {
     let frontmatter = doc.frontmatter.as_ref().expect("frontmatter present");
     assert_eq!(fm_str(frontmatter, "title"), "Inferred title");
     assert_eq!(fm_str(frontmatter, "type"), "doc");
-    assert_eq!(fm_str(frontmatter, "id"), "NASK-foreign");
+    // A foreign id is not a nask id: import re-mints one in the vault
+    // shape instead of blessing a borrowed address.
+    let id = fm_str(frontmatter, "id");
+    assert_ne!(id, "NASK-foreign", "a foreign id must not be preserved");
+    assert!(
+        id.strip_prefix("NASK-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
+        "the re-minted id has the vault shape: {id}"
+    );
     assert_eq!(fm_str(frontmatter, "author"), "external");
     assert_eq!(doc.body, format!("\n{body}"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A shape-valid, unclaimed id is the document's own: import keeps it.
+#[test]
+fn import_preserves_a_shape_valid_unclaimed_id() {
+    let vault = init_vault("import-valid-id");
+    let path = vault.docs_dir().join("kept.md");
+    let text = "---\nid: NASK-keep01\ntitle: Kept\n---\n\n# Kept\n\nbody\n";
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    doc::import_doc(&vault, &path, false).expect("import");
+    let parsed = parse::Document::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        fm_str(parsed.frontmatter.as_ref().expect("frontmatter"), "id"),
+        "NASK-keep01"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `doc import` must not mint an id another document already claims: the
+/// address would then silently name one of two files.
+#[test]
+fn import_remints_an_id_another_document_already_claims() {
+    let vault = init_vault("import-claimed-id");
+    let real = doc::create_doc(&vault, "doc", "Real", None).unwrap();
+    let real_id = real.field_str("id").unwrap();
+    let path = vault.docs_dir().join("claimant.md");
+    fs::write(
+        &path,
+        format!("---\nid: {real_id}\ntitle: Claimant\n---\n\n# Claimant\n\nbody\n"),
+    )
+    .unwrap();
+
+    doc::import_doc(&vault, &path, false).expect("import");
+    let parsed = parse::Document::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let imported_id = fm_str(parsed.frontmatter.as_ref().expect("frontmatter"), "id");
+    assert_ne!(
+        imported_id, real_id,
+        "import must not create a duplicate id address"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -2199,7 +2253,7 @@ fn category_set_lossy_refusal_leaves_zero_side_effects() {
     let note = write_complex_key_research_note_at(
         &vault,
         "docs/research/projects/stale-note.md",
-        "NASK-fm05",
+        "NASK-fm0500",
         "Stale Note",
         Some("projects"),
     );
@@ -2213,7 +2267,7 @@ fn category_set_lossy_refusal_leaves_zero_side_effects() {
     let note_before = fs::read_to_string(&note).unwrap();
     let inbound_before = fs::read_to_string(&inbound).unwrap();
 
-    let err = doc::set_doc_category(&vault, "NASK-fm05", "other")
+    let err = doc::set_doc_category(&vault, "NASK-fm0500", "other")
         .expect_err("the lossy rewrite is refused");
     assert!(
         err.to_string().contains("the canonical render is lossy"),
@@ -2238,14 +2292,14 @@ fn category_set_lossy_refusal_leaves_zero_side_effects() {
         "a refusal must leave every inbound file byte-identical"
     );
     assert_eq!(
-        doc::doc_category(&vault, "NASK-fm05").unwrap(),
+        doc::doc_category(&vault, "NASK-fm0500").unwrap(),
         "projects",
         "the frontmatter category is unchanged"
     );
 
     // The retry: the same lossy render refuses again — loudly, with the
     // same zero side effects, never a path-only Ok.
-    let retry = doc::set_doc_category(&vault, "NASK-fm05", "other");
+    let retry = doc::set_doc_category(&vault, "NASK-fm0500", "other");
     assert!(retry.is_err(), "the retry must not report Ok: {retry:?}");
     assert!(note.is_file(), "the retry must not move the file");
     assert_eq!(
@@ -2265,13 +2319,13 @@ fn category_set_lossy_refusal_with_absent_category_leaves_zero_side_effects() {
     let note = write_complex_key_research_note_at(
         &vault,
         "docs/research/projects/no-cat-note.md",
-        "NASK-fm06",
+        "NASK-fm0600",
         "No Cat Note",
         None,
     );
     let before = fs::read_to_string(&note).unwrap();
 
-    let err = doc::set_doc_category(&vault, "NASK-fm06", "other")
+    let err = doc::set_doc_category(&vault, "NASK-fm0600", "other")
         .expect_err("the lossy rewrite is refused");
     assert!(
         err.to_string().contains("the canonical render is lossy"),
@@ -2292,14 +2346,14 @@ fn category_set_lossy_refusal_with_absent_category_leaves_zero_side_effects() {
     );
     assert!(
         matches!(
-            doc::doc_category(&vault, "NASK-fm06"),
+            doc::doc_category(&vault, "NASK-fm0600"),
             Err(DocError::Schema(SchemaError::MissingMandatory(field))) if field == "category"
         ),
         "the absent category stays absent: {:?}",
-        doc::doc_category(&vault, "NASK-fm06")
+        doc::doc_category(&vault, "NASK-fm0600")
     );
 
-    let retry = doc::set_doc_category(&vault, "NASK-fm06", "other");
+    let retry = doc::set_doc_category(&vault, "NASK-fm0600", "other");
     assert!(retry.is_err(), "the retry must not report Ok: {retry:?}");
     assert!(note.is_file(), "the retry must not move the file");
     fs::remove_dir_all(&vault.root).ok();
@@ -2314,18 +2368,18 @@ fn category_set_retry_completes_a_stale_category_at_the_target_path() {
     let note = write_research_note_at(
         &vault,
         "docs/research/other/stale-note.md",
-        "NASK-fm07",
+        "NASK-fm0700",
         "Stale Note",
         "projects",
         None,
     );
-    let change = doc::set_doc_category(&vault, "NASK-fm07", "other")
+    let change = doc::set_doc_category(&vault, "NASK-fm0700", "other")
         .expect("the retry writes the frontmatter");
     assert_eq!(change.from, note, "the file does not move");
     assert_eq!(change.to, note);
     assert!(note.is_file());
     assert_eq!(
-        doc::doc_category(&vault, "NASK-fm07").unwrap(),
+        doc::doc_category(&vault, "NASK-fm0700").unwrap(),
         "other",
         "the retry genuinely completes the frontmatter update"
     );
@@ -2341,18 +2395,18 @@ fn category_set_checked_retry_completes_a_stale_category_at_the_target_path() {
     let note = write_research_note_at(
         &vault,
         "docs/research/other/stale-note.md",
-        "NASK-fm08",
+        "NASK-fm0800",
         "Stale Note",
         "projects",
         None,
     );
     let token = file_version(&note);
-    let change = doc::set_doc_category_checked(&vault, "NASK-fm08", &token, "other")
+    let change = doc::set_doc_category_checked(&vault, "NASK-fm0800", &token, "other")
         .expect("the checked retry writes the frontmatter");
     assert_eq!(change.from, note, "the file does not move");
     assert_eq!(change.to, note);
     assert_eq!(
-        doc::doc_category(&vault, "NASK-fm08").unwrap(),
+        doc::doc_category(&vault, "NASK-fm0800").unwrap(),
         "other",
         "the checked retry genuinely completes the frontmatter update"
     );
@@ -2367,13 +2421,13 @@ fn category_set_checked_lossy_refusal_leaves_zero_side_effects() {
     let note = write_complex_key_research_note_at(
         &vault,
         "docs/research/projects/lossy-note.md",
-        "NASK-fm09",
+        "NASK-fm0900",
         "Lossy Note",
         Some("projects"),
     );
     let before = fs::read_to_string(&note).unwrap();
     let token = file_version(&note);
-    let err = doc::set_doc_category_checked(&vault, "NASK-fm09", &token, "other")
+    let err = doc::set_doc_category_checked(&vault, "NASK-fm0900", &token, "other")
         .expect_err("the lossy rewrite is refused");
     assert!(
         err.to_string().contains("the canonical render is lossy"),

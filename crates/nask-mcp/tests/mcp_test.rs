@@ -910,14 +910,14 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
         vault.docs_dir().join("numbered.md"),
-        "---\nid: TEST-0001\ntype: doc\ntitle: Numbered\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Numbered\n\n## Editable\n\nbody\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n\n## History\n\n- old\n",
+        "---\nid: TEST-000100\ntype: doc\ntitle: Numbered\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Numbered\n\n## Editable\n\nbody\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n\n## History\n\n- old\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
 
     let result = client
         .call_tool(
             CallToolRequestParams::new("read")
-                .with_arguments(args(&json!({"target": "TEST-0001"}))),
+                .with_arguments(args(&json!({"target": "TEST-000100"}))),
         )
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
@@ -925,7 +925,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
         .structured_content
         .as_ref()
         .expect("structured content");
-    assert_eq!(read["id"], "TEST-0001");
+    assert_eq!(read["id"], "TEST-000100");
     assert_eq!(read["doc_type"], "doc");
     assert_eq!(read["title"], "Numbered");
     assert_eq!(read["mode"], "lines");
@@ -953,7 +953,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     assert!(
         !lines.iter().any(|line| line["text"]
             .as_str()
-            .is_some_and(|t| t.starts_with("id: TEST-0001"))),
+            .is_some_and(|t| t.starts_with("id: TEST-000100"))),
         "managed frontmatter fields hidden by default: {read}"
     );
     // The payload names its own recovery — the `hidden_hint`
@@ -1012,7 +1012,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     let all = client
         .call_tool(
             CallToolRequestParams::new("read")
-                .with_arguments(args(&json!({"target": "TEST-0001", "all": true}))),
+                .with_arguments(args(&json!({"target": "TEST-000100", "all": true}))),
         )
         .await?;
     let all_read = all.structured_content.as_ref().expect("structured content");
@@ -1035,7 +1035,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
         .find(|line| {
             line["text"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("id: TEST-0001"))
+                .is_some_and(|t| t.starts_with("id: TEST-000100"))
         })
         .expect("managed field revealed by all: true");
     assert_eq!(id_line["number"], 2);
@@ -1047,7 +1047,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     let edit = client
         .call_tool(
             CallToolRequestParams::new("edit").with_arguments(args(&json!({
-                "target": "TEST-0001",
+                "target": "TEST-000100",
                 "expect_version": all_version,
                 "operations": [
                     {"kind": "update", "range": [14, 14], "text": "body edited"}
@@ -1061,7 +1061,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     let sliced = client
         .call_tool(
             CallToolRequestParams::new("read")
-                .with_arguments(args(&json!({"target": "TEST-0001", "range": [10, 13]}))),
+                .with_arguments(args(&json!({"target": "TEST-000100", "range": [10, 13]}))),
         )
         .await?;
     assert!(!sliced.is_error.unwrap_or(false), "{}", first_text(&sliced));
@@ -1083,7 +1083,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     let oob = client
         .call_tool(
             CallToolRequestParams::new("read")
-                .with_arguments(args(&json!({"target": "TEST-0001", "range": [1, 999]}))),
+                .with_arguments(args(&json!({"target": "TEST-000100", "range": [1, 999]}))),
         )
         .await?;
     assert!(oob.is_error.unwrap_or(false), "out-of-bounds must fail");
@@ -2059,11 +2059,11 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
         vault.docs_dir().join("titleless.md"),
-        "---\nid: TEST-ab12\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
+        "---\nid: TEST-ab1200\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
     )?;
     fs::write(
         vault.docs_dir().join("titled.md"),
-        "---\nid: TEST-ab13\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
+        "---\nid: TEST-ab1300\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
     )?;
 
     let list = client
@@ -2075,7 +2075,7 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
     assert_eq!(docs.len(), 2, "{list_json}");
     let titleless = docs
         .iter()
-        .find(|doc| doc["id"] == "TEST-ab12")
+        .find(|doc| doc["id"] == "TEST-ab1200")
         .expect("title-less doc listed");
     assert_eq!(
         titleless["title"], "Title from body H1 only",
@@ -2083,7 +2083,7 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
     );
     let titled = docs
         .iter()
-        .find(|doc| doc["id"] == "TEST-ab13")
+        .find(|doc| doc["id"] == "TEST-ab1300")
         .expect("titled doc listed");
     assert_eq!(
         titled["title"], "Frontmatter Title",
@@ -2095,7 +2095,7 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
     let read = client
         .call_tool(
             CallToolRequestParams::new("read")
-                .with_arguments(args(&json!({"target": "TEST-ab12", "view": "meta"}))),
+                .with_arguments(args(&json!({"target": "TEST-ab1200", "view": "meta"}))),
         )
         .await?;
     assert!(!read.is_error.unwrap_or(false), "{}", first_text(&read));

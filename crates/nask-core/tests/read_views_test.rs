@@ -1454,7 +1454,7 @@ fn slice_accepts_all_and_reveals_protected_content() {
     write_doc(
         &vault,
         "docs/sliced.md",
-        "---\nid: NASK-slice00\ntype: doc\ntitle: Sliced\ncreated: now\nupdated: now\n---\n\n# Sliced\n\n## Body\n\nvisible\n\n## History\n\n- 2026-08-01T10:00:00Z created\n",
+        "---\nid: NASK-slice0\ntype: doc\ntitle: Sliced\ncreated: now\nupdated: now\n---\n\n# Sliced\n\n## Body\n\nvisible\n\n## History\n\n- 2026-08-01T10:00:00Z created\n",
     );
 
     // Default: the managed History tail is masked from the slice lines.
@@ -2715,6 +2715,172 @@ fn markdown_view_serves_the_canonical_text_and_the_version_preimage() {
 }
 
 #[test]
+fn markdown_and_version_views_resolve_the_reference_once() {
+    // The cooked and token views carry the resolved target: a bare
+    // `x.md` reference names the same document every other view serves,
+    // including a doc in a subdirectory (the raw string is never
+    // re-resolved by a second resolver with different rules).
+    let vault = temp_vault("markdown-bare");
+    write_doc(&vault, "docs/sub/nested.md", &views_doc());
+
+    let full = read(
+        &vault,
+        "nested.md",
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("full view accepts the bare .md form");
+    let expected_path = full.read.path;
+
+    let markdown = markdown_of(&vault, "nested.md");
+    assert_eq!(markdown.id.as_deref(), Some("NASK-rrrr00"));
+    assert_eq!(markdown.content, views_doc());
+    assert_eq!(
+        markdown.version,
+        nask_core::edit_batch::version_for(&markdown.content)
+    );
+
+    let version = match read_view(
+        &vault,
+        "nested.md",
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("version view accepts the bare .md form")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(version.id.as_deref(), Some("NASK-rrrr00"));
+    assert_eq!(version.version, markdown.version);
+    assert!(
+        expected_path.ends_with("nested.md"),
+        "the full view names the nested file: {}",
+        expected_path.display()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `read`'s issue views must serve the file the shared resolver chose.
+/// An issue id is not a path address: handing it to `issue::read_issue`
+/// re-resolves it through `find_issue_path`, a stem matcher, so a second
+/// issue file that shares the id can be served instead of the named one.
+#[test]
+fn issue_views_serve_the_resolved_file_when_two_files_share_an_id() {
+    let vault = temp_vault("issue-views-shared-id");
+    let issue = create_issue(&vault, "Original");
+    let original =
+        nask_core::issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+
+    // A second file carrying the same frontmatter id, sorting before the
+    // original and therefore winning `find_issue_path`'s prefix match.
+    let impostor_path = original
+        .parent()
+        .expect("status dir")
+        .join(format!("{}-aaa-impostor.md", issue.id));
+    let text = fs::read_to_string(&original).expect("read the original issue");
+    let impostor_text = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("title:") {
+                "title: Impostor"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&impostor_path, impostor_text).expect("write the impostor copy");
+
+    let reference = original.display().to_string();
+    let full = read(
+        &vault,
+        &reference,
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("the full view reads the named file");
+    assert!(
+        original.is_file() && original.file_name().unwrap() != "aaa-impostor.md",
+        "fixture sanity: the reference names the original file"
+    );
+
+    let markdown = markdown_of(&vault, &reference);
+    assert!(
+        markdown.content.contains("title: \"Original\""),
+        "the markdown view must serve the file the reference named: {}",
+        markdown.content
+    );
+    assert_eq!(
+        markdown.version, full.metrics.version,
+        "full and markdown must agree on the token for one reference"
+    );
+
+    let version = match read_view(
+        &vault,
+        &reference,
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("the version view reads the named file")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(
+        version.version, full.metrics.version,
+        "full and version must agree on the token for one reference"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A live issue file whose name does not start with its id is a valid
+/// state (`vault validate` reports only `SLUG-MISMATCH`). Every view
+/// must serve it from the resolved path; re-resolving the id through the
+/// stem matcher fails with `issue not found`.
+#[test]
+fn issue_views_serve_a_live_file_whose_name_does_not_match_its_id() {
+    let vault = temp_vault("issue-views-renamed");
+    let issue = create_issue(&vault, "Renamed");
+    let original =
+        nask_core::issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    let renamed = original.parent().expect("status dir").join("notes.md");
+    fs::rename(&original, &renamed).expect("rename the issue file");
+
+    let reference = renamed.display().to_string();
+    let full = read(
+        &vault,
+        &reference,
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("the full view serves the renamed file");
+
+    let markdown = markdown_of(&vault, &reference);
+    assert_eq!(
+        markdown.version, full.metrics.version,
+        "the markdown view must serve the same file as full"
+    );
+    assert!(
+        markdown.content.contains("title: \"Renamed\""),
+        "the renamed issue's text is served: {}",
+        markdown.content
+    );
+
+    let version = match read_view(
+        &vault,
+        &reference,
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("the version view serves the renamed file")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(version.version, full.metrics.version);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn markdown_view_documents_the_raw_vs_canonical_divergence_on_a_hand_edited_issue() {
     // The served content is the version preimage — the canonical render —
     // not necessarily the raw file bytes: a hand-edited issue whose raw
@@ -3015,4 +3181,35 @@ fn version_view_rejects_every_parameter_loudly() {
     write_doc(&vault, "docs/views.md", &views_doc());
     assert_all_parameters_reject(&vault, "views", ReadView::Version, "version");
     fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A declared-type document whose id is not a vault address is still a
+/// document: the id shape withholds the address, never the kind. The
+/// kind-gated views must serve it exactly as they serve any other doc.
+#[test]
+fn a_non_contract_id_keeps_the_kind_gated_meta_view_working() {
+    let vault = temp_vault("noncontract-id-views");
+    write_doc(
+        &vault,
+        "docs/legacy-import.md",
+        "---\nid: \"alpha-note\"\ntype: \"doc\"\ntitle: \"Legacy Import\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Legacy Import\n\nbody\n",
+    );
+
+    let out = match read_view(
+        &vault,
+        "legacy-import",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .expect("the meta view must serve a declared-type document")
+    {
+        nask_core::unified::ReadViewResult::Meta(meta) => meta,
+        other => panic!("meta view payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, "alpha-note");
+    assert_eq!(out.doc_type, "doc");
+    assert_eq!(out.title, "Legacy Import");
+    assert!(out.path.ends_with("docs/legacy-import.md"), "{}", out.path);
 }

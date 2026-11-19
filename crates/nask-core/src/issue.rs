@@ -2827,6 +2827,23 @@ fn frontmatter_status(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Read a live issue from the exact path the shared resolver chose.
+///
+/// [`read_issue`] is a stem resolver (`find_issue_path` matches the file
+/// stem, then an `<id>-` prefix). Handing it a frontmatter id discards
+/// which file the precedence selected: it can serve another file that
+/// shares the id, or fail on a renamed file. A path-resolved target is
+/// read here instead.
+///
+/// # Errors
+///
+/// [`IssueError::Io`] when the file cannot be read, plus the parse
+/// errors of [`parse_issue`].
+pub fn read_issue_at(path: &Path) -> Result<Issue, IssueError> {
+    let text = fs::read_to_string(path)?;
+    parse_issue(&path.display().to_string(), &text)
+}
+
 /// Read one issue by id (or file stem), resolving across every status
 /// subdirectory first and falling back to the JSONL archive
 /// (`issues/.archive/closed.jsonl` and `trash.jsonl`, last line wins)

@@ -93,6 +93,12 @@ pub enum DocError {
     /// No doc matches the id or path.
     #[error("doc not found: {0}")]
     NotFound(String),
+    /// The shared resolver could not name one document: the reference is
+    /// ambiguous (two documents share a stem or an id) or it resolves to
+    /// a target that is not a doc. The wrapped error carries every
+    /// candidate.
+    #[error(transparent)]
+    Resolve(crate::target::TargetError),
     /// A mutation precondition failed (the ONE policy seam,
     /// [`crate::mutation`]): the caller's version token was required and
     /// absent (`precondition_required`) or supplied and stale
@@ -631,6 +637,22 @@ pub fn create_doc_with_fields(
     Ok(Doc { path, doc })
 }
 
+impl From<crate::target::TargetError> for DocError {
+    fn from(error: crate::target::TargetError) -> Self {
+        match error {
+            crate::target::TargetError::Io(io) => Self::Io(io),
+            // The doc surface's contract: a path outside the docs tree, a
+            // parent traversal, or an unmatched name is a not-found — it
+            // never falls back to a different file.
+            crate::target::TargetError::NotFound(input)
+            | crate::target::TargetError::InvalidPath(input) => Self::NotFound(input),
+            other @ (crate::target::TargetError::Ambiguous { .. }
+            | crate::target::TargetError::WrongKind { .. }
+            | crate::target::TargetError::Source(_)) => Self::Resolve(other),
+        }
+    }
+}
+
 impl From<crate::ids::IdsError> for DocError {
     fn from(error: crate::ids::IdsError) -> Self {
         match error {
@@ -646,15 +668,36 @@ impl From<crate::ids::IdsError> for DocError {
 /// Read a doc by full path (under `docs_dir`), file stem, or frontmatter
 /// id.
 ///
-/// Paths outside `docs_dir` and parent-traversal paths are rejected.
+/// Resolution is the shared precedence ([`crate::target::resolve_doc`]),
+/// so every doc surface names the same file `read` names for the same
+/// reference, and a duplicate stem or a reference that resolves to an
+/// issue is a loud refusal rather than a different document. Paths
+/// outside `docs_dir` and parent-traversal paths are rejected.
 ///
 /// # Errors
 ///
-/// [`DocError::NotFound`] when nothing matches; [`DocError::Parse`] when
-/// a matching file does not parse; [`DocError::Io`] on filesystem errors.
+/// [`DocError::NotFound`] when nothing matches; [`DocError::Resolve`]
+/// when the reference is ambiguous or resolves to another kind;
+/// [`DocError::Parse`] when a matching file does not parse;
+/// [`DocError::Io`] on filesystem errors.
 pub fn read_doc(vault: &Vault, id_or_path: &str) -> Result<Doc, DocError> {
     let path = resolve_doc_path(vault, id_or_path)?;
     read_doc_file(&path)
+}
+
+/// Read a doc from an already-resolved path, without resolving again.
+///
+/// The read views carry a resolved [`crate::target::Target`]; this is the
+/// loader that turns its path into a [`Doc`] without a second trip
+/// through the resolver (and therefore without a second chance to name a
+/// different file).
+///
+/// # Errors
+///
+/// [`DocError::Parse`] when the file is not parseable Markdown;
+/// [`DocError::Io`] on filesystem errors.
+pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
+    read_doc_file(path)
 }
 
 /// Validate a caller-provided version against a document snapshot.
@@ -1914,12 +1957,30 @@ pub fn import_doc_opts_with_schema(
     if doc_type == "research-note" && existing_string(working_fm, "category").is_none() {
         set_import_key(&mut current, "category", string("projects"), &mut added)?;
     }
-    if existing_string(working_fm, "id").is_none() {
+    // An id must be the one canonical vault id, and it must not already
+    // name another document: a foreign file's `id:` survives only when it
+    // is both shape-valid and unclaimed. Anything else is re-minted, so
+    // `doc import` never creates a duplicate id or a borrowed address.
+    let existing_id = existing_string(working_fm, "id");
+    let mut id_is_usable = existing_id
+        .as_deref()
+        .is_some_and(|id| is_valid_id(vault, id));
+    if id_is_usable && let Some(id) = existing_id.as_deref() {
+        id_is_usable = !id_claimed_by_another(vault, id, path)?;
+    }
+    if !id_is_usable {
         let id = crate::ids::generate_unique_id(
             vault,
             &format!("{doc_type}:{title}:{now}:{}", crate::ids::fresh_salt()),
         )?;
-        set_import_key(&mut current, "id", string(&id), &mut added)?;
+        if existing_id.is_some() {
+            current = parse::set_frontmatter_key(&current, "id", string(&id))?;
+            if !added.iter().any(|key| key == "id") {
+                added.push("id".to_string());
+            }
+        } else {
+            set_import_key(&mut current, "id", string(&id), &mut added)?;
+        }
     }
     if existing_string(working_fm, "created").is_none() {
         set_import_key(&mut current, "created", string(&now), &mut added)?;
@@ -2485,8 +2546,8 @@ pub fn doc_rename_checked(
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
     // Step 1: validate the caller's version against the resolved doc.
-    // The read uses step-1 exact-path resolution so duplicate-stem
-    // aliasing binds to the file the caller named.
+    // Resolution is the shared precedence, so a duplicate stem is a loud
+    // ambiguity here rather than a rename of whichever file sorted first.
     let current = read_doc(vault, id_or_path)?;
     if expected_version.is_empty() {
         return Err(DocError::Precondition(
@@ -3575,63 +3636,37 @@ fn read_doc_file(path: &Path) -> Result<Doc, DocError> {
     })
 }
 
+/// Resolve a doc reference to a path.
+///
+/// The one shared precedence does the work ([`crate::target::resolve_doc`]):
+/// explicit path, live issue id, archived issue id, doc frontmatter id,
+/// then unique doc stem — followed by the doc-family filter, so a
+/// reference that resolves to an issue is refused by name rather than
+/// answered with a different file. Duplicate stems are a loud ambiguity
+/// naming both candidates.
+///
+/// The resolved path is returned in the vault's own spelling, so every
+/// caller keeps re-addressing the file exactly as the vault was
+/// discovered.
 fn resolve_doc_path(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
-    let docs = vault.docs_dir();
-    let input = Path::new(id_or_path);
+    let target = crate::target::resolve_doc(vault, id_or_path)?;
+    Ok(in_vault_spelling(vault, target.path()))
+}
 
-    // The help text advertises "path under docs/": normalize a leading
-    // `./` and the configured docs-root prefix so `docs/hello-world.md`,
-    // `./docs/hello-world.md`, `./hello-world.md` and `docs/hello-world`
-    // all resolve relative to the docs dir (under a custom `paths.docs`
-    // the vault-relative spelling, e.g. `notes/hello-world.md`, resolves
-    // the same way).
-    let normalized = strip_docs_prefix(vault, id_or_path);
-
-    // 1. Direct path: absolute, or relative under docs_dir. Parent
-    //    traversal and absolute paths outside docs_dir are rejected.
-    if !has_parent_component(Path::new(normalized)) {
-        let direct = if input.is_absolute() {
-            input.to_path_buf()
-        } else {
-            docs.join(normalized)
-        };
-        if direct.is_absolute() && direct.starts_with(&docs) && direct.is_file() {
-            // The lexical `starts_with` above is not enough —
-            // a symlinked directory inside the vault can point outside, so
-            // a path that looks like a doc (`docs/escape/x.md`) could
-            // resolve through the link and escape the root on write or
-            // rename. Canonicalize both sides and enforce containment
-            // (mirrors `is_importable_path`).
-            if let (Ok(canonical_docs), Ok(canonical)) =
-                (fs::canonicalize(&docs), fs::canonicalize(&direct))
-            {
-                if canonical.starts_with(&canonical_docs) {
-                    return Ok(direct);
-                }
-                return Err(DocError::NotFound(id_or_path.to_string()));
-            }
-            return Ok(direct);
-        }
+/// Re-express a canonical path under the vault root's own spelling.
+///
+/// [`crate::target::resolve`] canonicalizes every path it returns; the doc
+/// surfaces store and re-address the path they were discovered with, so
+/// the canonical prefix is mapped back onto `vault.root`.
+fn in_vault_spelling(vault: &Vault, path: &Path) -> PathBuf {
+    let Ok(canonical_root) = fs::canonicalize(&vault.root) else {
+        return path.to_path_buf();
+    };
+    let canonical_root = crate::target::normalize_verbatim(&canonical_root);
+    match path.strip_prefix(&canonical_root) {
+        Ok(relative) => vault.root.join(relative),
+        Err(_) => path.to_path_buf(),
     }
-
-    if !input.is_absolute() {
-        // 2. File stem match.
-        if let Some(path) = doc_paths(vault)?
-            .into_iter()
-            .find(|path| path.file_stem().is_some_and(|stem| stem == normalized))
-        {
-            return Ok(path);
-        }
-        // 3. Frontmatter id match.
-        for path in doc_paths(vault)? {
-            let doc = read_doc_file(&path)?;
-            if doc.field_str("id").as_deref() == Some(normalized) {
-                return Ok(path);
-            }
-        }
-    }
-
-    Err(DocError::NotFound(id_or_path.to_string()))
 }
 
 /// Strip a leading `./` and then the configured docs-root component from
@@ -3647,16 +3682,18 @@ fn strip_docs_prefix<'a>(vault: &Vault, reference: &'a str) -> &'a str {
 
 /// The vault-relative, `/`-separated prefix of the configured docs tree,
 /// trailing `/` included (`docs/` in the default layout).
-fn docs_root_prefix(vault: &Vault) -> String {
+pub(crate) fn docs_root_prefix(vault: &Vault) -> String {
     let root = vault.docs_dir();
     let relative = root.strip_prefix(&vault.root).unwrap_or(root.as_path());
-    format!(
-        "{}/",
-        relative
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
-            .trim_end_matches('/')
-    )
+    let relative = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let trimmed = relative.trim_matches('/');
+    if trimmed.is_empty() {
+        // The docs tree IS the vault root: no prefix to strip.
+        return String::new();
+    }
+    format!("{trimmed}/")
 }
 
 fn has_parent_component(path: &Path) -> bool {
@@ -3678,6 +3715,32 @@ fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     // hidden entries (`.trash`, `.archive`,
     // dot-directories and dot-files) are skipped; `templates/` is content.
     crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
+}
+
+/// Whether another document under the docs tree already claims `id`.
+/// The file being imported is excluded — its own id is not a collision
+/// with itself — and an unreadable sibling is skipped rather than
+/// blocking the import.
+fn id_claimed_by_another(vault: &Vault, id: &str, own: &Path) -> Result<bool, DocError> {
+    let own = fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
+    for path in doc_paths(vault)? {
+        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if canonical == own {
+            continue;
+        }
+        let Ok(document) = Document::parse_file(&path) else {
+            continue;
+        };
+        let claimed = document
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| frontmatter.get(Value::String("id".to_string())))
+            .and_then(Value::as_str);
+        if claimed == Some(id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The built-in default for a mandatory field the user did not provide.
@@ -3740,20 +3803,25 @@ pub fn validate_frontmatter_set_key(
 /// prefix, a hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`]
 /// lowercase base36 characters.
 fn validate_id_value(vault: &Vault, value: &Value) -> Result<(), DocError> {
-    let Some(id) = value.as_str() else {
-        return Err(id_format_error(vault, value));
-    };
+    if value.as_str().is_some_and(|id| is_valid_id(vault, id)) {
+        return Ok(());
+    }
+    Err(id_format_error(vault, value))
+}
+
+/// Whether `id` has the one canonical vault id shape: the vault prefix,
+/// a hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`] lowercase
+/// base36 characters. The ONE id contract — frontmatter-set validation
+/// and the resolver's id-address predicate both call this.
+#[must_use]
+pub(crate) fn is_valid_id(vault: &Vault, id: &str) -> bool {
     let Some(suffix) = id.strip_prefix(&format!("{}-", vault.prefix)) else {
-        return Err(id_format_error(vault, value));
+        return false;
     };
-    if suffix.len() != crate::ids::DEFAULT_ID_LENGTH
-        || !suffix
+    suffix.len() == crate::ids::DEFAULT_ID_LENGTH
+        && suffix
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
-    {
-        return Err(id_format_error(vault, value));
-    }
-    Ok(())
 }
 
 /// The loud id-format error message: names the value, the expected

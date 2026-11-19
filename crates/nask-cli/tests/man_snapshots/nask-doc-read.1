@@ -10,7 +10,7 @@ Numbered read surface for the edit loop: 1\-based lines in full\-document coordi
 .PP
 Returns byte\-exact text plus its terminator marker, the deepest `section:` path, and the `protected:` flag. The default read mode (`mode:lines`) caps at 2,048 lines; `\-\-range LO HI` slices larger docs; `\-\-all` reveals the hidden managed surface (History/Comments sections and managed frontmatter fields), each flagged `protected`.
 .PP
-This is the doc\-scoped alias of the unified `read` surface: the doc id/stem/path resolves through the same target resolver as the top\-level `nask read`, so the numbered read, version token, protected flags, and `\-\-all`/`\-\-range` semantics are identical.
+This is the doc\-scoped alias of the unified `read` surface: the id, stem or path resolves **within the doc family**, as `doc show` and every other `doc` command does, so a name a document holds is never served as another kind. The numbered read, version token, protected flags and `\-\-all`/`\-\-range` semantics are shared with `nask read`, which is the kind\-agnostic surface and keeps the full precedence.
 .SH OPTIONS
 .TP
 \fB\-\-numbered\fR

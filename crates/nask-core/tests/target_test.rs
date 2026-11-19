@@ -11,14 +11,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use nask_core::doc;
 use nask_core::issue;
+use nask_core::schema::SchemaError;
 use nask_core::target::{
     FieldClass, ManagedSection, ProtectedRangeKind, Target, TargetError, TargetKind,
     classify_field, classify_field_for, classify_section, protected_ranges, protected_ranges_for,
-    resolve, resolve_with_kind,
+    resolve, resolve_doc,
 };
 use nask_core::vault::Vault;
 
@@ -294,7 +295,7 @@ fn resolves_unimported_markdown_as_plain_target() {
 }
 
 #[test]
-fn reports_ambiguity_and_kind_resolves_cross_kind_match() {
+fn reports_ambiguity_and_a_doc_surface_refuses_it_too() {
     let vault = temp_vault("ambiguous");
     let imported = imported_doc(&vault, "Shared name");
     let imported_path = vault.docs_dir().join("nested").join("shared-name.md");
@@ -307,14 +308,606 @@ fn reports_ambiguity_and_kind_resolves_cross_kind_match() {
     let error = resolve(&vault, "shared-name").unwrap_err();
     assert!(matches!(error, TargetError::Ambiguous { .. }));
 
-    let imported_target =
-        resolve_with_kind(&vault, "shared-name", TargetKind::ImportedDoc).unwrap();
-    assert!(matches!(imported_target, Target::ImportedDoc { .. }));
-    assert_eq!(imported_target.path(), &imported_path);
+    // A doc-scoped surface resolves through the same order and then
+    // filters: it never re-orders the candidates to find a doc among
+    // them, so the shared stem stays loud.
+    let error = resolve_doc(&vault, "shared-name").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("nested/shared-name.md") && message.contains("plain/shared-name.md"),
+        "the ambiguity must name both candidates: {message}"
+    );
 
-    let plain_target = resolve_with_kind(&vault, "shared-name", TargetKind::PlainMarkdown).unwrap();
-    assert!(matches!(plain_target, Target::PlainMarkdown { .. }));
-    assert_eq!(plain_target.path(), &plain_path);
+    // An explicit path is a path: it addresses one file without
+    // consulting the stem.
+    let by_path = resolve_doc(&vault, "docs/nested/shared-name.md").unwrap();
+    assert_eq!(by_path.path(), &imported_path);
+}
+
+/// One name, one document: a doc frontmatter id outranks a file stem
+/// that happens to spell it, on the shared resolver and on the
+/// doc-scoped filter alike.
+#[test]
+fn a_doc_id_outranks_a_stem_that_spells_it() {
+    let vault = temp_vault("doc-id-over-stem");
+    let id_owner = imported_doc(&vault, "Id owner");
+    let id = id_owner.field_str("id").unwrap();
+    let stem_owner = imported_doc(&vault, "Stem owner");
+    let renamed = vault.docs_dir().join(format!("{id}.md"));
+    fs::rename(&stem_owner.path, &renamed).unwrap();
+
+    let target = resolve(&vault, &id).unwrap();
+    assert_eq!(target.path(), &id_owner.path, "the id owns the name");
+    let target = resolve_doc(&vault, &id).unwrap();
+    assert_eq!(target.path(), &id_owner.path, "the doc surface agrees");
+
+    // The explicit path still addresses the stem owner, which is the
+    // documented escape from the collision.
+    let by_path = resolve_doc(&vault, &format!("docs/{id}.md")).unwrap();
+    assert_eq!(by_path.path(), &renamed);
+}
+
+/// Two documents sharing a file stem are a loud ambiguity on the
+/// doc-scoped filter, with both candidates named.
+#[test]
+fn a_doc_surface_reports_duplicate_stems_loudly() {
+    let vault = temp_vault("doc-dup-stem");
+    let first = imported_doc(&vault, "Alpha note");
+    let second = imported_doc(&vault, "Beta note");
+    let nested = vault.docs_dir().join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let moved = nested.join("alpha-note.md");
+    fs::rename(&second.path, &moved).unwrap();
+    let stem = first
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    match resolve_doc(&vault, &stem).unwrap_err() {
+        TargetError::Ambiguous { candidates, .. } => {
+            assert_eq!(candidates.len(), 2, "both stems must be candidates");
+            assert!(
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.path == first.path)
+            );
+            assert!(candidates.iter().any(|candidate| candidate.path == moved));
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+}
+
+/// A doc stem that spells a live issue id is shadowed on every surface:
+/// the shared order ranks the issue first, and the doc-scoped filter
+/// refuses it by name instead of returning a different document.
+/// A doc surface serves the document a reference legitimately names, even
+/// when a live issue claims the same spelling as an id: the doc family
+/// decides eligibility *inside* each rank, so a refused candidate cannot
+/// deny a valid document. `read` still names the issue, because an id
+/// outranks a stem on the kind-agnostic surface.
+#[test]
+fn a_doc_surface_serves_a_doc_shadowed_by_an_issue_id() {
+    let vault = temp_vault("issue-shadows-doc");
+    let issue = issue::create_issue(&vault, "Shadowing issue", None).unwrap();
+    let doc = imported_doc(&vault, "Shadowed doc");
+    let renamed = vault.docs_dir().join(format!("{}.md", issue.id));
+    fs::rename(&doc.path, &renamed).unwrap();
+
+    // The kind-agnostic surface names the issue.
+    let target = resolve(&vault, &issue.id).unwrap();
+    assert!(matches!(target, Target::LiveIssue { .. }));
+
+    // The doc surface names the doc, not a refusal.
+    let target = resolve_doc(&vault, &issue.id).unwrap();
+    assert_eq!(target.path(), &renamed);
+    assert_eq!(target.kind(), TargetKind::ImportedDoc);
+
+    // The document stays reachable by its own id and by path.
+    let by_id = resolve_doc(&vault, &doc.field_str("id").unwrap()).unwrap();
+    assert_eq!(by_id.path(), &renamed);
+    let by_path = resolve_doc(&vault, &format!("docs/{}.md", issue.id)).unwrap();
+    assert_eq!(by_path.path(), &renamed);
+
+    // A doc-scoped write lands on the document; the issue is untouched.
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    let version = doc::read_doc(&vault, &issue.id).unwrap().version();
+    doc::doc_rename_checked(&vault, &issue.id, "shadowed-renamed", &version).unwrap();
+    assert!(vault.docs_dir().join("shadowed-renamed.md").is_file());
+    assert!(issue_path.is_file(), "the issue must survive a doc rename");
+
+    // A reference that names only an issue is still refused by name.
+    let other = issue::create_issue(&vault, "Only an issue", None).unwrap();
+    let error = resolve_doc(&vault, &other.id).unwrap_err();
+    match &error {
+        TargetError::WrongKind { found, .. } => assert_eq!(*found, TargetKind::LiveIssue),
+        other => panic!("expected WrongKind, got {other:?}"),
+    }
+    let message = error.to_string();
+    assert!(
+        message.contains(&other.id) && message.contains("outside the doc family"),
+        "the refusal must name the issue it found: {message}"
+    );
+}
+
+/// A unique stem and a unique id keep resolving, and an explicit path
+/// outranks both on the doc-scoped filter.
+#[test]
+fn a_doc_surface_keeps_unique_stems_ids_and_paths_working() {
+    let vault = temp_vault("doc-unique");
+    let created = imported_doc(&vault, "Unique note");
+    let id = created.field_str("id").unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    for form in [id, stem.clone(), format!("docs/{stem}.md")] {
+        let target = resolve_doc(&vault, &form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+
+    // A Markdown file outside the docs tree is not a doc: the plain
+    // target is refused by name rather than served by a doc surface.
+    let root_markdown = vault.root.join("notes.md");
+    fs::write(&root_markdown, "# Notes\n\nbody\n").unwrap();
+    let error = resolve_doc(&vault, "./notes.md").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TargetError::WrongKind {
+                found: TargetKind::PlainMarkdown,
+                ..
+            }
+        ),
+        "expected a wrong-kind refusal, got {error:?}"
+    );
+}
+
+/// A nask document that fails schema validation is still a document. It
+/// keeps both of its addresses — the frontmatter id and the file stem —
+/// and resolves as the doc family; conformance governs what an operation
+/// may do, never whether the document can be found. A foreign file with
+/// no `type` never claims an id address, so an `id:` borrowed from
+/// another tool cannot shadow a real document.
+#[test]
+fn a_schema_invalid_doc_keeps_both_its_id_and_stem_addresses() {
+    let vault = temp_vault("doc-schema-invalid");
+    let path = vault
+        .docs_dir()
+        .join("research")
+        .join("projects")
+        .join("no-cat-note.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "---\nid: NASK-fm0600\ntype: research-note\ntitle: No Cat Note\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         ## No Cat Note\n\nbody\n",
+    )
+    .unwrap();
+
+    for form in [
+        "NASK-fm0600",
+        "no-cat-note",
+        "docs/research/projects/no-cat-note.md",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &path, "form {form:?}");
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+        assert_eq!(target.identifier(), Some("NASK-fm0600"), "form {form:?}");
+    }
+
+    // Addressable, not conformant: the operation still refuses for the
+    // precise schema reason rather than a generic not-found.
+    let error = doc::doc_category(&vault, "NASK-fm0600").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            doc::DocError::Schema(SchemaError::MissingMandatory(ref field)) if field == "category"
+        ),
+        "expected the absent-category schema error, got {error:?}"
+    );
+
+    // A foreign file that happens to carry an `id` but no nask `type`
+    // keeps its path and stem addresses only.
+    let foreign = vault.docs_dir().join("vendor").join("widget.md");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(
+        &foreign,
+        "---\nid: WIDGET-1\ntitle: Widget\n---\n\n# Widget\n\nbody\n",
+    )
+    .unwrap();
+    let target = resolve_doc(&vault, "WIDGET-1");
+    assert!(
+        matches!(target, Err(TargetError::NotFound(_))),
+        "a foreign id must not claim a nask address: {target:?}"
+    );
+    assert_eq!(
+        resolve_doc(&vault, "widget").unwrap().kind(),
+        TargetKind::PlainMarkdown
+    );
+}
+
+/// The id address belongs to declared doc types only. A foreign Markdown
+/// file that merely declares a `type:` (Hugo posts, Jekyll pages) must
+/// not claim an id address, or it would outrank — and silently shadow —
+/// a real document's stem on every doc surface.
+#[test]
+fn a_foreign_type_id_never_shadows_a_document_stem() {
+    let vault = temp_vault("foreign-type-id");
+    let real = imported_doc(&vault, "Alpha Note");
+    let foreign = vault.docs_dir().join("vendor").join("widget.md");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(
+        &foreign,
+        "---\ntype: post\nid: alpha-note\ntitle: Planted Widget\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Planted Widget\n\nbody\n",
+    )
+    .unwrap();
+
+    // The stem still names the real document in every spelling.
+    for form in ["alpha-note", "docs/alpha-note.md", "docs/alpha-note"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &real.path, "form {form:?}");
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+    }
+
+    // The planted file keeps its own stem address, as plain Markdown.
+    let planted = resolve_doc(&vault, "widget").unwrap();
+    assert_eq!(planted.path(), &foreign);
+    assert_eq!(planted.kind(), TargetKind::PlainMarkdown);
+
+    // A doc-scoped write lands on the real document, never the planted
+    // file.
+    let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
+    doc::doc_rename_checked(&vault, "alpha-note", "renamed", &version).unwrap();
+    assert!(
+        vault.docs_dir().join("renamed.md").is_file(),
+        "the real document is the rename target"
+    );
+    assert!(
+        foreign.is_file(),
+        "the planted file must never be the rename target"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The id contract has two halves, and they are independent. A slug-shaped
+/// id never becomes an address, so a planted file cannot borrow another
+/// document's stem as its id and win that name — but the declared type
+/// still makes it a document, so the kind-gated views serve it by its own
+/// stem rather than calling one file two kinds.
+#[test]
+fn a_slug_shaped_id_never_claims_a_document_address() {
+    let vault = temp_vault("slug-shaped-id");
+    let real = imported_doc(&vault, "Alpha Note");
+    let foreign = vault.docs_dir().join("vendor-widget.md");
+    fs::write(
+        &foreign,
+        "---\ntype: doc\nid: alpha-note\ntitle: Planted Widget\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Planted Widget\n\nbody\n",
+    )
+    .unwrap();
+
+    // The stem names the real document; the borrowed id is not an address.
+    for form in ["alpha-note", "docs/alpha-note.md", "docs/alpha-note"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &real.path, "form {form:?}");
+    }
+    let planted = resolve_doc(&vault, "vendor-widget").unwrap();
+    assert_eq!(planted.path(), &foreign);
+    assert_eq!(
+        planted.kind(),
+        TargetKind::ImportedDoc,
+        "a declared type is a doc kind even when its id is not an address"
+    );
+    assert!(
+        matches!(resolve_doc(&vault, "alpha-note").map(|t| t.path().to_path_buf()), Ok(path) if path == real.path),
+        "the borrowed id must never address the planted file"
+    );
+
+    // A destructive doc operation on the stem acts on the real document.
+    let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
+    doc::doc_rename_checked(&vault, "alpha-note", "renamed", &version).unwrap();
+    assert!(vault.docs_dir().join("renamed.md").is_file());
+    assert!(
+        foreign.is_file(),
+        "the planted file must never be the rename target"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A type that is a near miss of a declared name is foreign: it keeps its
+/// path and stem addresses, never an id one.
+#[test]
+fn a_near_miss_type_keeps_no_id_address() {
+    let vault = temp_vault("near-miss-type");
+    let path = vault.docs_dir().join("near-miss.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &path,
+        "---\ntype: documents\nid: NASK-nmr001\ntitle: Near Miss\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Near Miss\n\nbody\n",
+    )
+    .unwrap();
+
+    assert!(matches!(
+        resolve_doc(&vault, "NASK-nmr001"),
+        Err(TargetError::NotFound(_))
+    ));
+    assert_eq!(
+        resolve_doc(&vault, "near-miss").unwrap().kind(),
+        TargetKind::PlainMarkdown
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The criterion is the effective schema, not the built-ins: a type the
+/// vault declares in `doc_types:` keeps its id address.
+#[test]
+fn a_custom_declared_type_keeps_its_id_address() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-target-custom-type-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let _seeded = Vault::init(&dir, "NASK").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\nprefix: NASK\ndoc_types:\n  widget:\n    fields:\n      title:\n        kind: mandatory\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let path = vault.docs_dir().join("custom.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &path,
+        "---\ntype: widget\nid: NASK-wdg001\ntitle: Custom\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Custom\n\nbody\n",
+    )
+    .unwrap();
+
+    for form in ["NASK-wdg001", "custom"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &path, "form {form:?}");
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Two files claiming one vault-shaped id are a loud ambiguity, never a
+/// silent first-in-path-order win — least of all for a destructive
+/// operation.
+#[test]
+fn duplicate_valid_ids_are_a_loud_ambiguity() {
+    let vault = temp_vault("duplicate-valid-id");
+    let first = imported_doc(&vault, "First");
+    let id = first.field_str("id").unwrap();
+    let second = vault.docs_dir().join("second.md");
+    fs::write(
+        &second,
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: Second\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+             # Second\n\nbody\n"
+        ),
+    )
+    .unwrap();
+
+    let error = resolve_doc(&vault, &id).unwrap_err();
+    match &error {
+        TargetError::Ambiguous { candidates, .. } => {
+            assert_eq!(candidates.len(), 2, "both claimants are named: {error:?}");
+        }
+        other => panic!("expected a loud ambiguity, got {other:?}"),
+    }
+    assert!(
+        doc::delete_doc(&vault, &id).is_err(),
+        "a destructive surface must not pick one claimant"
+    );
+    assert!(first.path.is_file() && second.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A root-level file of the same name must not deny the doc surface the
+/// docs-relative interpretation of the same reference.
+#[test]
+fn a_root_file_does_not_deny_the_docs_relative_dot_form() {
+    let vault = temp_vault("root-readme");
+    let doc = imported_doc(&vault, "Readme");
+    let root_file = vault.root.join("readme.md");
+    fs::write(&root_file, "# Root\n").unwrap();
+
+    for form in ["./readme.md", "./readme"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &doc.path, "form {form:?}");
+    }
+    // The kind-agnostic surface still serves the root file.
+    let target = resolve(&vault, "./readme.md").unwrap();
+    assert_eq!(target.path(), &root_file);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An out-of-tree file reached through a `docs/` symlink may carry a
+/// vault-shaped id, but that id must not deny a real document its stem on
+/// a doc surface. `read` keeps the out-of-tree id (read-only, and a
+/// collision would be a loud ambiguity).
+#[cfg(unix)]
+#[test]
+fn an_out_of_tree_id_does_not_deny_a_doc_stem() {
+    let vault = temp_vault("out-of-tree-id");
+    let real = imported_doc(&vault, "Real Note");
+    // The real document's STEM is what the out-of-tree id spells: the
+    // id rank must not let an ineligible candidate deny it.
+    let renamed = vault.docs_dir().join("NASK-out001.md");
+    fs::rename(&real.path, &renamed).unwrap();
+    let outside = vault.root.join("notes").join("outside.md");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(
+        &outside,
+        "---\nid: NASK-out001\ntype: doc\ntitle: Outside Claim\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Outside Claim\n\nbody\n",
+    )
+    .unwrap();
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let link = vault.docs_dir().join("linked.md");
+    if !symlink_or_skip(&outside, &link) {
+        return;
+    }
+
+    let target = resolve_doc(&vault, "NASK-out001").unwrap();
+    assert_eq!(target.path(), &renamed);
+
+    let any = resolve(&vault, "NASK-out001").unwrap();
+    assert_eq!(any.kind(), TargetKind::ImportedDoc);
+    assert_eq!(any.path(), &outside);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An unreadable document must not become an unaddressable one without
+/// anyone noticing: its id lookup reports the real failure.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_document_keeps_its_id_address_loud() {
+    let vault = temp_vault("unreadable-id");
+    let created = imported_doc(&vault, "Secret");
+    let id = created.field_str("id").unwrap();
+    let original = fs::metadata(&created.path).unwrap().permissions();
+    let mut denied = original.clone();
+    denied.set_mode(0o000);
+    fs::set_permissions(&created.path, denied).unwrap();
+    // Running as root can read anyway: the scenario needs the denial.
+    if fs::read_to_string(&created.path).is_ok() {
+        fs::set_permissions(&created.path, original).unwrap();
+        fs::remove_dir_all(&vault.root).ok();
+        return;
+    }
+
+    let error = resolve_doc(&vault, &id).unwrap_err();
+    assert!(
+        !matches!(error, TargetError::NotFound(_)),
+        "the id address must not vanish silently: {error:?}"
+    );
+
+    fs::set_permissions(&created.path, original).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A symlink under `docs/` that canonically points outside the docs tree
+/// is not a doc target. A doc surface must refuse it rather than rename,
+/// move or trash the file it names — an issue file most of all.
+#[cfg(unix)]
+#[test]
+fn a_doc_symlink_escaping_the_docs_tree_is_not_a_doc_target() {
+    let vault = temp_vault("docs-escape");
+    let issue = issue::create_issue(&vault, "Sym Issue", None).unwrap();
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let link = vault.docs_dir().join("linked.md");
+    if !symlink_or_skip(&issue_path, &link) {
+        return;
+    }
+
+    let error = resolve_doc(&vault, "docs/linked.md").unwrap_err();
+    assert!(
+        matches!(error, TargetError::WrongKind { .. }),
+        "expected a wrong-kind refusal, got {error:?}"
+    );
+    let error = doc::delete_doc(&vault, "docs/linked.md").unwrap_err();
+    assert!(
+        matches!(error, doc::DocError::Resolve(TargetError::WrongKind { .. })),
+        "expected a resolution refusal, got {error:?}"
+    );
+    assert!(
+        issue_path.is_file(),
+        "an issue file must survive a doc-surface delete"
+    );
+    fs::remove_file(&link).unwrap();
+
+    // The same containment holds for a nask-shaped document kept outside
+    // the docs tree and reachable only through a docs symlink.
+    let outside = vault.root.join("notes").join("outside.md");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(
+        &outside,
+        "---\nid: NASK-out001\ntype: doc\ntitle: Outside\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Outside\n\nbody\n",
+    )
+    .unwrap();
+    let link = vault.docs_dir().join("linked2.md");
+    if !symlink_or_skip(&outside, &link) {
+        return;
+    }
+    for form in ["outside", "docs/linked2.md"] {
+        let error = resolve_doc(&vault, form).unwrap_err();
+        assert!(
+            matches!(error, TargetError::WrongKind { .. }),
+            "form {form:?}: expected a wrong-kind refusal, got {error:?}"
+        );
+    }
+    // The symlink's own name is not an address: the index keys on the
+    // canonical path, whose stem is `outside`.
+    assert!(matches!(
+        resolve_doc(&vault, "linked2"),
+        Err(TargetError::NotFound(_))
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An extension-less reference that names the docs tree is the same
+/// address with or without its `.md` suffix: `./<stem>` and the
+/// configured docs root spelling both resolve.
+#[test]
+fn extension_less_dot_prefixed_and_docs_root_stems_resolve() {
+    let vault = temp_vault("extensionless-docs-root");
+    let created = imported_doc(&vault, "Hello World");
+
+    for form in [
+        "./hello-world",
+        "./hello-world.md",
+        "hello-world",
+        "docs/hello-world",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The same spelling under a configured `paths.docs` root resolves too.
+#[test]
+fn extension_less_configured_docs_root_stem_resolves() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-target-custom-root-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let _seeded = Vault::init(&dir, "NASK").unwrap();
+    fs::write(
+        dir.join(".nask").join("nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let created = imported_doc(&vault, "Cust Note");
+
+    for form in ["notes/cust-note", "cust-note", "notes/cust-note.md"] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// `issue show` (via `issue::find_issue_path`) resolves a full slug-based
@@ -801,6 +1394,86 @@ fn target_resolution_finds_a_segment_only_record() {
             "the segment maps forward to the logical current: {archive_path:?}"
         ),
         other => panic!("expected an archived issue, got {other:?}"),
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A declared doc type keeps its doc KIND even when its frontmatter id is
+/// not a vault address. The id shape gates the id rank alone — a document
+/// that `doc show`/`doc delete` serve must not be plain Markdown to the
+/// kind-gated views, or one file carries two kinds depending on the
+/// surface.
+#[test]
+fn a_declared_type_doc_with_a_non_contract_id_keeps_its_doc_kind() {
+    let vault = temp_vault("noncontract-id-kind");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("legacy-import.md");
+    fs::write(
+        &path,
+        "---\nid: \"alpha-note\"\ntype: \"doc\"\ntitle: \"Legacy Import\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\nbody\n",
+    )
+    .unwrap();
+
+    for form in [
+        "legacy-import",
+        "docs/legacy-import.md",
+        "docs/legacy-import",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+        assert_eq!(target.path(), &path, "form {form:?}");
+    }
+
+    // The non-contract id is not an address on any surface.
+    for input in ["alpha-note", "docs/alpha-note.md"] {
+        let error = resolve_doc(&vault, input).unwrap_err();
+        assert!(
+            matches!(error, TargetError::NotFound(_)),
+            "input {input:?} must not address the document: {error:?}"
+        );
+    }
+    assert!(matches!(
+        resolve(&vault, "alpha-note"),
+        Err(TargetError::NotFound(_) | TargetError::WrongKind { .. })
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// One unreadable sibling must not take the whole vault's id resolution
+/// down: the scan records which files it could not classify, keeps going,
+/// and names them on a miss.
+#[test]
+fn a_broken_sibling_does_not_break_an_unrelated_id_lookup() {
+    let vault = temp_vault("broken-sibling");
+    let healthy = imported_doc(&vault, "Healthy");
+    let id = healthy.field_str("id").unwrap();
+    let broken = vault.docs_dir().join("broken.md");
+    fs::write(&broken, "---\ntitle: [unclosed\n---\n\nbody\n").unwrap();
+
+    // The healthy document still answers by id on both surfaces.
+    let target = resolve_doc(&vault, &id).unwrap();
+    assert_eq!(target.path(), &healthy.path);
+    assert_eq!(target.kind(), TargetKind::ImportedDoc);
+    assert!(matches!(
+        resolve(&vault, &id).unwrap(),
+        Target::ImportedDoc { .. }
+    ));
+
+    // A genuine miss names the file the scan could not read.
+    let error = resolve_doc(&vault, "NASK-zzzzzz").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("broken.md"),
+        "the miss must name the unreadable file: {message}"
+    );
+
+    // The skip must not cost the doc surface its by-name refusal: a
+    // reference that names only an issue is still refused as an issue.
+    let issue = issue::create_issue(&vault, "Only an issue", None).unwrap();
+    match resolve_doc(&vault, &issue.id).unwrap_err() {
+        TargetError::WrongKind { found, .. } => assert_eq!(found, TargetKind::LiveIssue),
+        other => panic!("expected WrongKind despite the broken sibling, got {other:?}"),
     }
     fs::remove_dir_all(&vault.root).ok();
 }

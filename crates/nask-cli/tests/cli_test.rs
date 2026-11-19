@@ -13216,6 +13216,204 @@ fn doc_show_accepts_docs_prefixed_path() {
     fs::remove_dir_all(&dir).ok();
 }
 
+// ---------------------------------------------------------------------------
+// One name, one document: the shared resolver precedence on every surface
+// ---------------------------------------------------------------------------
+
+/// Create a doc through the CLI and return its path plus frontmatter id.
+fn create_doc_for_resolution(dir: &std::path::Path, title: &str) -> (std::path::PathBuf, String) {
+    let out = nask()
+        .current_dir(dir)
+        .args(["doc", "create", "--type", "doc", "--title", title])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "doc create {title:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let path = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let text = fs::read_to_string(&path).unwrap();
+    let id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .expect("created doc carries an id");
+    (path, id)
+}
+
+/// A doc whose file stem spells another doc's frontmatter id resolves to
+/// the same document on `read` and on `doc show` — the id outranks the
+/// stem everywhere.
+#[test]
+fn read_and_doc_show_agree_when_a_stem_spells_another_docs_id() {
+    let dir = temp_dir("resolver-stem-vs-id");
+    init_ok(&dir);
+    let (id_owner, id) = create_doc_for_resolution(&dir, "Id Alpha");
+    let (stem_owner, _) = create_doc_for_resolution(&dir, "Stem Alpha");
+    let renamed = dir.join("docs").join(format!("{id}.md"));
+    fs::rename(&stem_owner, &renamed).unwrap();
+
+    let read = nask()
+        .current_dir(&dir)
+        .args(["read", &id])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "read {id}: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let read_text = String::from_utf8_lossy(&read.stdout);
+    assert!(
+        read_text.contains("# Id Alpha"),
+        "read must serve the id owner: {read_text}"
+    );
+
+    let show = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", &id])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "doc show {id}: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let show_text = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show_text.contains("# Id Alpha"),
+        "doc show must serve the same document read does: {show_text}"
+    );
+    assert!(
+        !show_text.contains("# Stem Alpha"),
+        "doc show must not serve the stem owner: {show_text}"
+    );
+
+    // Both surfaces agree on the explicit path too.
+    let path_form = format!("docs/{id}.md");
+    let show_by_path = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", &path_form])
+        .output()
+        .unwrap();
+    assert!(show_by_path.status.success());
+    assert!(
+        String::from_utf8_lossy(&show_by_path.stdout).contains("# Stem Alpha"),
+        "an explicit path addresses the stem owner"
+    );
+    let read_by_path = nask()
+        .current_dir(&dir)
+        .args(["read", &path_form])
+        .output()
+        .unwrap();
+    assert!(read_by_path.status.success());
+    assert!(
+        String::from_utf8_lossy(&read_by_path.stdout).contains("# Stem Alpha"),
+        "read agrees on the explicit path"
+    );
+    assert_eq!(id_owner.file_stem().unwrap().to_string_lossy(), "id-alpha");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Two docs sharing a stem fail loudly on every doc-scoped surface, with
+/// both candidates named — no surface picks a first match.
+#[test]
+fn duplicate_stems_fail_loudly_on_every_doc_surface() {
+    let dir = temp_dir("resolver-dup-stems");
+    init_ok(&dir);
+    let (first, first_id) = create_doc_for_resolution(&dir, "Alpha Note");
+    let (second, second_id) = create_doc_for_resolution(&dir, "Beta Note");
+    fs::create_dir_all(dir.join("docs/sub")).unwrap();
+    let moved = dir.join("docs/sub/alpha-note.md");
+    fs::rename(&second, &moved).unwrap();
+
+    let surfaces: Vec<Vec<&str>> = vec![
+        vec!["read", "alpha-note"],
+        vec!["doc", "show", "alpha-note"],
+        vec!["doc", "links", "alpha-note"],
+        vec![
+            "doc",
+            "delete",
+            "alpha-note",
+            "--expect-version",
+            "deadbeef",
+        ],
+        vec!["doc", "rename", "alpha-note", "--new-stem", "renamed"],
+        vec![
+            "doc",
+            "category",
+            "set",
+            "alpha-note",
+            "misc",
+            "--expect-version",
+            "deadbeef",
+        ],
+    ];
+    for args in surfaces {
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "`nask {}` must not succeed on an ambiguous stem: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            stderr.contains("ambiguous"),
+            "`nask {}` must report the ambiguity: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            stderr.contains(&first.display().to_string())
+                && stderr.contains(&moved.display().to_string()),
+            "`nask {}` must name both candidates: {stderr}",
+            args.join(" ")
+        );
+    }
+
+    // Both documents stay addressable by id.
+    for id in [&first_id, &second_id] {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["doc", "show", id])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "doc show {id}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// `--mode markdown` and `--mode version` accept the reference set
+/// `--mode full` accepts: the views carry the resolved target instead of
+/// re-resolving the caller's raw string.
+#[test]
+fn read_markdown_and_version_accept_a_bare_md_in_a_subdirectory() {
+    let dir = temp_dir("resolver-bare-md");
+    init_ok(&dir);
+    let (created, _) = create_doc_for_resolution(&dir, "Nested Note");
+    fs::create_dir_all(dir.join("docs/sub")).unwrap();
+    fs::rename(&created, dir.join("docs/sub/nested-note.md")).unwrap();
+
+    for mode in ["full", "map", "markdown", "version"] {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["read", "nested-note.md", "--mode", mode])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "read --mode {mode} must accept the bare .md form: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn doc_delete_accepts_docs_prefixed_path() {
     let dir = temp_dir("delete-docs-prefix");
@@ -14590,7 +14788,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     write_doc(
         &dir,
         "titleless.md",
-        "---\nid: NASK-ab12\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
+        "---\nid: NASK-ab1200\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
     );
 
     // doc list --json: the title-less doc displays its first H1, never "".
@@ -14618,7 +14816,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     // doc show --json: same fallback.
     let show = nask()
         .current_dir(&dir)
-        .args(["doc", "show", "NASK-ab12", "--json"])
+        .args(["doc", "show", "NASK-ab1200", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -14637,7 +14835,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     write_doc(
         &dir,
         "titled.md",
-        "---\nid: NASK-ab13\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
+        "---\nid: NASK-ab1300\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
     );
     let list = nask()
         .current_dir(&dir)
@@ -14657,7 +14855,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     assert_eq!(arr.len(), 2, "{arr:?}");
     let titled = arr
         .iter()
-        .find(|doc| doc["id"] == "NASK-ab13")
+        .find(|doc| doc["id"] == "NASK-ab1300")
         .expect("titled doc listed");
     assert_eq!(
         titled["title"], "Frontmatter Title",
@@ -14665,7 +14863,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     );
     let show = nask()
         .current_dir(&dir)
-        .args(["doc", "show", "NASK-ab13", "--json"])
+        .args(["doc", "show", "NASK-ab1300", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -26064,5 +26262,256 @@ fn issue_comment_show_serves_issue_targets_and_rejects_docs() {
         "names the sibling command: {stderr}"
     );
 
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_read_is_doc_scoped_on_a_shadowed_name() {
+    // `doc read` is a doc-scoped alias, like `doc show` and every other
+    // `doc` subcommand: it resolves within the doc family. A name a
+    // document holds is served as the document, and a reference that names
+    // only an issue is refused by name. The kind-agnostic `nask read` keeps
+    // the shared precedence and names the issue.
+    let dir = temp_dir("doc-read-scope");
+    let init = nask().current_dir(&dir).arg("init").output().unwrap();
+    assert!(init.status.success());
+
+    let create = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Shadowing issue"])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let id = String::from_utf8_lossy(&create.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(id.starts_with("NASK-"), "issue id: {id:?}");
+
+    let doc = nask()
+        .current_dir(&dir)
+        .args(["doc", "create", "--type", "doc", "--title", "Shadowed doc"])
+        .output()
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "doc create: {}",
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let created_doc = fs::read_dir(dir.join("docs"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .expect("doc create writes one Markdown file");
+    let shadowed = dir.join("docs").join(format!("{id}.md"));
+    fs::rename(&created_doc, &shadowed).unwrap();
+
+    // The kind-agnostic surface keeps the shared precedence: the issue.
+    let top = nask()
+        .current_dir(&dir)
+        .args(["read", "--json", &id])
+        .output()
+        .unwrap();
+    assert!(
+        top.status.success(),
+        "read: {}",
+        String::from_utf8_lossy(&top.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&top.stdout).unwrap();
+    assert_eq!(parsed["target"], "issue");
+    assert_eq!(parsed["id"], id);
+
+    // The doc-scoped alias serves the document the name legitimately holds.
+    let scoped = nask()
+        .current_dir(&dir)
+        .args(["doc", "read", "--json", &id])
+        .output()
+        .unwrap();
+    assert!(
+        scoped.status.success(),
+        "doc read must serve the document: {}",
+        String::from_utf8_lossy(&scoped.stderr)
+    );
+    let served: serde_json::Value = serde_json::from_slice(&scoped.stdout).unwrap();
+    assert_eq!(served["target"], "doc", "doc read output: {served}");
+    assert_eq!(served["title"], "Shadowed doc", "doc read output: {served}");
+    assert_ne!(
+        served["id"], id,
+        "the document keeps its own generated id: {served}"
+    );
+    let token = served["version"].as_str().unwrap().to_string();
+
+    // The token the alias serves is the document's: a doc mutation accepts
+    // it, and the issue survives.
+    let renamed = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "--expect-version",
+            &token,
+            "--new-stem",
+            "renamed",
+        ])
+        .arg(&id)
+        .output()
+        .unwrap();
+    assert!(
+        renamed.status.success(),
+        "the alias token must drive a doc mutation: {}",
+        String::from_utf8_lossy(&renamed.stderr)
+    );
+    assert!(dir.join("docs").join("renamed.md").is_file());
+    let issues: Vec<_> = fs::read_dir(dir.join("issues").join("open"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        issues.iter().any(|name| name.starts_with(&id)),
+        "the issue must survive a doc rename: {issues:?}"
+    );
+
+    // A reference that names only an issue is refused by name.
+    let only_issue = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Only an issue"])
+        .output()
+        .unwrap();
+    let only_id = String::from_utf8_lossy(&only_issue.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let refused = nask()
+        .current_dir(&dir)
+        .args(["doc", "read", &only_id])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "doc read must refuse an issue-only reference"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("outside the doc family") && stderr.contains("a live issue"),
+        "the refusal names what it found: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn issue_read_is_issue_scoped() {
+    // `issue read` is an issue-scoped alias, like `issue show` and every
+    // other `issue` subcommand: it resolves within the issue family. A
+    // document is refused by name, and the token it serves is one an issue
+    // mutation accepts.
+    let dir = temp_dir("issue-read-scope");
+    let init = nask().current_dir(&dir).arg("init").output().unwrap();
+    assert!(init.status.success());
+
+    let create = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "A real issue"])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let issue_id = String::from_utf8_lossy(&create.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(issue_id.starts_with("NASK-"), "issue id: {issue_id:?}");
+
+    let doc = nask()
+        .current_dir(&dir)
+        .args(["doc", "create", "--type", "doc", "--title", "Plain doc"])
+        .output()
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "doc create: {}",
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let listed = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let doc_id = listed["docs"][0]["id"].as_str().unwrap().to_string();
+
+    // A document is refused by name, by stem and by id.
+    for reference in ["plain-doc", doc_id.as_str()] {
+        let refused = nask()
+            .current_dir(&dir)
+            .args(["issue", "read", reference])
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success(),
+            "issue read must refuse the document {reference:?}: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("outside the issue family") && stderr.contains("a doc"),
+            "the refusal names what it found ({reference:?}): {stderr}"
+        );
+    }
+
+    // The issue is served, and its token drives an issue mutation.
+    let read = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", "--json", &issue_id])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "issue read: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let served: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(served["target"], "issue");
+    assert_eq!(served["id"], issue_id);
+    let token = served["version"].as_str().unwrap().to_string();
+    let update = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            "--expect-version",
+            &token,
+            "--status",
+            "in_progress",
+            &issue_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        update.status.success(),
+        "the alias token must drive an issue mutation: {}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+
+    // The kind-agnostic surface still serves the document.
+    let top = nask()
+        .current_dir(&dir)
+        .args(["read", "--json", "plain-doc"])
+        .output()
+        .unwrap();
+    assert!(top.status.success());
+    let top_parsed: serde_json::Value = serde_json::from_slice(&top.stdout).unwrap();
+    assert_eq!(top_parsed["target"], "doc");
     fs::remove_dir_all(&dir).ok();
 }

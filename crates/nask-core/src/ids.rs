@@ -118,32 +118,46 @@ fn base36_u128(mut n: u128, width: usize) -> String {
     digits.iter().rev().map(|&b| b as char).collect()
 }
 
-/// Every id in the vault: issue file stems across all status
-/// subdirectories, ids from archive records under `issues/.archive/`
-/// (jsonl lines carrying an `id` field, plus markdown frontmatter)
-/// when present, and doc frontmatter ids under `docs/`. Trash
-/// (`issues/.trash/`, `docs/.trash/`) is excluded everywhere.
+/// Every id in the vault: the **frontmatter id** and the file stem of
+/// every live issue across all status subdirectories, ids from archive
+/// records under `issues/.archive/` (jsonl lines carrying an `id` field,
+/// plus markdown frontmatter) when present, and doc frontmatter ids under
+/// `docs/`. Trash (`issues/.trash/`, `docs/.trash/`) is excluded
+/// everywhere.
 ///
-/// The check is deliberately best-effort over *content*: issue ids come
-/// from file stems (issue files are always `<id>.md` by construction, so
-/// no read is needed), archive records and docs are scanned leniently —
-/// a record that fails to parse carries no id to collide with, and
-/// `doctor` is the authority on malformed documents.
+/// # Why an issue contributes its `id`, not only its stem
+///
+/// An issue file is `<id>-<slug>.md`, so its stem is the id *plus a slug*
+/// and never equals the id. Checking stems alone therefore leaves every
+/// live issue id out of the uniqueness set, and a generator that only
+/// looks here can hand a document — or a second issue — an id a live
+/// issue already holds. The identity of both namespaces is the
+/// frontmatter `id` field; the stem is an *address*, so it stays in the
+/// set too. Both directions of the check are the same call, so this one
+/// collector is the whole guarantee.
+///
+/// The check is deliberately best-effort over *content*: a record that
+/// fails to parse carries no id to collide with, and `doctor` is the
+/// authority on malformed documents. An unreadable file is loud — a
+/// collision it hides would be silent, and that is the failure this
+/// collector exists to prevent.
 ///
 /// # Errors
 ///
 /// [`IdsError::Io`] when the vault cannot be scanned.
 pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
     let mut ids = HashSet::new();
-    collect_issue_stems(&vault.issues_dir(), &mut ids)?;
+    collect_issue_ids(&vault.issues_dir(), &mut ids)?;
     collect_archive_ids(&vault.issues_dir().join(".archive"), &mut ids)?;
     collect_doc_ids(&vault.docs_dir(), &mut ids)?;
     Ok(ids)
 }
 
-/// Collect the file stem of every `*.md` under `dir` (recursively),
-/// skipping `.trash` and `.archive` directories.
-fn collect_issue_stems(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
+/// Collect, for every `*.md` under `dir` (recursively, skipping `.trash`
+/// and `.archive`), both the file stem and the frontmatter `id`. One read
+/// per issue: the id lives in the file, and the stem alone is not an
+/// identity (see [`existing_ids`]).
+fn collect_issue_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
     if !dir.is_dir() {
         return Ok(());
     }
@@ -154,11 +168,24 @@ fn collect_issue_stems(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsE
             if is_skipped_dir(&path) {
                 continue;
             }
-            collect_issue_stems(&path, out)?;
-        } else if path.extension().is_some_and(|extension| extension == "md")
-            && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
-        {
-            out.insert(stem.to_string());
+            collect_issue_ids(&path, out)?;
+        } else if path.extension().is_some_and(|extension| extension == "md") {
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                out.insert(stem.to_string());
+            }
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    if let Some(id) = frontmatter_id(&text) {
+                        out.insert(id);
+                    }
+                }
+                // The file vanished between the listing and the read — a
+                // concurrent move or delete. A file that no longer exists
+                // carries no id to collide with, so the scan continues;
+                // any other failure stays loud.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     Ok(())
@@ -180,9 +207,17 @@ fn collect_doc_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError
             }
             collect_doc_ids(&path, out)?;
         } else if path.extension().is_some_and(|extension| extension == "md") {
-            let text = fs::read_to_string(&path)?;
-            if let Some(id) = frontmatter_id(&text) {
-                out.insert(id);
+            // A document that vanished between the listing and the read (a
+            // concurrent move) carries no id to collide with; anything
+            // else stays loud.
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    if let Some(id) = frontmatter_id(&text) {
+                        out.insert(id);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -231,8 +266,15 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
 /// Extract the `id:` scalar from a document's frontmatter block.
 fn frontmatter_id(text: &str) -> Option<String> {
     let doc = crate::parse::Document::parse(text).ok()?;
-    let frontmatter = doc.frontmatter.as_ref()?;
-    frontmatter
+    frontmatter_id_of(&doc)
+}
+
+/// Extract the `id:` scalar from an already-parsed document — the entry
+/// point for callers that hold the document (doctor's walk) and must not
+/// pay a second read.
+pub(crate) fn frontmatter_id_of(doc: &crate::parse::Document) -> Option<String> {
+    doc.frontmatter
+        .as_ref()?
         .get(serde_yaml::Value::String("id".to_string()))
         .and_then(serde_yaml::Value::as_str)
         .map(str::to_string)
