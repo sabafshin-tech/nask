@@ -736,6 +736,10 @@ fn a_root_file_does_not_deny_the_docs_relative_dot_form() {
 fn an_out_of_tree_id_does_not_deny_a_doc_stem() {
     let vault = temp_vault("out-of-tree-id");
     let real = imported_doc(&vault, "Real Note");
+    // The real document's STEM is what the out-of-tree id spells: the
+    // id rank must not let an ineligible candidate deny it.
+    let renamed = vault.docs_dir().join("NASK-out001.md");
+    fs::rename(&real.path, &renamed).unwrap();
     let outside = vault.root.join("notes").join("outside.md");
     fs::create_dir_all(outside.parent().unwrap()).unwrap();
     fs::write(
@@ -751,16 +755,12 @@ fn an_out_of_tree_id_does_not_deny_a_doc_stem() {
         return;
     }
 
-    let target = resolve_doc(&vault, "real-note").unwrap();
-    assert_eq!(target.path(), &real.path);
+    let target = resolve_doc(&vault, "NASK-out001").unwrap();
+    assert_eq!(target.path(), &renamed);
 
     let any = resolve(&vault, "NASK-out001").unwrap();
     assert_eq!(any.kind(), TargetKind::ImportedDoc);
     assert_eq!(any.path(), &outside);
-    assert!(matches!(
-        resolve_doc(&vault, "NASK-out001"),
-        Err(TargetError::WrongKind { .. })
-    ));
     fs::remove_dir_all(&vault.root).ok();
 }
 
