@@ -2700,7 +2700,7 @@ mod tests {
     }
 
     #[test]
-    fn schemars_emits_oneof_const_discriminators_for_kwls_extraction() {
+    fn schemars_emits_oneof_const_discriminators_for_schema_extraction() {
         // The serde-tag convention makes op-level extraction work from
         // the unified inputSchema; the union covers the frontmatter,
         // link, block-elements, and relationships families, plus the
