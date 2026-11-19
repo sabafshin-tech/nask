@@ -785,7 +785,12 @@ fn target_from_markdown_path(vault: &Vault, path: &Path, imported: &ImportedDocs
 }
 
 struct ImportedDocs {
+    /// Every nask-shaped document, conformant or not: the frontmatter id
+    /// is an address, not a conformance verdict.
     ids: std::collections::BTreeMap<PathBuf, String>,
+    /// Every path that is not a conformant imported doc — foreign
+    /// Markdown, and non-conformant nask docs, which keep their stem
+    /// address alongside their id.
     plain_paths: Vec<PathBuf>,
 }
 
@@ -797,32 +802,56 @@ fn imported_docs(vault: &Vault) -> Result<ImportedDocs, TargetError> {
         &[".trash", ".archive", "templates"],
     )?;
     let mut ids = std::collections::BTreeMap::new();
+    let mut conformant = HashSet::new();
     for path in &paths {
         let Ok(document) = Document::parse_file(path) else {
             continue;
         };
-        if doc::nask_doc_problem(&schema, path)
-            .map_err(|error| TargetError::Source(error.to_string()))?
-            .is_some()
-        {
-            continue;
-        }
-        let Some(id) = document
-            .frontmatter
-            .as_ref()
-            .and_then(|frontmatter| frontmatter.get(Value::String("id".to_string())))
-            .and_then(Value::as_str)
-        else {
+        let Some(id) = nask_identity_id(&document) else {
             continue;
         };
+        // Schema validity decides what an operation may DO, never whether
+        // the document can be FOUND: a nask-shaped document that fails
+        // validation keeps its id address, and the operation that needs
+        // conformance refuses it for the precise schema reason.
+        if doc::nask_doc_problem(&schema, path)
+            .map_err(|error| TargetError::Source(error.to_string()))?
+            .is_none()
+        {
+            conformant.insert(path.clone());
+        }
         ids.insert(path.clone(), id.to_string());
     }
-    let imported_paths: HashSet<PathBuf> = ids.keys().cloned().collect();
+    // Id addressing and stem addressing are independent predicates, not a
+    // partition: a non-conformant nask document is both, so it stays
+    // stem-addressable through `plain_paths` as well. Only a conformant
+    // imported doc is excluded — its stem is already served by the id
+    // index's stem fallback, and counting one file twice would read as a
+    // false ambiguity.
     let plain_paths = paths
         .into_iter()
-        .filter(|path| !imported_paths.contains(path))
+        .filter(|path| !conformant.contains(path))
         .collect();
     Ok(ImportedDocs { ids, plain_paths })
+}
+
+/// The frontmatter id of a nask-shaped document: a non-empty `id` beside
+/// a non-empty `type`. Schema conformance is deliberately not consulted.
+/// A file without the nask `type` has no id address at all, so an `id:`
+/// borrowed from another tool cannot shadow a real document.
+fn nask_identity_id(document: &Document) -> Option<&str> {
+    frontmatter_string(document, "type")?;
+    frontmatter_string(document, "id")
+}
+
+/// One non-empty string frontmatter field, borrowed from the document.
+fn frontmatter_string<'a>(document: &'a Document, name: &str) -> Option<&'a str> {
+    document
+        .frontmatter
+        .as_ref()?
+        .get(Value::String(name.to_string()))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn live_issue_candidates(vault: &Vault, needle: &str) -> Result<Vec<TargetCandidate>, TargetError> {
@@ -1027,16 +1056,27 @@ fn doc_candidates(imported: &ImportedDocs, needle: &str) -> Vec<TargetCandidate>
         .iter()
         .any(|candidate| candidate.identifier.as_deref() == Some(needle))
     {
-        let plain_candidates: Vec<TargetCandidate> = imported
-            .plain_paths
-            .iter()
-            .filter(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
-            .map(|path| TargetCandidate {
-                kind: TargetKind::PlainMarkdown,
-                path: path.clone(),
-                identifier: None,
-            })
-            .collect();
+        // A non-conformant nask doc is id-addressable and stem-addressable,
+        // so the stem fallback above may already hold its imported
+        // candidate. Never count one file twice: that would surface a
+        // single document as an ambiguity.
+        let plain_candidates: Vec<TargetCandidate> = {
+            let known: HashSet<&Path> = candidates
+                .iter()
+                .map(|candidate| candidate.path.as_path())
+                .collect();
+            imported
+                .plain_paths
+                .iter()
+                .filter(|path| !known.contains(path.as_path()))
+                .filter(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
+                .map(|path| TargetCandidate {
+                    kind: TargetKind::PlainMarkdown,
+                    path: path.clone(),
+                    identifier: None,
+                })
+                .collect()
+        };
         candidates.extend(plain_candidates);
     }
     candidates.sort_by(|left, right| left.path.cmp(&right.path));

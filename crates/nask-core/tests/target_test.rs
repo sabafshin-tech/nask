@@ -15,6 +15,7 @@ use std::os::unix::fs::symlink;
 
 use nask_core::doc;
 use nask_core::issue;
+use nask_core::schema::SchemaError;
 use nask_core::target::{
     FieldClass, ManagedSection, ProtectedRangeKind, Target, TargetError, TargetKind,
     classify_field, classify_field_for, classify_section, protected_ranges, protected_ranges_for,
@@ -444,6 +445,71 @@ fn a_doc_surface_keeps_unique_stems_ids_and_paths_working() {
             }
         ),
         "expected a wrong-kind refusal, got {error:?}"
+    );
+}
+
+/// A nask document that fails schema validation is still a document. It
+/// keeps both of its addresses — the frontmatter id and the file stem —
+/// and resolves as the doc family; conformance governs what an operation
+/// may do, never whether the document can be found. A foreign file with
+/// no `type` never claims an id address, so an `id:` borrowed from
+/// another tool cannot shadow a real document.
+#[test]
+fn a_schema_invalid_doc_keeps_both_its_id_and_stem_addresses() {
+    let vault = temp_vault("doc-schema-invalid");
+    let path = vault
+        .docs_dir()
+        .join("research")
+        .join("projects")
+        .join("no-cat-note.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "---\nid: NASK-fm06\ntype: research-note\ntitle: No Cat Note\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         ## No Cat Note\n\nbody\n",
+    )
+    .unwrap();
+
+    for form in [
+        "NASK-fm06",
+        "no-cat-note",
+        "docs/research/projects/no-cat-note.md",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.path(), &path, "form {form:?}");
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+        assert_eq!(target.identifier(), Some("NASK-fm06"), "form {form:?}");
+    }
+
+    // Addressable, not conformant: the operation still refuses for the
+    // precise schema reason rather than a generic not-found.
+    let error = doc::doc_category(&vault, "NASK-fm06").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            doc::DocError::Schema(SchemaError::MissingMandatory(ref field)) if field == "category"
+        ),
+        "expected the absent-category schema error, got {error:?}"
+    );
+
+    // A foreign file that happens to carry an `id` but no nask `type`
+    // keeps its path and stem addresses only.
+    let foreign = vault.docs_dir().join("vendor").join("widget.md");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(
+        &foreign,
+        "---\nid: WIDGET-1\ntitle: Widget\n---\n\n# Widget\n\nbody\n",
+    )
+    .unwrap();
+    let target = resolve_doc(&vault, "WIDGET-1");
+    assert!(
+        matches!(target, Err(TargetError::NotFound(_))),
+        "a foreign id must not claim a nask address: {target:?}"
+    );
+    assert_eq!(
+        resolve_doc(&vault, "widget").unwrap().kind(),
+        TargetKind::PlainMarkdown
     );
 }
 
