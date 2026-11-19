@@ -4924,8 +4924,10 @@ fn issue_body_round_trip_is_byte_stable_for_both_shapes() {
 
 #[test]
 fn issue_template_render_keeps_the_description_heading() {
-    let dir =
-        nask_core::test_support::scratch_path(format!("nask-37yt-tpl-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-heading-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -5780,7 +5782,7 @@ fn a_comment_body_carrying_a_yaml_fence_lands_on_the_write_path() {
     // The issue path's end-to-end twin of the doc path's accepted fence
     // body: the add accepts the body, and the write's render gate must not
     // refuse the tool's own canonical output.
-    let vault = temp_vault("t6hbmk-yaml-fence-comment");
+    let vault = temp_vault("yaml-fence-comment");
     let created = create_issue(&vault, "Yaml fence comment", Some("Body.")).expect("create");
     let mut issue = read_issue(&vault, &created.id).expect("read");
     issue

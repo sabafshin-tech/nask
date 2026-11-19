@@ -7617,7 +7617,7 @@ async fn issue_update_adds_and_removes_multiple_labels() -> anyhow::Result<()> {
 /// write is version-bound like every issue mutation.
 #[tokio::test]
 async fn issue_update_body_replaces_the_description_section() -> anyhow::Result<()> {
-    let root = temp_vault("issue-body-yql9");
+    let root = temp_vault("issue-body-replace");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     let created = client
@@ -7989,7 +7989,7 @@ async fn issue_update_rejects_line_break_titles_without_writing() -> anyhow::Res
 /// `DeleteRestoreResult`.
 #[tokio::test]
 async fn delete_and_restore_round_trip_doc_and_issue() -> anyhow::Result<()> {
-    let root = temp_vault("delete-restore-vh2u");
+    let root = temp_vault("delete-restore-round-trip");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     // --- doc: delete → trash → restore (bytes identical) ---
@@ -8144,7 +8144,7 @@ async fn delete_and_restore_round_trip_doc_and_issue() -> anyhow::Result<()> {
     let noop = client
         .call_tool(
             CallToolRequestParams::new("restore").with_arguments(args(&json!({
-                "target": "TEST-nope-vh2u",
+                "target": "TEST-nope-restore",
             }))),
         )
         .await?;
@@ -8164,7 +8164,7 @@ async fn delete_and_restore_round_trip_doc_and_issue() -> anyhow::Result<()> {
 /// resolution info the doc side produces.
 #[tokio::test]
 async fn restore_no_match_keeps_the_doc_side_diagnostic() -> anyhow::Result<()> {
-    let root = temp_vault("restore-nomatch-vwg5");
+    let root = temp_vault("restore-no-match-diagnostic");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     let created = client
@@ -8985,7 +8985,7 @@ async fn issue_and_link_mutators_return_read_back_version() -> anyhow::Result<()
 /// `target::resolve` so plain docs are never mislabeled `ImportedDoc`.
 #[tokio::test]
 async fn read_unimported_plain_markdown_is_unmanaged() -> anyhow::Result<()> {
-    let root = temp_vault("plain-read-pg4e");
+    let root = temp_vault("plain-read-unmanaged");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     // A no-frontmatter doc with a user `## History` section — the exact
@@ -15324,7 +15324,7 @@ async fn concurrent_same_doc_writes_serialize_without_scramble() -> anyhow::Resu
     );
 
     // The file must parse, and no element may sit inside another
-    // element/block (the ai0w scramble signature: a code block inside
+    // element/block (the structural-scramble signature: a code block inside
     // the History list, callouts stacked under Related, a section inside
     // another section).
     let document = Document::parse(&file).expect("file must stay parseable");

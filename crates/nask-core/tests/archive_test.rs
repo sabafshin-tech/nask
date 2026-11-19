@@ -2906,8 +2906,8 @@ fn fold_100k_line_archive_stays_within_perf_budget() {
 
 #[test]
 fn concurrent_unified_comment_adds_on_archived_issue_do_not_silently_lose_a_comment() {
-    let vault = temp_vault("r4p9k-unified");
-    let issue = create_and_close(&vault, "4p9k base", "closed");
+    let vault = temp_vault("concurrent-unified-comment");
+    let issue = create_and_close(&vault, "Concurrent unified base", "closed");
     // One version token fetched up front (the caller's read-ahead token):
     // both racers present the SAME token, so whichever commits first makes
     // the other's read stale — no silent overwrite may follow.
@@ -2943,14 +2943,14 @@ fn concurrent_unified_comment_adds_on_archived_issue_do_not_silently_lose_a_comm
     let t1 = make_racer(
         vault.root.clone(),
         issue.id.clone(),
-        "4p9k-comment-a".to_string(),
+        "unified-comment-a".to_string(),
         token.clone(),
         barrier.clone(),
     );
     let t2 = make_racer(
         vault.root.clone(),
         issue.id.clone(),
-        "4p9k-comment-b".to_string(),
+        "unified-comment-b".to_string(),
         token,
         barrier.clone(),
     );
@@ -3164,7 +3164,7 @@ fn archived_line_insert_element_op_does_not_deadlock_on_the_archive_flock() {
 
 #[test]
 fn trashed_archive_mutations_are_refused_and_append_nothing() {
-    let vault = temp_vault("trash");
+    let vault = temp_vault("trash-mutations-refused");
     let issue = nask_core::issue::create_issue(&vault, "Trash me", None).unwrap();
     let id = issue.id;
     nask_core::issue::delete_issue(&vault, &id).expect("delete trashes the issue");
@@ -3474,12 +3474,12 @@ enum ReplayOutcome {
 /// vault unless the governed interleaving (and its assertions) held.
 #[expect(
     clippy::too_many_lines,
-    reason = "the 4pp5 replay is one end-to-end 3-actor scenario (seed + gate + assertions) that reads as a single checklist"
+    reason = "the replay is one end-to-end 3-actor scenario (seed + gate + assertions) that reads as a single checklist"
 )]
-fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
+fn replay_abort_once(name: &str) -> ReplayOutcome {
     let vault = temp_vault(name);
-    let issue = create_and_close(&vault, "4pp5 residue base", "closed");
-    let other = create_and_close(&vault, "4pp5 supersedes target", "closed");
+    let issue = create_and_close(&vault, "Stale materialize residue base", "closed");
+    let other = create_and_close(&vault, "Stale materialize supersedes target", "closed");
     // Widen T1's materialize → under-lock re-read sweep (see the block
     // comment above): inert directories whose only job is to keep the
     // sweep running while the gated T2 commit lands.
@@ -3511,7 +3511,7 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
     let t1 = spawn_racer(
         vault.root.clone(),
         barrier.clone(),
-        "4pp5 supersedes",
+        "stale-materialize supersedes",
         move |v| {
             nask_core::links::issue_supersedes_add(v, &id1, &target, &token1)
                 .map(|_| ())
@@ -3522,13 +3522,13 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
     let t2 = spawn_racer(
         vault.root.clone(),
         barrier.clone(),
-        "4pp5 comment",
+        "stale-materialize comment",
         move |v| {
             go_rx.recv().map_err(|e| format!("gate: {e}"))?;
             archive::archive_comment_add(
                 v,
                 &id2,
-                "4pp5-concurrent-comment",
+                "stale-materialize-concurrent-comment",
                 "alice",
                 "2026-09-08T00:00:00Z",
                 None,
@@ -3552,10 +3552,14 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
         std::hint::spin_loop();
     }
     let _ = go_tx.send(());
-    let r2 = join_within(t2, "4pp5 comment racer", std::time::Duration::from_secs(15));
+    let r2 = join_within(
+        t2,
+        "stale-materialize comment racer",
+        std::time::Duration::from_secs(15),
+    );
     let r1 = join_within(
         t1,
-        "4pp5 supersedes racer",
+        "stale-materialize supersedes racer",
         std::time::Duration::from_secs(15),
     );
     let t2_ok = r2.is_ok();
@@ -3573,7 +3577,7 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
         // Refused before any markdown was written: nothing to assert on.
         ReplayOutcome::NeverMaterialized
     } else {
-        eprintln!("4pp5 replay: unexpected outcome r1={r1:?} r2={r2:?}");
+        eprintln!("stale-materialize replay: unexpected outcome r1={r1:?} r2={r2:?}");
         ReplayOutcome::Unexpected
     };
     if outcome != ReplayOutcome::Aborted {
@@ -3604,7 +3608,7 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
     let t3 = spawn_racer(
         vault.root.clone(),
         t3_barrier.clone(),
-        "4pp5 follow-up",
+        "stale-materialize follow-up",
         move |v| {
             let mut current = nask_core::issue::read_issue(v, &id3).map_err(|e| e.to_string())?;
             let fresh = current.version();
@@ -3622,7 +3626,7 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
     t3_barrier.wait();
     join_within(
         t3,
-        "4pp5 follow-up racer",
+        "stale-materialize follow-up racer",
         std::time::Duration::from_secs(15),
     )
     .expect("the follow-up md-lineage mutation must succeed post-abort");
@@ -3636,7 +3640,7 @@ fn replay_4pp5_abort_once(name: &str) -> ReplayOutcome {
         effective
             .comments
             .iter()
-            .any(|c| c.body == "4pp5-concurrent-comment"),
+            .any(|c| c.body == "stale-materialize-concurrent-comment"),
         "the concurrent comment must survive the abort and the follow-up \
          re-compaction (fold reset on an orphan snapshot is a silent \
          lost-update): {:?}",
@@ -3655,7 +3659,7 @@ fn stale_materialize_abort_leaves_no_orphan_markdown_and_keeps_the_fold() {
     let mut aborted = false;
     let mut misses = Vec::new();
     for _attempt in 0..MAX_REPLAY_ATTEMPTS {
-        match replay_4pp5_abort_once("4pp5-residue") {
+        match replay_abort_once("stale-materialize-replay") {
             ReplayOutcome::Aborted => {
                 aborted = true;
                 break;

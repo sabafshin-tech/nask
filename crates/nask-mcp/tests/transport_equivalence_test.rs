@@ -7,9 +7,9 @@
 //! wall-clock stamps (RFC3339) and random issue ids, which the normalizer
 //! masks — and with equivalent derived state (History/archive records).
 //!
-//! Representative op set (per b3p9: create / edit / fold / link /
-//! archive): doc create, issue create, splice edit, wikilink fold op,
-//! and close-with-archive. Each test sets up identical fixtures in two
+//! Representative op set (create / edit / fold / link / archive): doc
+//! create, issue create, splice edit, wikilink fold op, and
+//! close-with-archive. Each test sets up identical fixtures in two
 //! vaults, applies the mutation once per transport, and compares the
 //! whole `docs/` + `issues/` trees.
 //!

@@ -11751,7 +11751,7 @@ fn doc_list_table_aligns_with_cjk_and_emoji_titles() {
 // that routing so plain docs are never mislabeled `ImportedDoc`.
 #[test]
 fn plain_unimported_doc_numbered_read_is_unmanaged() {
-    let dir = temp_dir("plain-read-pg4e-cli");
+    let dir = temp_dir("plain-read-unmanaged-cli");
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
@@ -24399,9 +24399,9 @@ fn cli_close_and_archive(dir: &std::path::Path, id: &str) {
 /// CLI close writes one valid snapshot line, then the same line is written
 /// `repeats` times (valid JSONL — the fold is last-wins and the canonical
 /// hash is write-side-only, the nask-core fixture convention). Dirty ratio
-/// = (repeats-1)/repeats. This is the compactable dirt class (the k1xc
-/// defect: repeated re-snapshots), unlike post-snapshot deltas which
-/// `compact_log` retains by design.
+/// = (repeats-1)/repeats. This is the compactable dirt class — repeated
+/// re-snapshots — unlike post-snapshot deltas which `compact_log` retains
+/// by design.
 fn cli_seed_superseded_archive(dir: &std::path::Path, repeats: usize) -> String {
     let id = create_issue(dir, "Doctor compact");
     cli_close_and_archive(dir, &id);
