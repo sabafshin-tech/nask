@@ -373,10 +373,12 @@ enum Family {
 pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
     match resolve_family(vault, input, Family::Doc) {
         Ok(target) => Ok(target),
-        Err(TargetError::NotFound(_)) => {
+        Err(error @ (TargetError::NotFound(_) | TargetError::Source(_))) => {
             // Nothing in the doc family matched. Resolve once more without
             // the family so a reference that names a non-doc is refused by
-            // name instead of reported as missing.
+            // name instead of reported as missing. A skipped miss is a miss
+            // too: when nothing else answers, its own error (naming the
+            // files the scan could not classify) stands.
             match resolve_family(vault, input, Family::Any) {
                 Ok(target) if is_doc_target(vault, &target) => Ok(target),
                 Ok(target) => Err(TargetError::WrongKind {
@@ -384,7 +386,7 @@ pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
                     found: target.kind(),
                     path: vault_relative(vault, target.path()),
                 }),
-                Err(error) => Err(error),
+                Err(_) => Err(error),
             }
         }
         Err(error) => Err(error),
@@ -419,13 +421,30 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
     let lookup = doc_lookup(vault, &needle, family)?;
     if lookup.candidates.is_empty() && !lookup.skipped.is_empty() {
         // An unreadable document must not become an unaddressable one
-        // without anyone noticing: the miss names what was skipped.
-        return Err(TargetError::NotFound(format!(
-            "{input} (skipped: {})",
-            lookup.skipped.join("; ")
+        // without anyone noticing: the miss names what it could not
+        // classify, and why.
+        return Err(TargetError::Source(format!(
+            "no address matches {input:?}; skipped {} unreadable document(s): {}",
+            lookup.skipped.len(),
+            skip_list(&lookup.skipped),
         )));
     }
     finish_candidates(input, lookup.candidates)
+}
+
+/// Render the recorded skips for a miss — bounded, so a systematically
+/// unreadable tree cannot produce an unbounded message.
+fn skip_list(skipped: &[(PathBuf, String)]) -> String {
+    const SHOWN: usize = 5;
+    let mut lines: Vec<String> = skipped
+        .iter()
+        .take(SHOWN)
+        .map(|(path, reason)| format!("{}: {reason}", path.display()))
+        .collect();
+    if let Some(rest) = skipped.len().checked_sub(SHOWN).filter(|rest| *rest > 0) {
+        lines.push(format!("and {rest} more"));
+    }
+    lines.join("; ")
 }
 
 /// Whether a resolved target belongs to the doc family: a document whose
@@ -435,11 +454,18 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
 /// rename or trash it.
 fn is_doc_target(vault: &Vault, target: &Target) -> bool {
     match target.kind() {
-        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => {
-            target.path().starts_with(canonical_docs_root(vault))
-        }
+        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => is_doc_path(vault, target.path()),
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => false,
     }
+}
+
+/// Whether a resolved path belongs to the docs tree. The ONE containment
+/// predicate the doc surfaces share: a resolved target is contained when
+/// its kind is a doc kind and this returns true, and a surface holding only
+/// a kind and a path (the doc-scoped read alias) applies it directly.
+#[must_use]
+pub fn is_doc_path(vault: &Vault, path: &Path) -> bool {
+    path.starts_with(canonical_docs_root(vault))
 }
 
 /// The vault-relative form of a path, for user-facing messages.
@@ -843,11 +869,11 @@ fn doc_walk(vault: &Vault) -> Result<DocWalk, TargetError> {
     Ok(DocWalk { paths, by_stem })
 }
 
-/// The candidates a name lookup produced, plus the paths skipped because
-/// they vanished between the walk and the read.
+/// The candidates a name lookup produced, plus the files the id scan
+/// could not classify — each with the reason, so a miss can name them.
 struct DocLookup {
     candidates: Vec<TargetCandidate>,
-    skipped: Vec<String>,
+    skipped: Vec<(PathBuf, String)>,
 }
 
 /// The doc ranks: frontmatter id first, then a unique stem. The id rank
@@ -863,7 +889,7 @@ fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, 
             doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
         let mut candidates = Vec::new();
         for path in &walk.paths {
-            match doc_identity_strict(vault, &schema, path) {
+            match doc_identity_strict(&schema, path) {
                 Ok(Some(id)) if id.as_str() == needle => {
                     if family == Family::Any || path.starts_with(&docs_root) {
                         candidates.push(TargetCandidate {
@@ -874,8 +900,7 @@ fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, 
                     }
                 }
                 Ok(_) => {}
-                Err(TargetError::NotFound(path)) => skipped.push(path),
-                Err(error) => return Err(error),
+                Err(reason) => skipped.push((path.clone(), reason)),
             }
         }
         if !candidates.is_empty() {
@@ -919,18 +944,19 @@ fn canonical_docs_root(vault: &Vault) -> PathBuf {
         .map_or_else(|_| vault.docs_dir(), |path| normalize_verbatim(&path))
 }
 
-/// The id a parsed document addresses: a frontmatter id with the one
-/// canonical vault id shape, beside a **declared** doc type. Schema
-/// conformance is deliberately not consulted — a document that fails
-/// validation keeps its address — but the id shape is, so a slug-shaped
-/// or foreign id can never claim a doc address and shadow a stem.
-fn doc_identity<'a>(document: &'a Document, schema: &DocSchema, vault: &Vault) -> Option<&'a str> {
+/// The identity a parsed document carries: a frontmatter id beside a
+/// **declared** doc type. Neither schema conformance nor the id shape is
+/// consulted here — the kind belongs to the declared type, so a document
+/// that fails validation or carries a hand-written id is still a doc on
+/// every kind-gated surface. Whether that id is an *address* is the id
+/// rank's question alone ([`doc_lookup`], gated on
+/// [`doc::is_valid_id`]).
+fn doc_identity<'a>(document: &'a Document, schema: &DocSchema) -> Option<&'a str> {
     let declared = frontmatter_string(document, "type")?;
     if !schema.doc_types.contains_key(declared) {
         return None;
     }
-    let id = frontmatter_string(document, "id")?;
-    doc::is_valid_id(vault, id).then_some(id)
+    frontmatter_string(document, "id")
 }
 
 /// Identity for a path the surface selected: a read or parse failure is
@@ -941,24 +967,20 @@ fn doc_identity_lenient(vault: &Vault, path: &Path) -> Result<Option<String>, Ta
         return Ok(None);
     };
     let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
-    Ok(doc_identity(&document, &schema, vault).map(str::to_string))
+    Ok(doc_identity(&document, &schema).map(str::to_string))
 }
 
-/// Identity for the id scan: a vanished file is a skippable miss; every
-/// other read or parse failure is loud, because a broken document may
-/// hold the id being looked up and losing its address silently is not
-/// acceptable.
-fn doc_identity_strict(
-    vault: &Vault,
-    schema: &DocSchema,
-    path: &Path,
-) -> Result<Option<String>, TargetError> {
+/// Classify one document for the id scan. Any failure is a recorded skip,
+/// never an abort: one unreadable sibling must not take the whole vault's
+/// id resolution down. The skip is reported (with its path) when the
+/// lookup misses, so a broken or vanished file never disappears silently.
+fn doc_identity_strict(schema: &DocSchema, path: &Path) -> Result<Option<String>, String> {
     match Document::parse_file(path) {
-        Ok(document) => Ok(doc_identity(&document, schema, vault).map(str::to_string)),
+        Ok(document) => Ok(doc_identity(&document, schema).map(str::to_string)),
         Err(parse::ParseError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(TargetError::NotFound(path.display().to_string()))
+            Err("vanished during the scan".to_string())
         }
-        Err(error) => Err(TargetError::Source(error.to_string())),
+        Err(error) => Err(error.to_string()),
     }
 }
 

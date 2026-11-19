@@ -237,6 +237,7 @@ fn real_main() -> anyhow::Result<()> {
                 edge: edge.as_deref(),
                 direction: direction.as_deref(),
                 to: to.as_deref(),
+                scope: ReadScope::Any,
             };
             cmd_unified_read(&args)
         }
@@ -814,6 +815,7 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
                 edge: None,
                 direction: None,
                 to: None,
+                scope: ReadScope::Doc,
             })
         }
         DocCommands::List { doc_type, json } => {
@@ -936,6 +938,44 @@ struct UnifiedReadArgs<'a> {
     edge: Option<&'a str>,
     direction: Option<&'a str>,
     to: Option<&'a str>,
+    /// Which targets the calling surface serves.
+    scope: ReadScope,
+}
+
+/// The scope a read surface serves. The resolution itself never changes
+/// with the scope — only which resolved targets the surface accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadScope {
+    /// Every target kind (`nask read`).
+    Any,
+    /// Documents only (`doc read`): refuse a resolved target the doc family
+    /// does not serve, rather than handing out a token every doc mutation
+    /// rejects.
+    Doc,
+}
+
+/// A doc-scoped alias must not hand out the token of a target every doc
+/// mutation rejects ("re-read the target and retry" would send the caller
+/// round a loop that ends on the same token). Refuse by name and point at
+/// the kind-agnostic surface; the resolution stays the shared one.
+fn refuse_non_doc_read(
+    vault: &nask_core::vault::Vault,
+    target: &str,
+    result: &nask_core::unified::ReadViewResult,
+) -> anyhow::Result<()> {
+    if let nask_core::unified::ReadViewResult::Full(read) = result
+        && (read.target == nask_core::target::TargetKind::LiveIssue
+            || read.target == nask_core::target::TargetKind::ArchivedIssue
+            || !nask_core::target::is_doc_path(vault, &read.read.path))
+    {
+        anyhow::bail!(
+            "`doc read` serves documents only: {target:?} is {} at {} — use \
+             `nask read {target}` for the kind-agnostic surface",
+            read.target.describe(),
+            read.read.path.display(),
+        );
+    }
+    Ok(())
 }
 
 fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
@@ -951,6 +991,7 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
         edge,
         direction,
         to,
+        scope,
     } = args;
     let vault = vault_from_cwd()?;
     let view = match mode {
@@ -981,6 +1022,9 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
         map_free,
     };
     let result = nask_core::unified::read_view(&vault, target, view, &options)?;
+    if scope == ReadScope::Doc {
+        refuse_non_doc_read(&vault, target, &result)?;
+    }
     if json {
         print_json(&result);
         return Ok(());
@@ -5424,6 +5468,7 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
                 edge: None,
                 direction: None,
                 to: None,
+                scope: ReadScope::Any,
             })
         }
         IssueCommands::Create {

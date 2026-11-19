@@ -26264,3 +26264,125 @@ fn issue_comment_show_serves_issue_targets_and_rejects_docs() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn doc_read_refuses_a_shadowed_issue_and_points_at_read() {
+    // `doc read` is a doc-scoped alias: handing out the issue's version
+    // token on a name a document also holds gives the caller a token that
+    // every doc mutation rejects with "re-read and retry" — a loop, since
+    // re-reading returns the same token. It must refuse by name instead.
+    let dir = temp_dir("doc-read-shadow");
+    let init = nask().current_dir(&dir).arg("init").output().unwrap();
+    assert!(init.status.success());
+
+    let create = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Shadowing issue"])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let id = String::from_utf8_lossy(&create.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(id.starts_with("NASK-"), "issue id: {id:?}");
+
+    let doc = nask()
+        .current_dir(&dir)
+        .args(["doc", "create", "--type", "doc", "--title", "Shadowed doc"])
+        .output()
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "doc create: {}",
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let created_doc = fs::read_dir(dir.join("docs"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .expect("doc create writes one Markdown file");
+    let shadowed = dir.join("docs").join(format!("{id}.md"));
+    fs::rename(&created_doc, &shadowed).unwrap();
+
+    // The kind-agnostic surface keeps the shared precedence: the issue.
+    let top = nask()
+        .current_dir(&dir)
+        .args(["read", "--json", &id])
+        .output()
+        .unwrap();
+    assert!(
+        top.status.success(),
+        "read: {}",
+        String::from_utf8_lossy(&top.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&top.stdout).unwrap();
+    assert_eq!(parsed["target"], "issue");
+    assert_eq!(parsed["id"], id);
+
+    // The doc-scoped alias refuses by name and points at `nask read`.
+    let refused = nask()
+        .current_dir(&dir)
+        .args(["doc", "read", "--json", &id])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "doc read must refuse a live issue: {}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("doc read"), "{stderr}");
+    assert!(stderr.contains("live issue"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("nask read {id}")),
+        "the refusal must point at the kind-agnostic surface: {stderr}"
+    );
+
+    // The document is untouched and still served by the doc surfaces.
+    assert!(
+        shadowed.is_file(),
+        "the refused alias must not move anything"
+    );
+    let show = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", &id])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "doc show serves the document: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&show.stdout).contains("Shadowed doc"),
+        "doc show: {}",
+        String::from_utf8_lossy(&show.stdout)
+    );
+
+    // A plain document still reads through the alias.
+    let doc_id = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&doc_id.stdout).unwrap();
+    let own_id = listed["docs"][0]["id"].as_str().unwrap().to_string();
+    let aliased = nask()
+        .current_dir(&dir)
+        .args(["doc", "read", "--json", &own_id])
+        .output()
+        .unwrap();
+    assert!(
+        aliased.status.success(),
+        "doc read serves the document by its own id: {}",
+        String::from_utf8_lossy(&aliased.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}

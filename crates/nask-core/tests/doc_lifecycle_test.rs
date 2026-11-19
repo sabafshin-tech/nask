@@ -978,7 +978,7 @@ fn import_fills_title_and_type_when_foreign_auto_fields_are_present() {
     assert_eq!(fm_str(frontmatter, "title"), "Inferred title");
     assert_eq!(fm_str(frontmatter, "type"), "doc");
     // A foreign id is not a nask id: import re-mints one in the vault
-    // shape instead of blessing a borrowed address (NASK-qn7yzp).
+    // shape instead of blessing a borrowed address.
     let id = fm_str(frontmatter, "id");
     assert_ne!(id, "NASK-foreign", "a foreign id must not be preserved");
     assert!(

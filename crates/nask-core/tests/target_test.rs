@@ -577,9 +577,11 @@ fn a_foreign_type_id_never_shadows_a_document_stem() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// The id contract has two halves. A declared type is not enough: the id
-/// must have the one canonical vault shape, or a planted file could
-/// borrow another document's stem as its id and win that name.
+/// The id contract has two halves, and they are independent. A slug-shaped
+/// id never becomes an address, so a planted file cannot borrow another
+/// document's stem as its id and win that name — but the declared type
+/// still makes it a document, so the kind-gated views serve it by its own
+/// stem rather than calling one file two kinds.
 #[test]
 fn a_slug_shaped_id_never_claims_a_document_address() {
     let vault = temp_vault("slug-shaped-id");
@@ -600,7 +602,15 @@ fn a_slug_shaped_id_never_claims_a_document_address() {
     }
     let planted = resolve_doc(&vault, "vendor-widget").unwrap();
     assert_eq!(planted.path(), &foreign);
-    assert_eq!(planted.kind(), TargetKind::PlainMarkdown);
+    assert_eq!(
+        planted.kind(),
+        TargetKind::ImportedDoc,
+        "a declared type is a doc kind even when its id is not an address"
+    );
+    assert!(
+        matches!(resolve_doc(&vault, "alpha-note").map(|t| t.path().to_path_buf()), Ok(path) if path == real.path),
+        "the borrowed id must never address the planted file"
+    );
 
     // A destructive doc operation on the stem acts on the real document.
     let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
@@ -1384,6 +1394,86 @@ fn target_resolution_finds_a_segment_only_record() {
             "the segment maps forward to the logical current: {archive_path:?}"
         ),
         other => panic!("expected an archived issue, got {other:?}"),
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A declared doc type keeps its doc KIND even when its frontmatter id is
+/// not a vault address. The id shape gates the id rank alone — a document
+/// that `doc show`/`doc delete` serve must not be plain Markdown to the
+/// kind-gated views, or one file carries two kinds depending on the
+/// surface.
+#[test]
+fn a_declared_type_doc_with_a_non_contract_id_keeps_its_doc_kind() {
+    let vault = temp_vault("noncontract-id-kind");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("legacy-import.md");
+    fs::write(
+        &path,
+        "---\nid: \"alpha-note\"\ntype: \"doc\"\ntitle: \"Legacy Import\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\nbody\n",
+    )
+    .unwrap();
+
+    for form in [
+        "legacy-import",
+        "docs/legacy-import.md",
+        "docs/legacy-import",
+    ] {
+        let target = resolve_doc(&vault, form).unwrap();
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
+        assert_eq!(target.path(), &path, "form {form:?}");
+    }
+
+    // The non-contract id is not an address on any surface.
+    for input in ["alpha-note", "docs/alpha-note.md"] {
+        let error = resolve_doc(&vault, input).unwrap_err();
+        assert!(
+            matches!(error, TargetError::NotFound(_)),
+            "input {input:?} must not address the document: {error:?}"
+        );
+    }
+    assert!(matches!(
+        resolve(&vault, "alpha-note"),
+        Err(TargetError::NotFound(_) | TargetError::WrongKind { .. })
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// One unreadable sibling must not take the whole vault's id resolution
+/// down: the scan records which files it could not classify, keeps going,
+/// and names them on a miss.
+#[test]
+fn a_broken_sibling_does_not_break_an_unrelated_id_lookup() {
+    let vault = temp_vault("broken-sibling");
+    let healthy = imported_doc(&vault, "Healthy");
+    let id = healthy.field_str("id").unwrap();
+    let broken = vault.docs_dir().join("broken.md");
+    fs::write(&broken, "---\ntitle: [unclosed\n---\n\nbody\n").unwrap();
+
+    // The healthy document still answers by id on both surfaces.
+    let target = resolve_doc(&vault, &id).unwrap();
+    assert_eq!(target.path(), &healthy.path);
+    assert_eq!(target.kind(), TargetKind::ImportedDoc);
+    assert!(matches!(
+        resolve(&vault, &id).unwrap(),
+        Target::ImportedDoc { .. }
+    ));
+
+    // A genuine miss names the file the scan could not read.
+    let error = resolve_doc(&vault, "NASK-zzzzzz").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("broken.md"),
+        "the miss must name the unreadable file: {message}"
+    );
+
+    // The skip must not cost the doc surface its by-name refusal: a
+    // reference that names only an issue is still refused as an issue.
+    let issue = issue::create_issue(&vault, "Only an issue", None).unwrap();
+    match resolve_doc(&vault, &issue.id).unwrap_err() {
+        TargetError::WrongKind { found, .. } => assert_eq!(found, TargetKind::LiveIssue),
+        other => panic!("expected WrongKind despite the broken sibling, got {other:?}"),
     }
     fs::remove_dir_all(&vault.root).ok();
 }

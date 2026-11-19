@@ -3182,3 +3182,34 @@ fn version_view_rejects_every_parameter_loudly() {
     assert_all_parameters_reject(&vault, "views", ReadView::Version, "version");
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// A declared-type document whose id is not a vault address is still a
+/// document: the id shape withholds the address, never the kind. The
+/// kind-gated views must serve it exactly as they serve any other doc.
+#[test]
+fn a_non_contract_id_keeps_the_kind_gated_meta_view_working() {
+    let vault = temp_vault("noncontract-id-views");
+    write_doc(
+        &vault,
+        "docs/legacy-import.md",
+        "---\nid: \"alpha-note\"\ntype: \"doc\"\ntitle: \"Legacy Import\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Legacy Import\n\nbody\n",
+    );
+
+    let out = match read_view(
+        &vault,
+        "legacy-import",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .expect("the meta view must serve a declared-type document")
+    {
+        nask_core::unified::ReadViewResult::Meta(meta) => meta,
+        other => panic!("meta view payload expected, got {other:?}"),
+    };
+    assert_eq!(out.id, "alpha-note");
+    assert_eq!(out.doc_type, "doc");
+    assert_eq!(out.title, "Legacy Import");
+    assert!(out.path.ends_with("docs/legacy-import.md"), "{}", out.path);
+}
