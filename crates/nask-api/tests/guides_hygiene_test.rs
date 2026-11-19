@@ -128,7 +128,7 @@ fn every_class_flags_its_canonical_shape() {
             "internal-narration",
             "The parser lives in crates/nask-core/src.",
         ),
-        ("tracker-ref", "Tracked as NASK-lzouad in the queue."),
+        ("tracker-ref", "Tracked as NASK-aaaaaa in the queue."),
         ("hedge", "The field currently accepts both spellings."),
         ("placeholder", "TODO: describe the toggle."),
         ("wrapper-tag", "</file_text>"),

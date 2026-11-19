@@ -2171,12 +2171,12 @@ fn related_remove_drops_a_trailing_annotation_with_its_item() {
     // leave `-  — annotation` (MD030) for a trailing-annotated entry,
     // which the edit pipeline's lint gate would then reject.
     let body = "# Doc\n\n## Related\n\n- [[TASK-1]]\n\
-                - [[NASK-0ehc67]] — owner decision package (c1) and rulings (c3)\n\
+                - [[NASK-aaaaaa]] — related\n\
                 - [[TASK-2]]\n";
     let (out, removed) = related_remove(
         body,
         RelatedEntryKind::Wikilink,
-        "NASK-0ehc67",
+        "NASK-aaaaaa",
         "docs/doc.md",
     )
     .expect("remove annotated");

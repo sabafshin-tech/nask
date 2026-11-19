@@ -17887,7 +17887,8 @@ async fn issue_read_payload_carries_status() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn lint_dirty_create_then_fixing_edit_succeeds() -> anyhow::Result<()> {
-    let (server_handle, client) = spawn_server(Vault::init(&temp_vault("er2f-e2e"), "TEST")?).await;
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("dirty-e2e"), "TEST")?).await;
 
     // MD022-dirty body: no blank lines above headings. Create succeeds
     // (only SECTIONS conformance findings, if any, are reported).
@@ -17965,15 +17966,15 @@ fn issue_update_accepts_target_alias_for_the_issue_id() {
     // read/edit/elements use `target` — the alias keeps the
     // cross-tool pattern-match working without loosening the wire.
     let aliased: nask_mcp::IssueUpdateArgs = serde_json::from_value(json!({
-        "target": "NASK-grk8",
+        "target": "NASK-aaaaaa",
         "expect_version": "deadbeef",
     }))
     .map_err(|error| error.to_string())
     .unwrap_or_else(|error| panic!("target alias must deserialize: {error}"));
-    assert_eq!(aliased.id, "NASK-grk8");
+    assert_eq!(aliased.id, "NASK-aaaaaa");
 
     let loosened = serde_json::from_value::<nask_mcp::IssueUpdateArgs>(json!({
-        "target": "NASK-grk8",
+        "target": "NASK-aaaaaa",
         "expect_version": "deadbeef",
         "bogus": 1,
     }));

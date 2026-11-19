@@ -1705,7 +1705,7 @@ fn splice_edit_fixing_preexisting_lint_findings_succeeds() {
     // MD022-dirty doc (no blank lines above headings): every heading
     // finding is PRE-EXISTING. The blank-line fix introduces none.
     let dirty = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Dirty\ncreated: now\nupdated: now\n---\n# Dirty\n## Summary\nsummary text\n## Context\ncontext text\n## Details\ndetails text\n## Related\nrelated text\n## History\n- 2026-08-01T10:00:00Z created\n";
-    let vault = temp_vault("er2f-dirty-fix");
+    let vault = temp_vault("dirty-fix");
     write_doc(&vault, "dirty", dirty);
     let version = read_doc_version(&vault, "dirty");
 
@@ -1730,7 +1730,7 @@ fn splice_edit_introducing_new_lint_findings_lands_with_a_warning() {
     // The splice seam's markdown gate is delta-based and its default
     // disposition is a warning — the introduced finding rides the
     // payload and the write lands.
-    let vault = temp_vault("er2f-new-findings");
+    let vault = temp_vault("dirty-new-findings");
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
 
@@ -1762,7 +1762,7 @@ fn splice_edit_introducing_new_lint_findings_lands_with_a_warning() {
 
 #[test]
 fn element_op_suggestions_are_transport_neutral() {
-    let vault = temp_vault("u2c0-views");
+    let vault = temp_vault("views");
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
 
@@ -1805,7 +1805,7 @@ fn element_op_suggestions_are_transport_neutral() {
 #[test]
 fn element_op_introducing_a_new_lint_finding_lands_with_a_warning() {
     let listy = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Listy\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Listy\n\n## Notes\n\n- alpha\n";
-    let vault = temp_vault("er2f-element-new-finding");
+    let vault = temp_vault("dirty-element-new-finding");
     write_doc(&vault, "listy", listy);
     let version = read_doc_version(&vault, "listy");
 
@@ -1850,7 +1850,7 @@ fn element_edit_on_a_predirty_doc_with_consistent_marker_succeeds() {
     // the baseline rule passes it through. The element family must not
     // grow its own create-side deadlock.
     let dirty = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Dirty\ncreated: now\nupdated: now\n---\n# Dirty\n## Notes\n- alpha\n## History\n- 2026-08-01T10:00:00Z created\n";
-    let vault = temp_vault("er2f-element-dirty-ok");
+    let vault = temp_vault("dirty-element-ok");
     write_doc(&vault, "dirty", dirty);
     let version = read_doc_version(&vault, "dirty");
 
@@ -1886,7 +1886,7 @@ fn element_edit_on_a_predirty_doc_with_consistent_marker_succeeds() {
 
 #[test]
 fn codeblock_and_details_index_suggestions_are_transport_neutral() {
-    let vault = temp_vault("u2c0-block-indices");
+    let vault = temp_vault("block-indices");
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
 
@@ -1940,7 +1940,7 @@ fn codeblock_and_details_index_suggestions_are_transport_neutral() {
 
 #[test]
 fn link_and_relations_suggestions_are_transport_neutral() {
-    let vault = temp_vault("u2c0-link-fallbacks");
+    let vault = temp_vault("link-fallbacks");
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
 

@@ -214,8 +214,7 @@ fn render_help(path: &[&str]) -> String {
 
 fn compose(label: &str, paths: &[&[&str]]) -> String {
     let mut out = String::new();
-    writeln!(out, "# Frozen porcelain grammars — NASK-bjdr {label}")
-        .expect("write to String cannot fail");
+    writeln!(out, "# Frozen porcelain grammars — {label}").expect("write to String cannot fail");
     out.push_str("# Rendered clap long help; regenerate ONLY deliberately with\n");
     out.push_str("# UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot\n\n");
     for path in paths {
@@ -243,28 +242,12 @@ fn folded_family_grammars_stay_frozen() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOTS_DIR);
 
     let goldens = [
-        ("slice 1 (frontmatter family)", SLICE1_GOLDEN, SLICE1_PATHS),
-        ("slice 2 (link family)", SLICE2_GOLDEN, SLICE2_PATHS),
-        (
-            "slice 3 (block-elements families)",
-            SLICE3_GOLDEN,
-            SLICE3_PATHS,
-        ),
-        (
-            "slice 4 (relationships families)",
-            SLICE4_GOLDEN,
-            SLICE4_PATHS,
-        ),
-        (
-            "root + restructured commands (NASK-6tha)",
-            ROOT_GOLDEN,
-            ROOT_PATHS,
-        ),
-        (
-            "vault umbrella family (B3, NASK-2hmtjn)",
-            VAULT_GOLDEN,
-            VAULT_PATHS,
-        ),
+        ("frontmatter family", SLICE1_GOLDEN, SLICE1_PATHS),
+        ("link family", SLICE2_GOLDEN, SLICE2_PATHS),
+        ("block-elements families", SLICE3_GOLDEN, SLICE3_PATHS),
+        ("relationships families", SLICE4_GOLDEN, SLICE4_PATHS),
+        ("root and restructured commands", ROOT_GOLDEN, ROOT_PATHS),
+        ("vault umbrella family", VAULT_GOLDEN, VAULT_PATHS),
     ];
     for (label, golden_file, paths) in goldens {
         let golden_path = dir.join(golden_file);

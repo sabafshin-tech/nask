@@ -3078,8 +3078,9 @@ pub fn parse_issue(path: &str, text: &str) -> Result<Issue, IssueError> {
     let id = string_field(&yaml, path, "id")?;
     let title = string_field(&yaml, path, "title")?;
     // `type` is mandatory: a missing or empty value is a loud parse
-    // error naming the file and the field — no default, no doctor
-    // repair (WIP policy: no no-type fallback).
+    // error naming the file and the field. There is no default and no
+    // doctor repair, because a silent fallback would admit an untyped
+    // issue to the tree.
     let issue_type = match yaml.get(Value::String("type".to_string())) {
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         _ => {

@@ -1368,7 +1368,7 @@ fn supersedes_remove_cleans_both_sides_and_list_reports() {
 
 #[test]
 fn stale_links_error_names_the_sender_token() {
-    let vault = temp_vault("sy70-links-half");
+    let vault = temp_vault("links-half");
     let doc_a = doc::create_doc(&vault, "doc", "Links A", None).unwrap();
     doc::create_doc(&vault, "doc", "Links B", None).unwrap();
     let a = doc_a.field_str("id").expect("id");

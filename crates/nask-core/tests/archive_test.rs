@@ -3067,7 +3067,7 @@ where
 
 #[test]
 fn archived_supersedes_element_op_does_not_deadlock_on_the_archive_flock() {
-    let vault = temp_vault("wpus-supersedes");
+    let vault = temp_vault("legacy-supersedes");
     let issue = create_and_close(&vault, "Supersedes me", "closed");
     let other = create_and_close(&vault, "Superseded target", "closed");
     let token = nask_core::issue::read_issue(&vault, &issue.id)
@@ -3108,7 +3108,7 @@ fn archived_supersedes_element_op_does_not_deadlock_on_the_archive_flock() {
 
 #[test]
 fn archived_line_insert_element_op_does_not_deadlock_on_the_archive_flock() {
-    let vault = temp_vault("wpus-line");
+    let vault = temp_vault("legacy-line");
     let issue = create_and_close(&vault, "Line me", "closed");
     let token = nask_core::issue::read_issue(&vault, &issue.id)
         .unwrap()
@@ -3164,7 +3164,7 @@ fn archived_line_insert_element_op_does_not_deadlock_on_the_archive_flock() {
 
 #[test]
 fn trashed_archive_mutations_are_refused_and_append_nothing() {
-    let vault = temp_vault("k3qr-trash");
+    let vault = temp_vault("trash");
     let issue = nask_core::issue::create_issue(&vault, "Trash me", None).unwrap();
     let id = issue.id;
     nask_core::issue::delete_issue(&vault, &id).expect("delete trashes the issue");
@@ -3255,9 +3255,9 @@ where
 
 #[test]
 fn concurrent_archived_supersedes_and_comment_do_not_lose_the_comment() {
-    let vault = temp_vault("btw8-supersedes");
-    let issue = create_and_close(&vault, "btw8 supersedes base", "closed");
-    let other = create_and_close(&vault, "btw8 target", "closed");
+    let vault = temp_vault("archive-supersedes");
+    let issue = create_and_close(&vault, "archive supersedes base", "closed");
+    let other = create_and_close(&vault, "archive target", "closed");
     let token = nask_core::issue::read_issue(&vault, &issue.id)
         .unwrap()
         .version();
@@ -3286,7 +3286,7 @@ fn concurrent_archived_supersedes_and_comment_do_not_lose_the_comment() {
         archive::archive_comment_add(
             v,
             &id2,
-            "btw8-concurrent-comment",
+            "archive-concurrent-comment",
             "alice",
             "2026-09-07T00:00:00Z",
             None,
@@ -3297,11 +3297,16 @@ fn concurrent_archived_supersedes_and_comment_do_not_lose_the_comment() {
     barrier.wait();
     let ok1 = join_within(
         t1,
-        "btw8 supersedes racer",
+        "archive supersedes racer",
         std::time::Duration::from_secs(15),
     )
     .is_ok();
-    let ok2 = join_within(t2, "btw8 comment racer", std::time::Duration::from_secs(15)).is_ok();
+    let ok2 = join_within(
+        t2,
+        "archive comment racer",
+        std::time::Duration::from_secs(15),
+    )
+    .is_ok();
 
     let effective = archive::read_archived(&vault, &issue.id)
         .unwrap()
@@ -3310,7 +3315,7 @@ fn concurrent_archived_supersedes_and_comment_do_not_lose_the_comment() {
         effective
             .comments
             .iter()
-            .any(|c| c.body == "btw8-concurrent-comment"),
+            .any(|c| c.body == "archive-concurrent-comment"),
         "the concurrent comment must never be lost to a stale supersedes write: {:?}",
         effective.comments
     );
@@ -3324,8 +3329,8 @@ fn concurrent_archived_delete_and_comment_do_not_lose_the_comment() {
     // applied to the DELETED record — if the delete wins the lock the
     // comment add refuses loudly (trashed); if the comment wins it
     // survives in the record the delete copies to trash.
-    let vault = temp_vault("btw8-delete");
-    let issue = create_and_close(&vault, "btw8 delete base", "closed");
+    let vault = temp_vault("archive-delete");
+    let issue = create_and_close(&vault, "archive delete base", "closed");
     let barrier = Arc::new(Barrier::new(3));
 
     let id1 = issue.id.clone();
@@ -3343,7 +3348,7 @@ fn concurrent_archived_delete_and_comment_do_not_lose_the_comment() {
             archive::archive_comment_add(
                 v,
                 &id2,
-                "btw8-delete-comment",
+                "archive-delete-comment",
                 "bob",
                 "2026-09-07T00:00:00Z",
                 None,
@@ -3353,10 +3358,14 @@ fn concurrent_archived_delete_and_comment_do_not_lose_the_comment() {
         },
     );
     barrier.wait();
-    let result1 = join_within(t1, "btw8 delete racer", std::time::Duration::from_secs(15));
+    let result1 = join_within(
+        t1,
+        "archive delete racer",
+        std::time::Duration::from_secs(15),
+    );
     let result2 = join_within(
         t2,
-        "btw8 delete-comment racer",
+        "archive delete-comment racer",
         std::time::Duration::from_secs(15),
     );
 
@@ -3369,7 +3378,7 @@ fn concurrent_archived_delete_and_comment_do_not_lose_the_comment() {
     let has_comment = effective
         .comments
         .iter()
-        .any(|c| c.body == "btw8-delete-comment");
+        .any(|c| c.body == "archive-delete-comment");
     assert_eq!(
         has_comment,
         result2.is_ok(),

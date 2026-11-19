@@ -195,7 +195,7 @@ fn migration_is_a_no_op_without_a_root_gitignore() {
 fn findings_report_a_marker_edited_legacy_section_without_touching_it() {
     let (dir, vault) = vault_with_trees("marker-edited");
     let root_ignore = dir.join(".gitignore");
-    let repo_block = "# Nask issue archive (NASK-qq74): closed.jsonl stays tracked for\n\
+    let repo_block = "# Nask issue archive (legacy marker): closed.jsonl stays tracked for\n\
                       # git-diffable history; trash.jsonl is an ephemeral soft-delete log.\n\
                       /issues/.archive/trash.jsonl\n";
     fs::write(&root_ignore, repo_block).unwrap();

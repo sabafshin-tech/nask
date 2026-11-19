@@ -986,7 +986,7 @@ fn doc_version_is_stable_across_no_op_reads() {
 
 #[test]
 fn stale_doc_write_error_names_the_sender_token() {
-    let vault = init_vault("sy70-doc-half");
+    let vault = init_vault("doc-half");
     let doc = doc::create_doc(&vault, "doc", "Stale doc", None).unwrap();
 
     let err = doc::write_doc_text_checked(
@@ -1007,7 +1007,7 @@ fn stale_doc_write_error_names_the_sender_token() {
 
 #[test]
 fn stale_doc_rename_error_names_the_sender_token() {
-    let vault = init_vault("sy70-rename-half");
+    let vault = init_vault("rename-half");
     let doc = doc::create_doc(&vault, "doc", "Rename stale", None).unwrap();
     let err = doc::doc_rename_checked(
         &vault,
@@ -1059,7 +1059,7 @@ fn assert_single_trailing_newline(path: &std::path::Path, context: &str) {
 fn create_body_override_ends_with_exactly_one_newline() {
     // `history: false` removes the auto-History append that trims the
     // tail — the create path's own normalization must still hold.
-    let vault = init_vault("3vbt-override");
+    let vault = init_vault("format-override");
     write_doc_sections_config(&vault, "doc_sections:\n  runbook:\n    history: false\n");
     let doc = doc::create_doc(
         &vault,
@@ -1073,14 +1073,14 @@ fn create_body_override_ends_with_exactly_one_newline() {
 
 #[test]
 fn create_template_body_ends_with_exactly_one_newline() {
-    let vault = init_vault("3vbt-template");
+    let vault = init_vault("format-template");
     let doc = doc::create_doc(&vault, "doc", "Clean Template", None).unwrap();
     assert_single_trailing_newline(&doc.path, "create template");
 }
 
 #[test]
 fn import_normalizes_trailing_blank_lines() {
-    let vault = init_vault("3vbt-import");
+    let vault = init_vault("format-import");
     fs::create_dir_all(vault.docs_dir()).unwrap();
     let path = vault.docs_dir().join("imported-dirty.md");
     fs::write(
@@ -1094,7 +1094,7 @@ fn import_normalizes_trailing_blank_lines() {
 
 #[test]
 fn full_replacement_write_normalizes_a_dirty_tail() {
-    let vault = init_vault("3vbt-rewrite");
+    let vault = init_vault("format-rewrite");
     let doc = doc::create_doc(&vault, "doc", "Rewrite Tail", None).unwrap();
     // Hand-edit: append trailing blank lines + a whitespace-only line.
     let mut text = fs::read_to_string(&doc.path).unwrap();
@@ -1110,7 +1110,7 @@ fn element_op_batch_write_normalizes_a_dirty_tail() {
     // details/related/wikilink/link/comment), a hand-appended dirty tail,
     // then a frontmatter_set op — the write must end with exactly one
     // newline.
-    let vault = init_vault("3vbt-batch");
+    let vault = init_vault("format-batch");
     let doc = doc::create_doc(&vault, "doc", "Batch Tail", None).unwrap();
     let reference = doc.path.display().to_string();
 

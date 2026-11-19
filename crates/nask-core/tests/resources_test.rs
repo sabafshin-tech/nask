@@ -293,7 +293,7 @@ fn vault_guide_never_advertises_retired_mcp_tool_names() {
     let routes = nask_core::tool_filter::RETIRED_TOOL_ROUTES;
     assert!(
         routes.len() >= 57,
-        "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
+        "the retired-route table lost entries: {routes:?}"
     );
     for (retired, successor) in routes {
         // The guard validates the successor is a LIVE fold successor,
@@ -522,7 +522,7 @@ fn op_reference_never_advertises_retired_mcp_tool_names() {
     let routes = nask_core::tool_filter::RETIRED_TOOL_ROUTES;
     assert!(
         routes.len() >= 57,
-        "the retired-route table lost its slice-1/2/3/4/5/8gfh entries: {routes:?}"
+        "the retired-route table lost entries: {routes:?}"
     );
     for (retired, successor) in routes {
         // `search`, `elements`, `comments`, `read`, `list`, and
