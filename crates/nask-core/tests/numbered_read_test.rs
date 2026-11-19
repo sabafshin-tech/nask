@@ -608,8 +608,10 @@ fn numbered_read_plain_markdown_reports_no_status_and_no_hidden() {
 // ---------------------------------------------------------------------------
 
 fn vault_fixture(name: &str) -> nask_core::vault::Vault {
-    let root =
-        nask_core::test_support::scratch_path(format!("nask-gt1x-{name}-{}", std::process::id()));
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-numbered-read-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     nask_core::vault::Vault::init(&root, "NASK").expect("vault init")
 }

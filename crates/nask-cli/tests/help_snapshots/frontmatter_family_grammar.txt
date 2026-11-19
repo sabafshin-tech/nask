@@ -1,4 +1,4 @@
-# Frozen porcelain grammars — NASK-bjdr slice 1 (frontmatter family)
+# Frozen porcelain grammars — frontmatter family
 # Rendered clap long help; regenerate ONLY deliberately with
 # UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 

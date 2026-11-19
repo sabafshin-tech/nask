@@ -117,7 +117,7 @@ fn authored_pages_end_with_a_ruled_see_also_tail() {
         } else {
             assert!(
                 (2..=5).contains(&references),
-                "wiki/{}: `## See also` carries {references} references, the ruled range is 2–5",
+                "wiki/{}: `## See also` carries {references} references, the required range is 2–5",
                 page.wiki_path
             );
         }

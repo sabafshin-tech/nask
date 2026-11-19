@@ -3116,9 +3116,9 @@ fn layout_findings_detect_dir_status_mismatch_and_fix_repairs() {
 #[test]
 fn layout_fix_keeps_legacy_short_id_slug_stem() {
     let vault = temp_vault("legacy-short-id");
-    let mut issue = fixture_issue("NASK-tma4", IssueStatus::Open);
+    let mut issue = fixture_issue("NASK-abcd", IssueStatus::Open);
     issue.title = "Research UX probe".to_string();
-    let stem = "NASK-tma4-research-ux-probe";
+    let stem = "NASK-abcd-research-ux-probe";
     fs::create_dir_all(vault.issues_dir()).unwrap();
     let loose = vault.issues_dir().join(format!("{stem}.md"));
     fs::write(&loose, render_issue(&issue)).unwrap();
@@ -3126,7 +3126,7 @@ fn layout_fix_keeps_legacy_short_id_slug_stem() {
     let findings = nask_core::issue::layout_findings(&vault).unwrap();
     assert_eq!(findings.len(), 1, "findings: {findings:?}");
     assert_eq!(
-        findings[0].id, "NASK-tma4",
+        findings[0].id, "NASK-abcd",
         "the id stops at the slug dash, not the full stem"
     );
 
@@ -3150,15 +3150,15 @@ fn layout_fix_keeps_legacy_short_id_slug_stem() {
 #[test]
 fn layout_fix_keeps_six_char_id_slug_stem() {
     let vault = temp_vault("six-char-id");
-    let mut issue = fixture_issue("NASK-1w2ws7", IssueStatus::Open);
+    let mut issue = fixture_issue("NASK-ab12cd", IssueStatus::Open);
     issue.title = "Research UX probe".to_string();
-    let stem = "NASK-1w2ws7-research-ux-probe";
+    let stem = "NASK-ab12cd-research-ux-probe";
     fs::create_dir_all(vault.issues_dir()).unwrap();
     let loose = vault.issues_dir().join(format!("{stem}.md"));
     fs::write(&loose, render_issue(&issue)).unwrap();
 
     let findings = nask_core::issue::layout_findings(&vault).unwrap();
-    assert_eq!(findings[0].id, "NASK-1w2ws7");
+    assert_eq!(findings[0].id, "NASK-ab12cd");
     let moved = nask_core::issue::fix_layout(&vault, &findings).unwrap();
     assert_eq!(
         moved[0].1,
@@ -4747,7 +4747,7 @@ fn issue_file(vault: &Vault, id: &str) -> std::path::PathBuf {
 
 #[test]
 fn issue_create_body_with_trailing_blanks_ends_with_exactly_one_newline() {
-    let vault = temp_vault("3vbt-issue-create");
+    let vault = temp_vault("format-issue-create");
     let issue = create_issue(&vault, "Dirty body tail", Some("body one\n\n   \n"))
         .expect("create should succeed");
     let path = issue_file(&vault, &issue.id);
@@ -4757,7 +4757,7 @@ fn issue_create_body_with_trailing_blanks_ends_with_exactly_one_newline() {
 
 #[test]
 fn issue_comment_and_status_writes_end_with_exactly_one_newline() {
-    let vault = temp_vault("3vbt-issue-writes");
+    let vault = temp_vault("format-issue-writes");
     let mut issue =
         create_issue(&vault, "Comment tail", Some("body")).expect("create should succeed");
     let path = issue_file(&vault, &issue.id);
@@ -4840,7 +4840,7 @@ fn issue_parse_dedupes_identical_consecutive_history_entries() {
 
 #[test]
 fn issue_create_with_empty_body_renders_no_description_heading() {
-    let vault = temp_vault("w5sn-empty");
+    let vault = temp_vault("issue-empty");
     let issue = create_issue(&vault, "No body", None).expect("create");
     let path = issue_file(&vault, &issue.id);
     let text = fs::read_to_string(&path).unwrap();
@@ -4860,7 +4860,7 @@ fn issue_create_with_empty_body_renders_no_description_heading() {
 fn issue_create_with_body_description_contains_body_exactly() {
     // The body sits INSIDE the Description section — no empty container
     // heading above it.
-    let vault = temp_vault("w5sn-body");
+    let vault = temp_vault("issue-body");
     let issue = create_issue(&vault, "With body", Some("supplied body line")).expect("create");
     let path = issue_file(&vault, &issue.id);
     let text = fs::read_to_string(&path).unwrap();
@@ -4906,7 +4906,7 @@ fn issue_parse_tolerates_missing_description_section() {
 
 #[test]
 fn issue_body_round_trip_is_byte_stable_for_both_shapes() {
-    let vault = temp_vault("w5sn-roundtrip");
+    let vault = temp_vault("issue-roundtrip");
     let issue = create_issue(&vault, "Roundtrip", None).expect("create");
     let path = issue_file(&vault, &issue.id);
     let before = fs::read_to_string(&path).unwrap();
@@ -4924,8 +4924,10 @@ fn issue_body_round_trip_is_byte_stable_for_both_shapes() {
 
 #[test]
 fn issue_template_render_keeps_the_description_heading() {
-    let dir =
-        nask_core::test_support::scratch_path(format!("nask-37yt-tpl-{}", std::process::id()));
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-heading-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let vault = Vault::init(&dir, "NASK").unwrap();
@@ -5068,7 +5070,7 @@ const FENCED_HISTORY_BODY: &str = "### Evidence\n\n```text\n$ nask issue show TS
 
 #[test]
 fn fenced_history_quote_in_description_survives_the_next_write() {
-    let vault = temp_vault("u00wqf-fenced-history");
+    let vault = temp_vault("fenced-history");
     let created = create_issue(&vault, "Fenced history", Some(FENCED_HISTORY_BODY))
         .expect("create should succeed");
     // The create round-trip re-parses the written file, so a misplaced
@@ -5146,7 +5148,7 @@ const FENCED_DESCRIPTION_NO_HEADING: &str = "Intro prose that must survive.\n\n`
 
 #[test]
 fn fenced_description_quote_above_the_body_survives_the_next_write() {
-    let vault = temp_vault("fgotqr-fenced-description");
+    let vault = temp_vault("fenced-description");
     let path = write_handwritten_issue(
         &vault,
         "NASK-zz99",
@@ -5189,7 +5191,7 @@ fn fenced_description_quote_above_the_real_heading_leaves_the_body_clean() {
     // fenced example's quoted `## Description` line and the prose above the
     // real heading are body content, so the body is the whole region — a
     // superset of the description below the heading.
-    let vault = temp_vault("fgotqr-fenced-description-heading");
+    let vault = temp_vault("fenced-description-heading");
     let rest = "Preamble prose outside the description.\n\n```text\n## Description\n```\n\n## Description\n\nMore prose with the sentinel marker.";
     let path = write_handwritten_issue(&vault, "NASK-zz98", "fenced-heading", rest);
     let text = fs::read_to_string(&path).unwrap();
@@ -5218,7 +5220,7 @@ fn a_level_three_description_subheading_stays_body_content() {
     // The container is exactly level 2 — the level the render emits and the
     // create-time normalizer matches. A deeper heading is body content, so
     // recognising it as the container would drop the prose above it.
-    let vault = temp_vault("fgotqr-level-three-description");
+    let vault = temp_vault("level-three-description");
     let rest = "Intro prose that must survive.\n\n### Description\n\nDetails below the subheading.";
     let path = write_handwritten_issue(&vault, "NASK-zz97", "level-three", rest);
     let text = fs::read_to_string(&path).unwrap();
@@ -5249,7 +5251,7 @@ fn a_lowercase_description_heading_is_the_container() {
     // case policy: a hand-written `## description` is the container, so the
     // heading is not body content and the render emits ONE canonical
     // `## Description` heading (never a duplicate).
-    let vault = temp_vault("iyuqh1-lowercase-description");
+    let vault = temp_vault("lowercase-description");
     let rest = "Intro prose that must survive.\n\n## description\n\nBody below the container.";
     let path = write_handwritten_issue(&vault, "NASK-zz96", "lowercase-description", rest);
     let text = fs::read_to_string(&path).unwrap();
@@ -5297,7 +5299,7 @@ fn a_lowercase_description_heading_is_the_container() {
 
 #[test]
 fn description_preamble_survives_the_next_write_under_the_heading() {
-    let vault = temp_vault("l8s4uk-preamble");
+    let vault = temp_vault("preamble");
     let rest =
         "Preamble prose above the heading that must survive.\n\n## Description\n\nReal body text.";
     let path = write_handwritten_issue(&vault, "NASK-zz96", "preamble", rest);
@@ -5385,7 +5387,7 @@ fn folded_history_wrapper_does_not_trip_the_entry_check() {
 
 #[test]
 fn description_below_the_managed_tail_survives_the_next_write() {
-    let vault = temp_vault("zuqojp-f1-tail-above-description");
+    let vault = temp_vault("tail-above-description");
     let rest = "Preamble above the tail.\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n## Description\n\nReal description text that must not be lost.";
     let path = write_handwritten_issue(&vault, "NASK-zz92", "tail-above-description", rest);
     let text = fs::read_to_string(&path).unwrap();
@@ -5780,7 +5782,7 @@ fn a_comment_body_carrying_a_yaml_fence_lands_on_the_write_path() {
     // The issue path's end-to-end twin of the doc path's accepted fence
     // body: the add accepts the body, and the write's render gate must not
     // refuse the tool's own canonical output.
-    let vault = temp_vault("t6hbmk-yaml-fence-comment");
+    let vault = temp_vault("yaml-fence-comment");
     let created = create_issue(&vault, "Yaml fence comment", Some("Body.")).expect("create");
     let mut issue = read_issue(&vault, &created.id).expect("read");
     issue
@@ -6100,7 +6102,7 @@ fn a_render_the_parser_refuses_never_lands_bytes() {
 
 #[test]
 fn a_bare_comments_section_with_a_heading_body_accepts_the_next_write() {
-    let vault = temp_vault("teqx5p-bare-two-write");
+    let vault = temp_vault("bare-two-write");
     let issue = create_issue(&vault, "Bare two-write", Some("Body.")).expect("create");
     let path = find_issue_path(&vault, &issue.id).expect("issue path");
 
@@ -6155,11 +6157,11 @@ fn a_bare_comments_section_with_a_heading_body_accepts_the_next_write() {
 
 #[test]
 fn a_v1_folded_file_with_hazard_bodies_converts_on_the_canonical_write() {
-    // The vault's own NASK-diqyuo class: a v1 folded Comments block whose
+    // A v1 folded Comments block whose
     // decoded bodies carry a literal `</details>` and a level-2 heading
     // line. The decode yields a bare v2 section, and the conversion write
     // must land rather than refusing on the truncated tree range.
-    let vault = temp_vault("teqx5p-v1-conversion");
+    let vault = temp_vault("v1-conversion");
     let rest = "## Description\n\nBody.\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-09-23T00:00:00Z created\n\n</details>\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester <tester@example.com>\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"before\\n\\n</details>\\n\\nafter\\n\\n## Routing: (a) + one exception\\n\\nprose\"\n```\n\n</details>\n";
     let path = write_handwritten_issue(&vault, "NASK-zz88", "v1-hazard-bodies", rest);
     let text = fs::read_to_string(&path).unwrap();

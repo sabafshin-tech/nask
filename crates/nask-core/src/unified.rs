@@ -3666,8 +3666,8 @@ fn edit_elements_issue(
     // flock across their execution would re-enter the same digest lock and
     // nested-ex self-deadlock. The batch gate rejects any mix of delegated
     // and non-delegated ops, so: non-delegated archived batch → guard (the
-    // 4p9k span); delegated archived batch → no guard, the seam locks
-    // itself (release-before-delegation).
+    // non-delegated archived span); delegated archived batch → no guard,
+    // the seam locks itself (release-before-delegation).
     let needs_archive_guard = archived && ops.iter().any(|op| !op.delegated());
     let archive_lock: Option<crate::archive::ArchivedLockedRead> = if needs_archive_guard {
         Some(crate::archive::read_archived_for(vault, &issue_id)?)

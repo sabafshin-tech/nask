@@ -752,7 +752,7 @@ fn compile_id_maps_to_id_field_not_path() {
     let index = tantivy::Index::create_in_ram(schema);
     let expr = QueryExpr::Field {
         field: "id".to_string(),
-        value: "NASK-70h8".to_string(),
+        value: "NASK-aaaaaa".to_string(),
     };
     let query = query::compile_query(&expr, &index, &fields).unwrap();
     let _ = query;

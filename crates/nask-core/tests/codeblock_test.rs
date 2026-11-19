@@ -1752,7 +1752,7 @@ fn multi_byte_list_item_content_does_not_panic_the_scanner() {
         "- é item\n",
         "- 漢 item\n",
         "- a✅b\n",
-        "- ✅ COMPLETE: reconciled NASK-ecse\n",
+        "- ✅ COMPLETE: reconciled notes\n",
         "intro\n\n- ✅ done\n\n```rust\ncode\n```\n",
     ];
     for doc in docs {

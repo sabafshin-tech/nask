@@ -320,7 +320,7 @@ async fn gate2_code_and_links_member_match_on_multi_value_docs() -> anyhow::Resu
     assert_eq!(hits[0]["title"], "Polyglot");
 
     // codeblock_add lang=python → the multi-value doc member-matches
-    // BOTH languages (the aqva bug made each single value miss).
+    // BOTH languages (a single-value equality check misses one of them).
     let version = read_version(&client, &polyglot).await;
     edit_element_op(
         &client,
@@ -553,9 +553,9 @@ async fn gate4_read_edit_edit_token_coherence() -> anyhow::Result<()> {
         .to_string();
     assert_ne!(second, first, "a successful edit must advance the token");
 
-    // Edit 2 replaying the SAME token: rejected with the sy70 phrasing
-    // and the current token both in the message and in the envelope's
-    // `version` field.
+    // Edit 2 replaying the SAME token: rejected with the stale-version
+    // phrasing and the current token both in the message and in the
+    // envelope's `version` field.
     let stale = client
         .call_tool(
             CallToolRequestParams::new("edit").with_arguments(args(&json!({
@@ -593,11 +593,11 @@ async fn gate4_read_edit_edit_token_coherence() -> anyhow::Result<()> {
     .join(" ");
     assert!(
         spoken.contains(&format!("you sent {first}")),
-        "the sy70 phrasing must name the CALLER's token: {spoken}"
+        "the stale-version phrasing must name the CALLER's token: {spoken}"
     );
     assert!(
         spoken.contains(&format!("current is {second}")),
-        "the sy70 phrasing must name the CURRENT token: {spoken}"
+        "the stale-version phrasing must name the CURRENT token: {spoken}"
     );
     assert!(
         spoken.contains("re-read"),
@@ -690,9 +690,9 @@ async fn gate5_safe_preset_pins_exact_tool_membership() -> anyhow::Result<()> {
 
 /// `resource_get`'s `content` field is byte-identical to what
 /// `resources/read` serves for the same URI, across the three static
-/// reference URIs the design names — the guarantee ftiy's corrected
-/// vault-guide wording ("its `content` field is byte-identical")
-/// states, pinned here so it stays true.
+/// reference URIs the design names — the guarantee the vault guide's
+/// corrected wording ("its `content` field is byte-identical") states,
+/// pinned here so it stays true.
 #[tokio::test]
 async fn gate6_resource_get_byte_parity_with_resources_read() -> anyhow::Result<()> {
     let (root, vault) = temp_vault("gate6-resource-parity");

@@ -114,10 +114,10 @@ fn nask_fixture_pins_nask_vault_independent_of_cwd() {
     // the registered vault even when its cwd would discover nothing (a
     // vault-free dir under /tmp). Without the pin, `vault info` from
     // that cwd fails with "no nask vault found".
-    let dir = temp_dir("zbfg-pin-precedence");
+    let dir = temp_dir("pin-precedence");
     init_ok(&dir);
     let other = nask_core::test_support::scratch_path(format!(
-        "nask-cli-zbfg-other-cwd-{}",
+        "nask-cli-pin-other-cwd-{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&other);
@@ -152,9 +152,9 @@ fn nask_fixture_escape_hatch_leaves_discovery_to_the_walk() {
     // instead of reporting the genuine missing-vault condition, and the
     // discovery-semantics tests (env-vault, env-other, doctor-novault)
     // could not exercise the walk.
-    let registered = temp_dir("zbfg-escape-reg");
+    let registered = temp_dir("escape-reg");
     init_ok(&registered);
-    let walk = temp_dir_docs_walk("zbfg-escape-walk");
+    let walk = temp_dir_docs_walk("escape-walk");
 
     let out = nask()
         .current_dir(&walk)
@@ -7411,7 +7411,7 @@ fn doctor_reports_a_marker_edited_legacy_archive_block() {
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::create_dir_all(dir.join("issues")).unwrap();
     init_ok(&dir);
-    let repo_block = "# Nask issue archive (NASK-qq74): closed.jsonl stays tracked for\n\
+    let repo_block = "# Nask issue archive (legacy marker): closed.jsonl stays tracked for\n\
                       # git-diffable history; trash.jsonl is an ephemeral soft-delete log.\n\
                       /issues/.archive/trash.jsonl\n";
     fs::write(dir.join(".gitignore"), repo_block).unwrap();
@@ -11751,7 +11751,7 @@ fn doc_list_table_aligns_with_cjk_and_emoji_titles() {
 // that routing so plain docs are never mislabeled `ImportedDoc`.
 #[test]
 fn plain_unimported_doc_numbered_read_is_unmanaged() {
-    let dir = temp_dir("plain-read-pg4e-cli");
+    let dir = temp_dir("plain-read-unmanaged-cli");
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
@@ -23661,7 +23661,7 @@ fn doc_list_unknown_type_errors_loudly() {
     // `doc list --type bogus` must error naming the
     // unknown type (and the valid types), matching the MCP `list` gate —
     // never a silent "(no docs of type bogus)".
-    let dir = temp_dir("ge69-doc-list");
+    let dir = temp_dir("doc-list");
     init_ok(&dir);
     let output = nask()
         .current_dir(&dir)
@@ -23681,7 +23681,7 @@ fn doc_list_unknown_type_errors_loudly() {
 fn issue_update_remove_label_unknown_label_errors_loudly() {
     // Removing a label the issue does not carry must
     // error naming the missing label — never a silent no-op.
-    let dir = temp_dir("ge69-remove-label");
+    let dir = temp_dir("remove-label");
     init_ok(&dir);
     let create = nask()
         .current_dir(&dir)
@@ -24399,9 +24399,9 @@ fn cli_close_and_archive(dir: &std::path::Path, id: &str) {
 /// CLI close writes one valid snapshot line, then the same line is written
 /// `repeats` times (valid JSONL — the fold is last-wins and the canonical
 /// hash is write-side-only, the nask-core fixture convention). Dirty ratio
-/// = (repeats-1)/repeats. This is the compactable dirt class (the k1xc
-/// defect: repeated re-snapshots), unlike post-snapshot deltas which
-/// `compact_log` retains by design.
+/// = (repeats-1)/repeats. This is the compactable dirt class — repeated
+/// re-snapshots — unlike post-snapshot deltas which `compact_log` retains
+/// by design.
 fn cli_seed_superseded_archive(dir: &std::path::Path, repeats: usize) -> String {
     let id = create_issue(dir, "Doctor compact");
     cli_close_and_archive(dir, &id);

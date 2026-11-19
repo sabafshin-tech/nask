@@ -986,7 +986,7 @@ fn doc_version_is_stable_across_no_op_reads() {
 
 #[test]
 fn stale_doc_write_error_names_the_sender_token() {
-    let vault = init_vault("sy70-doc-half");
+    let vault = init_vault("doc-half");
     let doc = doc::create_doc(&vault, "doc", "Stale doc", None).unwrap();
 
     let err = doc::write_doc_text_checked(
@@ -1007,7 +1007,7 @@ fn stale_doc_write_error_names_the_sender_token() {
 
 #[test]
 fn stale_doc_rename_error_names_the_sender_token() {
-    let vault = init_vault("sy70-rename-half");
+    let vault = init_vault("rename-half");
     let doc = doc::create_doc(&vault, "doc", "Rename stale", None).unwrap();
     let err = doc::doc_rename_checked(
         &vault,
@@ -1059,7 +1059,7 @@ fn assert_single_trailing_newline(path: &std::path::Path, context: &str) {
 fn create_body_override_ends_with_exactly_one_newline() {
     // `history: false` removes the auto-History append that trims the
     // tail — the create path's own normalization must still hold.
-    let vault = init_vault("3vbt-override");
+    let vault = init_vault("format-override");
     write_doc_sections_config(&vault, "doc_sections:\n  runbook:\n    history: false\n");
     let doc = doc::create_doc(
         &vault,
@@ -1073,14 +1073,14 @@ fn create_body_override_ends_with_exactly_one_newline() {
 
 #[test]
 fn create_template_body_ends_with_exactly_one_newline() {
-    let vault = init_vault("3vbt-template");
+    let vault = init_vault("format-template");
     let doc = doc::create_doc(&vault, "doc", "Clean Template", None).unwrap();
     assert_single_trailing_newline(&doc.path, "create template");
 }
 
 #[test]
 fn import_normalizes_trailing_blank_lines() {
-    let vault = init_vault("3vbt-import");
+    let vault = init_vault("format-import");
     fs::create_dir_all(vault.docs_dir()).unwrap();
     let path = vault.docs_dir().join("imported-dirty.md");
     fs::write(
@@ -1094,7 +1094,7 @@ fn import_normalizes_trailing_blank_lines() {
 
 #[test]
 fn full_replacement_write_normalizes_a_dirty_tail() {
-    let vault = init_vault("3vbt-rewrite");
+    let vault = init_vault("format-rewrite");
     let doc = doc::create_doc(&vault, "doc", "Rewrite Tail", None).unwrap();
     // Hand-edit: append trailing blank lines + a whitespace-only line.
     let mut text = fs::read_to_string(&doc.path).unwrap();
@@ -1110,7 +1110,7 @@ fn element_op_batch_write_normalizes_a_dirty_tail() {
     // details/related/wikilink/link/comment), a hand-appended dirty tail,
     // then a frontmatter_set op — the write must end with exactly one
     // newline.
-    let vault = init_vault("3vbt-batch");
+    let vault = init_vault("format-batch");
     let doc = doc::create_doc(&vault, "doc", "Batch Tail", None).unwrap();
     let reference = doc.path.display().to_string();
 
@@ -1287,7 +1287,7 @@ fn frontmatter_text(path: &std::path::Path) -> String {
 
 #[test]
 fn research_note_create_drops_placeholder_frontmatter() {
-    let vault = init_vault("5i69-drop");
+    let vault = init_vault("research-placeholder-drop");
     let doc = doc::create_doc(&vault, "research-note", "Placeholder probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1310,7 +1310,7 @@ fn research_note_create_drops_placeholder_frontmatter() {
 
 #[test]
 fn research_note_create_substitutes_context_values() {
-    let vault = init_vault("5i69-subst");
+    let vault = init_vault("research-context-subst");
     let doc = doc::create_doc_with_fields(
         &vault,
         "research-note",
@@ -1338,7 +1338,7 @@ fn research_note_create_substitutes_context_values() {
 #[test]
 fn doc_create_drops_angle_bracket_frontmatter_placeholders() {
     // The `doc` template ships `audience: <who this note is for>`.
-    let vault = init_vault("5i69-doc");
+    let vault = init_vault("doc-placeholder-drop");
     let doc = doc::create_doc(&vault, "doc", "Audience probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1358,7 +1358,7 @@ fn doc_create_drops_angle_bracket_frontmatter_placeholders() {
 
 #[test]
 fn research_note_create_drops_prose_placeholder_description() {
-    let vault = init_vault("u3gf-prose");
+    let vault = init_vault("research-prose-placeholder");
     let doc = doc::create_doc(&vault, "research-note", "Prose probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1380,7 +1380,7 @@ fn research_note_create_drops_prose_placeholder_description() {
 
 #[test]
 fn postmortem_create_drops_prose_placeholder_description() {
-    let vault = init_vault("u3gf-postmortem");
+    let vault = init_vault("postmortem-prose-placeholder");
     let doc = doc::create_doc(&vault, "postmortem", "PM probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1393,7 +1393,7 @@ fn postmortem_create_drops_prose_placeholder_description() {
 fn doc_create_keeps_real_prose_defaults() {
     // No-over-strip guard: the glossary description is a real default
     // (and contains the word "One" mid-prose) — it must persist.
-    let vault = init_vault("u3gf-keep");
+    let vault = init_vault("real-prose-keep");
     let doc = doc::create_doc(&vault, "glossary", "Real prose probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1411,7 +1411,7 @@ fn doc_create_keeps_real_prose_defaults() {
 
 #[test]
 fn postmortem_create_drops_lowercase_pipe_choice_severity() {
-    let vault = init_vault("5pi7-postmortem");
+    let vault = init_vault("postmortem-pipe-choice");
     let doc = doc::create_doc(&vault, "postmortem", "Sev probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1426,7 +1426,7 @@ fn postmortem_create_drops_lowercase_pipe_choice_severity() {
 
 #[test]
 fn changelog_create_drops_lowercase_pipe_choice_versioning_scheme() {
-    let vault = init_vault("5pi7-changelog");
+    let vault = init_vault("changelog-pipe-choice");
     let doc = doc::create_doc(&vault, "changelog", "Ver probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1441,7 +1441,7 @@ fn changelog_create_drops_lowercase_pipe_choice_versioning_scheme() {
 
 #[test]
 fn protocol_create_drops_lowercase_pipe_choice_severity() {
-    let vault = init_vault("5pi7-protocol");
+    let vault = init_vault("protocol-pipe-choice");
     let doc = doc::create_doc(&vault, "protocol", "Proto probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1459,7 +1459,7 @@ fn runbook_create_drops_digit_pipe_choice_severity() {
     // Same class, digit-bearing branch: `P1 | P2 | P3 | P4` would fail an
     // all-uppercase guard on the digits even though every choice is
     // uppercase — the shape, not the case, is the signature.
-    let vault = init_vault("5pi7-runbook");
+    let vault = init_vault("runbook-digit-pipe-choice");
     let doc = doc::create_doc(&vault, "runbook", "RB sev probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1483,7 +1483,7 @@ fn runbook_create_drops_digit_pipe_choice_severity() {
 
 #[test]
 fn runbook_create_drops_date_scaffold_frontmatter() {
-    let vault = init_vault("mcjo-runbook");
+    let vault = init_vault("runbook-date-scaffold");
     let doc = doc::create_doc(&vault, "runbook", "RB date probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1500,7 +1500,7 @@ fn runbook_create_drops_date_scaffold_frontmatter() {
 
 #[test]
 fn adr_and_postmortem_lite_drop_date_scaffold_frontmatter() {
-    let vault = init_vault("mcjo-adr");
+    let vault = init_vault("adr-date-scaffold");
     let adr = doc::create_doc(&vault, "adr", "ADR date probe", None).unwrap();
     let fm = frontmatter_text(&adr.path);
     assert!(
@@ -1523,7 +1523,7 @@ fn adr_and_postmortem_lite_drop_date_scaffold_frontmatter() {
 fn date_fields_with_context_values_persist() {
     // --field values merge AFTER the strip: a real date the caller
     // supplies is never placeholder-stripped.
-    let vault = init_vault("mcjo-fields");
+    let vault = init_vault("date-context-fields");
     let doc = doc::create_doc_with_fields(
         &vault,
         "runbook",
@@ -1548,7 +1548,7 @@ fn date_fields_with_context_values_persist() {
 fn date_literal_in_body_prose_survives() {
     // The strip is frontmatter-only: a literal date in body prose is
     // content, never a scaffold, and must survive untouched.
-    let vault = init_vault("mcjo-body");
+    let vault = init_vault("body-date-literal");
     let doc = doc::create_doc(
         &vault,
         "doc",
@@ -1573,7 +1573,7 @@ fn date_literal_in_body_prose_survives() {
 
 #[test]
 fn runbook_create_drops_embedded_angle_tokens_in_description() {
-    let vault = init_vault("lowx-runbook");
+    let vault = init_vault("runbook-embedded-token");
     let doc = doc::create_doc(&vault, "runbook", "RB desc probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1588,7 +1588,7 @@ fn runbook_create_drops_embedded_angle_tokens_in_description() {
 
 #[test]
 fn research_brief_create_drops_embedded_angle_token_in_trigger() {
-    let vault = init_vault("lowx-brief");
+    let vault = init_vault("brief-embedded-token");
     let doc = doc::create_doc(&vault, "research-brief", "Brief probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1599,7 +1599,7 @@ fn research_brief_create_drops_embedded_angle_token_in_trigger() {
 
 #[test]
 fn api_reference_create_drops_embedded_angle_tokens_in_path() {
-    let vault = init_vault("lowx-api");
+    let vault = init_vault("api-embedded-token");
     let doc = doc::create_doc(&vault, "api-reference", "API probe", None).unwrap();
     let fm = frontmatter_text(&doc.path);
     assert!(
@@ -1612,7 +1612,7 @@ fn api_reference_create_drops_embedded_angle_tokens_in_path() {
 fn template_default_keeps_real_prose_with_angle_brackets() {
     // No-over-strip guard: real prose containing `<` — a comparison and a
     // URL autolink — is content, not a scaffold, and must persist.
-    let vault = init_vault("lowx-keep");
+    let vault = init_vault("real-prose-angle-keep");
     let shadow = vault.root.join(".nask/templates/docs/doc");
     fs::create_dir_all(&shadow).unwrap();
     fs::write(
@@ -1635,7 +1635,7 @@ fn template_default_keeps_real_prose_with_angle_brackets() {
 
 #[test]
 fn research_note_category_param_fills_the_mandatory_field() {
-    let vault = init_vault("h799-param");
+    let vault = init_vault("research-category-param");
     let doc = doc::create_doc_with(
         &vault,
         "research-note",
@@ -1660,7 +1660,7 @@ fn research_note_category_param_fills_the_mandatory_field_with_body_override() {
     // chain. The explicit `category` parameter must satisfy the field on
     // that route too; the `fields`-map route feeds the same effective
     // value.
-    let vault = init_vault("zxmde3-body-override");
+    let vault = init_vault("category-body-override");
     let body = "# Body Override Note\n\n### Summary\n\ns\n";
     let doc = doc::create_doc_with_fields(
         &vault,
@@ -1707,7 +1707,7 @@ fn research_note_category_param_fills_the_mandatory_field_with_body_override() {
 fn missing_mandatory_field_without_a_source_still_errors() {
     // The honest error must survive when a declared mandatory field truly
     // has no source (no `--field`, no template default, no derived value).
-    let vault = init_vault("zxmde3-honest-error");
+    let vault = init_vault("mandatory-honest-error");
     fs::write(
         vault.root.join(".nask/nask.yaml"),
         "version: \"1\"\nprefix: NASK\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\n",
@@ -1731,7 +1731,7 @@ fn missing_mandatory_field_without_a_source_still_errors() {
 
 #[test]
 fn research_note_category_param_rejects_invalid_category_names() {
-    let vault = init_vault("h799-invalid");
+    let vault = init_vault("research-category-invalid");
     for bad in ["a b", "..", "/etc"] {
         let error = doc::create_doc_with(&vault, "research-note", "Bad cat", None, Some(bad))
             .expect_err("invalid category must be rejected loudly");
@@ -1758,7 +1758,7 @@ fn history_section(path: &std::path::Path) -> String {
 fn history_appends_stay_tight_on_docs() {
     // The auto `## History` list must not grow blank-line separated
     // (loose) entries across successive writes.
-    let vault = init_vault("ige2-tight");
+    let vault = init_vault("history-tight");
     let doc = doc::create_doc(&vault, "doc", "Tight history", None).unwrap();
     let mut last_version = doc.version();
     for i in 0..3 {
@@ -1793,7 +1793,7 @@ fn history_appends_stay_tight_on_docs() {
 fn loose_history_tightens_on_the_next_write() {
     // A doc carrying blank-line-separated History entries (legacy shape)
     // is normalized on the next changed write (write canonical).
-    let vault = init_vault("ige2-tighten");
+    let vault = init_vault("history-tighten");
     let doc = doc::create_doc(&vault, "doc", "Loose history", None).unwrap();
     let text = fs::read_to_string(&doc.path).unwrap();
     let loose_fixture = text.replacen(

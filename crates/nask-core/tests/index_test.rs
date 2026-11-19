@@ -1437,7 +1437,7 @@ fn search_heading_matches_each_heading_of_multi_heading_doc() {
 
 #[test]
 fn search_title_quoted_phrase_matches_field_scoped() {
-    let vault = init_vault("8k4x-title-phrase");
+    let vault = init_vault("title-quoted-phrase");
     write_markdown(
         &vault.docs_dir().join("stress.md"),
         "id: NASK-8888\ntitle: MCP tooling stress test\ntype: doc\n",
@@ -1459,7 +1459,7 @@ fn search_title_quoted_phrase_matches_field_scoped() {
 
 #[test]
 fn search_quoted_exact_value_hits_structural_field() {
-    let vault = init_vault("8k4x-type-quoted");
+    let vault = init_vault("type-quoted-value");
     write_markdown(
         &vault.docs_dir().join("bug-doc.md"),
         "id: NASK-8890\ntitle: Bug doc\ntype: bug\n",

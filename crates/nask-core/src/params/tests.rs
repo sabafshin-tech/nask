@@ -108,13 +108,14 @@ fn target_alias_is_accepted_on_issue_ref_params() {
     // and trips deny_unknown_fields. The id-named tools accept `target`
     // as a serde alias (zero wire break; `id` stays canonical).
     let aliased: IssueRefParams =
-        serde_json::from_value(serde_json::json!({"target": "NASK-lrmr"}))
+        serde_json::from_value(serde_json::json!({"target": "NASK-aaaaaa"}))
             .expect("target alias accepted");
-    assert_eq!(aliased.id, "NASK-lrmr");
-    let canonical: IssueRefParams = serde_json::from_value(serde_json::json!({"id": "NASK-lrmr"}))
-        .expect("canonical id accepted");
-    assert_eq!(canonical.id, "NASK-lrmr");
-    let loosened = serde_json::json!({"target": "NASK-lrmr", "bogus": 1});
+    assert_eq!(aliased.id, "NASK-aaaaaa");
+    let canonical: IssueRefParams =
+        serde_json::from_value(serde_json::json!({"id": "NASK-aaaaaa"}))
+            .expect("canonical id accepted");
+    assert_eq!(canonical.id, "NASK-aaaaaa");
+    let loosened = serde_json::json!({"target": "NASK-aaaaaa", "bogus": 1});
     assert!(
         serde_json::from_value::<IssueRefParams>(loosened).is_err(),
         "the alias must not loosen deny_unknown_fields"

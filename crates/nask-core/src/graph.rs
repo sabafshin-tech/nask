@@ -285,8 +285,8 @@ pub struct Graph {
     /// once in [`assemble`] alongside the backlink index and rebuilt on
     /// EVERY construction path (`with_archived`, `align_vault_graph`,
     /// `build_graph` — all funnel through [`assemble`]) — derived state of
-    /// `nodes` + `archived`, never lazy, so it cannot desync (the kglh
-    /// in-construction lifecycle standard applied to the forward direction).
+    /// `nodes` + `archived`, never lazy, so it cannot desync (the same
+    /// in-construction lifecycle rule applied to the forward direction).
     /// Every resolution entry point the loop calls per-file at scale
     /// (`resolve_target`, `resolves`, `dangling_links`, `forward_links`,
     /// `link_integrity_with`, `graph_clusters`) resolves through it in
@@ -1348,7 +1348,7 @@ pub fn graph_clusters(graph: &Graph) -> Vec<ClusterSummary> {
 
 /// The owned forward-resolution index: precomputed in
 /// [`assemble`] alongside the backlink index (same construction lifecycle,
-/// rebuilt on EVERY construction path, never lazy — the kglh standard).
+/// rebuilt on EVERY construction path, never lazy).
 /// The indexed resolver the graph's O(1) resolution entry points use
 /// (`resolve_target`, `resolves`, `dangling_links`, `forward_links`,
 /// `link_integrity_with`, `graph_clusters`) so each link pays O(1) hash
@@ -1748,8 +1748,8 @@ fn build_graph_with_roots(
 /// build, the incremental alignment, and post-construction archive
 /// attachment, so BOTH indexes are always the derived state of
 /// `nodes` + `archived` and stay consistent with the cache lifecycle that
-/// rebuilds/re-aligns the graph (the kglh in-construction lifecycle
-/// standard; never lazy).
+/// rebuilds/re-aligns the graph (the in-construction lifecycle rule;
+/// never lazy).
 fn assemble(
     nodes: Vec<GraphNode>,
     archived: Vec<ArchivedNode>,
