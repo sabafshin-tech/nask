@@ -1454,7 +1454,7 @@ fn slice_accepts_all_and_reveals_protected_content() {
     write_doc(
         &vault,
         "docs/sliced.md",
-        "---\nid: NASK-slice00\ntype: doc\ntitle: Sliced\ncreated: now\nupdated: now\n---\n\n# Sliced\n\n## Body\n\nvisible\n\n## History\n\n- 2026-08-01T10:00:00Z created\n",
+        "---\nid: NASK-slice0\ntype: doc\ntitle: Sliced\ncreated: now\nupdated: now\n---\n\n# Sliced\n\n## Body\n\nvisible\n\n## History\n\n- 2026-08-01T10:00:00Z created\n",
     );
 
     // Default: the managed History tail is masked from the slice lines.

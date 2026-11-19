@@ -1957,12 +1957,30 @@ pub fn import_doc_opts_with_schema(
     if doc_type == "research-note" && existing_string(working_fm, "category").is_none() {
         set_import_key(&mut current, "category", string("projects"), &mut added)?;
     }
-    if existing_string(working_fm, "id").is_none() {
+    // An id must be the one canonical vault id, and it must not already
+    // name another document: a foreign file's `id:` survives only when it
+    // is both shape-valid and unclaimed. Anything else is re-minted, so
+    // `doc import` never creates a duplicate id or a borrowed address.
+    let existing_id = existing_string(working_fm, "id");
+    let mut id_is_usable = existing_id
+        .as_deref()
+        .is_some_and(|id| is_valid_id(vault, id));
+    if id_is_usable && let Some(id) = existing_id.as_deref() {
+        id_is_usable = !id_claimed_by_another(vault, id, path)?;
+    }
+    if !id_is_usable {
         let id = crate::ids::generate_unique_id(
             vault,
             &format!("{doc_type}:{title}:{now}:{}", crate::ids::fresh_salt()),
         )?;
-        set_import_key(&mut current, "id", string(&id), &mut added)?;
+        if existing_id.is_some() {
+            current = parse::set_frontmatter_key(&current, "id", string(&id))?;
+            if !added.iter().any(|key| key == "id") {
+                added.push("id".to_string());
+            }
+        } else {
+            set_import_key(&mut current, "id", string(&id), &mut added)?;
+        }
     }
     if existing_string(working_fm, "created").is_none() {
         set_import_key(&mut current, "created", string(&now), &mut added)?;
@@ -3699,6 +3717,32 @@ fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
 }
 
+/// Whether another document under the docs tree already claims `id`.
+/// The file being imported is excluded — its own id is not a collision
+/// with itself — and an unreadable sibling is skipped rather than
+/// blocking the import.
+fn id_claimed_by_another(vault: &Vault, id: &str, own: &Path) -> Result<bool, DocError> {
+    let own = fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
+    for path in doc_paths(vault)? {
+        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if canonical == own {
+            continue;
+        }
+        let Ok(document) = Document::parse_file(&path) else {
+            continue;
+        };
+        let claimed = document
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| frontmatter.get(Value::String("id".to_string())))
+            .and_then(Value::as_str);
+        if claimed == Some(id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The built-in default for a mandatory field the user did not provide.
 /// `status` starts every new doc at `draft` (the built-in issue workflow
 /// auto-generates status on create; ADRs begin life as drafts).
@@ -3759,20 +3803,25 @@ pub fn validate_frontmatter_set_key(
 /// prefix, a hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`]
 /// lowercase base36 characters.
 fn validate_id_value(vault: &Vault, value: &Value) -> Result<(), DocError> {
-    let Some(id) = value.as_str() else {
-        return Err(id_format_error(vault, value));
-    };
+    if value.as_str().is_some_and(|id| is_valid_id(vault, id)) {
+        return Ok(());
+    }
+    Err(id_format_error(vault, value))
+}
+
+/// Whether `id` has the one canonical vault id shape: the vault prefix,
+/// a hyphen, and exactly [`crate::ids::DEFAULT_ID_LENGTH`] lowercase
+/// base36 characters. The ONE id contract — frontmatter-set validation
+/// and the resolver's id-address predicate both call this.
+#[must_use]
+pub(crate) fn is_valid_id(vault: &Vault, id: &str) -> bool {
     let Some(suffix) = id.strip_prefix(&format!("{}-", vault.prefix)) else {
-        return Err(id_format_error(vault, value));
+        return false;
     };
-    if suffix.len() != crate::ids::DEFAULT_ID_LENGTH
-        || !suffix
+    suffix.len() == crate::ids::DEFAULT_ID_LENGTH
+        && suffix
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
-    {
-        return Err(id_format_error(vault, value));
-    }
-    Ok(())
 }
 
 /// The loud id-format error message: names the value, the expected

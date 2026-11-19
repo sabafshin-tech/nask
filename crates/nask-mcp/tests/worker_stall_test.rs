@@ -119,7 +119,7 @@ fn fixture_vault(name: &str, docs: usize) -> anyhow::Result<Vault> {
         let body = format!(
             "---\ntitle: \"Benchmark doc {index}\"\ntype: \"doc\"\n\
              description: \"Synthetic fixture doc {index} for the worker-stall benchmark\"\n\
-             date: \"2026-10-03\"\nid: \"TEST-{index:05}\"\n\
+             date: \"2026-10-03\"\nid: \"TEST-{index:06}\"\n\
              created: \"2026-10-01T00:00:00Z\"\nupdated: \"2026-10-01T00:00:00Z\"\n---\n\n\
              # Benchmark doc {index}\n\n\
              ## Summary\n\nSynthetic body paragraph for doc {index}, sized to resemble a real \
@@ -136,7 +136,7 @@ fn fixture_vault(name: &str, docs: usize) -> anyhow::Result<Vault> {
     }
     for index in 0..12 {
         let body = format!(
-            "---\nid: \"TEST-{index:05}\"\ntitle: \"Benchmark issue {index}\"\n\
+            "---\nid: \"TEST-{index:06}\"\ntitle: \"Benchmark issue {index}\"\n\
              type: \"task\"\nstatus: \"open\"\npriority: \"Low\"\n\
              created_at: \"2026-10-01T00:00:00Z\"\nupdated_at: \"2026-10-01T00:00:00Z\"\n---\n\n\
              ## Description\n\nSynthetic issue body {index} for the worker-stall fixture.\n"
@@ -144,7 +144,7 @@ fn fixture_vault(name: &str, docs: usize) -> anyhow::Result<Vault> {
         fs::write(
             vault
                 .issues_dir()
-                .join(format!("TEST-{index:05}-benchmark-issue-{index}.md")),
+                .join(format!("TEST-{index:06}-benchmark-issue-{index}.md")),
             body,
         )?;
     }

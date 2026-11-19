@@ -342,56 +342,90 @@ impl ProtectedRange {
 /// [`TargetError::Ambiguous`] for same-rank collisions, and
 /// [`TargetError::NotFound`] when no target exists.
 pub fn resolve(vault: &Vault, input: &str) -> Result<Target, TargetError> {
-    validate_input(input)?;
-    let imported = imported_docs(vault)?;
+    resolve_family(vault, input, Family::Any)
+}
 
-    if let Some(target) = resolve_direct_path(vault, input, &imported)? {
+/// Which target kinds a surface serves. The precedence order never
+/// changes with the family — only which candidates are eligible at each
+/// rank.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    /// Every target kind.
+    Any,
+    /// The doc family: a document whose canonical path is inside the docs
+    /// tree.
+    Doc,
+}
+
+/// Resolve an input for a surface that serves documents.
+///
+/// The precedence order is the shared one; the doc family decides
+/// *eligibility inside each rank*. A reference a doc legitimately holds
+/// is therefore never denied by a higher-ranked candidate the surface
+/// would refuse: the refused candidate is skipped, the rank is not
+/// re-ordered, and no different name is tried. A reference that names
+/// only a non-doc is refused by name ([`TargetError::WrongKind`]).
+///
+/// # Errors
+///
+/// The errors of [`resolve`], plus [`TargetError::WrongKind`] when the
+/// input resolves only to an issue or to Markdown outside the docs tree.
+pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
+    match resolve_family(vault, input, Family::Doc) {
+        Ok(target) => Ok(target),
+        Err(TargetError::NotFound(_)) => {
+            // Nothing in the doc family matched. Resolve once more without
+            // the family so a reference that names a non-doc is refused by
+            // name instead of reported as missing.
+            match resolve_family(vault, input, Family::Any) {
+                Ok(target) if is_doc_target(vault, &target) => Ok(target),
+                Ok(target) => Err(TargetError::WrongKind {
+                    input: input.to_string(),
+                    found: target.kind(),
+                    path: vault_relative(vault, target.path()),
+                }),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, TargetError> {
+    validate_input(input)?;
+
+    if let Some(target) = resolve_direct_path(vault, input, family)? {
         return Ok(target);
     }
 
-    let hard_path = is_hard_path_reference(input);
     let needle = lookup_name(input);
     if needle.is_empty() {
         return Err(TargetError::NotFound(input.to_string()));
     }
 
-    let candidates = live_issue_candidates(vault, &needle)?;
-    if !candidates.is_empty() {
-        return finish_candidates(input, candidates);
+    // Issue ids are not doc addresses: a doc surface skips those ranks
+    // entirely rather than ranking a candidate it must then refuse.
+    if family == Family::Any {
+        let candidates = live_issue_candidates(vault, &needle)?;
+        if !candidates.is_empty() {
+            return finish_candidates(input, candidates);
+        }
+        let candidates = archived_issue_candidates(vault, &needle, None)?;
+        if !candidates.is_empty() {
+            return finish_candidates(input, candidates);
+        }
     }
-    let candidates = archived_issue_candidates(vault, &needle, None)?;
-    if !candidates.is_empty() {
-        return finish_candidates(input, candidates);
-    }
-    let candidates = doc_candidates(&imported, &needle);
-    if hard_path && candidates.is_empty() {
-        return Err(TargetError::NotFound(input.to_string()));
-    }
-    finish_candidates(input, candidates)
-}
 
-/// Resolve an input for a surface that serves documents.
-///
-/// The shared precedence runs unchanged; the resolution must then be a
-/// doc — an imported doc, or plain Markdown under the docs tree. Anything
-/// else is refused by name ([`TargetError::WrongKind`]), never re-ordered
-/// into a different file: a surface that serves one kind filters the
-/// resolution, it does not rank candidates of its own kind first.
-///
-/// # Errors
-///
-/// The errors of [`resolve`], plus [`TargetError::WrongKind`] when the
-/// input resolves to an issue or to Markdown outside the docs tree.
-pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
-    let target = resolve(vault, input)?;
-    if is_doc_target(vault, &target) {
-        return Ok(target);
+    let lookup = doc_lookup(vault, &needle, family)?;
+    if lookup.candidates.is_empty() && !lookup.skipped.is_empty() {
+        // An unreadable document must not become an unaddressable one
+        // without anyone noticing: the miss names what was skipped.
+        return Err(TargetError::NotFound(format!(
+            "{input} (skipped: {})",
+            lookup.skipped.join("; ")
+        )));
     }
-    Err(TargetError::WrongKind {
-        input: input.to_string(),
-        found: target.kind(),
-        path: vault_relative(vault, target.path()),
-    })
+    finish_candidates(input, lookup.candidates)
 }
 
 /// Whether a resolved target belongs to the doc family: a document whose
@@ -402,12 +436,7 @@ pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
 fn is_doc_target(vault: &Vault, target: &Target) -> bool {
     match target.kind() {
         TargetKind::ImportedDoc | TargetKind::PlainMarkdown => {
-            // The target path is canonical; compare against the docs
-            // tree's canonical form so a symlinked root does not defeat
-            // the containment test.
-            let docs = fs::canonicalize(vault.docs_dir())
-                .map_or_else(|_| vault.docs_dir(), |path| normalize_verbatim(&path));
-            target.path().starts_with(&docs)
+            target.path().starts_with(canonical_docs_root(vault))
         }
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => false,
     }
@@ -717,9 +746,10 @@ fn normalize_frontmatter_key(raw_name: &str) -> String {
 fn resolve_direct_path(
     vault: &Vault,
     input: &str,
-    imported: &ImportedDocs,
+    family: Family,
 ) -> Result<Option<Target>, TargetError> {
-    if let Some((archive_input, id)) = input.split_once('#')
+    if family == Family::Any
+        && let Some((archive_input, id)) = input.split_once('#')
         && std::path::Path::new(archive_input)
             .extension()
             .is_some_and(|extension| extension == "jsonl")
@@ -737,12 +767,12 @@ fn resolve_direct_path(
         return finish_candidates(input, matches).map(Some);
     }
     // A reference can name more than one explicit path (a `./`-qualified
-    // name is vault-root-relative first and docs-relative second); the
-    // first existing candidate wins, and a hard form that exists nowhere
-    // is a loud not-found rather than a name lookup.
-    let mut hard_path = false;
-    for (candidate, hard) in path_references(vault, input) {
-        hard_path |= hard;
+    // name is vault-root-relative first and docs-relative second). The
+    // first candidate the surface can SERVE wins: a candidate it must
+    // refuse is skipped and the next interpretation of the same reference
+    // is tried, so a root-level file never denies a doc the same spelling
+    // names.
+    for candidate in path_references(vault, input) {
         validate_lexical_path(vault, &candidate)?;
         if !candidate.exists() {
             continue;
@@ -757,100 +787,179 @@ fn resolve_direct_path(
         {
             continue;
         }
-        return Ok(Some(target_from_markdown_path(vault, &canonical, imported)));
-    }
-    if hard_path {
-        return Err(TargetError::NotFound(input.to_string()));
+        let target = target_from_markdown_path(vault, &canonical)?;
+        if family == Family::Doc && !is_doc_target(vault, &target) {
+            continue;
+        }
+        return Ok(Some(target));
     }
     Ok(None)
 }
 
-fn target_from_markdown_path(vault: &Vault, path: &Path, imported: &ImportedDocs) -> Target {
-    if let Some(id) = imported.ids.get(path) {
-        return Target::ImportedDoc {
-            path: path.to_path_buf(),
-            id: id.clone(),
-        };
-    }
+fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Target, TargetError> {
     if path.starts_with(vault.issues_dir())
         && let Ok(text) = fs::read_to_string(path)
         && let Ok(parsed) = issue::parse_issue(&path.display().to_string(), &text)
     {
-        return Target::LiveIssue {
+        return Ok(Target::LiveIssue {
             path: path.to_path_buf(),
             id: parsed.id,
-        };
+        });
     }
-    Target::PlainMarkdown {
-        path: path.to_path_buf(),
+    match doc_identity_lenient(vault, path)? {
+        Some(id) => Ok(Target::ImportedDoc {
+            path: path.to_path_buf(),
+            id,
+        }),
+        None => Ok(Target::PlainMarkdown {
+            path: path.to_path_buf(),
+        }),
     }
 }
 
-struct ImportedDocs {
-    /// Every nask-shaped document, conformant or not: the frontmatter id
-    /// is an address, not a conformance verdict.
-    ids: std::collections::BTreeMap<PathBuf, String>,
-    /// Every path that is not a conformant imported doc — foreign
-    /// Markdown, and non-conformant nask docs, which keep their stem
-    /// address alongside their id.
-    plain_paths: Vec<PathBuf>,
+/// The docs-tree walk: every Markdown path under the docs root, bucketed
+/// by file stem. Directory reads only — no document is opened here.
+struct DocWalk {
+    paths: Vec<PathBuf>,
+    by_stem: std::collections::BTreeMap<String, Vec<PathBuf>>,
 }
 
-fn imported_docs(vault: &Vault) -> Result<ImportedDocs, TargetError> {
-    let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+fn doc_walk(vault: &Vault) -> Result<DocWalk, TargetError> {
     let paths = safe_markdown_paths(
         vault,
         &vault.docs_dir(),
         &[".trash", ".archive", "templates"],
     )?;
-    let mut ids = std::collections::BTreeMap::new();
-    let mut conformant = HashSet::new();
+    let mut by_stem: std::collections::BTreeMap<String, Vec<PathBuf>> =
+        std::collections::BTreeMap::new();
     for path in &paths {
-        let Ok(document) = Document::parse_file(path) else {
-            continue;
-        };
-        // One transient per-file failure — a file that vanished or became
-        // unreadable between the walk and this check — skips that file.
-        // It never aborts the index for every surface.
-        let Ok(problem) = doc::nask_doc_problem(&schema, path) else {
-            continue;
-        };
-        let Some(id) = nask_identity_id(&document, &schema) else {
-            continue;
-        };
-        // Schema validity decides what an operation may DO, never whether
-        // the document can be FOUND: a declared-type document that fails
-        // validation keeps its id address, and the operation that needs
-        // conformance refuses it for the precise schema reason.
-        if problem.is_none() {
-            conformant.insert(path.clone());
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            by_stem
+                .entry(stem.to_string())
+                .or_default()
+                .push(path.clone());
         }
-        ids.insert(path.clone(), id.to_string());
     }
-    // Id addressing and stem addressing are independent predicates, not a
-    // partition: a non-conformant nask document is both, so it stays
-    // stem-addressable through `plain_paths` as well. Only a conformant
-    // imported doc is excluded — its stem is already served by the id
-    // index's stem fallback, and counting one file twice would read as a
-    // false ambiguity.
-    let plain_paths = paths
-        .into_iter()
-        .filter(|path| !conformant.contains(path))
-        .collect();
-    Ok(ImportedDocs { ids, plain_paths })
+    Ok(DocWalk { paths, by_stem })
 }
 
-/// The frontmatter id of a nask-shaped document: a non-empty `id` beside
-/// a **declared** doc type. Schema conformance is deliberately not
-/// consulted — a document that fails validation keeps its address — but
-/// type membership is, because a foreign `type:` from another tool must
-/// not claim a nask id and shadow a real document's stem.
-fn nask_identity_id<'a>(document: &'a Document, schema: &DocSchema) -> Option<&'a str> {
+/// The candidates a name lookup produced, plus the paths skipped because
+/// they vanished between the walk and the read.
+struct DocLookup {
+    candidates: Vec<TargetCandidate>,
+    skipped: Vec<String>,
+}
+
+/// The doc ranks: frontmatter id first, then a unique stem. The id rank
+/// runs only for a vault-shaped needle — no document can hold any other
+/// id — so a stem lookup never opens a document it does not serve.
+fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, TargetError> {
+    let walk = doc_walk(vault)?;
+    let docs_root = canonical_docs_root(vault);
+    let mut skipped = Vec::new();
+
+    if doc::is_valid_id(vault, needle) {
+        let schema =
+            doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+        let mut candidates = Vec::new();
+        for path in &walk.paths {
+            match doc_identity_strict(vault, &schema, path) {
+                Ok(Some(id)) if id.as_str() == needle => {
+                    if family == Family::Any || path.starts_with(&docs_root) {
+                        candidates.push(TargetCandidate {
+                            kind: TargetKind::ImportedDoc,
+                            path: path.clone(),
+                            identifier: Some(id),
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(TargetError::NotFound(path)) => skipped.push(path),
+                Err(error) => return Err(error),
+            }
+        }
+        if !candidates.is_empty() {
+            return Ok(DocLookup {
+                candidates,
+                skipped,
+            });
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(paths) = walk.by_stem.get(needle) {
+        for path in paths {
+            if family == Family::Doc && !path.starts_with(&docs_root) {
+                continue;
+            }
+            let candidate = match doc_identity_lenient(vault, path)? {
+                Some(id) => TargetCandidate {
+                    kind: TargetKind::ImportedDoc,
+                    path: path.clone(),
+                    identifier: Some(id),
+                },
+                None => TargetCandidate {
+                    kind: TargetKind::PlainMarkdown,
+                    path: path.clone(),
+                    identifier: None,
+                },
+            };
+            candidates.push(candidate);
+        }
+    }
+    Ok(DocLookup {
+        candidates,
+        skipped,
+    })
+}
+
+/// The docs-tree root in canonical form, for the containment test.
+fn canonical_docs_root(vault: &Vault) -> PathBuf {
+    fs::canonicalize(vault.docs_dir())
+        .map_or_else(|_| vault.docs_dir(), |path| normalize_verbatim(&path))
+}
+
+/// The id a parsed document addresses: a frontmatter id with the one
+/// canonical vault id shape, beside a **declared** doc type. Schema
+/// conformance is deliberately not consulted — a document that fails
+/// validation keeps its address — but the id shape is, so a slug-shaped
+/// or foreign id can never claim a doc address and shadow a stem.
+fn doc_identity<'a>(document: &'a Document, schema: &DocSchema, vault: &Vault) -> Option<&'a str> {
     let declared = frontmatter_string(document, "type")?;
     if !schema.doc_types.contains_key(declared) {
         return None;
     }
-    frontmatter_string(document, "id")
+    let id = frontmatter_string(document, "id")?;
+    doc::is_valid_id(vault, id).then_some(id)
+}
+
+/// Identity for a path the surface selected: a read or parse failure is
+/// not an identity. The file stays plain Markdown for addressing, and the
+/// operation that reads it reports the real error.
+fn doc_identity_lenient(vault: &Vault, path: &Path) -> Result<Option<String>, TargetError> {
+    let Ok(document) = Document::parse_file(path) else {
+        return Ok(None);
+    };
+    let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+    Ok(doc_identity(&document, &schema, vault).map(str::to_string))
+}
+
+/// Identity for the id scan: a vanished file is a skippable miss; every
+/// other read or parse failure is loud, because a broken document may
+/// hold the id being looked up and losing its address silently is not
+/// acceptable.
+fn doc_identity_strict(
+    vault: &Vault,
+    schema: &DocSchema,
+    path: &Path,
+) -> Result<Option<String>, TargetError> {
+    match Document::parse_file(path) {
+        Ok(document) => Ok(doc_identity(&document, schema, vault).map(str::to_string)),
+        Err(parse::ParseError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(TargetError::NotFound(path.display().to_string()))
+        }
+        Err(error) => Err(TargetError::Source(error.to_string())),
+    }
 }
 
 /// One non-empty string frontmatter field, borrowed from the document.
@@ -1037,61 +1146,6 @@ fn last_archive_record(path: &Path, id: &str) -> Result<Option<issue::Issue>, Ta
 /// The doc-family candidates of a name: a doc frontmatter id outranks a
 /// stem, and a stem only competes when no id matched. Every same-rank
 /// match is kept, so a duplicate stem is ambiguous rather than a pick.
-fn doc_candidates(imported: &ImportedDocs, needle: &str) -> Vec<TargetCandidate> {
-    let mut candidates: Vec<TargetCandidate> = imported
-        .ids
-        .iter()
-        .filter(|(_, id)| id.as_str() == needle)
-        .map(|(path, id)| TargetCandidate {
-            kind: TargetKind::ImportedDoc,
-            path: path.clone(),
-            identifier: Some(id.clone()),
-        })
-        .collect();
-    if candidates.is_empty() {
-        candidates.extend(
-            imported
-                .ids
-                .iter()
-                .filter(|(path, _)| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
-                .map(|(path, id)| TargetCandidate {
-                    kind: TargetKind::ImportedDoc,
-                    path: path.clone(),
-                    identifier: Some(id.clone()),
-                }),
-        );
-    }
-    if !candidates
-        .iter()
-        .any(|candidate| candidate.identifier.as_deref() == Some(needle))
-    {
-        // A non-conformant nask doc is id-addressable and stem-addressable,
-        // so the stem fallback above may already hold its imported
-        // candidate. Never count one file twice: that would surface a
-        // single document as an ambiguity.
-        let plain_candidates: Vec<TargetCandidate> = {
-            let known: HashSet<&Path> = candidates
-                .iter()
-                .map(|candidate| candidate.path.as_path())
-                .collect();
-            imported
-                .plain_paths
-                .iter()
-                .filter(|path| !known.contains(path.as_path()))
-                .filter(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
-                .map(|path| TargetCandidate {
-                    kind: TargetKind::PlainMarkdown,
-                    path: path.clone(),
-                    identifier: None,
-                })
-                .collect()
-        };
-        candidates.extend(plain_candidates);
-    }
-    candidates.sort_by(|left, right| left.path.cmp(&right.path));
-    candidates
-}
-
 fn finish_candidates(input: &str, candidates: Vec<TargetCandidate>) -> Result<Target, TargetError> {
     if candidates.is_empty() {
         return Err(TargetError::NotFound(input.to_string()));
@@ -1307,10 +1361,10 @@ fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
 /// doc-scoped surfaces have always accepted. Every other form yields one
 /// candidate. The flag marks a HARD form: one that must exist, so a miss
 /// is a loud not-found rather than a fall-through to name resolution.
-fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
+fn path_references(vault: &Vault, input: &str) -> Vec<PathBuf> {
     let input_path = Path::new(input);
     if input_path.is_absolute() {
-        return vec![(input_path.to_path_buf(), true)];
+        return vec![input_path.to_path_buf()];
     }
     let explicit_relative = input.starts_with("./");
     let normalized = input.strip_prefix("./").unwrap_or(input);
@@ -1321,23 +1375,23 @@ fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
     if !docs_prefix.is_empty()
         && let Some(relative) = normalized.strip_prefix(docs_prefix.as_str())
     {
-        let mut candidates = vec![(vault.docs_dir().join(relative), true)];
+        let mut candidates = vec![vault.docs_dir().join(relative)];
         if Path::new(relative).extension().is_none() {
-            candidates.push((vault.docs_dir().join(format!("{relative}.md")), false));
+            candidates.push(vault.docs_dir().join(format!("{relative}.md")));
         }
         return candidates;
     }
     if let Some(relative) = normalized.strip_prefix("issues/") {
-        return vec![(vault.issues_dir().join(relative), true)];
+        return vec![vault.issues_dir().join(relative)];
     }
     if explicit_relative || normalized.contains('/') {
-        let mut candidates = vec![(vault.root.join(normalized), true)];
+        let mut candidates = vec![vault.root.join(normalized)];
         if explicit_relative {
-            candidates.push((vault.docs_dir().join(normalized), false));
+            candidates.push(vault.docs_dir().join(normalized));
             // `./<stem>` is the docs-relative name in path clothing: the
             // same address with or without its `.md` suffix.
             if Path::new(normalized).extension().is_none() {
-                candidates.push((vault.docs_dir().join(format!("{normalized}.md")), false));
+                candidates.push(vault.docs_dir().join(format!("{normalized}.md")));
             }
         }
         return candidates;
@@ -1346,7 +1400,7 @@ fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
         .extension()
         .is_some_and(|extension| extension == "md")
     {
-        return vec![(vault.docs_dir().join(normalized), false)];
+        return vec![vault.docs_dir().join(normalized)];
     }
     Vec::new()
 }
@@ -1364,11 +1418,6 @@ fn path_from_reference(vault: &Vault, input: &str) -> Result<PathBuf, TargetErro
         return Ok(vault.issues_dir().join(relative));
     }
     Err(TargetError::InvalidPath(input.to_string()))
-}
-
-fn is_hard_path_reference(input: &str) -> bool {
-    let path = Path::new(input);
-    path.is_absolute() || input.starts_with("./") || input.contains('/')
 }
 
 fn lookup_name(input: &str) -> String {

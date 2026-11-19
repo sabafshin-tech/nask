@@ -14788,7 +14788,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     write_doc(
         &dir,
         "titleless.md",
-        "---\nid: NASK-ab12\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
+        "---\nid: NASK-ab1200\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
     );
 
     // doc list --json: the title-less doc displays its first H1, never "".
@@ -14816,7 +14816,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     // doc show --json: same fallback.
     let show = nask()
         .current_dir(&dir)
-        .args(["doc", "show", "NASK-ab12", "--json"])
+        .args(["doc", "show", "NASK-ab1200", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -14835,7 +14835,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     write_doc(
         &dir,
         "titled.md",
-        "---\nid: NASK-ab13\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
+        "---\nid: NASK-ab1300\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
     );
     let list = nask()
         .current_dir(&dir)
@@ -14855,7 +14855,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     assert_eq!(arr.len(), 2, "{arr:?}");
     let titled = arr
         .iter()
-        .find(|doc| doc["id"] == "NASK-ab13")
+        .find(|doc| doc["id"] == "NASK-ab1300")
         .expect("titled doc listed");
     assert_eq!(
         titled["title"], "Frontmatter Title",
@@ -14863,7 +14863,7 @@ fn doc_list_and_show_json_display_h1_title_for_title_less_docs() {
     );
     let show = nask()
         .current_dir(&dir)
-        .args(["doc", "show", "NASK-ab13", "--json"])
+        .args(["doc", "show", "NASK-ab1300", "--json"])
         .output()
         .unwrap();
     assert!(

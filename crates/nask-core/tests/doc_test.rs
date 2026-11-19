@@ -1431,12 +1431,12 @@ fn write_text_on_a_complex_key_doc_preserves_the_frontmatter_block() {
     let vault = init_vault("complex-key-preserve");
     let path = vault.docs_dir().join("exotic.md");
     fs::create_dir_all(vault.docs_dir()).unwrap();
-    let block = "---\nid: \"NASK-fm01\"\ntitle: \"Exotic\"\ntype: \"doc\"\ncreated: \"2026-08-01T00:00:00Z\"\nupdated: \"2026-08-01T00:00:00Z\"\n? [a, b]: \"v\"\n---\n";
+    let block = "---\nid: \"NASK-fm0100\"\ntitle: \"Exotic\"\ntype: \"doc\"\ncreated: \"2026-08-01T00:00:00Z\"\nupdated: \"2026-08-01T00:00:00Z\"\n? [a, b]: \"v\"\n---\n";
     let text = format!("{block}\nold body\n");
     fs::write(&path, &text).unwrap();
 
     let new_text = format!("{block}\nnew body\n");
-    let updated = doc::write_doc_text(&vault, "NASK-fm01", &new_text).unwrap();
+    let updated = doc::write_doc_text(&vault, "NASK-fm0100", &new_text).unwrap();
     assert_eq!(updated.path, path);
     let after = fs::read_to_string(&path).unwrap();
     assert!(
