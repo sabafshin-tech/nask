@@ -2715,6 +2715,52 @@ fn markdown_view_serves_the_canonical_text_and_the_version_preimage() {
 }
 
 #[test]
+fn markdown_and_version_views_resolve_the_reference_once() {
+    // The cooked and token views carry the resolved target: a bare
+    // `x.md` reference names the same document every other view serves,
+    // including a doc in a subdirectory (the raw string is never
+    // re-resolved by a second resolver with different rules).
+    let vault = temp_vault("markdown-bare");
+    write_doc(&vault, "docs/sub/nested.md", &views_doc());
+
+    let full = read(
+        &vault,
+        "nested.md",
+        nask_core::unified::UnifiedReadOptions::default(),
+    )
+    .expect("full view accepts the bare .md form");
+    let expected_path = full.read.path;
+
+    let markdown = markdown_of(&vault, "nested.md");
+    assert_eq!(markdown.id.as_deref(), Some("NASK-rrrr00"));
+    assert_eq!(markdown.content, views_doc());
+    assert_eq!(
+        markdown.version,
+        nask_core::edit_batch::version_for(&markdown.content)
+    );
+
+    let version = match read_view(
+        &vault,
+        "nested.md",
+        ReadView::Version,
+        &ReadViewOptions::default(),
+    )
+    .expect("version view accepts the bare .md form")
+    {
+        nask_core::unified::ReadViewResult::Version(payload) => payload,
+        other => panic!("version payload expected, got {other:?}"),
+    };
+    assert_eq!(version.id.as_deref(), Some("NASK-rrrr00"));
+    assert_eq!(version.version, markdown.version);
+    assert!(
+        expected_path.ends_with("nested.md"),
+        "the full view names the nested file: {}",
+        expected_path.display()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn markdown_view_documents_the_raw_vs_canonical_divergence_on_a_hand_edited_issue() {
     // The served content is the version preimage — the canonical render —
     // not necessarily the raw file bytes: a hand-edited issue whose raw

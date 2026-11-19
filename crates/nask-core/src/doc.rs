@@ -93,6 +93,12 @@ pub enum DocError {
     /// No doc matches the id or path.
     #[error("doc not found: {0}")]
     NotFound(String),
+    /// The shared resolver could not name one document: the reference is
+    /// ambiguous (two documents share a stem or an id) or it resolves to
+    /// a target that is not a doc. The wrapped error carries every
+    /// candidate.
+    #[error(transparent)]
+    Resolve(crate::target::TargetError),
     /// A mutation precondition failed (the ONE policy seam,
     /// [`crate::mutation`]): the caller's version token was required and
     /// absent (`precondition_required`) or supplied and stale
@@ -631,6 +637,22 @@ pub fn create_doc_with_fields(
     Ok(Doc { path, doc })
 }
 
+impl From<crate::target::TargetError> for DocError {
+    fn from(error: crate::target::TargetError) -> Self {
+        match error {
+            crate::target::TargetError::Io(io) => Self::Io(io),
+            // The doc surface's contract: a path outside the docs tree, a
+            // parent traversal, or an unmatched name is a not-found — it
+            // never falls back to a different file.
+            crate::target::TargetError::NotFound(input)
+            | crate::target::TargetError::InvalidPath(input) => Self::NotFound(input),
+            other @ (crate::target::TargetError::Ambiguous { .. }
+            | crate::target::TargetError::WrongKind { .. }
+            | crate::target::TargetError::Source(_)) => Self::Resolve(other),
+        }
+    }
+}
+
 impl From<crate::ids::IdsError> for DocError {
     fn from(error: crate::ids::IdsError) -> Self {
         match error {
@@ -646,15 +668,36 @@ impl From<crate::ids::IdsError> for DocError {
 /// Read a doc by full path (under `docs_dir`), file stem, or frontmatter
 /// id.
 ///
-/// Paths outside `docs_dir` and parent-traversal paths are rejected.
+/// Resolution is the shared precedence ([`crate::target::resolve_doc`]),
+/// so every doc surface names the same file `read` names for the same
+/// reference, and a duplicate stem or a reference that resolves to an
+/// issue is a loud refusal rather than a different document. Paths
+/// outside `docs_dir` and parent-traversal paths are rejected.
 ///
 /// # Errors
 ///
-/// [`DocError::NotFound`] when nothing matches; [`DocError::Parse`] when
-/// a matching file does not parse; [`DocError::Io`] on filesystem errors.
+/// [`DocError::NotFound`] when nothing matches; [`DocError::Resolve`]
+/// when the reference is ambiguous or resolves to another kind;
+/// [`DocError::Parse`] when a matching file does not parse;
+/// [`DocError::Io`] on filesystem errors.
 pub fn read_doc(vault: &Vault, id_or_path: &str) -> Result<Doc, DocError> {
     let path = resolve_doc_path(vault, id_or_path)?;
     read_doc_file(&path)
+}
+
+/// Read a doc from an already-resolved path, without resolving again.
+///
+/// The read views carry a resolved [`crate::target::Target`]; this is the
+/// loader that turns its path into a [`Doc`] without a second trip
+/// through the resolver (and therefore without a second chance to name a
+/// different file).
+///
+/// # Errors
+///
+/// [`DocError::Parse`] when the file is not parseable Markdown;
+/// [`DocError::Io`] on filesystem errors.
+pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
+    read_doc_file(path)
 }
 
 /// Validate a caller-provided version against a document snapshot.
@@ -2485,8 +2528,8 @@ pub fn doc_rename_checked(
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
     // Step 1: validate the caller's version against the resolved doc.
-    // The read uses step-1 exact-path resolution so duplicate-stem
-    // aliasing binds to the file the caller named.
+    // Resolution is the shared precedence, so a duplicate stem is a loud
+    // ambiguity here rather than a rename of whichever file sorted first.
     let current = read_doc(vault, id_or_path)?;
     if expected_version.is_empty() {
         return Err(DocError::Precondition(
@@ -3575,63 +3618,37 @@ fn read_doc_file(path: &Path) -> Result<Doc, DocError> {
     })
 }
 
+/// Resolve a doc reference to a path.
+///
+/// The one shared precedence does the work ([`crate::target::resolve_doc`]):
+/// explicit path, live issue id, archived issue id, doc frontmatter id,
+/// then unique doc stem — followed by the doc-family filter, so a
+/// reference that resolves to an issue is refused by name rather than
+/// answered with a different file. Duplicate stems are a loud ambiguity
+/// naming both candidates.
+///
+/// The resolved path is returned in the vault's own spelling, so every
+/// caller keeps re-addressing the file exactly as the vault was
+/// discovered.
 fn resolve_doc_path(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
-    let docs = vault.docs_dir();
-    let input = Path::new(id_or_path);
+    let target = crate::target::resolve_doc(vault, id_or_path)?;
+    Ok(in_vault_spelling(vault, target.path()))
+}
 
-    // The help text advertises "path under docs/": normalize a leading
-    // `./` and the configured docs-root prefix so `docs/hello-world.md`,
-    // `./docs/hello-world.md`, `./hello-world.md` and `docs/hello-world`
-    // all resolve relative to the docs dir (under a custom `paths.docs`
-    // the vault-relative spelling, e.g. `notes/hello-world.md`, resolves
-    // the same way).
-    let normalized = strip_docs_prefix(vault, id_or_path);
-
-    // 1. Direct path: absolute, or relative under docs_dir. Parent
-    //    traversal and absolute paths outside docs_dir are rejected.
-    if !has_parent_component(Path::new(normalized)) {
-        let direct = if input.is_absolute() {
-            input.to_path_buf()
-        } else {
-            docs.join(normalized)
-        };
-        if direct.is_absolute() && direct.starts_with(&docs) && direct.is_file() {
-            // The lexical `starts_with` above is not enough —
-            // a symlinked directory inside the vault can point outside, so
-            // a path that looks like a doc (`docs/escape/x.md`) could
-            // resolve through the link and escape the root on write or
-            // rename. Canonicalize both sides and enforce containment
-            // (mirrors `is_importable_path`).
-            if let (Ok(canonical_docs), Ok(canonical)) =
-                (fs::canonicalize(&docs), fs::canonicalize(&direct))
-            {
-                if canonical.starts_with(&canonical_docs) {
-                    return Ok(direct);
-                }
-                return Err(DocError::NotFound(id_or_path.to_string()));
-            }
-            return Ok(direct);
-        }
+/// Re-express a canonical path under the vault root's own spelling.
+///
+/// [`crate::target::resolve`] canonicalizes every path it returns; the doc
+/// surfaces store and re-address the path they were discovered with, so
+/// the canonical prefix is mapped back onto `vault.root`.
+fn in_vault_spelling(vault: &Vault, path: &Path) -> PathBuf {
+    let Ok(canonical_root) = fs::canonicalize(&vault.root) else {
+        return path.to_path_buf();
+    };
+    let canonical_root = crate::target::normalize_verbatim(&canonical_root);
+    match path.strip_prefix(&canonical_root) {
+        Ok(relative) => vault.root.join(relative),
+        Err(_) => path.to_path_buf(),
     }
-
-    if !input.is_absolute() {
-        // 2. File stem match.
-        if let Some(path) = doc_paths(vault)?
-            .into_iter()
-            .find(|path| path.file_stem().is_some_and(|stem| stem == normalized))
-        {
-            return Ok(path);
-        }
-        // 3. Frontmatter id match.
-        for path in doc_paths(vault)? {
-            let doc = read_doc_file(&path)?;
-            if doc.field_str("id").as_deref() == Some(normalized) {
-                return Ok(path);
-            }
-        }
-    }
-
-    Err(DocError::NotFound(id_or_path.to_string()))
 }
 
 /// Strip a leading `./` and then the configured docs-root component from

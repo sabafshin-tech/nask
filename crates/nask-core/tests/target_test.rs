@@ -18,7 +18,7 @@ use nask_core::issue;
 use nask_core::target::{
     FieldClass, ManagedSection, ProtectedRangeKind, Target, TargetError, TargetKind,
     classify_field, classify_field_for, classify_section, protected_ranges, protected_ranges_for,
-    resolve, resolve_with_kind,
+    resolve, resolve_doc,
 };
 use nask_core::vault::Vault;
 
@@ -294,7 +294,7 @@ fn resolves_unimported_markdown_as_plain_target() {
 }
 
 #[test]
-fn reports_ambiguity_and_kind_resolves_cross_kind_match() {
+fn reports_ambiguity_and_a_doc_surface_refuses_it_too() {
     let vault = temp_vault("ambiguous");
     let imported = imported_doc(&vault, "Shared name");
     let imported_path = vault.docs_dir().join("nested").join("shared-name.md");
@@ -307,14 +307,144 @@ fn reports_ambiguity_and_kind_resolves_cross_kind_match() {
     let error = resolve(&vault, "shared-name").unwrap_err();
     assert!(matches!(error, TargetError::Ambiguous { .. }));
 
-    let imported_target =
-        resolve_with_kind(&vault, "shared-name", TargetKind::ImportedDoc).unwrap();
-    assert!(matches!(imported_target, Target::ImportedDoc { .. }));
-    assert_eq!(imported_target.path(), &imported_path);
+    // A doc-scoped surface resolves through the same order and then
+    // filters: it never re-orders the candidates to find a doc among
+    // them, so the shared stem stays loud.
+    let error = resolve_doc(&vault, "shared-name").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("nested/shared-name.md") && message.contains("plain/shared-name.md"),
+        "the ambiguity must name both candidates: {message}"
+    );
 
-    let plain_target = resolve_with_kind(&vault, "shared-name", TargetKind::PlainMarkdown).unwrap();
-    assert!(matches!(plain_target, Target::PlainMarkdown { .. }));
-    assert_eq!(plain_target.path(), &plain_path);
+    // An explicit path is a path: it addresses one file without
+    // consulting the stem.
+    let by_path = resolve_doc(&vault, "docs/nested/shared-name.md").unwrap();
+    assert_eq!(by_path.path(), &imported_path);
+}
+
+/// One name, one document: a doc frontmatter id outranks a file stem
+/// that happens to spell it, on the shared resolver and on the
+/// doc-scoped filter alike.
+#[test]
+fn a_doc_id_outranks_a_stem_that_spells_it() {
+    let vault = temp_vault("doc-id-over-stem");
+    let id_owner = imported_doc(&vault, "Id owner");
+    let id = id_owner.field_str("id").unwrap();
+    let stem_owner = imported_doc(&vault, "Stem owner");
+    let renamed = vault.docs_dir().join(format!("{id}.md"));
+    fs::rename(&stem_owner.path, &renamed).unwrap();
+
+    let target = resolve(&vault, &id).unwrap();
+    assert_eq!(target.path(), &id_owner.path, "the id owns the name");
+    let target = resolve_doc(&vault, &id).unwrap();
+    assert_eq!(target.path(), &id_owner.path, "the doc surface agrees");
+
+    // The explicit path still addresses the stem owner, which is the
+    // documented escape from the collision.
+    let by_path = resolve_doc(&vault, &format!("docs/{id}.md")).unwrap();
+    assert_eq!(by_path.path(), &renamed);
+}
+
+/// Two documents sharing a file stem are a loud ambiguity on the
+/// doc-scoped filter, with both candidates named.
+#[test]
+fn a_doc_surface_reports_duplicate_stems_loudly() {
+    let vault = temp_vault("doc-dup-stem");
+    let first = imported_doc(&vault, "Alpha note");
+    let second = imported_doc(&vault, "Beta note");
+    let nested = vault.docs_dir().join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let moved = nested.join("alpha-note.md");
+    fs::rename(&second.path, &moved).unwrap();
+    let stem = first
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    match resolve_doc(&vault, &stem).unwrap_err() {
+        TargetError::Ambiguous { candidates, .. } => {
+            assert_eq!(candidates.len(), 2, "both stems must be candidates");
+            assert!(
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.path == first.path)
+            );
+            assert!(candidates.iter().any(|candidate| candidate.path == moved));
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+}
+
+/// A doc stem that spells a live issue id is shadowed on every surface:
+/// the shared order ranks the issue first, and the doc-scoped filter
+/// refuses it by name instead of returning a different document.
+#[test]
+fn a_doc_surface_refuses_an_issue_that_shadows_a_doc_stem() {
+    let vault = temp_vault("issue-shadows-doc");
+    let issue = issue::create_issue(&vault, "Shadowing issue", None).unwrap();
+    let doc = imported_doc(&vault, "Shadowed doc");
+    let renamed = vault.docs_dir().join(format!("{}.md", issue.id));
+    fs::rename(&doc.path, &renamed).unwrap();
+
+    let target = resolve(&vault, &issue.id).unwrap();
+    assert!(matches!(target, Target::LiveIssue { .. }));
+
+    match resolve_doc(&vault, &issue.id).unwrap_err() {
+        TargetError::WrongKind { found, .. } => {
+            assert_eq!(found, TargetKind::LiveIssue);
+        }
+        other => panic!("expected WrongKind, got {other:?}"),
+    }
+    let message = resolve_doc(&vault, &issue.id).unwrap_err().to_string();
+    assert!(
+        message.contains(&issue.id) && message.contains("not a doc"),
+        "the refusal must name the issue it found: {message}"
+    );
+
+    // The document stays reachable by its own id and by path.
+    let by_id = resolve_doc(&vault, &doc.field_str("id").unwrap()).unwrap();
+    assert_eq!(by_id.path(), &renamed);
+    let by_path = resolve_doc(&vault, &format!("docs/{}.md", issue.id)).unwrap();
+    assert_eq!(by_path.path(), &renamed);
+}
+
+/// A unique stem and a unique id keep resolving, and an explicit path
+/// outranks both on the doc-scoped filter.
+#[test]
+fn a_doc_surface_keeps_unique_stems_ids_and_paths_working() {
+    let vault = temp_vault("doc-unique");
+    let created = imported_doc(&vault, "Unique note");
+    let id = created.field_str("id").unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    for form in [id, stem.clone(), format!("docs/{stem}.md")] {
+        let target = resolve_doc(&vault, &form).unwrap();
+        assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+
+    // A Markdown file outside the docs tree is not a doc: the plain
+    // target is refused by name rather than served by a doc surface.
+    let root_markdown = vault.root.join("notes.md");
+    fs::write(&root_markdown, "# Notes\n\nbody\n").unwrap();
+    let error = resolve_doc(&vault, "./notes.md").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TargetError::WrongKind {
+                found: TargetKind::PlainMarkdown,
+                ..
+            }
+        ),
+        "expected a wrong-kind refusal, got {error:?}"
+    );
 }
 
 /// `issue show` (via `issue::find_issue_path`) resolves a full slug-based

@@ -965,16 +965,18 @@ fn map_view(vault: &crate::vault::Vault, reference: &str) -> Result<ReadMapResul
 /// `Document::to_markdown()`, live and archived issues through
 /// `render_issue`, and plain Markdown serves its raw text; the served
 /// version is the SHA-256 of the served content, so the payload is
-/// self-binding. The read cache participates in `full`/`slice` alone,
-/// so this view never consults it and never stores a head.
+/// self-binding. The caller's reference is resolved ONCE (the dispatch's
+/// `Target`): the view loads the file that resolution named instead of
+/// re-resolving the raw string through a second resolver. The read cache
+/// participates in `full`/`slice` alone, so this view never consults it
+/// and never stores a head.
 fn markdown_view(
     vault: &crate::vault::Vault,
-    reference: &str,
+    target: &Target,
 ) -> Result<ReadMarkdownResult, ReadViewError> {
-    let target = crate::target::resolve(vault, reference)?;
     match target.kind() {
         TargetKind::ImportedDoc => {
-            let doc = crate::doc::read_doc(vault, reference)?;
+            let doc = crate::doc::read_doc_at(target.path())?;
             let content = doc.doc.to_markdown();
             let version = crate::edit_batch::version_for(&content);
             Ok(ReadMarkdownResult {
@@ -984,7 +986,7 @@ fn markdown_view(
             })
         }
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
-            let issue = crate::issue::read_issue(vault, reference)?;
+            let issue = read_target_issue(vault, target)?;
             let content = crate::issue::render_issue(&issue);
             let version = crate::edit_batch::version_for(&content);
             Ok(ReadMarkdownResult {
@@ -1005,6 +1007,17 @@ fn markdown_view(
     }
 }
 
+/// Read the issue a resolved target names — the live file, or the
+/// archived record by id — without resolving the caller's reference
+/// again.
+fn read_target_issue(
+    vault: &crate::vault::Vault,
+    target: &Target,
+) -> Result<crate::issue::Issue, crate::issue::IssueError> {
+    let id = target.identifier().unwrap_or_default();
+    crate::issue::read_issue(vault, id)
+}
+
 /// The `version` view: the bare token fetch — identity plus the current
 /// canonical version, at constant cost. The token is the cooked read's
 /// own (one canonical-version computation), with the document text
@@ -1012,9 +1025,9 @@ fn markdown_view(
 /// read cache.
 fn version_view(
     vault: &crate::vault::Vault,
-    reference: &str,
+    target: &Target,
 ) -> Result<ReadVersionResult, ReadViewError> {
-    let markdown = markdown_view(vault, reference)?;
+    let markdown = markdown_view(vault, target)?;
     Ok(ReadVersionResult {
         id: markdown.id,
         version: markdown.version,
@@ -2047,7 +2060,8 @@ fn read_view_inner(
         ensure_traversal_absent(view, options)?;
         ensure_absent(view, !options.refresh, "`refresh`")?;
         ensure_absent(view, !options.map_free, "`map_free`")?;
-        return markdown_view(vault, reference).map(ReadViewResult::Markdown);
+        let target = crate::target::resolve(vault, reference)?;
+        return markdown_view(vault, &target).map(ReadViewResult::Markdown);
     }
 
     // The bare version-token fetch: constant cost, no body, for every
@@ -2060,7 +2074,8 @@ fn read_view_inner(
         ensure_traversal_absent(view, options)?;
         ensure_absent(view, !options.refresh, "`refresh`")?;
         ensure_absent(view, !options.map_free, "`map_free`")?;
-        return version_view(vault, reference).map(ReadViewResult::Version);
+        let target = crate::target::resolve(vault, reference)?;
+        return version_view(vault, &target).map(ReadViewResult::Version);
     }
 
     // The structured views: resolve for the kind gate, then render
@@ -2152,7 +2167,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            meta_view(vault, &target).map(ReadViewResult::Meta)
+            meta_view(&target).map(ReadViewResult::Meta)
         }
         ReadView::Section => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2161,7 +2176,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            section_view(vault, reference, &target, &options.section).map(ReadViewResult::Section)
+            section_view(vault, &target, &options.section).map(ReadViewResult::Section)
         }
         ReadView::Table => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2169,8 +2184,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            table_view(vault, reference, &target, &options.section, options.rows)
-                .map(ReadViewResult::Table)
+            table_view(vault, &target, &options.section, options.rows).map(ReadViewResult::Table)
         }
         ReadView::Toc => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2180,7 +2194,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            toc_view(vault, reference).map(ReadViewResult::Toc)
+            toc_view(&target).map(ReadViewResult::Toc)
         }
         ReadView::Links => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2190,7 +2204,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            links_view(vault, reference, &target).map(ReadViewResult::Links)
+            links_view(vault, &target).map(ReadViewResult::Links)
         }
     }
 }
@@ -2306,11 +2320,11 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
 /// The caller passes the already-resolved target, so the kind branch
 /// rides the gate's resolution instead of resolving the reference a
 /// second time.
-fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResult, ReadViewError> {
+fn meta_view(target: &Target) -> Result<DocMetaResult, ReadViewError> {
     if let Target::LiveIssue { path, .. } = target {
         return issue_meta_view(path);
     }
-    let doc = crate::doc::read_doc(vault, &target.path().display().to_string())?;
+    let doc = crate::doc::read_doc_at(target.path())?;
     let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".into());
     let category = if doc_type == "research-note" {
         doc.field_str("category")
@@ -2406,12 +2420,11 @@ struct CanonicalText {
 /// the raw text).
 fn canonical_text(
     vault: &crate::vault::Vault,
-    reference: &str,
     target: &Target,
 ) -> Result<CanonicalText, ReadViewError> {
     match target.kind() {
         TargetKind::ImportedDoc => {
-            let doc = crate::doc::read_doc(vault, reference)?;
+            let doc = crate::doc::read_doc_at(target.path())?;
             Ok(CanonicalText {
                 id: doc.field_str("id"),
                 text: doc.doc.body.clone(),
@@ -2419,7 +2432,7 @@ fn canonical_text(
             })
         }
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
-            let issue = crate::issue::read_issue(vault, reference)?;
+            let issue = read_target_issue(vault, target)?;
             Ok(CanonicalText {
                 id: Some(issue.id.clone()),
                 text: crate::issue::render_issue(&issue),
@@ -2448,11 +2461,10 @@ fn canonical_text(
 /// kinds that own a managed span.
 fn section_view(
     vault: &crate::vault::Vault,
-    reference: &str,
     target: &Target,
     section: &[String],
 ) -> Result<DocSectionResult, ReadViewError> {
-    let canonical = canonical_text(vault, reference, target)?;
+    let canonical = canonical_text(vault, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
     let content = crate::edit_ops::section_read(
         &canonical.text,
@@ -2475,12 +2487,11 @@ fn section_view(
 /// the kinds that own a managed span.
 fn table_view(
     vault: &crate::vault::Vault,
-    reference: &str,
     target: &Target,
     section: &[String],
     rows: Option<(usize, usize)>,
 ) -> Result<DocTableResult, ReadViewError> {
-    let canonical = canonical_text(vault, reference, target)?;
+    let canonical = canonical_text(vault, target)?;
     let path: Vec<&str> = section.iter().map(String::as_str).collect();
     let all = crate::edit_ops::table_rows(
         &canonical.text,
@@ -2526,8 +2537,8 @@ fn table_view(
 
 /// Render the `toc` view over the heading readers (entries, rendered
 /// block, presence — the retired computation, unchanged).
-fn toc_view(vault: &crate::vault::Vault, reference: &str) -> Result<DocTocResult, ReadViewError> {
-    let doc = crate::doc::read_doc(vault, reference)?;
+fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
+    let doc = crate::doc::read_doc_at(target.path())?;
     let body = &doc.doc.body;
     let entries = crate::heading::toc_entries(body);
     let present = crate::parse::flat_headings(body).iter().any(|heading| {
@@ -2576,14 +2587,13 @@ fn toc_view(vault: &crate::vault::Vault, reference: &str) -> Result<DocTocResult
 /// neighborhood too.
 fn links_view(
     vault: &crate::vault::Vault,
-    reference: &str,
     target: &Target,
 ) -> Result<DocLinksResult, ReadViewError> {
     let cached = crate::graph::build_vault_graph_cached(vault)?;
     let graph = cached.graph;
     match target.kind() {
         TargetKind::ArchivedIssue => {
-            let issue = crate::issue::read_issue(vault, reference)?;
+            let issue = read_target_issue(vault, target)?;
             let path = crate::graph::archived_node_path(vault, &issue.id);
             Ok(DocLinksResult {
                 id: issue.id.clone(),
@@ -2596,7 +2606,7 @@ fn links_view(
             })
         }
         TargetKind::LiveIssue => {
-            let issue = crate::issue::read_issue(vault, reference)?;
+            let issue = read_target_issue(vault, target)?;
             let path = path_key(vault, target.path());
             Ok(DocLinksResult {
                 id: issue.id.clone(),
@@ -2609,7 +2619,7 @@ fn links_view(
             })
         }
         _ => {
-            let doc = crate::doc::read_doc(vault, reference)?;
+            let doc = crate::doc::read_doc_at(target.path())?;
             let path = path_key(vault, &doc.path);
             Ok(DocLinksResult {
                 id: doc.field_str("id").unwrap_or_default(),
@@ -5186,20 +5196,6 @@ fn anchor_recovery_text(error: &LineEditError) -> String {
     }
     let _ = write!(text, " — {}", suggestion.next_action);
     text
-}
-
-/// Resolve a target reference with an explicit kind filter (the escape
-/// hatch for a basename shared by an imported doc and a plain file).
-///
-/// # Errors
-///
-/// The same errors as [`crate::target::resolve_with_kind`].
-pub fn resolve_with_kind(
-    vault: &crate::vault::Vault,
-    reference: &str,
-    kind: TargetKind,
-) -> Result<Target, TargetError> {
-    crate::target::resolve_with_kind(vault, reference, kind)
 }
 
 /// The canonical path of a resolved target.

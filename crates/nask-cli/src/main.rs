@@ -2227,9 +2227,16 @@ fn cmd_doc_line(command: DocLineCommands) -> anyhow::Result<()> {
 /// missing doc via the JSON fields (`orphans: true` vs no output).
 fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
-    let Ok(doc) = doc::read_doc(&vault, id) else {
-        eprintln!("doc {id}: not found");
-        std::process::exit(1);
+    // A missing doc is the links family's clean negative (exit 1); every
+    // other resolution failure — an ambiguous stem, a reference that
+    // names an issue — is an error and must reach the user intact.
+    let doc = match doc::read_doc(&vault, id) {
+        Ok(doc) => doc,
+        Err(doc::DocError::NotFound(_)) => {
+            eprintln!("doc {id}: not found");
+            std::process::exit(1);
+        }
+        Err(error) => return Err(error.into()),
     };
     // Read surface: the policy-governed graph cache serves this —
     // unchanged vaults skip the re-scan + re-parse.

@@ -5,8 +5,11 @@
 //!
 //! A [`Target`] is the stable core-library representation used by later read
 //! and edit operations. Resolution is deliberately separate from the CLI and
-//! MCP layers: it searches live issues first, then archived issues, imported
-//! docs, and finally plain Markdown, while making same-rank collisions loud.
+//! MCP layers: one precedence serves every surface — explicit path, live
+//! issue id, archived issue id, doc frontmatter id, unique doc stem — and
+//! same-rank collisions are loud. [`resolve_doc`] is the same order for a
+//! surface that serves documents, refusing a resolution of another kind by
+//! name instead of ranking a different candidate first.
 //! The registry in this module is also the single policy surface for fields
 //! and body sections that generic editors must not mutate.
 
@@ -93,6 +96,18 @@ impl TargetKind {
             Self::LiveIssue => "issue",
             Self::ArchivedIssue => "archived",
             Self::PlainMarkdown => "plain",
+        }
+    }
+
+    /// The user-facing noun phrase for this kind, used by the refusals
+    /// that name what a reference actually resolved to.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::ImportedDoc => "a doc",
+            Self::LiveIssue => "a live issue",
+            Self::ArchivedIssue => "an archived issue",
+            Self::PlainMarkdown => "a plain Markdown file",
         }
     }
 }
@@ -189,17 +204,45 @@ pub enum TargetError {
     /// No target matched the input.
     #[error("target not found: {0}")]
     NotFound(String),
-    /// More than one same-rank target matched the input.
-    #[error("ambiguous target {input:?}: {candidates:?}")]
+    /// More than one same-rank target matched the input. Every candidate
+    /// is named in deterministic path order, so the caller can address
+    /// one explicitly.
+    #[error("ambiguous target {input:?}: {}", candidate_list(candidates))]
     Ambiguous {
         /// The original user input.
         input: String,
         /// Matching candidates in deterministic path order.
         candidates: Vec<TargetCandidate>,
     },
+    /// The input resolved, but not to a doc. A doc-scoped surface
+    /// resolves through the shared precedence and then refuses by name;
+    /// it never re-orders the candidates to find one of its own kind.
+    #[error("{input:?} resolves to {}, not a doc: {}", found.describe(), path.display())]
+    WrongKind {
+        /// The original user input.
+        input: String,
+        /// The kind the input actually resolved to.
+        found: TargetKind,
+        /// The resolved path, vault-relative when it could be expressed
+        /// that way.
+        path: PathBuf,
+    },
     /// A source document could not be classified safely.
     #[error("target source error: {0}")]
     Source(String),
+}
+
+/// Render candidates as `path (id)` entries, comma-separated, in the
+/// deterministic order the resolver produced.
+fn candidate_list(candidates: &[TargetCandidate]) -> String {
+    candidates
+        .iter()
+        .map(|candidate| match &candidate.identifier {
+            Some(identifier) => format!("{} ({identifier})", candidate.path.display()),
+            None => candidate.path.display().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The class of a frontmatter field for generic read/edit operations.
@@ -288,10 +331,10 @@ impl ProtectedRange {
 
 /// Resolve an input using the shared deterministic precedence rules.
 ///
-/// Explicit paths are resolved first. For non-path inputs the issue registry
-/// wins (live Markdown before archive records), then imported docs by id or
-/// stem, then unimported Markdown by stem. Same-rank candidates are rejected
-/// instead of depending on filesystem iteration order.
+/// The one precedence, applied by every surface: an explicit path, then a
+/// live issue id, then an archived issue id, then a doc frontmatter id,
+/// then a unique doc stem. Same-rank candidates are rejected instead of
+/// depending on filesystem iteration order.
 ///
 /// # Errors
 ///
@@ -299,25 +342,87 @@ impl ProtectedRange {
 /// [`TargetError::Ambiguous`] for same-rank collisions, and
 /// [`TargetError::NotFound`] when no target exists.
 pub fn resolve(vault: &Vault, input: &str) -> Result<Target, TargetError> {
-    resolve_internal(vault, input, None)
+    validate_input(input)?;
+    let imported = imported_docs(vault)?;
+
+    if let Some(target) = resolve_direct_path(vault, input, &imported)? {
+        return Ok(target);
+    }
+
+    let hard_path = is_hard_path_reference(input);
+    let needle = lookup_name(input);
+    if needle.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+
+    let candidates = live_issue_candidates(vault, &needle)?;
+    if !candidates.is_empty() {
+        return finish_candidates(input, candidates);
+    }
+    let candidates = archived_issue_candidates(vault, &needle, None)?;
+    if !candidates.is_empty() {
+        return finish_candidates(input, candidates);
+    }
+    let candidates = doc_candidates(&imported, &needle);
+    if hard_path && candidates.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+    finish_candidates(input, candidates)
 }
 
-/// Resolve an input while restricting the result to one explicit kind.
+/// Resolve an input for a surface that serves documents.
 ///
-/// This is the escape hatch for a basename shared by an imported doc and a
-/// plain Markdown file, or for callers that already know they address an
-/// issue/archive target.
+/// The shared precedence runs unchanged; the resolution must then be a
+/// doc — an imported doc, or plain Markdown under the docs tree. Anything
+/// else is refused by name ([`TargetError::WrongKind`]), never re-ordered
+/// into a different file: a surface that serves one kind filters the
+/// resolution, it does not rank candidates of its own kind first.
 ///
 /// # Errors
 ///
-/// Returns the same errors as [`resolve`], with candidates outside `kind`
-/// ignored.
-pub fn resolve_with_kind(
-    vault: &Vault,
-    input: &str,
-    kind: TargetKind,
-) -> Result<Target, TargetError> {
-    resolve_internal(vault, input, Some(kind))
+/// The errors of [`resolve`], plus [`TargetError::WrongKind`] when the
+/// input resolves to an issue or to Markdown outside the docs tree.
+pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
+    let target = resolve(vault, input)?;
+    if is_doc_target(vault, &target) {
+        return Ok(target);
+    }
+    Err(TargetError::WrongKind {
+        input: input.to_string(),
+        found: target.kind(),
+        path: vault_relative(vault, target.path()),
+    })
+}
+
+/// Whether a resolved target belongs to the doc family: an imported doc,
+/// or plain Markdown inside the docs tree.
+fn is_doc_target(vault: &Vault, target: &Target) -> bool {
+    match target.kind() {
+        TargetKind::ImportedDoc => true,
+        TargetKind::PlainMarkdown => {
+            // The target path is canonical; compare against the docs
+            // tree's canonical form so a symlinked root does not defeat
+            // the containment test.
+            let docs = fs::canonicalize(vault.docs_dir())
+                .map_or_else(|_| vault.docs_dir(), |path| normalize_verbatim(&path));
+            target.path().starts_with(&docs)
+        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => false,
+    }
+}
+
+/// The vault-relative form of a path, for user-facing messages.
+fn vault_relative(vault: &Vault, path: &Path) -> PathBuf {
+    match (
+        fs::canonicalize(&vault.root),
+        path.strip_prefix(&vault.root),
+    ) {
+        (_, Ok(relative)) => relative.to_path_buf(),
+        (Ok(root), Err(_)) => path
+            .strip_prefix(&root)
+            .map_or_else(|_| path.to_path_buf(), Path::to_path_buf),
+        (Err(_), Err(_)) => path.to_path_buf(),
+    }
 }
 
 /// Classify a field using the static shared registry.
@@ -607,57 +712,10 @@ fn normalize_frontmatter_key(raw_name: &str) -> String {
         .unwrap_or_else(|| raw_name.to_string())
 }
 
-fn resolve_internal(
-    vault: &Vault,
-    input: &str,
-    requested_kind: Option<TargetKind>,
-) -> Result<Target, TargetError> {
-    validate_input(input)?;
-    let imported = imported_docs(vault)?;
-
-    if let Some(target) = resolve_direct_path(vault, input, &imported, requested_kind)? {
-        return Ok(target);
-    }
-
-    let hard_path = is_hard_path_reference(input);
-    let needle = lookup_name(input);
-    if needle.is_empty() {
-        return Err(TargetError::NotFound(input.to_string()));
-    }
-
-    if requested_kind.is_none() || requested_kind == Some(TargetKind::LiveIssue) {
-        let candidates = live_issue_candidates(vault, &needle)?;
-        if !candidates.is_empty() {
-            return finish_candidates(input, candidates);
-        }
-    }
-    if requested_kind.is_none() || requested_kind == Some(TargetKind::ArchivedIssue) {
-        let archive_candidates = archived_issue_candidates(vault, &needle, None)?;
-        if !archive_candidates.is_empty() {
-            return finish_candidates(input, archive_candidates);
-        }
-    }
-    let mut candidates = Vec::new();
-    if requested_kind.is_none()
-        || matches!(
-            requested_kind,
-            Some(TargetKind::ImportedDoc | TargetKind::PlainMarkdown)
-        )
-    {
-        candidates.extend(doc_candidates(&imported, &needle, requested_kind));
-    }
-
-    if hard_path && candidates.is_empty() {
-        return Err(TargetError::NotFound(input.to_string()));
-    }
-    finish_candidates(input, candidates)
-}
-
 fn resolve_direct_path(
     vault: &Vault,
     input: &str,
     imported: &ImportedDocs,
-    requested_kind: Option<TargetKind>,
 ) -> Result<Option<Target>, TargetError> {
     if let Some((archive_input, id)) = input.split_once('#')
         && std::path::Path::new(archive_input)
@@ -674,36 +732,35 @@ fn resolve_direct_path(
             return Err(TargetError::NotFound(input.to_string()));
         }
         let matches = archived_issue_candidates(vault, id, Some(&archive_path))?;
-        return finish_optional(input, matches, requested_kind);
+        return finish_candidates(input, matches).map(Some);
     }
-    let Some((candidate, hard_path)) = path_reference(vault, input) else {
-        return Ok(None);
-    };
-    validate_lexical_path(vault, &candidate)?;
-    if !candidate.exists() {
-        if hard_path {
-            return Err(TargetError::NotFound(input.to_string()));
+    // A reference can name more than one explicit path (a `./`-qualified
+    // name is vault-root-relative first and docs-relative second); the
+    // first existing candidate wins, and a hard form that exists nowhere
+    // is a loud not-found rather than a name lookup.
+    let mut hard_path = false;
+    for (candidate, hard) in path_references(vault, input) {
+        hard_path |= hard;
+        validate_lexical_path(vault, &candidate)?;
+        if !candidate.exists() {
+            continue;
         }
-        return Ok(None);
-    }
-    let canonical = canonical_target_path(vault, &candidate, false)?;
-    if !canonical.is_file() {
-        if hard_path {
-            return Err(TargetError::NotFound(input.to_string()));
+        let canonical = canonical_target_path(vault, &candidate, false)?;
+        if !canonical.is_file() {
+            continue;
         }
-        return Ok(None);
+        if canonical
+            .extension()
+            .is_none_or(|extension| extension != "md")
+        {
+            continue;
+        }
+        return Ok(Some(target_from_markdown_path(vault, &canonical, imported)));
     }
-    if canonical
-        .extension()
-        .is_none_or(|extension| extension != "md")
-    {
-        return Ok(None);
-    }
-    let target = target_from_markdown_path(vault, &canonical, imported);
-    if requested_kind.is_some_and(|kind| kind != target.kind()) {
+    if hard_path {
         return Err(TargetError::NotFound(input.to_string()));
     }
-    Ok(Some(target))
+    Ok(None)
 }
 
 fn target_from_markdown_path(vault: &Vault, path: &Path, imported: &ImportedDocs) -> Target {
@@ -939,41 +996,36 @@ fn last_archive_record(path: &Path, id: &str) -> Result<Option<issue::Issue>, Ta
         .map_err(|error| TargetError::Io(std::io::Error::other(error.to_string())))
 }
 
-fn doc_candidates(
-    imported: &ImportedDocs,
-    needle: &str,
-    requested_kind: Option<TargetKind>,
-) -> Vec<TargetCandidate> {
-    let mut candidates = Vec::new();
-    if requested_kind.is_none() || requested_kind == Some(TargetKind::ImportedDoc) {
-        for (path, id) in &imported.ids {
-            if id == needle {
-                candidates.push(TargetCandidate {
-                    kind: TargetKind::ImportedDoc,
-                    path: path.clone(),
-                    identifier: Some(id.clone()),
-                });
-            }
-        }
-    }
-    if candidates.is_empty()
-        && (requested_kind.is_none() || requested_kind == Some(TargetKind::ImportedDoc))
-    {
-        for (path, id) in &imported.ids {
-            if path.file_stem().and_then(|stem| stem.to_str()) == Some(needle) {
-                candidates.push(TargetCandidate {
-                    kind: TargetKind::ImportedDoc,
-                    path: path.clone(),
-                    identifier: Some(id.clone()),
-                });
-            }
-        }
-    }
-    if (requested_kind.is_none() || requested_kind == Some(TargetKind::PlainMarkdown))
-        && !candidates.iter().any(|candidate| {
-            candidate.kind == TargetKind::ImportedDoc
-                && candidate.identifier.as_deref() == Some(needle)
+/// The doc-family candidates of a name: a doc frontmatter id outranks a
+/// stem, and a stem only competes when no id matched. Every same-rank
+/// match is kept, so a duplicate stem is ambiguous rather than a pick.
+fn doc_candidates(imported: &ImportedDocs, needle: &str) -> Vec<TargetCandidate> {
+    let mut candidates: Vec<TargetCandidate> = imported
+        .ids
+        .iter()
+        .filter(|(_, id)| id.as_str() == needle)
+        .map(|(path, id)| TargetCandidate {
+            kind: TargetKind::ImportedDoc,
+            path: path.clone(),
+            identifier: Some(id.clone()),
         })
+        .collect();
+    if candidates.is_empty() {
+        candidates.extend(
+            imported
+                .ids
+                .iter()
+                .filter(|(path, _)| path.file_stem().and_then(|stem| stem.to_str()) == Some(needle))
+                .map(|(path, id)| TargetCandidate {
+                    kind: TargetKind::ImportedDoc,
+                    path: path.clone(),
+                    identifier: Some(id.clone()),
+                }),
+        );
+    }
+    if !candidates
+        .iter()
+        .any(|candidate| candidate.identifier.as_deref() == Some(needle))
     {
         let plain_candidates: Vec<TargetCandidate> = imported
             .plain_paths
@@ -1005,29 +1057,6 @@ fn finish_candidates(input: &str, candidates: Vec<TargetCandidate>) -> Result<Ta
         return Err(TargetError::NotFound(input.to_string()));
     };
     candidate_to_target(candidate)
-}
-
-fn finish_optional(
-    input: &str,
-    candidates: Vec<TargetCandidate>,
-    requested_kind: Option<TargetKind>,
-) -> Result<Option<Target>, TargetError> {
-    if candidates.is_empty() {
-        return Err(TargetError::NotFound(input.to_string()));
-    }
-    if candidates.len() > 1 {
-        return Err(TargetError::Ambiguous {
-            input: input.to_string(),
-            candidates,
-        });
-    }
-    let candidate = candidates.into_iter().next();
-    match candidate {
-        Some(candidate) if requested_kind.is_none_or(|kind| kind == candidate.kind) => {
-            candidate_to_target(candidate).map(Some)
-        }
-        _ => Err(TargetError::NotFound(input.to_string())),
-    }
 }
 
 fn candidate_to_target(candidate: TargetCandidate) -> Result<Target, TargetError> {
@@ -1222,29 +1251,47 @@ fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
     })
 }
 
-fn path_reference(vault: &Vault, input: &str) -> Option<(PathBuf, bool)> {
+/// The explicit-path candidates of a reference, in precedence order.
+///
+/// A `./`-qualified name is vault-root-relative first; when no file
+/// exists there it also names the docs tree, which is the form the
+/// doc-scoped surfaces have always accepted. Every other form yields one
+/// candidate. The flag marks a HARD form: one that must exist, so a miss
+/// is a loud not-found rather than a fall-through to name resolution.
+fn path_references(vault: &Vault, input: &str) -> Vec<(PathBuf, bool)> {
     let input_path = Path::new(input);
     if input_path.is_absolute() {
-        return Some((input_path.to_path_buf(), true));
+        return vec![(input_path.to_path_buf(), true)];
     }
     let explicit_relative = input.starts_with("./");
     let normalized = input.strip_prefix("./").unwrap_or(input);
     if let Some(relative) = normalized.strip_prefix("docs/") {
-        return Some((vault.docs_dir().join(relative), true));
+        let mut candidates = vec![(vault.docs_dir().join(relative), true)];
+        // A docs-tree path may omit the `.md` suffix: the docs surfaces
+        // advertise the path-under-docs form, and a file name is the
+        // same address with or without its extension.
+        if Path::new(relative).extension().is_none() {
+            candidates.push((vault.docs_dir().join(format!("{relative}.md")), false));
+        }
+        return candidates;
     }
     if let Some(relative) = normalized.strip_prefix("issues/") {
-        return Some((vault.issues_dir().join(relative), true));
+        return vec![(vault.issues_dir().join(relative), true)];
     }
     if explicit_relative || normalized.contains('/') {
-        return Some((vault.root.join(normalized), true));
+        let mut candidates = vec![(vault.root.join(normalized), true)];
+        if explicit_relative {
+            candidates.push((vault.docs_dir().join(normalized), false));
+        }
+        return candidates;
     }
     if std::path::Path::new(normalized)
         .extension()
         .is_some_and(|extension| extension == "md")
     {
-        return Some((vault.docs_dir().join(normalized), false));
+        return vec![(vault.docs_dir().join(normalized), false)];
     }
-    None
+    Vec::new()
 }
 
 fn path_from_reference(vault: &Vault, input: &str) -> Result<PathBuf, TargetError> {

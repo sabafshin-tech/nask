@@ -764,50 +764,56 @@ fn checked_structural_doc_writes_require_current_version() {
 }
 
 #[test]
-fn checked_structural_doc_write_uses_exact_path_for_duplicate_stems() {
-    // write_doc_body_checked must thread the resolved `current.path` into
-    // the inner writer: re-resolving the caller's alias inside the inner
-    // writer would let the outer-validated version and the inner-locked
-    // target bind to different files under duplicate-stem aliasing or
-    // concurrent path changes. This regression calls
-    // `write_doc_body_checked` with the bare alias `"same-stem"` (not the
-    // resolved path) so the alias-binding path is exercised: re-introduced
-    // alias re-resolution inside the inner writer surfaces here as either
-    // a wrong-file write (sibling touched) or a false stale-version error
-    // against the sibling.
+fn checked_structural_doc_write_refuses_a_duplicate_stem_and_binds_the_exact_path() {
+    // Two docs sharing a stem are a loud ambiguity, so no alias can drive
+    // a checked write at all: the call is refused before anything is
+    // written. The write seam then threads the resolved `current.path`
+    // into the inner writer, so an explicit path binds the outer-validated
+    // version and the inner-locked target to the same file.
     let vault = init_vault("checked-structural-exact-path");
     let alpha =
         doc::create_doc_with(&vault, "research-note", "Same Stem", None, Some("alpha")).unwrap();
     let beta =
         doc::create_doc_with(&vault, "research-note", "Same Stem", None, Some("beta")).unwrap();
-    let resolved = doc::read_doc(&vault, "same-stem").unwrap();
-    let sibling_path = if resolved.path == alpha.path {
-        beta.path
-    } else {
-        alpha.path
-    };
-    let sibling_before = fs::read_to_string(&sibling_path).unwrap();
+    let alpha_before = fs::read_to_string(&alpha.path).unwrap();
+    let beta_before = fs::read_to_string(&beta.path).unwrap();
+
+    let ambiguous = doc::write_doc_body_checked(&vault, "same-stem", "deadbeef", "body")
+        .expect_err("a duplicate stem cannot drive a write");
+    assert!(
+        matches!(
+            ambiguous,
+            DocError::Resolve(nask_core::target::TargetError::Ambiguous { .. })
+        ),
+        "expected a loud ambiguity, got {ambiguous:?}"
+    );
+    assert_eq!(fs::read_to_string(&alpha.path).unwrap(), alpha_before);
+    assert_eq!(fs::read_to_string(&beta.path).unwrap(), beta_before);
+
+    // An explicit path is a path: the checked write lands there and leaves
+    // the sibling byte-identical.
+    let resolved = doc::read_doc(&vault, &alpha.path.display().to_string()).unwrap();
     let resolved_version = resolved.version();
     let body = format!(
         "{}\n\n## Exact path marker\n\nresolved\n",
         resolved.doc.body
     );
+    let written = doc::write_doc_body_checked(
+        &vault,
+        &alpha.path.display().to_string(),
+        &resolved_version,
+        &body,
+    )
+    .expect("checked structural write by exact path");
 
-    let written = doc::write_doc_body_checked(&vault, "same-stem", &resolved_version, &body)
-        .expect("checked structural write with alias");
-
-    assert_eq!(written.path, resolved.path);
-    assert_eq!(
-        written.version(),
-        doc::read_doc(&vault, "same-stem").unwrap().version()
-    );
+    assert_eq!(written.path, alpha.path);
     assert_ne!(written.version(), resolved_version);
     assert!(
-        fs::read_to_string(&resolved.path)
+        fs::read_to_string(&alpha.path)
             .unwrap()
             .contains("## Exact path marker")
     );
-    assert_eq!(fs::read_to_string(&sibling_path).unwrap(), sibling_before);
+    assert_eq!(fs::read_to_string(&beta.path).unwrap(), beta_before);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -1788,6 +1794,72 @@ fn read_by_path_stem_and_id() {
     // By frontmatter id.
     let via_id = doc::read_doc(&vault, &id).unwrap();
     assert_eq!(via_id.path, created.path);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// One precedence for every doc reader: an id outranks a stem that
+/// spells it, so `doc show` and `read` name the same file.
+#[test]
+fn read_by_id_outranks_a_stem_that_spells_the_id() {
+    let vault = init_vault("read-id-over-stem");
+    let id_owner = doc::create_doc(&vault, "doc", "Id owner", None).unwrap();
+    let id = id_owner.field_str("id").unwrap();
+    let stem_owner = doc::create_doc(&vault, "doc", "Stem owner", None).unwrap();
+    let renamed = vault.docs_dir().join(format!("{id}.md"));
+    fs::rename(&stem_owner.path, &renamed).unwrap();
+
+    let read = doc::read_doc(&vault, &id).unwrap();
+    assert_eq!(read.path, id_owner.path, "the id owns the name");
+
+    // The explicit path addresses the stem owner — the escape from the
+    // collision, and never a different answer than `read` gives for the
+    // same path.
+    let by_path = doc::read_doc(&vault, &renamed.display().to_string()).unwrap();
+    assert_eq!(by_path.path, renamed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Two docs sharing a stem are a loud ambiguity on the doc readers, with
+/// both candidates named — never a first-match pick.
+#[test]
+fn read_reports_duplicate_stems_loudly() {
+    let vault = init_vault("read-dup-stem");
+    let first = doc::create_doc(&vault, "doc", "Alpha note", None).unwrap();
+    let second = doc::create_doc(&vault, "doc", "Beta note", None).unwrap();
+    let nested = vault.docs_dir().join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let moved = nested.join("alpha-note.md");
+    fs::rename(&second.path, &moved).unwrap();
+
+    let error = doc::read_doc(&vault, "alpha-note").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("ambiguous"),
+        "the ambiguity must be named: {message}"
+    );
+    assert!(
+        message.contains(&first.path.display().to_string())
+            && message.contains(&moved.display().to_string()),
+        "the error must name both candidates: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A bare `x.md` reference resolves the same way as the stem form, so a
+/// doc in a subdirectory is readable through it.
+#[test]
+fn read_accepts_a_bare_md_reference_in_a_subdirectory() {
+    let vault = init_vault("read-bare-md");
+    let created = doc::create_doc(&vault, "doc", "Nested note", None).unwrap();
+    let nested = vault.docs_dir().join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let moved = nested.join("nested-note.md");
+    fs::rename(&created.path, &moved).unwrap();
+
+    for form in ["nested-note", "nested-note.md", "docs/sub/nested-note.md"] {
+        let read = doc::read_doc(&vault, form).unwrap();
+        assert_eq!(read.path, moved, "form {form:?}");
+    }
     fs::remove_dir_all(&vault.root).ok();
 }
 
