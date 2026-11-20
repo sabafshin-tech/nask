@@ -57,6 +57,15 @@ fn init_vault(name: &str) -> Vault {
     Vault::init(&dir, "NASK").unwrap()
 }
 
+/// One string frontmatter field, or an empty string when absent.
+fn fm_str(frontmatter: &serde_yaml::Mapping, key: &str) -> String {
+    frontmatter
+        .get(Value::String(key.to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn write_doc_sections_config(vault: &Vault, block: &str) {
     let text = format!(
         "version: \"1\"\nprefix: {}\nstatus_fsm: false\n{block}\n",
@@ -2131,6 +2140,130 @@ fn doctor_flags_two_live_issues_sharing_an_id() {
         "the finding names both files: {:?}",
         check.lines
     );
+}
+
+/// Two documents claiming one LIVE issue id are both re-minted by the
+/// collision repair, and one fix run must end healthy: the id this run
+/// removed cannot still be reported as a document duplicate, or a clean
+/// vault would fail its own repair run.
+#[test]
+fn doctor_fix_of_two_documents_sharing_an_issue_id_ends_healthy() {
+    let vault = init_vault("doc-issue-id-duplicate");
+    // Settle the scaffold first, so the only findings in the measured run
+    // are the seeded collision and whatever it repairs.
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    let issue = issue::create_issue(&vault, "Colliding issue", None).unwrap();
+    for title in ["First claimant", "Second claimant"] {
+        let created = doc::create_doc(&vault, "doc", title, None).unwrap();
+        let text = fs::read_to_string(&created.path).unwrap();
+        let collided = parse::set_frontmatter_key(&text, "id", issue.id.as_str()).unwrap();
+        fs::write(&created.path, collided).unwrap();
+    }
+    nask_core::index::build(&vault).unwrap();
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(
+        fixed.healthy,
+        "one fix run must leave the vault clean: {:?}",
+        fixed.events
+    );
+    let duplicates = fixed
+        .events
+        .iter()
+        .find(|event| event.id == "doc-id-duplicates")
+        .expect("the duplicate check always reports");
+    assert!(
+        matches!(
+            duplicates.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the repaired id is not a duplicate: {duplicates:?}"
+    );
+    assert!(
+        !duplicates
+            .lines
+            .iter()
+            .any(|line| line.contains("[ID-DUPLICATE]")),
+        "no duplicate row for the id the run removed: {:?}",
+        duplicates.lines
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A document whose non-contract id equals a non-contract issue
+/// frontmatter id is repaired once: the collision repair owns the id, so
+/// the format check cannot re-mint the same file again and print a second
+/// line naming an id the file no longer holds.
+#[test]
+fn doctor_fix_repairs_a_non_contract_collision_once() {
+    let vault = init_vault("doc-issue-noncontract");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    // A hand-edited issue carrying a non-contract id, and a document with
+    // the same id: the collision repair is the one that runs first.
+    let issue = issue::create_issue(&vault, "Hand id issue", None).unwrap();
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    let issue_text = fs::read_to_string(&issue_path).unwrap();
+    let hand_edited = parse::set_frontmatter_key(&issue_text, "id", "alpha-note").unwrap();
+    fs::write(&issue_path, &hand_edited).unwrap();
+    let created = doc::create_doc(&vault, "doc", "Colliding doc", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    let collided = parse::set_frontmatter_key(&text, "id", "alpha-note").unwrap();
+    fs::write(&created.path, collided).unwrap();
+    nask_core::index::build(&vault).unwrap();
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    let repairs: Vec<&str> = fixed
+        .events
+        .iter()
+        .flat_map(|event| event.lines.iter())
+        .filter(|line| line.contains("re-generated") && line.contains("colliding-doc.md"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        repairs.len(),
+        1,
+        "one repair, one file, one line: {repairs:?}"
+    );
+    assert!(repairs[0].contains("alpha-note"), "{repairs:?}");
+
+    let after = fs::read_to_string(&created.path).unwrap();
+    let parsed = parse::Document::parse(&after).unwrap();
+    let frontmatter = parsed.frontmatter.as_ref().expect("frontmatter present");
+    let fresh = fm_str(frontmatter, "id");
+    assert!(
+        fresh.strip_prefix("NASK-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
+        "the document holds a contract id after the run: {fresh:?}"
+    );
+    assert!(
+        repairs[0].contains(&fresh),
+        "the repair line names the id the file holds: {repairs:?}"
+    );
+
+    // The issue side never moves, contract-shaped or not.
+    let issue_after = parse::Document::parse(&fs::read_to_string(&issue_path).unwrap()).unwrap();
+    assert_eq!(
+        fm_str(
+            issue_after
+                .frontmatter
+                .as_ref()
+                .expect("frontmatter present"),
+            "id"
+        ),
+        "alpha-note",
+        "the issue keeps its id"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// A product doc whose frontmatter id was replaced by a hand-written one
