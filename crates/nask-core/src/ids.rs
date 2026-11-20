@@ -137,10 +137,11 @@ fn base36_u128(mut n: u128, width: usize) -> String {
 /// collector is the whole guarantee.
 ///
 /// The check is deliberately best-effort over *content*: a record that
-/// fails to parse carries no id to collide with, and `doctor` is the
-/// authority on malformed documents. An unreadable file is loud — a
-/// collision it hides would be silent, and that is the failure this
-/// collector exists to prevent.
+/// fails to parse, or that cannot be read at all, carries no id this scan
+/// can see, and `doctor` is the authority on malformed and unreadable
+/// documents. One unreadable entry therefore never aborts a mint — a
+/// dangling symlink or a binary file under the content trees blocks no
+/// create, and every read and mutation keeps working.
 ///
 /// # Errors
 ///
@@ -153,80 +154,51 @@ pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
     Ok(ids)
 }
 
-/// Collect, for every `*.md` under `dir` (recursively, skipping `.trash`
-/// and `.archive`), both the file stem and the frontmatter `id`. One read
-/// per issue: the id lives in the file, and the stem alone is not an
-/// identity (see [`existing_ids`]).
+/// Collect, for every `*.md` under `dir`, both the file stem and the
+/// frontmatter `id`. One read per issue: the id lives in the file, and
+/// the stem alone is not an identity (see [`existing_ids`]). The shared
+/// content walk decides which files count, so the id scan and the graph,
+/// index and listing walks never disagree about what exists.
 fn collect_issue_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            if is_skipped_dir(&path) {
-                continue;
-            }
-            collect_issue_ids(&path, out)?;
-        } else if path.extension().is_some_and(|extension| extension == "md") {
-            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
-                out.insert(stem.to_string());
-            }
-            match fs::read_to_string(&path) {
-                Ok(text) => {
-                    if let Some(id) = frontmatter_id(&text) {
-                        out.insert(id);
-                    }
-                }
-                // The file vanished between the listing and the read — a
-                // concurrent move or delete. A file that no longer exists
-                // carries no id to collide with, so the scan continues;
-                // any other failure stays loud.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+    for path in crate::walk::collect_markdown(dir).map_err(crate::walk::WalkError::into_io)? {
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            out.insert(stem.to_string());
+        }
+        if let Some(text) = read_scannable(&path)
+            && let Some(id) = frontmatter_id(&text)
+        {
+            out.insert(id);
         }
     }
     Ok(())
 }
 
-/// Collect the frontmatter `id:` of every `*.md` under `dir`
-/// (recursively, skipping `.trash`). Files that fail to parse or carry
-/// no id are skipped.
+/// Collect the frontmatter `id:` of every `*.md` under `dir`, through the
+/// shared content walk. A file that cannot be read is skipped exactly like
+/// one that fails to parse: it contributes no id this scan can see, and
+/// one unreadable entry must never abort every mint in the vault.
 fn collect_doc_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|name| name == ".trash") {
-                continue;
-            }
-            collect_doc_ids(&path, out)?;
-        } else if path.extension().is_some_and(|extension| extension == "md") {
-            // A document that vanished between the listing and the read (a
-            // concurrent move) carries no id to collide with; anything
-            // else stays loud.
-            match fs::read_to_string(&path) {
-                Ok(text) => {
-                    if let Some(id) = frontmatter_id(&text) {
-                        out.insert(id);
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+    for path in crate::walk::collect_markdown(dir).map_err(crate::walk::WalkError::into_io)? {
+        if let Some(text) = read_scannable(&path)
+            && let Some(id) = frontmatter_id(&text)
+        {
+            out.insert(id);
         }
     }
     Ok(())
+}
+
+/// Read one file for the id scan; `None` when it cannot be read. The scan
+/// is best-effort over content (see [`existing_ids`]), so an unreadable
+/// file carries no id it can see — and `doctor` names the file.
+fn read_scannable(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
 }
 
 /// Collect ids from archive records under `issues/.archive/` (when
 /// present): the `id` field of every jsonl line, plus frontmatter
-/// ids of markdown files. Malformed lines are skipped.
+/// ids of markdown files. Malformed lines are skipped, and an unreadable
+/// record is skipped like any other file the scan cannot read.
 fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
     if !archive.is_dir() {
         return Ok(());
@@ -239,7 +211,9 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
         }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("jsonl") => {
-                let text = fs::read_to_string(&path)?;
+                let Some(text) = read_scannable(&path) else {
+                    continue;
+                };
                 for line in text.lines() {
                     if line.trim().is_empty() {
                         continue;
@@ -252,8 +226,9 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
                 }
             }
             Some("md") => {
-                let text = fs::read_to_string(&path)?;
-                if let Some(id) = frontmatter_id(&text) {
+                if let Some(text) = read_scannable(&path)
+                    && let Some(id) = frontmatter_id(&text)
+                {
                     out.insert(id);
                 }
             }
@@ -278,11 +253,6 @@ pub(crate) fn frontmatter_id_of(doc: &crate::parse::Document) -> Option<String> 
         .get(serde_yaml::Value::String("id".to_string()))
         .and_then(serde_yaml::Value::as_str)
         .map(str::to_string)
-}
-
-fn is_skipped_dir(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name == ".trash" || name == ".archive")
 }
 
 /// Generate an id that is not already in use by any issue, doc, or
