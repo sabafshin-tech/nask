@@ -19044,7 +19044,7 @@ fn doctor_advises_repair_for_schema_drift_and_import_for_foreign_docs() {
     // do not affect the decision.
     fs::write(
         dir.join("docs/drifted.md"),
-        "---\ntype: adr\ntitle: Drifted\nid: NASK-drft\n\
+        "---\ntype: adr\ntitle: Drifted\nid: NASK-drft01\n\
          created: 2026-08-08T00:00:00Z\nupdated: 2026-08-08T00:00:00Z\n\
          content_hash: sha256:0b45133d6f89528b77a33d8e07008c24c3af6cb7904e4b0205f59230b8b975ca\n\
          word_count: 3\n---\n\n# Drifted\n\nBody.\n",
@@ -26513,5 +26513,50 @@ fn issue_read_is_issue_scoped() {
     assert!(top.status.success());
     let top_parsed: serde_json::Value = serde_json::from_slice(&top.stdout).unwrap();
     assert_eq!(top_parsed["target"], "doc");
+
+    // The archived pass-through: a closed id is read by id, because the
+    // closed archive is a JSONL log rather than a Markdown record — the
+    // resolved record has no readable file path to read instead.
+    let fresh = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", "--json", &issue_id])
+        .output()
+        .unwrap();
+    assert!(fresh.status.success(), "issue read before close");
+    let fresh: serde_json::Value = serde_json::from_slice(&fresh.stdout).unwrap();
+    let fresh_token = fresh["version"].as_str().unwrap().to_string();
+    let close = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "update",
+            "--expect-version",
+            &fresh_token,
+            "--close",
+            "done",
+            &issue_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        close.status.success(),
+        "issue close: {}",
+        String::from_utf8_lossy(&close.stderr)
+    );
+    let archived = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", "--json", &issue_id])
+        .output()
+        .unwrap();
+    assert!(
+        archived.status.success(),
+        "archived issue read: {}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+    let archived_parsed: serde_json::Value = serde_json::from_slice(&archived.stdout).unwrap();
+    assert_eq!(
+        archived_parsed["target"], "archived",
+        "a closed id is served through the archive pass-through"
+    );
     fs::remove_dir_all(&dir).ok();
 }

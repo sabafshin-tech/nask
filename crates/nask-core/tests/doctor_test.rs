@@ -40,6 +40,7 @@ use nask_core::doctor::{DoctorOptions, doctor_run};
 use nask_core::issue::{self, IssueStatus};
 use nask_core::parse;
 use nask_core::subtask;
+use nask_core::target::{TargetError, TargetKind, resolve_doc};
 use nask_core::vault::Vault;
 use serde_yaml::Value;
 
@@ -54,6 +55,15 @@ fn temp_dir(name: &str) -> PathBuf {
 fn init_vault(name: &str) -> Vault {
     let dir = temp_dir(name);
     Vault::init(&dir, "NASK").unwrap()
+}
+
+/// One string frontmatter field, or an empty string when absent.
+fn fm_str(frontmatter: &serde_yaml::Mapping, key: &str) -> String {
+    frontmatter
+        .get(Value::String(key.to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn write_doc_sections_config(vault: &Vault, block: &str) {
@@ -2130,6 +2140,335 @@ fn doctor_flags_two_live_issues_sharing_an_id() {
         "the finding names both files: {:?}",
         check.lines
     );
+}
+
+/// Two documents claiming one LIVE issue id are both re-minted by the
+/// collision repair, and one fix run must end healthy: the id this run
+/// removed cannot still be reported as a document duplicate, or a clean
+/// vault would fail its own repair run.
+#[test]
+fn doctor_fix_of_two_documents_sharing_an_issue_id_ends_healthy() {
+    let vault = init_vault("doc-issue-id-duplicate");
+    // Settle the scaffold first, so the only findings in the measured run
+    // are the seeded collision and whatever it repairs.
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    let issue = issue::create_issue(&vault, "Colliding issue", None).unwrap();
+    for title in ["First claimant", "Second claimant"] {
+        let created = doc::create_doc(&vault, "doc", title, None).unwrap();
+        let text = fs::read_to_string(&created.path).unwrap();
+        let collided = parse::set_frontmatter_key(&text, "id", issue.id.as_str()).unwrap();
+        fs::write(&created.path, collided).unwrap();
+    }
+    nask_core::index::build(&vault).unwrap();
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(
+        fixed.healthy,
+        "one fix run must leave the vault clean: {:?}",
+        fixed.events
+    );
+    let duplicates = fixed
+        .events
+        .iter()
+        .find(|event| event.id == "doc-id-duplicates")
+        .expect("the duplicate check always reports");
+    assert!(
+        matches!(
+            duplicates.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the repaired id is not a duplicate: {duplicates:?}"
+    );
+    assert!(
+        !duplicates
+            .lines
+            .iter()
+            .any(|line| line.contains("[ID-DUPLICATE]")),
+        "no duplicate row for the id the run removed: {:?}",
+        duplicates.lines
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A document whose non-contract id equals a non-contract issue
+/// frontmatter id is repaired once: the collision repair owns the id, so
+/// the format check cannot re-mint the same file again and print a second
+/// line naming an id the file no longer holds.
+#[test]
+fn doctor_fix_repairs_a_non_contract_collision_once() {
+    let vault = init_vault("doc-issue-noncontract");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    // A hand-edited issue carrying a non-contract id, and a document with
+    // the same id: the collision repair is the one that runs first.
+    let issue = issue::create_issue(&vault, "Hand id issue", None).unwrap();
+    let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
+    let issue_text = fs::read_to_string(&issue_path).unwrap();
+    let hand_edited = parse::set_frontmatter_key(&issue_text, "id", "alpha-note").unwrap();
+    fs::write(&issue_path, &hand_edited).unwrap();
+    let created = doc::create_doc(&vault, "doc", "Colliding doc", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    let collided = parse::set_frontmatter_key(&text, "id", "alpha-note").unwrap();
+    fs::write(&created.path, collided).unwrap();
+    nask_core::index::build(&vault).unwrap();
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    let repairs: Vec<&str> = fixed
+        .events
+        .iter()
+        .flat_map(|event| event.lines.iter())
+        .filter(|line| line.contains("re-generated") && line.contains("colliding-doc.md"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        repairs.len(),
+        1,
+        "one repair, one file, one line: {repairs:?}"
+    );
+    assert!(repairs[0].contains("alpha-note"), "{repairs:?}");
+
+    let after = fs::read_to_string(&created.path).unwrap();
+    let parsed = parse::Document::parse(&after).unwrap();
+    let frontmatter = parsed.frontmatter.as_ref().expect("frontmatter present");
+    let fresh = fm_str(frontmatter, "id");
+    assert!(
+        fresh.strip_prefix("NASK-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
+        "the document holds a contract id after the run: {fresh:?}"
+    );
+    assert!(
+        repairs[0].contains(&fresh),
+        "the repair line names the id the file holds: {repairs:?}"
+    );
+
+    // The issue side never moves, contract-shaped or not.
+    let issue_after = parse::Document::parse(&fs::read_to_string(&issue_path).unwrap()).unwrap();
+    assert_eq!(
+        fm_str(
+            issue_after
+                .frontmatter
+                .as_ref()
+                .expect("frontmatter present"),
+            "id"
+        ),
+        "alpha-note",
+        "the issue keeps its id"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A product doc whose frontmatter id was replaced by a hand-written one
+/// (the state an earlier import left behind, or a hand edit): the id is
+/// not a vault id, so it is not an address — the document stays
+/// addressable by path and stem only. Doctor names the file and the
+/// expected shape, and `--fix` re-mints the id without touching the
+/// declared type, the path, the stem or the body.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one narrative: seed, diagnose, dry run, fix and re-diagnose the same document"
+)]
+#[test]
+fn doctor_flags_and_repairs_a_non_contract_doc_id() {
+    let vault = init_vault("doc-id-format");
+    let created = doc::create_doc(&vault, "doc", "Legacy Import", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    let before = parse::set_frontmatter_key(&text, "id", "alpha-note").unwrap();
+    fs::write(&created.path, &before).unwrap();
+    let stem = created
+        .path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap()
+        .to_string();
+
+    // The invariant the repair must not regress: the document keeps its
+    // kind and its stem address; only the id address is withheld.
+    assert_eq!(
+        resolve_doc(&vault, &stem).unwrap().kind(),
+        TargetKind::ImportedDoc,
+        "the declared type keeps the document a doc"
+    );
+    assert!(
+        matches!(
+            resolve_doc(&vault, "alpha-note"),
+            Err(TargetError::NotFound(_))
+        ),
+        "a non-contract id is not an address"
+    );
+
+    // Diagnose: the finding names the file, the id and the expected shape.
+    let diagnose = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let check = diagnose
+        .events
+        .iter()
+        .find(|event| event.id == "doc-id-format")
+        .expect("the id-format check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "a non-contract id is a finding: {check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-FORMAT]")
+            && row.contains("legacy-import.md")
+            && row.contains("alpha-note")
+            && row.contains("NASK-xxxxxx")),
+        "the finding names the file, the id and the expected shape: {:?}",
+        check.lines
+    );
+
+    // Dry run: planned, nothing written.
+    let planned = doctor_run(&vault, &full_options(true, true)).unwrap();
+    assert!(
+        planned
+            .events
+            .iter()
+            .any(|event| event.lines.iter().any(|line| {
+                line.contains("would re-generate") && line.contains("legacy-import.md")
+            })),
+        "the dry run plans the re-generation"
+    );
+    assert_eq!(
+        fs::read_to_string(&created.path).unwrap(),
+        before,
+        "a dry run must not rewrite the document"
+    );
+
+    // Fix: the id is re-minted, everything else is byte-identical.
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(
+        fixed.events.iter().any(|event| {
+            event
+                .lines
+                .iter()
+                .any(|line| line.contains("re-generated") && line.contains("alpha-note"))
+        }),
+        "the repair names the old id"
+    );
+    let after = fs::read_to_string(&created.path).unwrap();
+    let parsed = parse::Document::parse(&after).unwrap();
+    let frontmatter = parsed.frontmatter.as_ref().expect("frontmatter present");
+    let fresh = frontmatter
+        .get(Value::String("id".to_string()))
+        .and_then(Value::as_str)
+        .expect("the document still carries an id");
+    assert!(
+        fresh.strip_prefix("NASK-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
+        "the fresh id has the vault contract shape: {fresh:?}"
+    );
+    assert_eq!(
+        frontmatter
+            .get(Value::String("type".to_string()))
+            .and_then(Value::as_str),
+        Some("doc"),
+        "the declared type survives the repair"
+    );
+    assert_eq!(
+        after,
+        before.replace("alpha-note", fresh),
+        "the repair changes the id and nothing else"
+    );
+    assert_eq!(
+        resolve_doc(&vault, fresh).unwrap().path(),
+        &created.path,
+        "the document is addressable by its new id"
+    );
+    assert_eq!(
+        resolve_doc(&vault, &stem).unwrap().path(),
+        &created.path,
+        "the stem address survives the repair"
+    );
+
+    // A second diagnose is clean.
+    let after_run = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let check = after_run
+        .events
+        .iter()
+        .find(|event| event.id == "doc-id-format")
+        .unwrap();
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the finding is gone after the repair: {check:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Two documents claiming one contract-shaped id: the id is an address
+/// claimed twice, which resolution refuses loudly — and nothing documents
+/// which of the two should lose its id. Doctor flags both files and the
+/// id, report-only: a fix run writes neither document.
+#[test]
+fn doctor_flags_two_documents_sharing_one_id_report_only() {
+    let vault = init_vault("doc-id-duplicate");
+    let first = doc::create_doc(&vault, "doc", "First Claimant", None).unwrap();
+    let id = first.field_str("id").unwrap();
+    let first_text = fs::read_to_string(&first.path).unwrap();
+    let second_path = vault.docs_dir().join("second-claimant.md");
+    let second_text = first_text.replace("First Claimant", "Second Claimant");
+    fs::write(&second_path, &second_text).unwrap();
+
+    assert!(
+        matches!(resolve_doc(&vault, &id), Err(TargetError::Ambiguous { .. })),
+        "the shared id is ambiguous at resolution"
+    );
+
+    let run = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let check = run
+        .events
+        .iter()
+        .find(|event| event.id == "doc-id-duplicates")
+        .expect("the duplicate check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "a document id duplicate is a report-only finding: {check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-DUPLICATE]")
+            && row.contains(&id)
+            && row.contains("first-claimant.md")
+            && row.contains("second-claimant.md")),
+        "the finding names the id and both files: {:?}",
+        check.lines
+    );
+
+    // Report-only: neither document is rewritten.
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&first.path).unwrap(),
+        first_text,
+        "the first claimant keeps its id"
+    );
+    assert_eq!(
+        fs::read_to_string(&second_path).unwrap(),
+        second_text,
+        "the second claimant keeps its id"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// `hydrate` re-materialises an archived record and keeps it in the archive,

@@ -3824,14 +3824,25 @@ pub(crate) fn is_valid_id(vault: &Vault, id: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
 }
 
+/// The textual id contract: the vault prefix, a hyphen, and exactly
+/// [`crate::ids::DEFAULT_ID_LENGTH`] lowercase base36 characters. The
+/// ONE phrasing for every surface that reports a malformed id, so doctor,
+/// validate and the frontmatter-set guard cannot drift.
+pub(crate) fn id_shape(vault: &Vault) -> String {
+    format!(
+        "{}-xxxxxx (the vault prefix, a hyphen, and exactly {} lowercase base36 chars)",
+        vault.prefix,
+        crate::ids::DEFAULT_ID_LENGTH
+    )
+}
+
 /// The loud id-format error message: names the value, the expected
 /// `PREFIX-xxxxxx` shape, and the reason (ids are tool-generated).
 fn id_format_error(vault: &Vault, value: &Value) -> DocError {
     DocError::Schema(SchemaError::Config(format!(
-        "invalid id format {:?}: expected {}-xxxxxx (the vault prefix, a hyphen, and exactly {} lowercase base36 chars) — ids are tool-generated",
+        "invalid id format {:?}: expected {} — ids are tool-generated",
         parse::render_frontmatter_value(value),
-        vault.prefix,
-        crate::ids::DEFAULT_ID_LENGTH
+        id_shape(vault)
     )))
 }
 

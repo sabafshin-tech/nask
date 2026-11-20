@@ -69,6 +69,7 @@ pub fn validate_run(
             violations.push(violation);
         }
     }
+    violations.extend(duplicate_doc_id_violations(vault, &schema, &targets));
 
     let rules = lint::vault_markdown_rules(vault);
     let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault)?;
@@ -110,6 +111,11 @@ pub fn validate_run(
 /// Schema-validate one file: `None` when valid, else the display line
 /// both faces report. Issue files always validate as doc type `issue`
 /// (their frontmatter `type` is the issue type, not a doc type).
+///
+/// An id-address violation outranks the schema check: a declared-type
+/// document whose `id` is not the vault shape keeps its kind and its path
+/// and stem addresses but loses the id address, and saying so is the point
+/// of the run — a schema error on the same file would bury it.
 fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -123,9 +129,24 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
     let declared = frontmatter
         .and_then(|fm| fm.get(serde_yaml::Value::String("type".to_string())))
         .and_then(serde_yaml::Value::as_str);
-    let doc_type = if crate::target::normalize_verbatim(path)
-        .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()))
+    let is_issue = crate::target::normalize_verbatim(path)
+        .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()));
+    if !is_issue
+        && !is_doc_template(vault, path)
+        && let Some(id) = frontmatter
+            .and_then(|fm| fm.get(serde_yaml::Value::String("id".to_string())))
+            .and_then(serde_yaml::Value::as_str)
+        && let Some(declared) = declared
+        && schema.doc_types.contains_key(declared)
+        && !crate::doc::is_valid_id(vault, id)
     {
+        return Some(format!(
+            "{}: id {id:?} is not a vault id: expected {}",
+            path.display(),
+            crate::doc::id_shape(vault)
+        ));
+    }
+    let doc_type = if is_issue {
         "issue"
     } else {
         declared.unwrap_or("doc")
@@ -135,4 +156,101 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
     schema::validate_doc(schema, doc_type, frontmatter)
         .err()
         .map(|error| format!("{}: {error}", path.display()))
+}
+
+/// Whether `path` sits under the docs tree's `templates/` directory. A
+/// template is scaffolding, not a document with an id address — the
+/// resolver's doc walk and doctor's docs scan both leave it out — so the
+/// id checks skip it too.
+fn is_doc_template(vault: &Vault, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(vault.docs_dir()) else {
+        return false;
+    };
+    relative.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name == "templates")
+    })
+}
+
+/// One id-address violation per checked document whose contract-shaped id
+/// another document under `docs/` also claims: the address resolves to two
+/// files (or the resolution refuses it as ambiguous), and nothing marks
+/// which document should lose its id.
+///
+/// The id map is built from the whole docs tree, so a scoped run still
+/// reports the collision it is part of; only the checked documents are
+/// reported. A non-contract id is skipped — it is not an address, and
+/// [`schema_violation`] owns that class.
+fn duplicate_doc_id_violations(
+    vault: &Vault,
+    schema: &DocSchema,
+    targets: &[PathBuf],
+) -> Vec<String> {
+    let docs_root = crate::target::normalize_verbatim(&vault.docs_dir());
+    let Ok(paths) = crate::index::markdown_files(&vault.docs_dir()) else {
+        return Vec::new();
+    };
+    let mut by_id: std::collections::BTreeMap<String, Vec<PathBuf>> =
+        std::collections::BTreeMap::new();
+    let mut id_of: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
+    for path in paths {
+        if is_doc_template(vault, &path) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(document) = Document::parse(&text) else {
+            continue;
+        };
+        let Some(frontmatter) = document.frontmatter.as_ref() else {
+            continue;
+        };
+        let declared = frontmatter
+            .get(serde_yaml::Value::String("type".to_string()))
+            .and_then(serde_yaml::Value::as_str);
+        let Some(id) = frontmatter
+            .get(serde_yaml::Value::String("id".to_string()))
+            .and_then(serde_yaml::Value::as_str)
+        else {
+            continue;
+        };
+        if !declared.is_some_and(|declared| schema.doc_types.contains_key(declared))
+            || !crate::doc::is_valid_id(vault, id)
+        {
+            continue;
+        }
+        by_id.entry(id.to_string()).or_default().push(path.clone());
+        id_of.insert(crate::target::normalize_verbatim(&path), id.to_string());
+    }
+
+    let mut violations = Vec::new();
+    for target in targets {
+        let key = crate::target::normalize_verbatim(target);
+        if !key.starts_with(&docs_root) || is_doc_template(vault, target) {
+            continue;
+        }
+        let Some(id) = id_of.get(&key) else {
+            continue;
+        };
+        let Some(claimants) = by_id.get(id) else {
+            continue;
+        };
+        if claimants.len() < 2 {
+            continue;
+        }
+        let others: Vec<String> = claimants
+            .iter()
+            .filter(|path| path.as_path() != key.as_path())
+            .map(|path| path.display().to_string())
+            .collect();
+        violations.push(format!(
+            "{}: id {id} is also claimed by {}",
+            target.display(),
+            others.join(", ")
+        ));
+    }
+    violations
 }
