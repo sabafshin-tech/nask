@@ -1735,6 +1735,15 @@ pub fn issue_path_legacy(vault: &crate::vault::Vault, status: IssueStatus, id: &
     issue_path_for(vault, None, status, id, "")
 }
 
+/// Whether an issue file stem addresses `id`: the stem is the id itself
+/// (a legacy `<ID>.md`) or `{id}-{slug}`. This is the relation
+/// [`find_issue_path`] implements — exact stem first, then the id prefix —
+/// so a file outside both forms answers to no id lookup at all.
+#[must_use]
+pub(crate) fn stem_addresses_id(stem: &str, id: &str) -> bool {
+    stem == id || stem.starts_with(&format!("{id}-"))
+}
+
 /// Find the on-disk path of an issue by id (or file stem), searching every
 /// status subdirectory. Trashed files (`issues/.trash/`) and archive
 /// records (`issues/.archive/`) are excluded — archived issues have no
@@ -2295,7 +2304,7 @@ fn write_issue_inner(
             && path
                 .file_stem()
                 .and_then(OsStr::to_str)
-                .is_some_and(|stem| stem == issue.id || stem.starts_with(&format!("{}-", issue.id)))
+                .is_some_and(|stem| stem_addresses_id(stem, &issue.id))
         {
             fs::remove_file(path)?;
         }

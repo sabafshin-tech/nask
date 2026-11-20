@@ -50,7 +50,8 @@ pub enum DoctorArea {
     /// Move loose/mismatched issues into their status directory and
     /// scaffold the machine's missing status directories.
     Layout,
-    /// Migrate legacy `<ID>.md` stems to `<ID>-<slug>.md`.
+    /// Migrate legacy `<ID>.md` stems to `<ID>-<slug>.md`, and report a
+    /// live issue whose stem does not address the id it carries.
     Slugs,
     /// Backfill missing required sections and (`--skeleton-only`) strip
     /// template-verbatim prose.
@@ -549,6 +550,10 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     }
     if selected(DoctorArea::Slugs) {
         slugs_check(vault, &mut b)?;
+        // The live slice alone: an archive record has no markdown stem to
+        // address, and a hydrated issue keeps a live file whose stem is the
+        // one under test.
+        issue_id_address_check(&mut b, &parsed_issues[..live_issue_count]);
     }
 
     // ── Portability (cross-cutting) ─────────────────────────────────────
@@ -2896,6 +2901,42 @@ fn issue_id_duplicates_check(b: &mut ReportBuilder<'_>, issues: &[(PathBuf, issu
         None,
         healthy,
         "issue id duplicates: none".to_string(),
+        rows,
+        false,
+    );
+}
+
+/// Flag a live issue whose file stem does not address the id it carries:
+/// a file renamed by hand, or a frontmatter `id` edited by hand. The
+/// resolver reaches an issue through its stem (`<id>` or `<id>-<slug>`),
+/// so either state leaves the id — or the address the user believes the
+/// issue still holds — unreachable, and nothing reports it beyond a
+/// `target not found` on the next lookup.
+///
+/// Report-only: repairing means moving an address other artefacts may
+/// reference (a stem rename or a frontmatter-id rewrite), which is a
+/// migration rather than a frontmatter edit. The finding names the file,
+/// the id and the stem so that migration can be decided.
+fn issue_id_address_check(b: &mut ReportBuilder<'_>, issues: &[(PathBuf, issue::Issue)]) {
+    let rows: Vec<String> = issues
+        .iter()
+        .filter_map(|(path, issue)| {
+            let stem = path.file_stem().and_then(|stem| stem.to_str())?;
+            (!issue::stem_addresses_id(stem, &issue.id)).then(|| {
+                format!(
+                    "[ID-ADDRESS] {}: id {} is not addressed by stem {stem}",
+                    path.display(),
+                    issue.id
+                )
+            })
+        })
+        .collect();
+    let healthy = rows.is_empty();
+    b.push_check(
+        "issue-id-address",
+        Some(DoctorArea::Slugs),
+        healthy,
+        "issue id address: ok".to_string(),
         rows,
         false,
     );
