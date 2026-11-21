@@ -75,6 +75,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use minijinja::Environment;
+use minijinja::value::Serde;
 use serde_yaml::{Mapping, Value};
 use thiserror::Error;
 
@@ -626,7 +627,7 @@ pub fn split_frontmatter(source: &str) -> Result<Option<(&str, &str)>, TemplateE
 /// context cannot be serialized.
 pub fn render(source: &str, ctx: &Mapping) -> Result<String, TemplateError> {
     let environment = Environment::new();
-    Ok(environment.render_str(source, ctx)?)
+    Ok(environment.render_str(source, Serde(ctx))?)
 }
 
 /// Render an issue-template source for an issue body: a leading

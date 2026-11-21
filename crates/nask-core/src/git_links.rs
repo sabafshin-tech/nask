@@ -8,7 +8,7 @@
 //! # Architecture
 //!
 //! - [`GitRepo`] trait abstracts the git backend (gix v1, swappable).
-//! - [`GixRepo`] is the gix 0.86.0 implementation — opens a repo,
+//! - [`GixRepo`] is the gix implementation — opens a repo,
 //!   resolves HEAD, walks commits from HEAD, decodes messages, and
 //!   regex-matches issue keys.
 //! - [`LinkedCommitsCache`] is a HEAD-oid-keyed in-memory cache that
@@ -321,20 +321,18 @@ impl GixRepo {
     }
 }
 
-/// Map a `gix::discover` failure onto the feature-aware taxonomy: the
-/// "no repository anywhere" family becomes [`GitLinksError::NotARepository`]
-/// (the only actionable reading is "run `git init`/accept degraded"),
-/// while every other open failure stays a generic [`GitLinksError::Git`].
-fn classify_discover_error(search: &Path, error: gix::discover::Error) -> GitLinksError {
-    match error {
-        gix::discover::Error::Discover(
-            gix::discover::upwards::Error::NoGitRepository { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. },
-        ) => GitLinksError::NotARepository {
+/// Map a `gix::discover` failure onto the feature-aware taxonomy: a
+/// discovery failure classified as "not found" (no repository anywhere)
+/// becomes [`GitLinksError::NotARepository`] (the only actionable reading
+/// is "run `git init`/accept degraded"), while every other open failure
+/// stays a generic [`GitLinksError::Git`].
+fn classify_discover_error(search: &Path, error: gix::Error) -> GitLinksError {
+    if error.is_not_found() {
+        GitLinksError::NotARepository {
             search: search.to_path_buf(),
-        },
-        _ => GitLinksError::Git(Box::new(error)),
+        }
+    } else {
+        GitLinksError::Git(Box::new(error))
     }
 }
 
