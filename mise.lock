@@ -124,7 +124,7 @@ url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets
 [[tools.cargo-dist]]
 version = "0.34.0"
 backend = "aqua:axodotdev/cargo-dist"
-specifiers = ["latest"]
+specifiers = ["0.34.0"]
 
 [tools.cargo-dist."platforms.linux-arm64"]
 checksum = "sha256:58efb33edf01342875bfd0c3ce2befa9d73075579ca1b3e5dd75b98c88f92e83"
