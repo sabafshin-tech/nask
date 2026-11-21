@@ -1112,7 +1112,7 @@ fn full_read_leads_with_the_canonical_section_map() {
         .iter()
         .find(|entry| entry.path == ["Views", "Alpha"])
         .unwrap();
-    assert!(alpha.links.is_empty());
+    assert_eq!(alpha.links, [] as [std::string::String; 0]);
 
     // No body lines in the map itself (bounded structure).
     assert!(map.iter().all(|entry| entry.start_line >= 1));
@@ -1798,7 +1798,7 @@ fn neighbors_view_serves_issue_ids_and_empty_results() {
     };
     assert_eq!(result.node.kind, "issue");
     assert_eq!(result.node.id.as_deref(), Some(issue.id.as_str()));
-    assert!(result.neighbors.is_empty());
+    assert_eq!(result.neighbors, [] as [nask_core::graph::TraversalHit; 0]);
     fs::remove_dir_all(&vault.root).ok();
 }
 

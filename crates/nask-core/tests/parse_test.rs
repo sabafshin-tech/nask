@@ -670,7 +670,7 @@ fn headings_builds_nested_tree() {
     assert_eq!(sub.title, "Sub");
     assert_eq!(sub.start, 28);
     assert_eq!(sub.end, 49);
-    assert!(sub.children.is_empty());
+    assert_eq!(sub.children, [] as [nask_core::parse::Heading; 0]);
     let two = &tree[1];
     assert_eq!(two.title, "Section Two");
     assert_eq!(two.start, 49);
@@ -695,8 +695,8 @@ fn headings_ignores_markers_inside_fenced_code() {
 
 #[test]
 fn headings_empty_body_returns_empty() {
-    assert!(headings("").is_empty());
-    assert!(headings("\n\n").is_empty());
+    assert_eq!(headings(""), [] as [nask_core::parse::Heading; 0]);
+    assert_eq!(headings("\n\n"), [] as [nask_core::parse::Heading; 0]);
 }
 
 #[test]
@@ -785,7 +785,10 @@ fn wikilinks_multiple() {
 #[test]
 fn wikilinks_escaped_are_skipped() {
     let body = r"escaped \[[foo]] stays";
-    assert!(extract_wikilinks(body).is_empty());
+    assert_eq!(
+        extract_wikilinks(body),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 #[test]
@@ -806,13 +809,19 @@ fn wikilinks_double_backslash_is_not_escaped() {
 #[test]
 fn wikilinks_unclosed_are_skipped() {
     let body = "[[open and no close\n";
-    assert!(extract_wikilinks(body).is_empty());
+    assert_eq!(
+        extract_wikilinks(body),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 #[test]
 fn wikilinks_none() {
-    assert!(extract_wikilinks("no links at all\n").is_empty());
-    assert!(extract_wikilinks("").is_empty());
+    assert_eq!(
+        extract_wikilinks("no links at all\n"),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
+    assert_eq!(extract_wikilinks(""), [] as [nask_core::graph::Wikilink; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1039,7 +1048,10 @@ fn unclosed_block_comment_masks_to_eof() {
     // runs to the end of the document — masking to EOF is the SPEC rule
     // here, not a bug.
     let body = "<!-- [[hidden]]\n\n[[also-hidden]]\n";
-    assert!(extract_wikilinks(body).is_empty());
+    assert_eq!(
+        extract_wikilinks(body),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 #[test]
@@ -1247,15 +1259,30 @@ fn markdown_links_balanced_parens_in_uri() {
 
 #[test]
 fn markdown_links_skip_images_wikilinks_and_escaped() {
-    assert!(extract_markdown_links("![img](docs/pic.png)\n").is_empty());
-    assert!(extract_markdown_links("[[foo]]\n").is_empty());
-    assert!(extract_markdown_links(r"escaped \[x](y) stays").is_empty());
+    assert_eq!(
+        extract_markdown_links("![img](docs/pic.png)\n"),
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
+    assert_eq!(
+        extract_markdown_links("[[foo]]\n"),
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
+    assert_eq!(
+        extract_markdown_links(r"escaped \[x](y) stays"),
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
     assert!(
         extract_markdown_links("[x](a(b)\n").is_empty(),
         "unbalanced parens"
     );
-    assert!(extract_markdown_links("[unclosed\n").is_empty());
-    assert!(extract_markdown_links("no links at all\n").is_empty());
+    assert_eq!(
+        extract_markdown_links("[unclosed\n"),
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
+    assert_eq!(
+        extract_markdown_links("no links at all\n"),
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
 }
 
 // ---------------------------------------------------------------------------

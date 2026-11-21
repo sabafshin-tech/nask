@@ -1343,16 +1343,22 @@ fn supersedes_remove_cleans_both_sides_and_list_reports() {
     links::doc_supersedes_add(&vault, &a, &b, &vault_doc_version(&vault, &a)).unwrap();
     let listed = links::doc_supersedes_list(&vault, &a).unwrap();
     assert_eq!(listed.supersedes, vec![b.clone()]);
-    assert!(listed.superseded_by.is_empty());
+    assert_eq!(listed.superseded_by, [] as [std::string::String; 0]);
     let listed_b = links::doc_supersedes_list(&vault, &b).unwrap();
     assert_eq!(listed_b.superseded_by, vec![a.clone()]);
 
     let removed =
         links::doc_supersedes_remove(&vault, &a, &b, &vault_doc_version(&vault, &a)).unwrap();
     assert!(removed.changed);
-    assert!(removed.supersedes.is_empty());
-    assert!(doc_field(&vault, &a, "supersedes").is_empty());
-    assert!(doc_field(&vault, &b, "superseded_by").is_empty());
+    assert_eq!(removed.supersedes, [] as [std::string::String; 0]);
+    assert_eq!(
+        doc_field(&vault, &a, "supersedes"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        doc_field(&vault, &b, "superseded_by"),
+        [] as [std::string::String; 0]
+    );
 
     // Removing an absent edge is a no-op.
     let noop =

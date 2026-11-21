@@ -586,7 +586,7 @@ fn numbered_read_plain_markdown_reports_no_status_and_no_hidden() {
     .expect("plain snapshot");
     let read = plain.numbered_read(None, false).expect("read");
     assert_eq!(read.status, None, "plain files carry no status");
-    assert!(read.hidden.is_empty());
+    assert_eq!(read.hidden, [] as [nask_core::edit_batch::HiddenRange; 0]);
     let doc = snapshot(&doc_text())
         .numbered_read(None, false)
         .expect("read");

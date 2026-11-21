@@ -6405,7 +6405,7 @@ mod element_seam_tests {
         // Nothing written.
         let fresh = read_version(&vault);
         let _ = std::fs::remove_dir_all(&vault.root);
-        assert!(!fresh.is_empty());
+        assert_ne!(fresh, "");
     }
 
     #[test]

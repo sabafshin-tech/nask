@@ -1917,7 +1917,7 @@ fn archived_batch_body_edit_materializes_to_markdown_and_shadows_archive() {
     // shadowed (markdown wins on read), and the write is atomic.
     let vault = temp_vault("archived-materialize");
     let closed = create_and_close(&vault, "Materialize me", "closed");
-    assert!(markdown_issue_files(&vault).is_empty());
+    assert_eq!(markdown_issue_files(&vault), [] as [std::path::PathBuf; 0]);
 
     let target = archived_target(&vault, &closed.id);
     // The snapshot is built from the effective record rendered as the
@@ -2056,7 +2056,7 @@ fn archived_batch_metadata_reappends_in_place_without_materializing_or_deadlock(
     // forever on a regression.
     let vault = temp_vault("archived-reappend");
     let closed = create_and_close(&vault, "Reappend me", "closed");
-    assert!(markdown_issue_files(&vault).is_empty());
+    assert_eq!(markdown_issue_files(&vault), [] as [std::path::PathBuf; 0]);
     // A custom-extra field (declared via the issue-fields config) is
     // serialized into the JSONL record's extra passthrough.
     let mut record = archived_record(&vault, &closed.id);
@@ -2243,7 +2243,7 @@ fn archived_batch_payload_describes_the_persisted_record_not_the_batch_output() 
     // spurious stale rejection immediately after a successful edit.
     let vault = temp_vault("archived-payload");
     let closed = create_and_close(&vault, "Payload probe", "closed");
-    assert!(markdown_issue_files(&vault).is_empty());
+    assert_eq!(markdown_issue_files(&vault), [] as [std::path::PathBuf; 0]);
     let record = archived_record(&vault, &closed.id);
     let markdown = nask_core::issue::render_issue(&record);
     let target = archived_target(&vault, &closed.id);

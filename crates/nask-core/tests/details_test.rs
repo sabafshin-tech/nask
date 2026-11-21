@@ -50,7 +50,7 @@ const DOC: &str = "# Notes\n\n<details>\n<summary>What is X?</summary>\n\nThe an
 fn details_blocks_list_blocks_with_full_metadata() {
     let scan = details_blocks(DOC);
     assert_eq!(scan.blocks.len(), 2);
-    assert!(scan.stray_closes.is_empty());
+    assert_eq!(scan.stray_closes, [] as [usize; 0]);
 
     let first = &scan.blocks[0];
     assert_eq!(first.index, 1);

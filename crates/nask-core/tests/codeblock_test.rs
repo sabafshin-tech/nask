@@ -420,8 +420,11 @@ fn codeblocks_ignores_indented_code_blocks() {
 
 #[test]
 fn codeblocks_empty_doc_and_frontmatter_only_yield_no_blocks() {
-    assert!(codeblocks("").is_empty());
-    assert!(codeblocks("---\ntitle: x\n---\n").is_empty());
+    assert_eq!(codeblocks(""), [] as [nask_core::codeblock::CodeBlock; 0]);
+    assert_eq!(
+        codeblocks("---\ntitle: x\n---\n"),
+        [] as [nask_core::codeblock::CodeBlock; 0]
+    );
 }
 
 #[test]
@@ -817,7 +820,10 @@ fn remove_mid_doc_keeps_one_blank_line_between_neighbors() {
     let out = codeblock_remove(doc, 1).expect("remove");
     assert_eq!(out.text, "intro\n\ntail\n", "neighbors stay separated");
     assert!(out.changed);
-    assert!(codeblocks(&out.text).is_empty());
+    assert_eq!(
+        codeblocks(&out.text),
+        [] as [nask_core::codeblock::CodeBlock; 0]
+    );
 }
 
 #[test]

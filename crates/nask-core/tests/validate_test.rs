@@ -140,7 +140,7 @@ fn paths_scope_both_phases() {
     )
     .expect("run");
     assert_eq!(run.validated, 1);
-    assert!(run.violations.is_empty());
+    assert_eq!(run.violations, [] as [std::string::String; 0]);
     assert_eq!(run.findings.len(), 1);
     assert!(run.findings[0].path.ends_with("linty.md"));
 }

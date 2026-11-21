@@ -195,7 +195,7 @@ fn config_missing_git_links_key_uses_defaults() {
     let config = git_links::load_config(&vault).unwrap();
     assert_eq!(config.max_commits, 5000);
     assert!(config.case_insensitive);
-    assert!(!config.prefixes.is_empty());
+    assert_ne!(config.prefixes, [] as [std::string::String; 0]);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -331,7 +331,7 @@ fn query_linked_commits_returns_matches_and_flag() {
     assert!(!truncated);
     // Unknown key → empty, not an error
     let (none, _) = git_links::query_linked_commits(&repo, &config, "NASK-zz99").unwrap();
-    assert!(none.is_empty());
+    assert_eq!(none, [] as [nask_core::git_links::LinkedCommit; 0]);
 }
 
 #[test]
@@ -488,7 +488,7 @@ fn gix_close_capture_e2e_archive_and_hydration() {
 
     // Static capture from the dynamic query — what the close flow does.
     let (commits, truncated) = git_links::capture_linked_commits(&vault, &id).unwrap();
-    assert!(!commits.is_empty());
+    assert_ne!(commits, [] as [nask_core::git_links::LinkedCommit; 0]);
     assert!(!truncated);
     issue.linked_commits = Some(commits);
     issue.close("done", "2026-08-12T00:00:00Z", false).unwrap();
@@ -772,7 +772,7 @@ fn config_missing_file_uses_defaults() {
     let config = git_links::load_config(&vault).unwrap();
     assert_eq!(config.max_commits, 5000);
     assert!(config.case_insensitive);
-    assert!(!config.prefixes.is_empty());
+    assert_ne!(config.prefixes, [] as [std::string::String; 0]);
     fs::remove_dir_all(&vault.root).ok();
 }
 

@@ -367,10 +367,9 @@ fn paginate_windows_by_limit_and_offset() {
     );
 
     // Offset past the end: an empty page, not an error.
-    assert!(
-        paginate(items.clone(), Some(5), 99)
-            .expect("past-end window")
-            .is_empty()
+    assert_eq!(
+        paginate(items.clone(), Some(5), 99).expect("past-end window"),
+        [] as [usize; 0]
     );
 
     // Limit beyond the remainder: whatever is left.

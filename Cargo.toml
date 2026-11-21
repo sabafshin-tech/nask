@@ -22,11 +22,6 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-# The pedantic set gained `assert_is_empty`, which fires on the 120
-# `assert!(x.is_empty())` assertions the test corpus uses throughout. The
-# suggested `assert_eq!(x, "")` / `assert_ne!(x, [] as [T; 0])` rewrites read
-# worse and detect nothing more, so the assertion vocabulary stays as written.
-assert_is_empty = "allow"
 float_cmp = "warn"
 cast_possible_truncation = "warn"
 redundant_clone = "warn"

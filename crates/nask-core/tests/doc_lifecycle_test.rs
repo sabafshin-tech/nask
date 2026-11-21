@@ -1379,7 +1379,7 @@ fn import_unknown_type_falls_back_to_default_and_preserves_original() {
         panic!("unknown-type doc must import: {outcome:?}");
     };
     assert_eq!(doc_type, "doc", "fallback to the schema default type");
-    assert!(sections_added.is_empty());
+    assert_eq!(sections_added, [] as [std::string::String; 0]);
     let fm = parsed.frontmatter.as_ref().expect("frontmatter");
     assert_eq!(fm_str(fm, "type"), "doc", "type rewritten to the fallback");
     assert_eq!(

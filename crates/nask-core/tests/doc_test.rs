@@ -84,8 +84,8 @@ fn create_writes_slugged_file_with_all_auto_fields() {
         "NASK-xxxxxx".len(),
         "new vaults default to 6-char ids"
     );
-    assert!(!fm_str(fm, "created").is_empty());
-    assert!(!fm_str(fm, "updated").is_empty());
+    assert_ne!(fm_str(fm, "created"), "");
+    assert_ne!(fm_str(fm, "updated"), "");
 
     // Body came from the built-in doc template.
     let text = fs::read_to_string(&doc.path).unwrap();
@@ -2096,11 +2096,9 @@ fn list_filters_by_type_and_sorts_by_path() {
         Some("Gamma ADR")
     );
 
-    assert!(
-        doc::list_docs(&vault, Some("nope"))
-            .unwrap()
-            .docs
-            .is_empty()
+    assert_eq!(
+        doc::list_docs(&vault, Some("nope")).unwrap().docs,
+        [] as [nask_core::doc::Doc; 0]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -2109,9 +2107,12 @@ fn list_filters_by_type_and_sorts_by_path() {
 fn list_on_vault_without_docs_dir_is_empty() {
     let vault = init_vault("no-docs");
     let report = doc::list_docs(&vault, None).unwrap();
-    assert!(report.docs.is_empty());
-    assert!(report.unimported.is_empty());
-    assert!(report.errors.is_empty());
+    assert_eq!(report.docs, [] as [nask_core::doc::Doc; 0]);
+    assert_eq!(report.unimported, [] as [nask_core::doc::UnimportedDoc; 0]);
+    assert_eq!(
+        report.errors,
+        [] as [(std::path::PathBuf, std::string::String); 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -2293,7 +2294,10 @@ fn delete_moves_to_trash() {
     assert_eq!(destination.file_name(), created.path.file_name());
 
     // Deleted docs disappear from list and reads.
-    assert!(doc::list_docs(&vault, None).unwrap().docs.is_empty());
+    assert_eq!(
+        doc::list_docs(&vault, None).unwrap().docs,
+        [] as [nask_core::doc::Doc; 0]
+    );
     match doc::read_doc(&vault, "doomed") {
         Err(DocError::NotFound(_)) => {}
         other => panic!("expected NotFound after delete, got {other:?}"),

@@ -264,7 +264,10 @@ fn findings_flag_a_missing_scoped_file_and_reconcile_repairs_it() {
             .any(|n| n.path.ends_with("docs/.gitignore") && n.outcome == ScopedWrite::Created),
         "{writes:?}"
     );
-    assert!(hygiene::findings(&vault).unwrap().is_empty());
+    assert_eq!(
+        hygiene::findings(&vault).unwrap(),
+        [] as [nask_core::hygiene::HygieneFinding; 0]
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -289,7 +292,10 @@ fn findings_flag_a_scoped_file_without_the_nask_section() {
         merged.ends_with(resources::SCOPED_DOCS_GITIGNORE),
         "{merged}"
     );
-    assert!(hygiene::findings(&vault).unwrap().is_empty());
+    assert_eq!(
+        hygiene::findings(&vault).unwrap(),
+        [] as [nask_core::hygiene::HygieneFinding; 0]
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -391,7 +397,10 @@ fn guard_reports_a_parent_exclusion_hiding_a_scoped_file() {
     assert!(status.success());
 
     // Scoped-only: no parent exclusion, no findings.
-    assert!(hygiene::findings(&vault).unwrap().is_empty());
+    assert_eq!(
+        hygiene::findings(&vault).unwrap(),
+        [] as [nask_core::hygiene::HygieneFinding; 0]
+    );
 
     // A user-owned root `.nask/` directory rule hides the scoped file.
     // Report-only.

@@ -6573,7 +6573,10 @@ fn section_move_on_a_live_issue_lands_under_block_mode() {
     )
     .expect("block mode accepts the clean output");
     assert!(outcome.result.changed);
-    assert!(outcome.result.warnings.is_empty());
+    assert_eq!(
+        outcome.result.warnings,
+        [] as [nask_core::warning::Warning; 0]
+    );
 }
 
 #[test]

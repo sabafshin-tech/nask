@@ -1190,7 +1190,10 @@ fn effective_workflow_derives_the_simple_default() {
     );
     assert_eq!(workflow.status_machine.custom, ["blocked", "deferred"]);
     assert_eq!(workflow.status_machine.close_sources, ["in_progress"]);
-    assert!(workflow.status_machine.escape_hatches.is_empty());
+    assert_eq!(
+        workflow.status_machine.escape_hatches,
+        [] as [std::string::String; 0]
+    );
     let open = workflow
         .status_machine
         .exit_rules

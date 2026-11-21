@@ -65,14 +65,14 @@ fn registry_rows_are_unique_wellformed_and_host_the_c8_seam() {
             "duplicate registry key: {}",
             entry.key
         );
-        assert!(!entry.key.is_empty());
+        assert_ne!(entry.key, "");
         assert!(
             entry.key.split('.').all(|segment| !segment.is_empty()),
             "empty dotted segment in {}",
             entry.key
         );
         assert!(!entry.effect.is_empty(), "missing effect on {}", entry.key);
-        assert!(!entry.domain.label().is_empty());
+        assert_ne!(entry.domain.label(), "");
     }
     // Dynamic rows carry `<...>` placeholders, so the statuses/fields
     // registry folds into this table (not a second one).

@@ -131,8 +131,14 @@ fn deps_add_rejects_self_links_and_writes_nothing() {
     let token = vault_issue_version(&vault, &issue.id);
     let error = links::issue_deps_add(&vault, &issue.id, &issue.id, &token).unwrap_err();
     assert!(matches!(error, LinksError::SelfLink(_)), "{error:?}");
-    assert!(issue_field(&vault, &issue.id, "blocked_by").is_empty());
-    assert!(issue_field(&vault, &issue.id, "blocks").is_empty());
+    assert_eq!(
+        issue_field(&vault, &issue.id, "blocked_by"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        issue_field(&vault, &issue.id, "blocks"),
+        [] as [std::string::String; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -181,7 +187,10 @@ fn deps_add_rejects_unknown_deleted_and_doc_targets() {
     assert!(matches!(error, LinksError::NotAnIssue(_)), "{error:?}");
 
     // None of the rejected adds wrote anything.
-    assert!(issue_field(&vault, &source.id, "blocked_by").is_empty());
+    assert_eq!(
+        issue_field(&vault, &source.id, "blocked_by"),
+        [] as [std::string::String; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -254,9 +263,15 @@ fn deps_remove_clears_both_sides_and_validates_the_token_on_noop() {
     )
     .unwrap();
     assert!(out.changed);
-    assert!(out.blocked_by.is_empty());
-    assert!(issue_field(&vault, &blocked.id, "blocked_by").is_empty());
-    assert!(issue_field(&vault, &blocker.id, "blocks").is_empty());
+    assert_eq!(out.blocked_by, [] as [std::string::String; 0]);
+    assert_eq!(
+        issue_field(&vault, &blocked.id, "blocked_by"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        issue_field(&vault, &blocker.id, "blocks"),
+        [] as [std::string::String; 0]
+    );
 
     // A no-op remove still validates the token.
     let fresh = vault_issue_version(&vault, &blocked.id);
@@ -285,11 +300,11 @@ fn deps_list_reports_both_lists() {
 
     let out = links::issue_deps_list(&vault, &blocked.id).unwrap();
     assert_eq!(out.blocked_by, vec![blocker.id.clone()]);
-    assert!(out.blocks.is_empty());
+    assert_eq!(out.blocks, [] as [std::string::String; 0]);
     assert!(out.target.is_none());
     let out = links::issue_deps_list(&vault, &blocker.id).unwrap();
     assert_eq!(out.blocks, vec![blocked.id]);
-    assert!(out.blocked_by.is_empty());
+    assert_eq!(out.blocked_by, [] as [std::string::String; 0]);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -383,8 +398,14 @@ fn deps_element_op_writes_both_sides_and_runs_alone() {
     )
     .unwrap();
     assert!(outcome.result.changed);
-    assert!(issue_field(&vault, &blocked.id, "blocked_by").is_empty());
-    assert!(issue_field(&vault, &blocker.id, "blocks").is_empty());
+    assert_eq!(
+        issue_field(&vault, &blocked.id, "blocked_by"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        issue_field(&vault, &blocker.id, "blocks"),
+        [] as [std::string::String; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
