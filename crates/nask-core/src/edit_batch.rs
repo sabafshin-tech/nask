@@ -1417,6 +1417,13 @@ pub(crate) fn apply_batch_with_rules(
         },
     )
     .map_err(|error| EditBatchError::InvalidOutput(error.to_string()))?;
+    // The frontmatter-shape guard: a body operation may not create or
+    // remove the target's leading `---` block — that block is the
+    // frontmatter operations' surface. The element seam runs the
+    // produced-text gate as well, and its frontmatter operations own the
+    // block, so the check belongs to this seam. It runs after that gate,
+    // so an unparseable payload keeps its parse refusal.
+    validate_frontmatter_shape(&snapshot.text, &text).map_err(EditBatchError::InvalidOutput)?;
     let warnings = new_lint
         .iter()
         .map(|finding| crate::warning::Warning::from_finding(finding, display_path))
@@ -2411,6 +2418,69 @@ fn validate_source(target: &Target, text: &str) -> Result<(), SnapshotError> {
         }
     }
     Ok(())
+}
+
+/// The leading frontmatter block of one text: its raw content when the
+/// text opens with `---`, `None` when the whole text is the body. The
+/// canonical raw splitter decides, so a BOM, a CRLF opener and a `...`
+/// closer read as the one shape every other surface reads.
+fn leading_frontmatter_block(text: &str) -> Result<Option<&str>, crate::parse::ParseError> {
+    Ok(crate::parse::split_frontmatter_raw(text)?.0)
+}
+
+/// The first key of a raw frontmatter block, for the refusal that names
+/// the block it will not let a body edit create or remove. Best-effort
+/// by design: a canonical block opens with `key: value`, and a shape the
+/// scan cannot label still refuses — only the label is lost.
+fn first_frontmatter_key(raw: &str) -> Option<&str> {
+    raw.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(|line| line.split_once(':'))
+        .map(|(key, _)| key.trim())
+        .filter(|key| !key.is_empty())
+}
+
+/// The frontmatter-shape guard of one body edit: the leading `---` block
+/// is the frontmatter operations' surface — setting a field creates one
+/// on a document that has none, and removing the last field drops it —
+/// so a body operation may not change whether the target opens with one.
+/// The comparison is a RESULT check on the input and the produced text:
+/// every splice kind (insert, update, replace, delete, and the prose
+/// `search_replace` that rides the line seam) is bounded by it without
+/// naming any of them.
+fn validate_frontmatter_shape(before: &str, after: &str) -> Result<(), String> {
+    let parse_error = |error: crate::parse::ParseError| error.to_string();
+    let before_block = leading_frontmatter_block(before).map_err(parse_error)?;
+    let after_block = leading_frontmatter_block(after).map_err(parse_error)?;
+    // The guidance names only routes the caller can take on this target:
+    // the frontmatter operations refuse a plain file, so pointing at them
+    // would answer a refusal with a second refusal.
+    let named = |verb: &str, raw: &str, option: &str| match first_frontmatter_key(raw) {
+        Some(key) => format!(
+            "the edit would {verb} a frontmatter block (first key `{key}`): a body edit may \
+             not change the target's frontmatter shape; {option}"
+        ),
+        None => format!(
+            "the edit would {verb} a frontmatter block: a body edit may not change the \
+             target's frontmatter shape; {option}"
+        ),
+    };
+    match (before_block, after_block) {
+        (None, Some(raw)) => Err(named(
+            "create",
+            raw,
+            "drop the frontmatter-shaped lines from the payload, or make the file a nask \
+             document if it is meant to carry managed metadata",
+        )),
+        (Some(raw), None) => Err(named(
+            "remove",
+            raw,
+            "keep the block's lines out of the edit, or make the file a nask document if it \
+             is meant to carry managed metadata",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Attribution of one produced-text check: the byte spans of the

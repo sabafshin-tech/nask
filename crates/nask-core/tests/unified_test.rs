@@ -7055,3 +7055,39 @@ fn issue_gate_rejection_enumerates_the_supported_families() {
         other => panic!("expected a structured rejection: {other:?}"),
     }
 }
+
+// ---------------------------------------------------------------------------
+// the frontmatter operations' shape ownership
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frontmatter_set_still_writes_and_keeps_the_block() {
+    // The leading `---` block is the frontmatter operations' surface: a
+    // set lands, the block opens the document before and after, and no
+    // body-edit shape guard reaches this seam.
+    let vault = temp_vault("element-frontmatter-set");
+    let path = write_doc(&vault, "frontmatter-set", &doc_text());
+    let version = read_doc_version(&vault, "frontmatter-set");
+
+    let outcome = unified::edit_elements(
+        &vault,
+        "frontmatter-set",
+        &version,
+        &[frontmatter_set("status", "draft")],
+        false,
+        false,
+    )
+    .expect("a frontmatter set is the block's own surface");
+
+    assert!(outcome.result.changed, "{:?}", outcome.result);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.starts_with("---\n"),
+        "the block still opens the document: {after}"
+    );
+    assert!(
+        after.contains("status: \"draft\""),
+        "the set key lands: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
