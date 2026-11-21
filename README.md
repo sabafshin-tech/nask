@@ -11,6 +11,10 @@ and writes both from the command line or over MCP.
 
 > nask is in beta: the first public release is `v0.1.0-beta.1`.
 
+## The name
+
+nask is a Persian word, written نسک, and it comes from Middle Persian. It names a division of the Avesta, the Zoroastrian canon: one part of the whole, and a complete book in its own right. The vault follows the same shape: a project's record, whole in itself, kept with the project.
+
 ## What nask is
 
 Nask keeps durable knowledge and tracked work in one git-native vault. Typed
@@ -60,20 +64,6 @@ Nask is a tool for people first: the command line carries the larger surface,
 and the same vault is served to AI agents over MCP as a first-class second
 channel.
 
-## Why I built it
-
-I built nask because I wanted one place for my notes and my work, and I wanted that place to be the project itself, not an account I log in to. I write in short lines, and I wanted those lines to sit next to the code rather than somewhere else.
-
-You type a search and wait while a service answers. The index lives in the vault, so the answer comes from the disk in front of you.
-
-You want to read the record on a train, or on a machine with no network at all. The vault is a directory you already have, so it opens and searches without a connection.
-
-The documents open in one product and nowhere else. They are ordinary Markdown here, so they open in whatever editor you already use and they diff like code.
-
-Your agent works on a copy, you work on another, and the two drift. It reads the same files you do, over the same vault, so a change either of you makes is a change the other can see.
-
-I built nask because a project's record should be part of the project, and because I wanted an agent to read that record rather than a copy of it.
-
 ## Highlights
 
 - Documents are typed and schema-enforced: each declares a type in its
@@ -93,6 +83,10 @@ I built nask because a project's record should be part of the project, and becau
   (`type:`, `status:`, `links:`) and scopes.
 - Each doc type ships a template skeleton, and `nask vault doctor fix` backfills
   a required section that is missing.
+
+## Why I built it
+
+I built nask because I wanted one place for my notes and my work, and I wanted that place to be the project itself rather than an account I log in to. The vault is a directory of Markdown in the repository: a search answers from the disk in front of you, the record opens with no network, the files diff like code, and an agent works from the same vault. The record belongs to the project, and the agent and I work on the same files.
 
 ## Quick start
 
