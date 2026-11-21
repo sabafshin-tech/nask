@@ -2266,6 +2266,92 @@ fn doctor_fix_repairs_a_non_contract_collision_once() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A live issue whose file stem does not address the id it carries: the
+/// file was renamed by hand, or its frontmatter id was hand-edited. The
+/// resolver reaches an issue by its stem (`<id>` or `<id>-<slug>`), so
+/// either state leaves the id, or the address the user believes the issue
+/// holds, unreachable — and nothing else reports it. The finding names the
+/// file, the id and the stem, and a fix run moves neither address.
+#[test]
+fn doctor_reports_an_issue_id_that_its_stem_does_not_address() {
+    let vault = init_vault("issue-id-address");
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    doctor_run(&vault, &full_options(true, false)).unwrap();
+
+    let renamed = issue::create_issue(&vault, "Renamed by hand", None).unwrap();
+    let renamed_path =
+        issue::issue_path_for(&vault, None, renamed.status, &renamed.id, &renamed.slug);
+    let hand_stem = renamed_path.with_file_name("renamed-by-hand.md");
+    fs::rename(&renamed_path, &hand_stem).unwrap();
+
+    let edited = issue::create_issue(&vault, "Edited id", None).unwrap();
+    let edited_path = issue::issue_path_for(&vault, None, edited.status, &edited.id, &edited.slug);
+    let edited_stem = edited_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap()
+        .to_string();
+    let edited_text = parse::set_frontmatter_key(
+        &fs::read_to_string(&edited_path).unwrap(),
+        "id",
+        "NASK-zzzzzz",
+    )
+    .unwrap();
+    fs::write(&edited_path, &edited_text).unwrap();
+
+    let run = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let check = run
+        .events
+        .iter()
+        .find(|event| event.id == "issue-id-address")
+        .expect("the id-address check always reports");
+    assert!(
+        matches!(
+            check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "both states are findings: {check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-ADDRESS]")
+            && row.contains("renamed-by-hand.md")
+            && row.contains(&renamed.id)),
+        "the renamed file is named with its id: {:?}",
+        check.lines
+    );
+    assert!(
+        check.lines.iter().any(|row| row.contains("[ID-ADDRESS]")
+            && row.contains(&edited_stem)
+            && row.contains("NASK-zzzzzz")),
+        "the hand-edited id is named with its stem: {:?}",
+        check.lines
+    );
+    assert!(!run.healthy, "a report-only finding is not healthy");
+
+    // Report-only: a fix run moves neither address, because both are
+    // referenced by other artefacts.
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(hand_stem.exists(), "the stem is not renamed");
+    assert_eq!(
+        fs::read_to_string(&edited_path).unwrap(),
+        edited_text,
+        "the id is not rewritten"
+    );
+    let residual = fixed
+        .events
+        .iter()
+        .find(|event| event.id == "issue-id-address")
+        .expect("the id-address check always reports");
+    assert!(
+        matches!(
+            residual.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "the finding survives the fix run: {residual:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A product doc whose frontmatter id was replaced by a hand-written one
 /// (the state an earlier import left behind, or a hand edit): the id is
 /// not a vault id, so it is not an address — the document stays

@@ -622,6 +622,17 @@ pub enum IssueError {
     /// An I/O error occurred while reading or writing an issue file.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// An archive file could not be read while minting an id. The archive
+    /// is the id ledger, so the file is named: the mint refuses rather
+    /// than running without the closed ids it holds.
+    #[error("cannot read archive file {path}: {source}")]
+    ArchiveRead {
+        /// The unreadable archive file.
+        path: PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// No collision-free id could be generated for a new issue
     /// (the vault was scanned and every candidate id was
     /// already in use).
@@ -653,6 +664,9 @@ impl From<crate::ids::IdsError> for IssueError {
     fn from(error: crate::ids::IdsError) -> Self {
         match error {
             crate::ids::IdsError::Io(io) => IssueError::Io(io),
+            crate::ids::IdsError::ArchiveRead { path, source } => {
+                IssueError::ArchiveRead { path, source }
+            }
             crate::ids::IdsError::Exhausted(attempts) => IssueError::IdGeneration(attempts),
             // A rejected config key is a parse-level failure (the write
             // path must not guess id width).
@@ -1735,6 +1749,15 @@ pub fn issue_path_legacy(vault: &crate::vault::Vault, status: IssueStatus, id: &
     issue_path_for(vault, None, status, id, "")
 }
 
+/// Whether an issue file stem addresses `id`: the stem is the id itself
+/// (a legacy `<ID>.md`) or `{id}-{slug}`. This is the relation
+/// [`find_issue_path`] implements — exact stem first, then the id prefix —
+/// so a file outside both forms answers to no id lookup at all.
+#[must_use]
+pub(crate) fn stem_addresses_id(stem: &str, id: &str) -> bool {
+    stem == id || stem.starts_with(&format!("{id}-"))
+}
+
 /// Find the on-disk path of an issue by id (or file stem), searching every
 /// status subdirectory. Trashed files (`issues/.trash/`) and archive
 /// records (`issues/.archive/`) are excluded — archived issues have no
@@ -2295,7 +2318,7 @@ fn write_issue_inner(
             && path
                 .file_stem()
                 .and_then(OsStr::to_str)
-                .is_some_and(|stem| stem == issue.id || stem.starts_with(&format!("{}-", issue.id)))
+                .is_some_and(|stem| stem_addresses_id(stem, &issue.id))
         {
             fs::remove_file(path)?;
         }
