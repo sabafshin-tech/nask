@@ -1614,7 +1614,7 @@ pub(crate) fn wikilink_alias_separator(source: &str, start: usize, end: usize) -
 
 /// Whether the byte at `index` is preceded by an odd number of backslashes
 /// (i.e. the `[` is escaped).
-pub(crate) fn preceded_by_odd_backslashes(bytes: &[u8], index: usize) -> bool {
+pub(crate) const fn preceded_by_odd_backslashes(bytes: &[u8], index: usize) -> bool {
     let mut backslashes = 0;
     let mut i = index;
     while i > 0 && bytes[i - 1] == b'\\' {
@@ -1625,7 +1625,7 @@ pub(crate) fn preceded_by_odd_backslashes(bytes: &[u8], index: usize) -> bool {
 }
 
 /// Find the byte offset of the first `]]` at or after `from`.
-fn find_closing_delimiter(bytes: &[u8], from: usize) -> Option<usize> {
+const fn find_closing_delimiter(bytes: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + 1 < bytes.len() {
         if bytes[i] == b']' && bytes[i + 1] == b']' {

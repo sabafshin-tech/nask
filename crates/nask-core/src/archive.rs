@@ -4661,7 +4661,7 @@ fn archive_findings_for_file(
         match record_kind_of(line) {
             Some(RecordKind::Snapshot) => match parse_archive_line(&display, line_no, line) {
                 Ok(parsed) => {
-                    let _ = seen_snapshot.insert(parsed.id.clone());
+                    let _ = seen_snapshot.insert(parsed.id);
                 }
                 Err(error) => findings.push(ArchiveFinding {
                     path: path.to_path_buf(),
@@ -5021,7 +5021,7 @@ fn compact_entries<'a>(path: &Path, text: &'a str) -> Result<Vec<CompactEntry<'a
             ParsedRecord::Delta(delta) => entries.push(CompactEntry {
                 line,
                 is_snapshot: false,
-                id: delta.id.clone(),
+                id: delta.id,
             }),
         }
     }
@@ -5268,7 +5268,7 @@ pub fn project_compaction_in_log(log: &ClosedLog) -> Result<CompactionProjection
             continue;
         };
         if path == current {
-            projected = Some(output.clone());
+            projected = Some(output);
         }
         plans.push(CompactionPlan {
             path,

@@ -103,7 +103,7 @@ rules follows in the generated section.
 
 ## Rule catalogue
 
-Rendered from the pinned `rumdl` library, version `0.3.3`.
+Rendered from the pinned `rumdl` library, version `0.3.5`.
 
 | Rule | Alias | Meaning | Category | Fix | Library default | Config defaults |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -116,7 +116,7 @@ Rendered from the pinned `rumdl` library, version `0.3.3`.
 | [MD010](https://rumdl.dev/md010/) | `no-hard-tabs` | No tabs | whitespace | fully fixable | on | code-blocks = false; ignore-code-languages = []; spaces-per-tab = 4 |
 | [MD011](https://rumdl.dev/md011/) | `no-reversed-links` | Reversed link syntax | link | fully fixable | on | - |
 | [MD012](https://rumdl.dev/md012/) | `no-multiple-blanks` | Multiple consecutive blank lines | whitespace | fully fixable | on | maximum = 1 |
-| [MD013](https://rumdl.dev/md013/) | `line-length` | Line length should not be excessive | whitespace | fully fixable | on | abbreviations = []; atomic-spans = true; blockquotes = true; bracket-display-math = false; break-words = []; cjk-soft-break = "space"; code-blocks = true; code-spans = true; headings = true; ignore-link-urls = true; length-mode = "visual"; line-length = 80; link-text-punctuation = "ignore"; math-blocks = true; paragraphs = true; reflow = false; reflow-break-code-spans = true; reflow-break-link-text = false; reflow-length-exemptions = false; reflow-mode = "default"; reflow-sentence-double-space = false; require-sentence-capital = true; stern = false; strict = false; tables = false |
+| [MD013](https://rumdl.dev/md013/) | `line-length` | Line length should not be excessive | whitespace | fully fixable | on | abbreviations = []; atomic-spans = true; blockquotes = true; bracket-display-math = false; break-words = []; cjk-soft-break = "space"; code-blocks = true; code-spans = true; frontmatter = false; headings = true; ignore-link-urls = true; length-mode = "visual"; line-length = 80; link-text-punctuation = "ignore"; math-blocks = true; paragraphs = true; reflow = false; reflow-break-code-spans = true; reflow-break-link-text = false; reflow-length-exemptions = false; reflow-mode = "default"; reflow-sentence-double-space = false; require-sentence-capital = true; stern = false; strict = false; tables = false |
 | [MD014](https://rumdl.dev/md014/) | `commands-show-output` | Commands in code blocks should show output | code block | fully fixable | on | show-output = true |
 | [MD018](https://rumdl.dev/md018/) | `no-missing-space-atx` | No space after hash in heading | heading | fully fixable | on | magiclink = false |
 | [MD019](https://rumdl.dev/md019/) | `no-multiple-space-atx` | Multiple spaces after hash in heading | heading | fully fixable | on | - |

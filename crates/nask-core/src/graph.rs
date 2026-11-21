@@ -1520,7 +1520,7 @@ impl GraphIndex {
 }
 
 /// Union two components (by root assignment).
-fn component_union(parent: &mut [usize], a: usize, b: usize) {
+const fn component_union(parent: &mut [usize], a: usize, b: usize) {
     let root_a = component_root_mut(parent, a);
     let root_b = component_root_mut(parent, b);
     if root_a != root_b {
@@ -1528,7 +1528,7 @@ fn component_union(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 /// Find the component root with path compression.
-fn component_root_mut(parent: &mut [usize], mut index: usize) -> usize {
+const fn component_root_mut(parent: &mut [usize], mut index: usize) -> usize {
     let mut root = index;
     while parent[root] != root {
         root = parent[root];
@@ -1543,7 +1543,7 @@ fn component_root_mut(parent: &mut [usize], mut index: usize) -> usize {
 
 /// Find the component root without compression (read-only; used after
 /// all unions are complete).
-fn component_root(parent: &[usize], mut index: usize) -> usize {
+const fn component_root(parent: &[usize], mut index: usize) -> usize {
     while parent[index] != index {
         index = parent[index];
     }

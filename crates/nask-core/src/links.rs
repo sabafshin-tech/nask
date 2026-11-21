@@ -373,7 +373,7 @@ fn find_cycle_dfs(
             // to a new source path (and would loop forever).
             continue;
         }
-        path.push(next.clone());
+        path.push(next);
         if let Some(cycle) = find_cycle_dfs(vault, source, path)? {
             return Ok(Some(cycle));
         }

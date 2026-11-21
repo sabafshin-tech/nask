@@ -633,6 +633,33 @@ fn gix_open_in_non_git_dir_is_feature_aware_not_a_generic_git_error() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A directory whose `.git` is a gitfile pointing at a missing gitdir is a
+/// *broken repository*, not a non-repository: the real cause must survive
+/// as a generic git error, because the `git init` advice cannot repair a
+/// dangling gitfile.
+#[test]
+fn gix_open_with_dangling_gitfile_reports_git_error_not_not_a_repository() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-gitlinks-dangling-gitfile-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let missing = dir.join("missing-gitdir");
+    fs::write(dir.join(".git"), format!("gitdir: {}\n", missing.display())).unwrap();
+
+    let Err(error) = git_links::GixRepo::open(&dir) else {
+        panic!("open must fail for a dangling gitfile at {dir:?}");
+    };
+    assert!(
+        matches!(error, git_links::GitLinksError::Git(_)),
+        "a dangling gitfile is a broken repository, not a non-repository: got: {error:?}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 // ── Case-insensitive key matching ──────────────────────────────────
 
 /// A lowercase commit reference (`nask-<id>`) must be found by the

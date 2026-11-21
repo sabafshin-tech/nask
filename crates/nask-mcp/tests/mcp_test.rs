@@ -10626,7 +10626,7 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     let guide = client
         .get_prompt(GetPromptRequestParams::new("vault_guide"))
         .await?;
-    assert!(!guide.messages.is_empty());
+    assert_ne!(guide.messages.len(), 0, "vault_guide must return messages");
 
     let adr = client
         .get_prompt(
@@ -11471,8 +11471,7 @@ async fn issue_create_accepts_type_and_parent_with_hierarchy_fields() -> anyhow:
         .iter()
         .find(|path| {
             fs::read_to_string(path)
-                .ok()
-                .is_some_and(|text| text.contains(&format!("parent: \"{parent_id}\"")))
+                .is_ok_and(|text| text.contains(&format!("parent: \"{parent_id}\"")))
         })
         .expect("child file with parent link");
     assert!(
@@ -15034,10 +15033,7 @@ async fn issue_create_birth_labels_are_searchable_via_tags() -> anyhow::Result<(
         )
         .await?;
         assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
-        let content = result
-            .structured_content
-            .expect("structured content")
-            .clone();
+        let content = result.structured_content.expect("structured content");
         let hits = content["hits"].as_array().expect("hits array");
         assert_eq!(
             hits.len(),
@@ -18378,7 +18374,11 @@ async fn read_file_unchanged_stub_serves_repeat_reads_only() -> anyhow::Result<(
         .as_str()
         .expect("version")
         .to_string();
-    assert!(!first_payload["lines"].as_array().expect("lines").is_empty());
+    assert_ne!(
+        first_payload["lines"].as_array().expect("lines").len(),
+        0,
+        "the full read must return lines"
+    );
 
     // Repeat read: the typed file_unchanged stub, unchanged:true with the
     // same version token.

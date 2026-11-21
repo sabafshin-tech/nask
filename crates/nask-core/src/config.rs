@@ -802,12 +802,16 @@ fn enumerate(entry: &ConfigEntry, mapping: &Mapping) -> Vec<Vec<String>> {
     for (prefix, parent) in reached {
         if is_placeholder(last) {
             for key in parent.keys().filter_map(Value::as_str) {
+                // `prefix` seeds every key of this parent, so it cannot be
+                // moved into the first iteration's path (clippy's
+                // suggestion does not account for the loop).
+                #[allow(clippy::redundant_clone)]
                 let mut concrete = prefix.clone();
                 concrete.push(key.to_string());
                 out.push(concrete);
             }
         } else if parent.contains_key(Value::String((*last).to_string())) {
-            let mut concrete = prefix.clone();
+            let mut concrete = prefix;
             concrete.push((*last).to_string());
             out.push(concrete);
         }

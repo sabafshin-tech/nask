@@ -4025,7 +4025,7 @@ fn is_date_scaffold(trimmed: &str) -> bool {
 /// containing `<` survives: comparisons (`a < b`) never close the
 /// bracket tightly and URL autolinks (`<https://…>`) break the token
 /// shape on the colon.
-fn contains_embedded_angle_token(text: &str) -> bool {
+const fn contains_embedded_angle_token(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut index = 0;
     while index < bytes.len() {

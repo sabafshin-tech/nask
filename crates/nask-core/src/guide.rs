@@ -1019,7 +1019,7 @@ fn mask_code(source: &str) -> Vec<u8> {
         let trimmed = line.trim_start();
         let fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
         if fence {
-            mask[range.clone()].fill(b' ');
+            mask[range].fill(b' ');
             in_fence = !in_fence;
         } else if in_fence {
             mask[range].fill(b' ');

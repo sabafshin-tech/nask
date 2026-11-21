@@ -502,7 +502,7 @@ fn marker_char(line: &str) -> Option<u8> {
 /// The byte offset just past the checkbox marker (`]`) of a checkbox item
 /// line: `[optional whitespace][-*+][whitespace][xX ]]`. `None` when the
 /// line is not a checkbox item.
-fn marker_end(line: &str) -> Option<usize> {
+const fn marker_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {

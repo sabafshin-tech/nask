@@ -2611,7 +2611,7 @@ mod tests {
         assert!(removed.changed);
         assert_eq!(
             removed.details,
-            vec![format!("removed frontmatter field `gone`")],
+            vec!["removed frontmatter field `gone`".to_string()],
         );
         let absent = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
             field: "never-there".to_string(),
