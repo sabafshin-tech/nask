@@ -190,7 +190,7 @@ fn collect_doc_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError
 
 /// Read one file for the id scan; `None` when it cannot be read. The scan
 /// is best-effort over content (see [`existing_ids`]), so an unreadable
-/// file carries no id it can see — and `doctor` names the file.
+/// file carries no id this scan can see.
 fn read_scannable(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
