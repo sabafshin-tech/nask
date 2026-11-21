@@ -3516,6 +3516,24 @@ fn probe_snapshot(vault: &Vault, name: &str) -> (PathBuf, Snapshot, String) {
     (path, snapshot, version)
 }
 
+/// The refusal's guidance must name a route the caller can take on a
+/// plain target: the frontmatter operations refuse one, so recommending
+/// them would answer a refusal with a second refusal.
+fn assert_refusal_guidance(message: &str) {
+    assert!(
+        message.contains("a body edit may not change the target's frontmatter shape"),
+        "the refusal states the constraint: {message}"
+    );
+    assert!(
+        message.contains("make the file a nask document"),
+        "the refusal names the managed-metadata route: {message}"
+    );
+    assert!(
+        !message.contains("frontmatter operations"),
+        "the refusal must not recommend the operations that refuse a plain target: {message}"
+    );
+}
+
 fn assert_no_bytes_written(error: &EditBatchError, path: &Path, before: &str) {
     let message = error.to_string();
     assert!(
@@ -3526,6 +3544,11 @@ fn assert_no_bytes_written(error: &EditBatchError, path: &Path, before: &str) {
         message.contains("`title`"),
         "the refusal names the block's first key: {message}"
     );
+    assert!(
+        message.contains("drop the frontmatter-shaped lines from the payload"),
+        "the refusal names the payload option: {message}"
+    );
+    assert_refusal_guidance(&message);
     assert_eq!(
         version_for(&fs::read_to_string(path).unwrap()),
         version_for(before),
@@ -3625,6 +3648,11 @@ fn a_body_delete_that_would_remove_a_frontmatter_block_is_refused() {
         message.contains("`title`"),
         "the refusal names the block's first key: {message}"
     );
+    assert!(
+        message.contains("keep the block's lines out of the edit"),
+        "the refusal names the body-only option: {message}"
+    );
+    assert_refusal_guidance(&message);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         before,

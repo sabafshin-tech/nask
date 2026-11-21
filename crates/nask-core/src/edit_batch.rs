@@ -2453,20 +2453,32 @@ fn validate_frontmatter_shape(before: &str, after: &str) -> Result<(), String> {
     let parse_error = |error: crate::parse::ParseError| error.to_string();
     let before_block = leading_frontmatter_block(before).map_err(parse_error)?;
     let after_block = leading_frontmatter_block(after).map_err(parse_error)?;
-    let named = |verb: &str, raw: &str| match first_frontmatter_key(raw) {
+    // The guidance names only routes the caller can take on this target:
+    // the frontmatter operations refuse a plain file, so pointing at them
+    // would answer a refusal with a second refusal.
+    let named = |verb: &str, raw: &str, option: &str| match first_frontmatter_key(raw) {
         Some(key) => format!(
-            "the edit would {verb} a frontmatter block (first key `{key}`), and a body edit \
-             may not change the target's frontmatter shape; frontmatter is set through the \
-             frontmatter operations"
+            "the edit would {verb} a frontmatter block (first key `{key}`): a body edit may \
+             not change the target's frontmatter shape; {option}"
         ),
         None => format!(
-            "the edit would {verb} a frontmatter block, and a body edit may not change the \
-             target's frontmatter shape; frontmatter is set through the frontmatter operations"
+            "the edit would {verb} a frontmatter block: a body edit may not change the \
+             target's frontmatter shape; {option}"
         ),
     };
     match (before_block, after_block) {
-        (None, Some(raw)) => Err(named("create", raw)),
-        (Some(raw), None) => Err(named("remove", raw)),
+        (None, Some(raw)) => Err(named(
+            "create",
+            raw,
+            "drop the frontmatter-shaped lines from the payload, or make the file a nask \
+             document if it is meant to carry managed metadata",
+        )),
+        (Some(raw), None) => Err(named(
+            "remove",
+            raw,
+            "keep the block's lines out of the edit, or make the file a nask document if it \
+             is meant to carry managed metadata",
+        )),
         _ => Ok(()),
     }
 }
