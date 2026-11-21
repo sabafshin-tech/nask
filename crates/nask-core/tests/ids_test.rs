@@ -483,6 +483,10 @@ fn an_issue_is_never_minted_another_issues_id() {
 /// fails to parse contributes none, and the rest of the vault is still
 /// scanned. A dangling symlink and a binary file are the shapes a branch
 /// switch or a partial checkout leaves behind.
+///
+/// An unreadable issue file loses only its frontmatter id: the stem is
+/// inserted before the read, so the address it carries stays reserved and
+/// a later create cannot mint it.
 #[test]
 fn an_unreadable_entry_never_aborts_the_id_scan() {
     let vault = temp_vault("unreadable");
@@ -497,6 +501,14 @@ fn an_unreadable_entry_never_aborts_the_id_scan() {
         vault.docs_dir().join("dangling.md"),
     )
     .unwrap();
+    fs::write(
+        vault
+            .issues_dir()
+            .join("open")
+            .join("NASK-ffff66-broken-issue.md"),
+        b"---\nid: NASK-ffff66\ntitle: broken\n---\n\n\xff\xfe\x00",
+    )
+    .unwrap();
 
     let ids = ids::existing_ids(&vault).expect("one unreadable entry must not abort the scan");
     assert!(
@@ -506,6 +518,14 @@ fn an_unreadable_entry_never_aborts_the_id_scan() {
     assert!(
         ids.contains("NASK-bbbb22"),
         "a readable document still contributes its id: {ids:?}"
+    );
+    assert!(
+        ids.contains("NASK-ffff66-broken-issue"),
+        "the unreadable issue's stem is still an address: {ids:?}"
+    );
+    assert!(
+        !ids.contains("NASK-ffff66"),
+        "the unreadable issue's frontmatter id is not in the set: {ids:?}"
     );
 }
 
