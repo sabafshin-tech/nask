@@ -24276,6 +24276,119 @@ fn edit_search_replace_kind_replaces_unique_anchor() {
 }
 
 #[test]
+fn edit_search_replace_content_dash_reads_stdin() {
+    // `--content -` is the documented stdin carrier on every kind, so the
+    // search_replace branch resolves it like a coordinate splice: the
+    // payload read from stdin replaces the anchor, never the literal
+    // dash.
+    let dir = temp_dir("edit-search-replace-stdin");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Stdin Doc",
+        "# Stdin Doc\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nunique stdin anchor\n\n## Related\n\nrel\n",
+    );
+    let version = cli_doc_version(&dir, "stdin-doc.md");
+
+    let mut child = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "stdin-doc",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "unique stdin anchor",
+            "--content",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"carried by stdin\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "search_replace with stdin content must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = fs::read_to_string(dir.join("docs/stdin-doc.md")).unwrap();
+    assert!(
+        text.contains("carried by stdin"),
+        "the stdin payload reaches the target: {text}"
+    );
+    assert!(!text.contains("unique stdin anchor"), "{text}");
+    assert!(
+        !text.lines().any(|line| line.trim() == "-"),
+        "the literal dash carrier must not land: {text}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn edit_search_replace_content_at_file_carries_a_multiline_payload() {
+    // `--content @file` is the documented file carrier on every kind and
+    // the only sanctioned form for a multiline payload (argv transport
+    // forbids it): the search_replace branch reads the file, never
+    // writing its path over the anchor.
+    let dir = temp_dir("edit-search-replace-at-file");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Carrier Doc",
+        "# Carrier Doc\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nunique file anchor\n\n## Related\n\nrel\n",
+    );
+    let payload = dir.join("payload.txt");
+    fs::write(&payload, "first carried line\nsecond carried line\n").unwrap();
+    let carrier = format!("@{}", payload.display());
+    let version = cli_doc_version(&dir, "carrier-doc.md");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "carrier-doc",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "unique file anchor",
+            "--content",
+            &carrier,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "search_replace with a file carrier must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = fs::read_to_string(dir.join("docs/carrier-doc.md")).unwrap();
+    assert!(
+        text.contains("first carried line") && text.contains("second carried line"),
+        "the multiline file payload reaches the target: {text}"
+    );
+    assert!(!text.contains("unique file anchor"), "{text}");
+    assert!(
+        !text.lines().any(|line| line.trim() == carrier),
+        "the literal path carrier must not land: {text}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn edit_anchor_only_applies_without_expect_version() {
     // The CLI opt-out — with `--anchor-only` and NO `--expect-version`,
     // the live unique anchor is the only freshness carrier and the edit

@@ -1357,15 +1357,7 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
         );
     }
     let operations = if let Some(batch) = args.batch {
-        let input = match batch {
-            "-" => {
-                let mut buffer = String::new();
-                std::io::stdin().read_to_string(&mut buffer)?;
-                buffer
-            }
-            value if value.starts_with('@') => read_body_file(&value[1..])?,
-            value => value.to_string(),
-        };
+        let input = resolve_content_carrier(batch)?;
         parse_edit_batch(&input)?
     } else {
         vec![single_edit_op(args)?]
@@ -1468,12 +1460,13 @@ fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyho
     let content = args.content.ok_or_else(|| {
         anyhow::anyhow!("--kind search_replace needs --content (the replacement)")
     })?;
+    let content = resolve_content_carrier(content)?;
     render_search_replace(
         vault,
         args.target,
         args.expect_version,
         anchor,
-        content,
+        &content,
         args.anchor_only,
         args.json,
     );
@@ -1639,13 +1632,7 @@ fn single_edit_op(args: &UnifiedEditArgs<'_>) -> anyhow::Result<nask_core::unifi
     };
     let text = match args.content {
         None => String::new(),
-        Some("-") => {
-            let mut buffer = String::new();
-            std::io::stdin().read_to_string(&mut buffer)?;
-            buffer
-        }
-        Some(value) if value.starts_with('@') => read_body_file(&value[1..])?,
-        Some(value) => value.to_string(),
+        Some(value) => resolve_content_carrier(value)?,
     };
     if let Some(section) = args.section {
         let path = parse_section_path(section);
@@ -6132,6 +6119,22 @@ fn read_body(body_file: Option<&str>) -> anyhow::Result<Option<String>> {
 fn read_body_file(path: &str) -> anyhow::Result<String> {
     fs::read_to_string(path)
         .map_err(|error| anyhow::anyhow!("cannot read body file {path:?}: {error}"))
+}
+
+/// Resolve a content carrier: `-` reads stdin, `@path` reads the named
+/// file, and anything else is the payload itself. Every edit branch
+/// resolves its payload here, so the carriers mean the same thing on the
+/// coordinate splices, the JSON batch, and `search_replace`.
+fn resolve_content_carrier(value: &str) -> anyhow::Result<String> {
+    if value == "-" {
+        let mut buffer = String::new();
+        std::io::stdin().read_to_string(&mut buffer)?;
+        return Ok(buffer);
+    }
+    if let Some(path) = value.strip_prefix('@') {
+        return read_body_file(path);
+    }
+    Ok(value.to_string())
 }
 
 /// Parse repeatable `--field KEY=VALUE` args (house style — Heroku
