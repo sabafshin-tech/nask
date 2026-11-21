@@ -13,11 +13,11 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nask_core::edit_batch::{
     EditBatch, EditBatchError, EditKind, EditOperation, EditTarget, OpVerdict, Snapshot,
-    SnapshotError, apply_batch, apply_batch_to_target, classify_batch,
+    SnapshotError, apply_batch, apply_batch_to_target, classify_batch, version_for,
 };
 use nask_core::issue;
 use nask_core::target::{ProtectedRangeKind, Target, TargetKind};
@@ -3486,4 +3486,149 @@ proptest! {
             "multi-span composition equals the literal replacement"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// frontmatter shape preservation
+// ---------------------------------------------------------------------------
+
+/// The repository front door's bytes: a real plain Markdown file with no
+/// frontmatter, so a body op at line 1 is the shape-changing case.
+fn plain_probe_text() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let text = fs::read_to_string(&path).expect("the repository README is readable");
+    assert!(
+        !text.starts_with("---"),
+        "the probe input must open without a frontmatter block"
+    );
+    text
+}
+
+/// Write the probe bytes into a fresh vault and snapshot the plain target.
+fn probe_snapshot(vault: &Vault, name: &str) -> (PathBuf, Snapshot, String) {
+    let path = vault.root.join(name);
+    let text = plain_probe_text();
+    fs::write(&path, &text).unwrap();
+    let target = Target::PlainMarkdown { path: path.clone() };
+    let snapshot = Snapshot::read(vault, &target).unwrap();
+    let version = version_for(&text);
+    assert_eq!(snapshot.version(), version.as_str());
+    (path, snapshot, version)
+}
+
+fn assert_no_bytes_written(error: &EditBatchError, path: &Path, before: &str) {
+    let message = error.to_string();
+    assert!(
+        message.contains("frontmatter block"),
+        "the refusal names the shape change: {message}"
+    );
+    assert!(
+        message.contains("`title`"),
+        "the refusal names the block's first key: {message}"
+    );
+    assert_eq!(
+        version_for(&fs::read_to_string(path).unwrap()),
+        version_for(before),
+        "the refused edit writes no bytes (sha256 unchanged)"
+    );
+    assert_eq!(
+        fs::read(path).unwrap(),
+        before.as_bytes(),
+        "the refused edit leaves the file byte-identical"
+    );
+}
+
+#[test]
+fn a_body_insert_that_would_create_a_frontmatter_block_is_refused() {
+    let vault = temp_vault("frontmatter-insert");
+    let (path, snapshot, _) = probe_snapshot(&vault, "README.md");
+
+    let error = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::insert(
+                EditTarget::Lines { start: 1, end: 1 },
+                "---\ntitle: \"Probe\"\n---\n",
+            )],
+        ),
+    )
+    .expect_err("a body insert may not create a frontmatter block");
+
+    assert!(
+        error
+            .to_string()
+            .contains("would create a frontmatter block"),
+        "{error}"
+    );
+    assert_no_bytes_written(&error, &path, &plain_probe_text());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_body_replace_that_would_create_a_frontmatter_block_is_refused() {
+    let vault = temp_vault("frontmatter-replace");
+    let (path, snapshot, _) = probe_snapshot(&vault, "replace2.md");
+
+    let error = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::replace(
+                EditTarget::Lines { start: 1, end: 1 },
+                "---\ntitle: \"Replaced\"\n---\n",
+            )],
+        ),
+    )
+    .expect_err("a body replace may not create a frontmatter block");
+
+    assert!(
+        error
+            .to_string()
+            .contains("would create a frontmatter block"),
+        "{error}"
+    );
+    assert_no_bytes_written(&error, &path, &plain_probe_text());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_body_delete_that_would_remove_a_frontmatter_block_is_refused() {
+    let vault = temp_vault("frontmatter-delete");
+    let before = "---\ntitle: \"Doc\"\n---\n\n# Body\n\none\n";
+    let path = vault.root.join("notes.md");
+    fs::write(&path, before).unwrap();
+    let target = Target::PlainMarkdown { path: path.clone() };
+    let snapshot = Snapshot::read(&vault, &target).unwrap();
+
+    let error = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::delete(EditTarget::Lines {
+                start: 1,
+                end: 3,
+            })],
+        ),
+    )
+    .expect_err("a body delete may not remove a frontmatter block");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("would remove a frontmatter block"),
+        "{message}"
+    );
+    assert!(
+        message.contains("`title`"),
+        "the refusal names the block's first key: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the refused edit writes no bytes"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
