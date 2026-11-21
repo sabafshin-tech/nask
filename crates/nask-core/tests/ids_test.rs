@@ -478,11 +478,11 @@ fn an_issue_is_never_minted_another_issues_id() {
 // per-file tolerance: one unreadable entry never aborts a mint
 // ---------------------------------------------------------------------------
 
-/// A vault that holds one entry the id scan cannot read still mints an id:
-/// the unreadable entry contributes no id, the way a file that fails to
-/// parse contributes none, and the rest of the vault is still scanned. A
-/// dangling symlink, a binary file and an archive record that is not UTF-8
-/// are the shapes a branch switch or a partial checkout leaves behind.
+/// A vault that holds one live content entry the id scan cannot read still
+/// mints an id: the unreadable entry contributes no id, the way a file that
+/// fails to parse contributes none, and the rest of the vault is still
+/// scanned. A dangling symlink and a binary file are the shapes a branch
+/// switch or a partial checkout leaves behind.
 #[test]
 fn an_unreadable_entry_never_aborts_the_id_scan() {
     let vault = temp_vault("unreadable");
@@ -497,9 +497,6 @@ fn an_unreadable_entry_never_aborts_the_id_scan() {
         vault.docs_dir().join("dangling.md"),
     )
     .unwrap();
-    let archive_dir = vault.issues_dir().join(".archive");
-    fs::create_dir_all(&archive_dir).unwrap();
-    fs::write(archive_dir.join("closed.jsonl"), [0xff, 0xfe, 0x00]).unwrap();
 
     let ids = ids::existing_ids(&vault).expect("one unreadable entry must not abort the scan");
     assert!(
@@ -509,6 +506,35 @@ fn an_unreadable_entry_never_aborts_the_id_scan() {
     assert!(
         ids.contains("NASK-bbbb22"),
         "a readable document still contributes its id: {ids:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// the archive ledger stays loud: a mint never runs on an incomplete set
+// ---------------------------------------------------------------------------
+
+/// Every closed id lives only in the archive, and the live/archive pair is
+/// the hydrated state the duplicate check cannot compare. An unreadable
+/// log therefore refuses the mint and names the file: a create that ran on
+/// a silently incomplete identity set could mint an id a closed issue
+/// already holds.
+#[test]
+fn an_unreadable_archive_log_refuses_the_mint_and_names_it() {
+    let vault = temp_vault("archive-loud");
+    seed_slugged_issue(&vault, "NASK-aaaa11", "a-live-issue");
+    let archive_dir = vault.issues_dir().join(".archive");
+    fs::create_dir_all(&archive_dir).unwrap();
+    fs::write(archive_dir.join("closed.jsonl"), [0xff, 0xfe, 0x00]).unwrap();
+
+    let error =
+        ids::existing_ids(&vault).expect_err("an unreadable archive log must refuse the scan");
+    assert!(
+        error.to_string().contains("closed.jsonl"),
+        "the error names the unreadable log: {error}"
+    );
+    assert!(
+        ids::generate_unique_id(&vault, "issue:after-corrupt-log").is_err(),
+        "the mint refuses rather than running on an incomplete ledger"
     );
 }
 

@@ -85,6 +85,17 @@ pub enum DocError {
     /// A doc already exists at the target path.
     #[error("doc already exists: {0}")]
     Exists(PathBuf),
+    /// An archive file could not be read while minting an id. The archive
+    /// is the id ledger, so the file is named: the mint refuses rather
+    /// than running without the closed ids it holds.
+    #[error("cannot read archive file {path}: {source}")]
+    ArchiveRead {
+        /// The unreadable archive file.
+        path: PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// No collision-free id could be generated for a new doc
     /// (the vault was scanned and every candidate id was
     /// already in use).
@@ -657,6 +668,9 @@ impl From<crate::ids::IdsError> for DocError {
     fn from(error: crate::ids::IdsError) -> Self {
         match error {
             crate::ids::IdsError::Io(io) => DocError::Io(io),
+            crate::ids::IdsError::ArchiveRead { path, source } => {
+                DocError::ArchiveRead { path, source }
+            }
             crate::ids::IdsError::Exhausted(attempts) => DocError::IdGeneration(attempts),
             // A rejected config key is a configuration failure; the
             // doc write path surfaces it verbatim (loud, no guessing).

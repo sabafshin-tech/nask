@@ -30,7 +30,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,6 +73,17 @@ pub enum IdsError {
     /// The vault could not be scanned (unreadable directory or file).
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// An archive file could not be read. The archive is the id ledger, so
+    /// the file is named: a scan that skipped it would miss every closed
+    /// id it holds.
+    #[error("cannot read archive file {path}: {source}")]
+    ArchiveRead {
+        /// The unreadable archive file.
+        path: PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// No collision-free id could be derived within [`MAX_ID_ATTEMPTS`].
     #[error("could not generate a collision-free id after {0} attempts")]
     Exhausted(usize),
@@ -136,16 +147,22 @@ fn base36_u128(mut n: u128, width: usize) -> String {
 /// set too. Both directions of the check are the same call, so this one
 /// collector is the whole guarantee.
 ///
-/// The check is deliberately best-effort over *content*: a record that
-/// fails to parse, or that cannot be read at all, carries no id this scan
-/// can see, and `doctor` is the authority on malformed and unreadable
-/// documents. One unreadable entry therefore never aborts a mint — a
-/// dangling symlink or a binary file under the content trees blocks no
-/// create, and every read and mutation keeps working.
+/// The check is deliberately best-effort over live *content*: a document
+/// or issue file that fails to parse, or that cannot be read at all,
+/// carries no id this scan can see, and `doctor` names it. One unreadable
+/// content entry therefore never aborts a mint — a dangling symlink or a
+/// binary file under the content trees blocks no create.
+///
+/// The archive is the exception: it is the id ledger, every closed id
+/// lives only there, and the live/archive pair is the hydrated state the
+/// duplicate check cannot compare. An unreadable archive file is
+/// therefore a loud [`IdsError::ArchiveRead`] naming it, so a mint never
+/// runs on an identity set that is silently incomplete.
 ///
 /// # Errors
 ///
-/// [`IdsError::Io`] when the vault cannot be scanned.
+/// [`IdsError::Io`] when the vault cannot be scanned, and
+/// [`IdsError::ArchiveRead`] when an archive file cannot be read.
 pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
     let mut ids = HashSet::new();
     collect_issue_ids(&vault.issues_dir(), &mut ids)?;
@@ -188,17 +205,29 @@ fn collect_doc_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError
     Ok(())
 }
 
-/// Read one file for the id scan; `None` when it cannot be read. The scan
-/// is best-effort over content (see [`existing_ids`]), so an unreadable
-/// file carries no id this scan can see.
+/// Read one live content file for the id scan; `None` when it cannot be
+/// read. The scan is best-effort over live content (see [`existing_ids`]),
+/// so an unreadable document or issue carries no id this scan can see.
 fn read_scannable(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// Read one archive file, naming it on failure: the archive is the id
+/// ledger, so an unreadable file stops the scan loudly rather than
+/// dropping every closed id it holds from the uniqueness set.
+fn read_archive_file(path: &Path) -> Result<String, IdsError> {
+    fs::read_to_string(path).map_err(|source| IdsError::ArchiveRead {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 /// Collect ids from archive records under `issues/.archive/` (when
 /// present): the `id` field of every jsonl line, plus frontmatter
-/// ids of markdown files. Malformed lines are skipped, and an unreadable
-/// record is skipped like any other file the scan cannot read.
+/// ids of markdown files. A malformed line is skipped — it carries no id,
+/// and doctor reports it — but an unreadable file is a loud error naming
+/// it: one skipped archive file would remove every closed id it holds
+/// from the uniqueness set.
 fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
     if !archive.is_dir() {
         return Ok(());
@@ -211,9 +240,7 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
         }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("jsonl") => {
-                let Some(text) = read_scannable(&path) else {
-                    continue;
-                };
+                let text = read_archive_file(&path)?;
                 for line in text.lines() {
                     if line.trim().is_empty() {
                         continue;
@@ -226,9 +253,7 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
                 }
             }
             Some("md") => {
-                if let Some(text) = read_scannable(&path)
-                    && let Some(id) = frontmatter_id(&text)
-                {
+                if let Some(id) = frontmatter_id(&read_archive_file(&path)?) {
                     out.insert(id);
                 }
             }
