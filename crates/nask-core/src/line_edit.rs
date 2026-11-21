@@ -1150,7 +1150,7 @@ fn anchor_matches(text: &str, anchor: &str) -> Vec<AmbiguityCandidate> {
 /// The byte index where a line's content ends, excluding its full
 /// terminator. `end` includes the `\n` of every terminated line; for a
 /// CRLF terminator the `\r` is excluded too.
-fn terminated_content_end(text: &str, end: usize) -> usize {
+const fn terminated_content_end(text: &str, end: usize) -> usize {
     let bytes = text.as_bytes();
     if end >= 2 && bytes[end - 2] == b'\r' && bytes[end - 1] == b'\n' {
         end - 2

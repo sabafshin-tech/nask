@@ -190,10 +190,7 @@ async fn search_fan_out(peer: &rmcp::service::Peer<RoleClient>, query: &str, deg
                 "{phase} leaked raw engine noise ({banned}) to the wire: {text}"
             );
         }
-        let structured = result
-            .structured_content
-            .clone()
-            .expect("search is structured");
+        let structured = result.structured_content.expect("search is structured");
         assert!(
             structured["hits"].is_array(),
             "{phase} must return the hits array: {structured}"

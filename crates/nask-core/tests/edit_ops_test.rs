@@ -2150,7 +2150,10 @@ fn related_list_merges_links_and_wikilinks_in_source_order() {
         entries.iter().map(|e| e.index).collect::<Vec<_>>(),
         vec![1, 2, 3]
     );
-    assert!(related_list("# Doc\n\nno section\n").is_empty());
+    assert_eq!(
+        related_list("# Doc\n\nno section\n"),
+        [] as [nask_core::edit_ops::RelatedEntry; 0]
+    );
 }
 
 #[test]

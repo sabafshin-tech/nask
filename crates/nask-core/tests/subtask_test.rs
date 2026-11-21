@@ -571,7 +571,7 @@ fn set_subtask_out_of_range_errors_with_count() {
     );
     // A failed set touches nothing.
     assert_eq!(issue.body, BODY_WITH_SUBTASKS);
-    assert!(issue.history.is_empty());
+    assert_eq!(issue.history, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn set_subtask_creates_section_on_first_set() {
     .expect("first set must create the section");
     assert!(change.changed);
     assert!(change.item.done);
-    assert!(change.item.text.is_empty());
+    assert_eq!(change.item.text, "");
     assert_eq!(issue.body, "Just a description\n\n## Subtasks\n\n- [x]");
     // The created section is a normal checklist afterwards.
     assert_eq!(subtasks(&issue.body).expect("section").len(), 1);
@@ -638,7 +638,7 @@ fn set_subtask_rejects_whitespace_reason() {
     }
     // Validation failure must not mutate anything.
     assert_eq!(issue.body, BODY_WITH_SUBTASKS);
-    assert!(issue.history.is_empty());
+    assert_eq!(issue.history, [] as [std::string::String; 0]);
 }
 
 #[test]

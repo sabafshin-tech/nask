@@ -106,7 +106,10 @@ fn extracts_multiple_wikilinks() {
 
 #[test]
 fn skips_escaped_wikilinks() {
-    assert!(extract_wikilinks(r"Escaped \[[not a link]] here").is_empty());
+    assert_eq!(
+        extract_wikilinks(r"Escaped \[[not a link]] here"),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 #[test]
@@ -132,7 +135,10 @@ fn odd_backslash_runs_escape_even_runs_do_not() {
 
 #[test]
 fn skips_empty_targets() {
-    assert!(extract_wikilinks("[[]] and [[|alias]] and [[ ]]").is_empty());
+    assert_eq!(
+        extract_wikilinks("[[]] and [[|alias]] and [[ ]]"),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 #[test]
@@ -176,7 +182,10 @@ fn unterminated_link_is_ignored() {
 
 #[test]
 fn no_links_in_plain_text() {
-    assert!(extract_wikilinks("no links here: [x] and {y}").is_empty());
+    assert_eq!(
+        extract_wikilinks("no links here: [x] and {y}"),
+        [] as [nask_core::graph::Wikilink; 0]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -998,7 +1007,7 @@ fn scan_and_cached_graph_support_external_absolute_paths() {
 fn scan_vault_missing_dirs_yield_empty() {
     let dir = temp_dir("empty");
     let files = scan_vault(&plain_vault(&dir)).expect("no dirs is not an error");
-    assert!(files.is_empty());
+    assert_eq!(files, [] as [(std::string::String, std::string::String); 0]);
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -2672,7 +2681,10 @@ fn link_integrity_scope_filters_to_one_source() {
     assert_eq!(report.summary.total, 10);
     // An unknown scope yields an empty, untruncated report.
     let empty = link_integrity(&vault, Some("docs/nope.md")).expect("empty scope");
-    assert!(empty.entries.is_empty());
+    assert_eq!(
+        empty.entries,
+        [] as [nask_core::graph::LinkIntegrityEntry; 0]
+    );
     assert_eq!(empty.summary.total, 0);
     assert!(!empty.truncated);
     fs::remove_dir_all(&vault.root).ok();
@@ -3142,8 +3154,8 @@ fn path_no_path_is_a_loud_typed_result() {
         .path("docs/iso.md", "docs/a.md", TraversalEdge::All)
         .expect("no-path is a result, not an error");
     assert!(!missing.found);
-    assert!(missing.nodes.is_empty());
-    assert!(missing.edges.is_empty());
+    assert_eq!(missing.nodes, [] as [nask_core::graph::TraversalNode; 0]);
+    assert_eq!(missing.edges, [] as [&str; 0]);
     assert!(missing.note.is_some());
     assert!(
         missing
@@ -4683,7 +4695,10 @@ fn archived_records_extract_no_links_from_the_comments_span() {
         vec!["beta-doc"],
         "only the description link extracts; the span links stay out"
     );
-    assert!(node.markdown_links.is_empty());
+    assert_eq!(
+        node.markdown_links,
+        [] as [nask_core::graph::MarkdownLink; 0]
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

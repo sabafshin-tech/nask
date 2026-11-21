@@ -111,7 +111,7 @@ fn doc_codeblock_listing_reports_blocks_version_and_window() {
     assert_eq!(listing.limit, WINDOW, "the window echo: {wire:?}");
     assert_eq!(listing.offset, 0, "the window echo: {wire:?}");
     assert_eq!(listing.total, 2, "the pre-window count: {wire:?}");
-    assert!(listing.stray_closes.is_empty());
+    assert_eq!(listing.stray_closes, [] as [usize; 0]);
     let serde_json::Value::Array(items) = serde_json::to_value(&listing.items).unwrap() else {
         panic!("items serialize to an array");
     };
@@ -483,7 +483,7 @@ fn archived_issue_still_resolves_for_issue_side_elements() {
     };
     assert_eq!(listing.target, TargetKind::ArchivedIssue);
     assert_eq!(listing.id, id);
-    assert!(listing.items.is_empty());
+    assert_eq!(listing.items, [] as [nask_core::unified::ElementItem; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -526,7 +526,10 @@ fn window_caps_items_and_reports_total_beside_the_echo() {
     .expect("offset past the end");
     let wire = serde_json::to_value(&out).unwrap();
     assert_eq!(wire["total"], 25, "{wire:?}");
-    assert!(wire["items"].as_array().expect("items").is_empty());
+    assert_eq!(
+        wire["items"].as_array().expect("items").as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]

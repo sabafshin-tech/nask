@@ -4499,7 +4499,7 @@ mod tests {
     fn set_body_empty_clears_the_description_container() {
         let mut issue = parse_issue("NASK-zz99", FIXTURE).unwrap();
         issue.set_body("", "2026-08-01T12:00:00Z", true).unwrap();
-        assert!(issue.body.is_empty());
+        assert_eq!(issue.body, "");
         let rendered = render_issue(&issue);
         assert!(
             !rendered.contains("## Description"),

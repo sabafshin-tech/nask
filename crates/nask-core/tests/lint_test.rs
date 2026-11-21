@@ -201,7 +201,10 @@ fn comment_only_mermaid_is_valid_in_both_modes_locked_oq2() {
         "strict accepts comment-only mermaid (locked OQ2): {:?}",
         strict.message
     );
-    assert!(strict.diagnostics.is_empty());
+    assert_eq!(
+        strict.diagnostics,
+        [] as [nask_core::lint::BlockDiagnostic; 0]
+    );
 }
 
 #[test]
@@ -219,7 +222,10 @@ fn comment_only_mermaid_multi_line_is_valid_in_both_modes() {
         "strict accepts multi-line comment-only: {:?}",
         strict.message
     );
-    assert!(strict.diagnostics.is_empty());
+    assert_eq!(
+        strict.diagnostics,
+        [] as [nask_core::lint::BlockDiagnostic; 0]
+    );
 }
 
 #[test]
@@ -362,7 +368,10 @@ fn strict_valid_gantt_passes_like_heuristic() {
 #[test]
 fn strict_non_renderable_languages_stay_unvalidated() {
     let doc = "```rust\nfn main() {}\n```\n";
-    assert!(strict_reports_for(doc).is_empty());
+    assert_eq!(
+        strict_reports_for(doc),
+        [] as [nask_core::lint::BlockFinding; 0]
+    );
 }
 
 #[test]
@@ -566,7 +575,7 @@ fn markdown_rules_report_heading_skip_with_position() {
     assert_eq!(md001.line, 3, "heading skip is on line 3");
     assert!(md001.column >= 1);
     assert_eq!(md001.severity, Severity::Error);
-    assert!(!md001.message.is_empty());
+    assert_ne!(md001.message, "");
 }
 
 #[test]
@@ -731,7 +740,7 @@ fn parse_rumdl_config_honors_md060_and_ignores_unknown_sections() {
 fn parse_rumdl_config_defaults_and_malformed_fall_back() {
     // No sections at all: defaults, no MD060 section.
     let parsed = parse_rumdl_config("# nothing here\n").expect("parse");
-    assert!(parsed.global.disable.is_empty());
+    assert_eq!(parsed.global.disable, [] as [std::string::String; 0]);
     assert!(parsed.md060.is_none());
     // Unknown per-rule sections are ignored (v1 scope: only [MD060]).
     let parsed = parse_rumdl_config("[MD013]\nline-length = 100\n").expect("parse");

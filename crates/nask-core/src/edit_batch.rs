@@ -2742,7 +2742,7 @@ fn schema_conformance_delta(
                 display_path.as_str(),
                 finding.line,
                 finding.column,
-                finding.message.clone(),
+                finding.message,
             ));
         }
     }

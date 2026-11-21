@@ -8,7 +8,7 @@
 //! # Architecture
 //!
 //! - [`GitRepo`] trait abstracts the git backend (gix v1, swappable).
-//! - [`GixRepo`] is the gix 0.86.0 implementation — opens a repo,
+//! - [`GixRepo`] is the gix implementation — opens a repo,
 //!   resolves HEAD, walks commits from HEAD, decodes messages, and
 //!   regex-matches issue keys.
 //! - [`LinkedCommitsCache`] is a HEAD-oid-keyed in-memory cache that
@@ -321,21 +321,61 @@ impl GixRepo {
     }
 }
 
-/// Map a `gix::discover` failure onto the feature-aware taxonomy: the
-/// "no repository anywhere" family becomes [`GitLinksError::NotARepository`]
-/// (the only actionable reading is "run `git init`/accept degraded"),
-/// while every other open failure stays a generic [`GitLinksError::Git`].
-fn classify_discover_error(search: &Path, error: gix::discover::Error) -> GitLinksError {
-    match error {
-        gix::discover::Error::Discover(
-            gix::discover::upwards::Error::NoGitRepository { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. },
-        ) => GitLinksError::NotARepository {
-            search: search.to_path_buf(),
-        },
-        _ => GitLinksError::Git(Box::new(error)),
+/// Map a `gix::discover` failure onto the feature-aware taxonomy.
+///
+/// The three explicit no-repository verdicts become
+/// [`GitLinksError::NotARepository`] (the only actionable reading is
+/// "run `git init`/accept degraded"), while every other discovery or
+/// open failure keeps its real cause as a generic [`GitLinksError::Git`].
+/// The verdict is matched on the typed [`gix::discover::upwards::Error`]
+/// rather than on `is_not_found()`, which is true for any `NotFound` leaf
+/// and would also reclassify an unreadable repository and a missing
+/// working directory.
+///
+/// gix's upward probe drops the error of a `.git` entry it cannot open
+/// and keeps ascending, so a repository marker that exists but is broken
+/// (a dangling gitfile left by a pruned worktree or a removed submodule)
+/// survives as the generic no-repository verdict. Re-probing the marker
+/// recovers that cause: `git init` cannot repair it, so it must not be
+/// reported as a non-repository.
+fn classify_discover_error(search: &Path, error: gix::Error) -> GitLinksError {
+    if !is_missing_repository(&error) {
+        return GitLinksError::Git(Box::new(error));
     }
+    if let Some(cause) = unopenable_repository_marker(search) {
+        return GitLinksError::Git(Box::new(cause));
+    }
+    GitLinksError::NotARepository {
+        search: search.to_path_buf(),
+    }
+}
+
+/// `true` when the discovery verdict is one of the three explicit
+/// no-repository outcomes.
+fn is_missing_repository(error: &gix::Error) -> bool {
+    error
+        .downcast_any_ref::<gix::discover::upwards::Error>()
+        .is_some_and(|verdict| {
+            matches!(
+                verdict,
+                gix::discover::upwards::Error::NoGitRepository { .. }
+                    | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
+                    | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. }
+            )
+        })
+}
+
+/// The error `gix::open` reports for the first `.git` entry at or above
+/// `search` that exists but cannot be opened.
+fn unopenable_repository_marker(search: &Path) -> Option<gix::Error> {
+    let start = std::path::absolute(search).unwrap_or_else(|_| search.to_path_buf());
+    for directory in start.ancestors() {
+        if std::fs::symlink_metadata(directory.join(".git")).is_err() {
+            continue;
+        }
+        return gix::open(directory).err();
+    }
+    None
 }
 
 impl GitRepo for GixRepo {

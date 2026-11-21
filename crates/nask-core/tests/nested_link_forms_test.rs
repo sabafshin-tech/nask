@@ -315,7 +315,10 @@ fn the_writers_accept_the_canonical_form_as_input_too() {
             .contains("[SameDir](./sibling.md)"),
         "the canonical form is a valid input and persists byte-identically"
     );
-    assert!(lint_findings(&vault, &source).is_empty());
+    assert_eq!(
+        lint_findings(&vault, &source),
+        [] as [nask_core::lint::Finding; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

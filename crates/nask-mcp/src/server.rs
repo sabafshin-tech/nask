@@ -32,6 +32,10 @@ const TEMPLATE_URI: &str = "nask://template/{name}";
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler(router = self.prompt_router)]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the ServerHandler handlers return futures; the handwritten list_resource_templates and the macro-generated list_prompts delegate with no await point, and their shape is fixed by the trait and the prompt handler macro"
+)]
 impl ServerHandler for NaskServer {
     /// Override `list_tools` to apply tool gating (per-client), hot-reload,
     /// and fire `notifications/tools/list_changed` when the filter changes.

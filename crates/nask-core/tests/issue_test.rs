@@ -83,9 +83,9 @@ fn link_frontmatter_fields_round_trip_and_stay_absent_when_empty() {
     let plain = make_issue();
     let plain_rendered = render_issue(&plain);
     let parsed_plain = parse_issue("issues/NASK-ab12.md", &plain_rendered).unwrap();
-    assert!(parsed_plain.related_issues.is_empty());
-    assert!(parsed_plain.supersedes.is_empty());
-    assert!(parsed_plain.superseded_by.is_empty());
+    assert_eq!(parsed_plain.related_issues, [] as [std::string::String; 0]);
+    assert_eq!(parsed_plain.supersedes, [] as [std::string::String; 0]);
+    assert_eq!(parsed_plain.superseded_by, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -121,9 +121,9 @@ fn archive_line_carries_link_fields_and_parses_legacy_lines() {
         r#"{"id":"NASK-zzzz","title":"Archived Twin","type":"task","status":"closed","priority":"PriorityUnassigned","labels":[],"parent":null,"created_at":"2026-08-01T00:00:00Z","updated_at":"2026-08-01T00:00:00Z","content_hash":"","body":"","history":[]}"#,
     )
     .unwrap();
-    assert!(legacy.related_issues.is_empty());
-    assert!(legacy.supersedes.is_empty());
-    assert!(legacy.superseded_by.is_empty());
+    assert_eq!(legacy.related_issues, [] as [std::string::String; 0]);
+    assert_eq!(legacy.supersedes, [] as [std::string::String; 0]);
+    assert_eq!(legacy.superseded_by, [] as [std::string::String; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,7 +328,7 @@ fn render_issue_with_empty_history_keeps_pre_change_bytes() {
     // heading with exactly one trailing newline — no blank line, no
     // dropped byte.
     let issue = make_issue();
-    assert!(issue.history.is_empty());
+    assert_eq!(issue.history, [] as [std::string::String; 0]);
     let rendered = render_issue(&issue);
     assert!(
         rendered.ends_with("## History\n"),
@@ -420,7 +420,7 @@ fn parses_issue_without_history_section() {
     let issue = parse_issue("issues/NASK-aa00.md", text).expect("must parse");
     assert_eq!(issue.history, Vec::<String>::new());
     assert_eq!(issue.body, "No history yet.");
-    assert!(issue.labels.is_empty());
+    assert_eq!(issue.labels, [] as [std::string::String; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +471,7 @@ fn comments_stay_absent_when_empty() {
     let rendered = render_issue(&issue);
     assert!(!rendered.contains("## Comments"), "{rendered}");
     let parsed = parse_issue("issues/NASK-ab12.md", &rendered).unwrap();
-    assert!(parsed.comments.is_empty());
+    assert_eq!(parsed.comments, [] as [nask_core::comment::DocComment; 0]);
     let line = serde_json::to_string(&issue).unwrap();
     assert!(!line.contains("comments"), "{line}");
 }
@@ -603,7 +603,7 @@ fn archive_line_carries_comments_and_legacy_lines_parse() {
         r#"{"id":"NASK-zzzz","title":"Archived Twin","type":"task","status":"closed","priority":"PriorityUnassigned","labels":[],"parent":null,"created_at":"2026-08-01T00:00:00Z","updated_at":"2026-08-01T00:00:00Z","content_hash":"","body":"","history":[]}"#,
     )
     .unwrap();
-    assert!(legacy.comments.is_empty());
+    assert_eq!(legacy.comments, [] as [nask_core::comment::DocComment; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -3072,10 +3072,9 @@ fn layout_findings_detect_loose_files_and_fix_moves_them() {
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].1, vault.issues_dir().join("open").join(&filename));
     assert!(vault.issues_dir().join("open").join(&filename).is_file());
-    assert!(
-        nask_core::issue::layout_findings(&vault)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        nask_core::issue::layout_findings(&vault).unwrap(),
+        [] as [nask_core::issue::LayoutFinding; 0]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3176,10 +3175,9 @@ fn layout_findings_are_clean_for_correct_layout() {
         .set_status(IssueStatus::InProgress, "2026-08-02T00:00:00Z")
         .unwrap();
     nask_core::issue::write_issue(&vault, &moved).unwrap();
-    assert!(
-        nask_core::issue::layout_findings(&vault)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        nask_core::issue::layout_findings(&vault).unwrap(),
+        [] as [nask_core::issue::LayoutFinding; 0]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3800,7 +3798,7 @@ fn set_type_checked_rejects_unreachable_status_with_allowed_targets() {
     assert!(error.contains("allowed targets"), "{error}");
     // The failed change must not mutate the issue.
     assert_eq!(issue.r#type, "task");
-    assert!(issue.history.is_empty());
+    assert_eq!(issue.history, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -3851,7 +3849,7 @@ fn set_type_checked_rejects_leaf_target_with_children() {
     assert!(error.contains("2 child(ren)"), "{error}");
     // The failed change must not mutate the issue.
     assert_eq!(issue.r#type, "task");
-    assert!(issue.history.is_empty());
+    assert_eq!(issue.history, [] as [std::string::String; 0]);
 
     // Without children the same change succeeds.
     issue

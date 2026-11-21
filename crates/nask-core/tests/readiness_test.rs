@@ -64,7 +64,7 @@ fn issue_without_blockers_is_ready() {
     let issue = create_issue(&vault, "Free work");
 
     let readiness = readiness::gather(&vault).unwrap();
-    assert!(readiness.open_blockers(&issue).is_empty());
+    assert_eq!(readiness.open_blockers(&issue), [] as [&str; 0]);
     assert!(readiness.is_ready(&issue));
     fs::remove_dir_all(&vault.root).ok();
 }

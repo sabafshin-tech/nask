@@ -537,8 +537,8 @@ impl Index {
         }
         let query = BooleanQuery::new(clauses);
 
-        // tantivy 0.26: `TopDocs` itself is not a `Collector`; call
-        // `order_by_score` to get the score-ordered collector.
+        // `TopDocs` itself is not a `Collector`; call `order_by_score`
+        // to get the score-ordered collector.
         let top = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut hits = Vec::with_capacity(top.len());
         for (score, doc_address) in top {

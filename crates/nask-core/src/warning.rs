@@ -262,7 +262,7 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
                     display.as_str(),
                     finding.line,
                     0,
-                    finding.message.clone(),
+                    finding.message,
                 ));
             }
         }

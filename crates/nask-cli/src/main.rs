@@ -112,8 +112,7 @@ fn main() {
 fn is_doctor_invocation() -> bool {
     nask::cli_command()
         .try_get_matches_from(std::env::args_os())
-        .ok()
-        .is_some_and(|matches| {
+        .is_ok_and(|matches| {
             let path = nask::matched_command_path(&matches);
             matches!(
                 path.as_slice(),

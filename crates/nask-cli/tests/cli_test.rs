@@ -9777,7 +9777,7 @@ fn doc_read_numbered_prints_lines_with_version_and_json() {
         "version token: {parsed}"
     );
     let lines = parsed["lines"].as_array().expect("lines");
-    assert!(!lines.is_empty());
+    assert_ne!(lines.as_slice(), [] as [serde_json::Value; 0]);
     assert_eq!(lines[0]["number"], 1);
     assert_eq!(lines[0]["text"], "---");
     assert!(
@@ -9994,7 +9994,7 @@ fn unified_read_edit_roundtrip_with_batch_json() {
     assert_eq!(parsed["metrics"]["cache_hit"], false);
     assert_eq!(parsed["metrics"]["outcome"], "ok");
     let lines = parsed["lines"].as_array().unwrap();
-    assert!(!lines.is_empty());
+    assert_ne!(lines.as_slice(), [] as [serde_json::Value; 0]);
 
     // Find the "target line" number and build a batch: update line N
     // and insert a new line after it, passed as JSON on stdin.
@@ -21034,7 +21034,7 @@ fn issue_subtask_set_on_archived_issue_mutates_json_directly() {
         "folded body marker must render through show: {shown}"
     );
     // The version token after the mutation resolves the folded record.
-    assert!(!cli_issue_version(&dir, &id).is_empty());
+    assert_ne!(cli_issue_version(&dir, &id), "");
     fs::remove_dir_all(&dir).ok();
 }
 

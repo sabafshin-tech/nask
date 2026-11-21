@@ -423,7 +423,10 @@ fn doc_rename_rewrites_every_inbound_wikilink_atomically() {
     }
     // The renamed file's own forward links (none in this test) are
     // untouched and dangling-list is empty.
-    assert!(graph.dangling_links("docs/renamed-anchor.md").is_empty());
+    assert_eq!(
+        graph.dangling_links("docs/renamed-anchor.md"),
+        [] as [std::string::String; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

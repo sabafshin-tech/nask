@@ -119,7 +119,7 @@ fn empty_document_suggests_nothing_and_notes_nothing() {
     else {
         panic!("expected AnchorNotFound, got {error}");
     };
-    assert!(suggestions.is_empty());
+    assert_eq!(suggestions.as_slice(), []);
     assert!(note.is_none());
 }
 
@@ -577,7 +577,10 @@ fn edit_failure_suggestion_builds_fal_block_for_not_found() {
     assert!(block.note.is_none());
     // The typo'd target leads; the other lines may trail with their own
     // positive scores, best-first.
-    assert!(!block.candidates.is_empty());
+    assert_ne!(
+        block.candidates,
+        [] as [nask_core::line_edit::LineCandidate; 0]
+    );
     assert_eq!(block.candidates[0].line, 2);
     assert_eq!(block.candidates[0].content, "bravo line");
     for pair in block.candidates.windows(2) {

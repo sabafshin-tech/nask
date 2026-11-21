@@ -456,7 +456,7 @@ fn build_indexes_archived_closed_issues() {
     let closed_only = index.search("", Some("issue"), Some("closed"), 20).unwrap();
     assert_eq!(closed_only.len(), 1);
     let open_only = index.search("", Some("issue"), Some("open"), 20).unwrap();
-    assert!(open_only.is_empty());
+    assert_eq!(open_only, [] as [nask_core::index::SearchHit; 0]);
 }
 
 #[test]
@@ -561,7 +561,10 @@ fn rebuild_picks_up_new_archive_appends() {
         "archive append must stale the index"
     );
     let report = index::rebuild_if_needed(&vault).unwrap();
-    assert!(report.skipped.is_empty());
+    assert_eq!(
+        report.skipped,
+        [] as [(std::path::PathBuf, std::string::String); 0]
+    );
 
     let index = Index::open(&vault).unwrap().unwrap();
     let hits = index.search("zebra", None, None, 20).unwrap();

@@ -147,7 +147,10 @@ fn severity_config_can_warn_or_silence() {
         text,
     );
     let sections: Vec<_> = findings.iter().filter(|f| f.rule == "SECTIONS").collect();
-    assert!(!sections.is_empty());
+    assert_ne!(
+        sections,
+        [] as [&nask_core::conformance::ConformanceFinding; 0]
+    );
     assert!(sections.iter().all(|f| f.severity == Severity::Warning));
     let silent = ConformanceConfig {
         sections: RuleSeverity::Silent,

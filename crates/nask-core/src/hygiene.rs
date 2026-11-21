@@ -506,7 +506,7 @@ fn parent_exclusion_findings(vault: &Vault) -> Vec<HygieneFinding> {
         let source = git_ignore_source(&target.tree, ".gitignore")
             .unwrap_or_else(|| "an outer ignore rule".to_string());
         findings.push(HygieneFinding {
-            path: target.path.clone(),
+            path: target.path,
             detail: format!(
                 "hidden by an outer exclusion ({source}) — the parent ignore file \
                  is user-owned; remove or adjust that rule so this file can be \

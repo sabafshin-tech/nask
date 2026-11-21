@@ -231,7 +231,7 @@ fn edit_op_drifts() -> Vec<PolicyDrift> {
                 }
                 if !checked {
                     drifts.push(PolicyDrift {
-                        surface: tag.clone(),
+                        surface: tag,
                         kind: PolicyDriftKind::WiringMismatch,
                         detail:
                             "the row is ModeDependent but declares no MODE_DEPENDENT_SPLITS forms"

@@ -2582,7 +2582,7 @@ mod tests {
         });
         let ElementOpError::Failed { reason, suggestion } = op.prep(&vault, DOC_TEXT).unwrap_err();
         assert!(reason.contains("JSON does not parse"), "{reason}");
-        assert!(!suggestion.is_empty());
+        assert_ne!(suggestion, "");
     }
 
     #[test]
@@ -2611,7 +2611,7 @@ mod tests {
         assert!(removed.changed);
         assert_eq!(
             removed.details,
-            vec![format!("removed frontmatter field `gone`")],
+            vec!["removed frontmatter field `gone`".to_string()],
         );
         let absent = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
             field: "never-there".to_string(),
@@ -2920,7 +2920,7 @@ mod tests {
         });
         let ElementOpError::Failed { reason, suggestion } = op.prep(&vault, DOC_TEXT).unwrap_err();
         assert!(reason.contains("self"), "self-link named: {reason}");
-        assert!(!suggestion.is_empty());
+        assert_ne!(suggestion, "");
     }
 
     #[test]
@@ -3211,7 +3211,7 @@ mod tests {
             reason.contains("unknown position") && reason.contains("top"),
             "position guard names the spelling: {reason}"
         );
-        assert!(!suggestion.is_empty());
+        assert_ne!(suggestion, "");
         // A missing `after` section is a loud constructor failure.
         let missing = ElementOp::SectionAdd(SectionAddOp {
             content: "## S\n\nx\n".to_string(),
@@ -3396,7 +3396,7 @@ mod tests {
             reason.contains("MD040") && reason.contains("makefile"),
             "the MD040 guard names the rule and the curated list: {reason}"
         );
-        assert!(!suggestion.is_empty());
+        assert_ne!(suggestion, "");
         let add = ElementOp::CodeblockAdd(CodeblockAddOp {
             index: None,
             lang: Some("rust".to_string()),

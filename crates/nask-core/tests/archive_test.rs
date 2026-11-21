@@ -975,7 +975,10 @@ fn compaction_keeps_the_last_snapshot_and_post_deltas_drops_superseded_records()
         .count();
     assert_eq!(leftover, 0, "no temp files after compaction");
     // Cleaning pass: the archive_findings stay clean.
-    assert!(archive::archive_findings(&vault).unwrap().is_empty());
+    assert_eq!(
+        archive::archive_findings(&vault).unwrap(),
+        [] as [nask_core::archive::ArchiveFinding; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -4054,7 +4057,7 @@ fn archive_closed_issues_is_idempotent_and_reports_already_archived() {
     let named =
         archive::archive_closed_issues(&vault, std::slice::from_ref(&closed.id), false).unwrap();
     assert_eq!(named.already_archived, vec![closed.id]);
-    assert!(named.archived.is_empty());
+    assert_eq!(named.archived, [] as [std::string::String; 0]);
     assert_eq!(lines, archive_text(&vault, "closed.jsonl").lines().count());
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -4190,7 +4193,7 @@ fn hydrate_materializes_the_fold_with_slug_comments_history_and_passthrough() {
     )
     .unwrap();
     assert_eq!(report.hydrated.len(), 1, "one id hydrated");
-    assert!(report.already_live.is_empty());
+    assert_eq!(report.already_live, [] as [std::string::String; 0]);
     assert!(!report.dry_run);
     let row = &report.hydrated[0];
 
@@ -4381,7 +4384,10 @@ fn hydrate_if_missing_skips_live_ids_as_noops() {
         false,
     )
     .unwrap();
-    assert!(report.hydrated.is_empty());
+    assert_eq!(
+        report.hydrated,
+        [] as [nask_core::archive::HydratedIssue; 0]
+    );
     assert_eq!(
         report.already_live.as_slice(),
         std::slice::from_ref(&issue.id)
@@ -4734,14 +4740,17 @@ fn archive_verify_is_clean_on_tool_written_logs() {
     assert_eq!(report.logs.len(), 1, "no trash log exists yet");
     assert_eq!(report.logs[0].lines, 3);
     assert_eq!(report.logs[0].ids, 2);
-    assert!(report.duplicate_ids.is_empty());
-    assert!(report.cross_log_ids.is_empty());
+    assert_eq!(report.duplicate_ids, [] as [std::string::String; 0]);
+    assert_eq!(report.cross_log_ids, [] as [std::string::String; 0]);
 
     // A single-log scope verifies the named log only.
     let path = archive_path(&vault, "closed.jsonl");
     let scoped = archive::verify_archives(&vault, Some(&path)).unwrap();
     assert_eq!(scoped.logs.len(), 1);
-    assert!(scoped.findings.is_empty());
+    assert_eq!(
+        scoped.findings,
+        [] as [nask_core::archive::ArchiveVerifyFinding; 0]
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

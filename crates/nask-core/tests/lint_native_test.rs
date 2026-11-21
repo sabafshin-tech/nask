@@ -249,7 +249,7 @@ fn clean_vault_lints_clean() {
     .expect("create");
     issue::create_issue(&vault, "An issue", None).expect("create issue");
     let reports = lint_vault(&vault);
-    assert!(!reports.is_empty());
+    assert_ne!(reports, [] as [nask_core::lint::FileReport; 0]);
     for report in &reports {
         assert!(
             report.is_clean(),
@@ -860,7 +860,7 @@ fn rumdl_global_config_parses_rule_lists() {
 #[test]
 fn rumdl_global_config_tolerates_missing_global_section() {
     let global = parse_rumdl_global("# nothing here\n").expect("parse");
-    assert!(global.disable.is_empty());
+    assert_eq!(global.disable, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -943,7 +943,10 @@ fn ambiguous_scalar_and_non_string_key_warn() {
 fn markdown_rules_default_rejects_nothing_basic() {
     let rules = MarkdownRules::default();
     let doc = "# Title\n\nBody text.\n";
-    assert!(nask_core::lint::lint_markdown(doc, &rules).is_empty());
+    assert_eq!(
+        nask_core::lint::lint_markdown(doc, &rules),
+        [] as [nask_core::lint::Finding; 0]
+    );
 }
 
 // ---------------------------------------------------------------------------

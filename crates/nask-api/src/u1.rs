@@ -310,7 +310,7 @@ mod tests {
         let U1Verdict::Blocked(blockers) = verdict else {
             panic!("the default snapshot is blocked");
         };
-        assert!(!blockers.is_empty());
+        assert_ne!(blockers, [] as [U1Blocker; 0]);
         assert!(
             blockers.iter().any(|blocker| matches!(
                 blocker,
