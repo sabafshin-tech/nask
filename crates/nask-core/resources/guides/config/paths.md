@@ -40,7 +40,7 @@ managed_paths:
 | Aspect | Behaviour |
 | --- | --- |
 | Key shape | Vault-root-relative, `/`-separated, and ending in `.md` exactly. No `./` prefix, no `..`, and no absolute form: a key that is not already relative to the vault root is a config error, not a path to normalise. |
-| Declared type | `raw` only in this release. An in-place file carries no frontmatter and no generated sections, so any other declared type is a config error naming the key: declare `raw`, or keep the file outside the register. |
+| Declared type | `raw` only in this release. An in-place file carries no frontmatter and no generated sections, so any other declared type is a config error naming the key: declare `raw`, or keep the document in the docs tree. |
 | Missing or moved file | A finding, not a load error. The vault opens, and `nask vault validate`, `nask vault lint` and `nask vault doctor` report the entry by path, so the repair surface stays available. |
 | Set-ability | File-only (`config set managed_paths` refuses): the register is a mapping, hand-edited in `nask.yaml`. |
 | Duplicate keys | A config error, never last-wins: a path appears at most once, and two keys that differ only by ASCII case are rejected on every platform. |

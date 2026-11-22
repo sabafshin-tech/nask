@@ -1503,9 +1503,10 @@ const GUARD_KEY_PATH: &str = "deps.close_gating";
 /// one — loud and refused cannot diverge by position.
 ///
 /// It does not descend into the registry's open-ended namespaces (`types`,
-/// `issue_fields`, `doc_types`, `doc_sections`, `status_oslc_state`,
-/// `tools.clients.<id>`): their child names are user data, so a user field,
-/// type, or toggle named `close_gating` stays tolerated.
+/// `issue_fields`, `doc_types`, `doc_sections`, `managed_paths`,
+/// `status_oslc_state`, `tools.clients.<id>`): their child names are user
+/// data, so a user field, type, toggle, or registered path whose name is
+/// guard-shaped stays tolerated.
 fn guard_scan_mapping(
     findings: &mut Vec<KeyPlacement>,
     prefix: &str,
@@ -2111,7 +2112,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
             )),
             Some(declared_type) if declared_type != REGISTER_RELEASE_TYPE => fatals.push(format!(
                 "key `{key}` declares type `{declared_type}`; this release manages in-place files \
-                 as `raw` only — declare `raw`, or keep the file outside the register"
+                 as `raw` only — declare `raw`, or keep the document in the docs tree"
             )),
             Some(_) => {}
         }
@@ -2850,11 +2851,12 @@ pub fn reference_page() -> String {
          (`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,\n\
          `git_links`, `graph`) accept only the keys listed here. The\n\
          open-ended namespaces (`types`, `issue_fields`, `doc_types`,\n\
-         `doc_sections`, `status_oslc_state`, `tools.clients`) keep a tolerant\n\
-         child level — the child name is the user's to choose, except in\n\
-         `status_oslc_state`, which is keyed by the core status names — with\n\
-         their entry shapes closed, except a `tools.clients.<id>` entry, whose\n\
-         shape is open: an unknown sub-key is tolerated there. A config written\n\
+         `doc_sections`, `managed_paths`, `status_oslc_state`,\n\
+         `tools.clients`) keep a tolerant child level — the child name is the\n\
+         user's to choose, except in `status_oslc_state`, which is keyed by the\n\
+         core status names — with their entry shapes closed, except a\n\
+         `tools.clients.<id>` entry, whose shape is open: an unknown sub-key is\n\
+         tolerated there. A config written\n\
          for a newer nask fails loudly; the `version:` marker is the intended\n\
          compatibility mechanism for a real format change.\n\n",
     );
@@ -3136,7 +3138,7 @@ mod tests {
             assert!(message.contains(needle), "missing {needle:?}: {message}");
         }
         assert!(
-            message.contains("declare `raw`") && message.contains("outside the register"),
+            message.contains("declare `raw`") && message.contains("in the docs tree"),
             "the message names both remedies: {message}"
         );
         for forbidden in ["band", "NASK-"] {
