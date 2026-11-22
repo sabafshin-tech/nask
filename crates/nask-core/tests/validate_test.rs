@@ -299,3 +299,58 @@ fn validate_reports_duplicate_doc_ids() {
         run.violations
     );
 }
+
+/// A stale register entry is a vault-level validate finding, reported by
+/// path; a scoped run keeps to the targets it was given.
+#[test]
+fn a_stale_registered_entry_is_reported_by_a_whole_vault_validate() {
+    let vault = init_vault("managed-stale");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    std::fs::write(vault.docs_dir().join("good.md"), GOOD_DOC).unwrap();
+    let mut config = std::fs::read_to_string(vault.root.join(".nask/nask.yaml")).unwrap();
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    std::fs::write(vault.root.join(".nask/nask.yaml"), config).unwrap();
+
+    let whole = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        whole.violations.is_empty(),
+        "a stale entry is a finding, not a schema violation: {:?}",
+        whole.violations
+    );
+    let report = whole
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("the stale entry is reported by path");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "MANAGED-STALE" && finding.message.contains("raw")),
+        "{report:?}"
+    );
+
+    let scoped = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[vault.docs_dir().join("good.md")],
+            findings_only: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        scoped
+            .findings
+            .iter()
+            .all(|report| report.path != "README.md"),
+        "a scoped run does not report the register: {:?}",
+        scoped.findings
+    );
+}

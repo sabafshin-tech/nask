@@ -4473,6 +4473,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
         // effective record.
         if paths.is_empty() {
             reports.extend(lint::archive_reports(&vault)?);
+            reports.extend(nask_core::validate::managed_path_reports(&vault));
         }
         Ok(reports)
     })();

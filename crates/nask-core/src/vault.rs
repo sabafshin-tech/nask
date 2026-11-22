@@ -98,6 +98,7 @@ impl Vault {
                     paths,
                 };
                 vault.validate_content_roots()?;
+                vault.validate_managed_paths()?;
                 return Ok(vault);
             }
             dir = candidate.parent().map(Path::to_path_buf);
@@ -138,7 +139,13 @@ impl Vault {
                         Err(_) => from,
                     }
                 };
-                Self::discover(&from).map_err(|_| VaultError::EnvVaultNotFound(from))
+                match Self::discover(&from) {
+                    Err(VaultError::NotFound) => Err(VaultError::EnvVaultNotFound(from)),
+                    // A found-but-invalid vault keeps its own error: a
+                    // broken config is not "no vault here", and the fatal
+                    // must name the configuration that caused it.
+                    outcome => outcome,
+                }
             }
             None => Self::discover(start),
         }
@@ -642,6 +649,29 @@ impl Vault {
         }
     }
 
+    /// Reject an unsound `managed_paths:` register at load: the vault does
+    /// not open, because the configuration is wrong.
+    ///
+    /// The register's filesystem-state half is deliberately NOT checked
+    /// here — a deleted or moved file is a finding on the surfaces that
+    /// report it, because a load error would take the repair surface down
+    /// with it. See [`crate::config::managed_path_findings`].
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Config`] naming every register fatal, in register
+    /// order.
+    fn validate_managed_paths(&self) -> Result<(), VaultError> {
+        let text =
+            fs::read_to_string(self.root.join(".nask").join("nask.yaml")).unwrap_or_default();
+        let fatals = crate::config::managed_paths_fatal_lines(self, &text);
+        if fatals.is_empty() {
+            Ok(())
+        } else {
+            Err(VaultError::Config(fatals.join("; ")))
+        }
+    }
+
     /// Derived index state lives at `<root>/.nask/index` (gitignored).
     #[must_use]
     pub fn index_dir(&self) -> PathBuf {
@@ -820,6 +850,7 @@ fn init_inner(
         paths,
     };
     vault.validate_content_roots()?;
+    vault.validate_managed_paths()?;
 
     // Scoped ignore files: one `.gitignore` per managed tree,
     // never the repository root. A missing tree is skipped with a warning
@@ -914,7 +945,7 @@ pub(crate) fn content_roots_error(root: &Path, docs: &Path, issues: &Path) -> Op
 /// The comparison form of one content root for the reject checks: the
 /// canonicalized path when the root exists (symlinks resolved, `.`/`..`
 /// folded), else a purely lexical `.`/`..` fold.
-fn comparison_form(path: &Path) -> PathBuf {
+pub(crate) fn comparison_form(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path))
 }
 

@@ -38,6 +38,13 @@
       },
       "additionalProperties": false
     },
+    "managed_paths": {
+      "type": "object",
+      "description": "The in-place register: repository Markdown files nask manages where they are. The key is a vault-root-relative, `/`-separated `.md` path with no `./` prefix, no `..` and no absolute form; the value is the declared doc type (this release admits `raw` only). A path appears at most once, and two keys must not differ only by ASCII case. `config set` does not edit this block: write it by hand.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "archive": {
       "type": "object",
       "description": "Archive policy: which statuses compact on write and may hydrate on edit. The archive deletes nothing; retired keys are rejected. Unknown keys are rejected.",

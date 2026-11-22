@@ -26673,3 +26673,65 @@ fn issue_read_is_issue_scoped() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The in-place register on the CLI surfaces: a stale entry is the lint's
+// per-path finding (never a load error), and a fatal register stops every
+// command at vault discovery.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lint_reports_a_stale_registered_entry_by_path() {
+    let dir = temp_dir("managed-lint-stale");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        lint.status.code(),
+        Some(1),
+        "a stale entry is a finding: {}",
+        String::from_utf8_lossy(&lint.stderr)
+    );
+    let output = String::from_utf8_lossy(&lint.stdout);
+    assert!(output.contains("MANAGED-STALE"), "{output}");
+    assert!(output.contains("README.md"), "{output}");
+    assert!(output.contains("raw"), "{output}");
+
+    // Scoping the run to a file keeps the register out of it.
+    fs::write(dir.join("note.md"), "# Note\n").unwrap();
+    let scoped = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint", "note.md"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&scoped.stdout);
+    assert!(!output.contains("MANAGED-STALE"), "{output}");
+}
+
+#[test]
+fn a_fatal_register_stops_every_command_at_discovery() {
+    let dir = temp_dir("managed-lint-fatal");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("managed_paths:\n  ./README.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint"])
+        .output()
+        .unwrap();
+    assert_eq!(lint.status.code(), Some(2), "a fatal register is an error");
+    let stderr = String::from_utf8_lossy(&lint.stderr);
+    assert!(stderr.contains("managed_paths"), "{stderr}");
+    assert!(stderr.contains("./README.md"), "{stderr}");
+}
