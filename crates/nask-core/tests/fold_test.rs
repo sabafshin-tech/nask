@@ -37,7 +37,9 @@ use std::path::PathBuf;
 
 use nask_core::edit_batch::{EditBatch, EditOperation, EditTarget, Snapshot};
 use nask_core::issue;
-use nask_core::target::{ManagedSection, ProtectedRangeKind, Target, TargetKind};
+use nask_core::target::{
+    ManagedSection, ProtectedRangeKind, ProtectionContext, RegisterMembership, Target, TargetKind,
+};
 use nask_core::vault::Vault;
 
 fn temp_vault(name: &str) -> Vault {
@@ -58,6 +60,11 @@ fn plain_target(name: &str) -> Target {
     Target::PlainMarkdown {
         path: PathBuf::from(format!("{name}.md")),
     }
+}
+
+/// A docs-tree document's protection context: a doc, not in the register.
+const fn doc_context() -> ProtectionContext {
+    ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Unregistered)
 }
 
 /// An issue carrying one History entry and one comment — the foldable
@@ -420,7 +427,7 @@ fn snapshot_include_special_frontmatter_returns_structured_all() {
 #[test]
 fn protected_ranges_cover_whole_wrapped_tail_blocks() {
     let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: T\ncreated: now\nupdated: now\n---\n\n## Body\n\ncontent\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- old\n</details>\n";
-    let ranges = nask_core::target::protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let ranges = nask_core::target::protected_ranges(text, doc_context()).unwrap();
     let range = ranges
         .iter()
         .find(|r| r.kind == ProtectedRangeKind::Section(ManagedSection::History))
@@ -442,7 +449,7 @@ fn protected_ranges_cover_each_folded_tail_wrapper_independently() {
     let (_, body) = nask_core::parse::parse_frontmatter(text).unwrap();
     let body_offset = text.len() - body.len();
     let details = nask_core::details::details_blocks(body);
-    let ranges = nask_core::target::protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let ranges = nask_core::target::protected_ranges(text, doc_context()).unwrap();
     for section in [ManagedSection::History, ManagedSection::Comments] {
         let block = details
             .blocks
@@ -836,6 +843,25 @@ fn fold_summary_count_reflects_content() {
     assert_eq!(sections[0].section, ManagedSection::History);
     assert_eq!(sections[0].count, 2);
     assert!(sections[0].summary.contains("2 entries"));
+}
+
+#[test]
+fn compact_read_serves_a_registered_targets_authored_sections() {
+    let body = "## Body\n\ncontent\n\n## History\n\n- authored entry\n\n## Comments\n\n### comment-c1\n\nauthored question\n";
+    let registered =
+        ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Registered);
+    assert!(
+        nask_core::fold::managed_section_spans(body, registered).is_empty(),
+        "a registered target owns no managed span"
+    );
+    assert_eq!(nask_core::fold::compact_read_body(body, registered), body);
+
+    let docs_tree =
+        ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Unregistered);
+    let compact = nask_core::fold::compact_read_body(body, docs_tree);
+    assert!(compact.contains("<!-- nask managed: History"), "{compact}");
+    assert!(compact.contains("<!-- nask managed: Comments"), "{compact}");
+    assert!(!compact.contains("- authored entry"), "{compact}");
 }
 
 #[test]

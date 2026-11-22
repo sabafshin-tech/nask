@@ -14,12 +14,13 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use nask_core::doc;
+use nask_core::edit_batch::Snapshot;
 use nask_core::issue;
 use nask_core::schema::SchemaError;
 use nask_core::target::{
-    FieldClass, ManagedSection, ProtectedRangeKind, Target, TargetError, TargetKind,
-    classify_field, classify_field_for, classify_section, protected_ranges, protected_ranges_for,
-    resolve, resolve_doc,
+    FieldClass, ManagedSection, ProtectedRangeKind, ProtectionContext, RegisterMembership, Target,
+    TargetError, TargetKind, classify_field, classify_field_for, classify_section,
+    protected_ranges, protected_ranges_for, resolve, resolve_doc,
 };
 use nask_core::vault::Vault;
 
@@ -33,6 +34,21 @@ fn temp_vault(name: &str) -> Vault {
 
 fn imported_doc(vault: &Vault, title: &str) -> doc::Doc {
     doc::create_doc(vault, "doc", title, None).unwrap()
+}
+
+/// A docs-tree document's protection context: a doc, not in the register.
+const fn doc_context() -> ProtectionContext {
+    ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Unregistered)
+}
+
+/// A live issue's protection context: an issue, not in the register.
+const fn issue_context() -> ProtectionContext {
+    ProtectionContext::new(TargetKind::LiveIssue, RegisterMembership::Unregistered)
+}
+
+/// Plain Markdown's protection context: no managed section either way.
+const fn plain_context() -> ProtectionContext {
+    ProtectionContext::new(TargetKind::PlainMarkdown, RegisterMembership::Unregistered)
 }
 
 #[cfg(unix)]
@@ -292,6 +308,59 @@ fn resolves_unimported_markdown_as_plain_target() {
     let target = resolve(&vault, "docs/plain/plain-note.md").unwrap();
     assert!(matches!(target, Target::PlainMarkdown { .. }));
     assert_eq!(target.kind(), TargetKind::PlainMarkdown);
+}
+
+/// The standing constraint's resolver half: a path the register declares
+/// still resolves as plain Markdown, so no doc surface reaches the file
+/// before the refusals that bound it exist. The pin drives `resolve`, the
+/// entry the read paths use, rather than constructing a target — a resolver
+/// leg that types a registered path as a doc kind fails it.
+#[test]
+fn a_registered_path_still_resolves_as_plain_markdown() {
+    let vault = temp_vault("registered-still-plain");
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n## History\n\nProse.\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // `./README.md` is the explicit root path the read paths accept; a bare
+    // spelling reaches a register key only once the resolver's stem tier
+    // lands.
+    let target = resolve(&vault, "./README.md").unwrap();
+    let Target::PlainMarkdown { path } = &target else {
+        panic!(
+            "a registered path must resolve as plain Markdown before the resolver widens, not \
+             as `{}` ({target:?})",
+            target.kind().wire_name()
+        );
+    };
+    assert_eq!(target.kind(), TargetKind::PlainMarkdown);
+    assert_eq!(path.file_name().unwrap(), "README.md");
+    // The entry is live, so the assertion above is not passing because the
+    // register is empty.
+    assert!(target.protection_context(&vault).is_registered());
+
+    // A default read serves the authored heading; the register adds no
+    // compaction marker.
+    let snapshot = Snapshot::read(&vault, &target).unwrap();
+    let compact = snapshot.read_compact();
+    assert!(compact.contains("## History\n\nProse."), "{compact}");
+    assert!(!compact.contains("<!-- nask managed:"), "{compact}");
+
+    for reference in ["README", "README.md"] {
+        assert!(
+            matches!(resolve(&vault, reference), Err(TargetError::NotFound(_))),
+            "`{reference}` must not reach a root register key before the resolver's stem tier lands"
+        );
+    }
 }
 
 #[test]
@@ -1029,21 +1098,21 @@ fn classifies_managed_and_custom_fields_without_namespace_migration() {
 #[test]
 fn classifies_managed_sections_and_protected_ranges() {
     assert_eq!(
-        classify_section(TargetKind::ImportedDoc, "History"),
+        classify_section(doc_context(), "History"),
         Some(ManagedSection::History)
     );
     assert_eq!(
-        classify_section(TargetKind::ImportedDoc, "Related"),
+        classify_section(doc_context(), "Related"),
         Some(ManagedSection::Related)
     );
     assert_eq!(
-        classify_section(TargetKind::LiveIssue, "Subtasks"),
+        classify_section(issue_context(), "Subtasks"),
         Some(ManagedSection::Subtasks)
     );
-    assert_eq!(classify_section(TargetKind::PlainMarkdown, "History"), None);
+    assert_eq!(classify_section(plain_context(), "History"), None);
 
     let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Related\n\n- [[other]]\n\n## History\n\n- created\n\n## Comments\n\n```yaml\n[]\n```\n";
-    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let ranges = protected_ranges(text, doc_context()).unwrap();
     assert!(
         ranges
             .iter()
@@ -1067,7 +1136,7 @@ fn classifies_managed_sections_and_protected_ranges() {
     }
 
     let issue_text = "---\nid: NASK-aaaaaa\ntitle: Issue\ntype: task\nstatus: open\npriority: PriorityUnassigned\nlabels:\n  - one\ncreated_at: now\nupdated_at: now\n---\n\n## Description\n\nBody.\n";
-    let issue_ranges = protected_ranges(issue_text, TargetKind::LiveIssue).unwrap();
+    let issue_ranges = protected_ranges(issue_text, issue_context()).unwrap();
     let label_start = issue_text.find("labels:").unwrap();
     let label_value_start = issue_text.find("  - one").unwrap();
     assert!(issue_ranges.iter().any(|range| {
@@ -1077,10 +1146,178 @@ fn classifies_managed_sections_and_protected_ranges() {
     }));
 }
 
+/// The acceptance for the target-aware protection context: the set is a
+/// property of the target's kind **and** its register membership, not of
+/// the kind alone. A registered target classifies none of the four managed
+/// section names and resolves no protected range or managed span — its
+/// frontmatter fence and field ranges included — while the docs-tree doc
+/// and the live issue keep their sets. A kind-keyed context fails here.
+#[test]
+fn protection_context_is_keyed_on_kind_and_register_membership() {
+    let body = "# Example\n\n## Body\n\ncontent\n\n## History\n\n- created\n\n## Comments\n\n### comment-c1\n\nquestion\n\n## Related\n\n- [[other]]\n\n## Subtasks\n\n- [ ] one\n";
+    let text = format!(
+        "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\n---\n\n{body}"
+    );
+
+    let registered =
+        ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Registered);
+    assert_eq!(registered.kind(), TargetKind::ImportedDoc);
+    assert!(registered.is_registered());
+    assert!(!registered.owns_managed_sections());
+    for title in ["History", "Comments", "Related", "Subtasks"] {
+        assert_eq!(
+            classify_section(registered, title),
+            None,
+            "`## {title}` is repository-authored content on a registered target"
+        );
+    }
+    // The folded managed-block loop protects every folded block regardless
+    // of any heading, so the context must gate it too.
+    let folded_body = "<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- created\n</details>\n\n## Body\n\ncontent\n";
+    assert!(
+        protected_ranges(folded_body, registered)
+            .unwrap()
+            .is_empty(),
+        "a registered target's folded block is repository-authored content"
+    );
+    assert!(
+        nask_core::fold::managed_section_spans(folded_body, registered).is_empty(),
+        "a registered target owns no folded span"
+    );
+
+    assert!(
+        protected_ranges(&text, registered).unwrap().is_empty(),
+        "a registered target has no protected range, not even its frontmatter"
+    );
+    assert!(
+        nask_core::fold::managed_section_spans(body, registered).is_empty(),
+        "a registered target owns no managed span"
+    );
+
+    // Register membership applies to every kind, not to docs alone: the
+    // kind keeps its own section set while unregistered and loses it when
+    // the same kind is registered.
+    let issue = ProtectionContext::new(TargetKind::LiveIssue, RegisterMembership::Unregistered);
+    for (title, section) in [
+        ("History", ManagedSection::History),
+        ("Comments", ManagedSection::Comments),
+        ("Related", ManagedSection::Related),
+        ("Subtasks", ManagedSection::Subtasks),
+    ] {
+        assert_eq!(classify_section(issue, title), Some(section));
+    }
+    assert!(
+        !protected_ranges(&text, issue).unwrap().is_empty(),
+        "the live-issue context keeps its ranges"
+    );
+    let registered_issue =
+        ProtectionContext::new(TargetKind::LiveIssue, RegisterMembership::Registered);
+    for title in ["History", "Comments", "Related", "Subtasks"] {
+        assert_eq!(classify_section(registered_issue, title), None);
+    }
+
+    let docs_tree =
+        ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Unregistered);
+    for (title, section) in [
+        ("History", ManagedSection::History),
+        ("Comments", ManagedSection::Comments),
+        ("Related", ManagedSection::Related),
+    ] {
+        assert_eq!(classify_section(docs_tree, title), Some(section));
+    }
+    assert_eq!(classify_section(docs_tree, "Subtasks"), None);
+    let docs_ranges = protected_ranges(&text, docs_tree).unwrap();
+    assert!(
+        docs_ranges
+            .iter()
+            .any(|range| range.kind == ProtectedRangeKind::FrontmatterFence),
+        "the docs-tree context keeps its frontmatter fence"
+    );
+    for section in [
+        ManagedSection::History,
+        ManagedSection::Comments,
+        ManagedSection::Related,
+    ] {
+        assert!(
+            docs_ranges
+                .iter()
+                .any(|range| range.kind == ProtectedRangeKind::Section(section)),
+            "the docs-tree context keeps {section:?}"
+        );
+    }
+    assert!(
+        !nask_core::fold::managed_section_spans(body, docs_tree).is_empty(),
+        "the docs-tree context keeps its spans"
+    );
+    assert!(
+        protected_ranges(folded_body, docs_tree)
+            .unwrap()
+            .iter()
+            .any(|range| range.kind == ProtectedRangeKind::Section(ManagedSection::History)),
+        "the docs-tree context keeps the folded managed block"
+    );
+}
+
+/// The context reads register membership: a path the register declares is
+/// a member whatever the target currently classifies as.
+#[test]
+fn register_membership_enters_the_protection_context() {
+    let vault = temp_vault("protection-context");
+    fs::create_dir_all(vault.root.join(".github")).unwrap();
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n## History\n\nProse.\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join(".github/PULL_REQUEST_TEMPLATE.md"),
+        "# Template\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{config}managed_paths:\n  README.md: raw\n  .github/PULL_REQUEST_TEMPLATE.md: raw\n"
+        ),
+    )
+    .unwrap();
+
+    let root_file = Target::PlainMarkdown {
+        path: vault.root.join("README.md"),
+    };
+    let context = root_file.protection_context(&vault);
+    assert_eq!(context.kind(), TargetKind::PlainMarkdown);
+    assert!(context.is_registered());
+
+    let nested = Target::PlainMarkdown {
+        path: vault.root.join(".github/PULL_REQUEST_TEMPLATE.md"),
+    };
+    assert!(nested.protection_context(&vault).is_registered());
+
+    let unregistered = Target::PlainMarkdown {
+        path: vault.root.join("NOTES.md"),
+    };
+    let context = unregistered.protection_context(&vault);
+    assert!(!context.is_registered());
+    assert_eq!(context.register(), RegisterMembership::Unregistered);
+
+    // The key lookup uses the loader's comparison form, so a path spelled
+    // through a component that does not exist still folds to its key.
+    let spelled = Target::PlainMarkdown {
+        path: vault.root.join("absent/../README.md"),
+    };
+    assert!(
+        spelled.protection_context(&vault).is_registered(),
+        "the comparison form folds `..` before the key lookup"
+    );
+}
+
 #[test]
 fn protects_quoted_managed_keys_and_multiline_values() {
     let text = "---\n\"id\": NASK-aaaaaa\n'status': open\n\"priority\": 2\n'labels':\n  - one\n  - two\n---\n\n# Issue\n";
-    let ranges = protected_ranges(text, TargetKind::LiveIssue).unwrap();
+    let ranges = protected_ranges(text, issue_context()).unwrap();
 
     for (spelling, normalized) in [
         ("\"id\"", "id"),
@@ -1301,7 +1538,7 @@ fn containment_rejects_external_paths_without_symlink_creation() {
 #[test]
 fn a_bare_comments_span_is_protected_to_the_section_end() {
     let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Comments\n\n### comment-c1\n\ntester <tester@example.com>, 2026-10-11T00:00:00Z\n\nbefore\n\n</details>\n\n## Probe heading\n\ntail after heading\n";
-    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let ranges = protected_ranges(text, doc_context()).unwrap();
     let heading_start = text.find("## Comments").unwrap();
     let tail_start = text.find("tail after heading").unwrap();
     let tail_end = tail_start + "tail after heading\n".len();
@@ -1318,7 +1555,7 @@ fn a_bare_comments_span_is_protected_to_the_section_end() {
 #[test]
 fn a_folded_comments_block_keeps_its_widened_protected_range() {
     let text = "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n<details>\n<summary>Comments (1 entry) — auto-generated; use nask comment tools, do not edit manually</summary>\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  author: \"tester\"\n  at: \"2026-09-23T00:00:00Z\"\n  body: \"hi\"\n```\n\n</details>\n";
-    let ranges = protected_ranges(text, TargetKind::ImportedDoc).unwrap();
+    let ranges = protected_ranges(text, doc_context()).unwrap();
     let opener = text.find("<details>").unwrap();
     let closer_end = text.find("</details>").unwrap() + "</details>\n".len();
     assert!(

@@ -62,7 +62,7 @@ use std::fmt::Write as _;
 
 use crate::details;
 use crate::edit_ops::SpanOwnership;
-use crate::target::{ManagedSection, TargetKind};
+use crate::target::{ManagedSection, ProtectionContext};
 
 /// The canonical `<summary>` guidance for a managed section, with the
 /// count and the tool pointer.
@@ -879,12 +879,12 @@ pub struct ManagedSpan {
 }
 
 /// The managed-section spans of a body in document order: folded blocks
-/// and bare managed headings with content. Empty for
-/// [`TargetKind::PlainMarkdown`] (no managed tail) — plain markdown's
-/// `## History` is user content.
+/// and bare managed headings with content. Empty for a context that owns
+/// no managed section — plain Markdown, whose `## History` is user
+/// content, and any register entry, whose body nask did not author.
 #[must_use]
-pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
-    if kind == TargetKind::PlainMarkdown {
+pub fn managed_section_spans(body: &str, context: ProtectionContext) -> Vec<ManagedSpan> {
+    if !context.owns_managed_sections() {
         return Vec::new();
     }
     let folded = folded_managed_sections(body);
@@ -901,7 +901,7 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
         if heading.level < 2 {
             continue;
         }
-        let Some(section) = crate::target::classify_section(kind, &heading.title) else {
+        let Some(section) = crate::target::classify_section(context, &heading.title) else {
             continue;
         };
         if folded
@@ -911,8 +911,10 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
             continue;
         }
         let end = section_content_end(body, section, heading.start, heading.end);
-        let content = &body[heading.start..end];
-        let after_heading = content.find('\n').map_or("", |nl| &content[nl + 1..]);
+        let section_text = &body[heading.start..end];
+        let after_heading = section_text
+            .find('\n')
+            .map_or("", |nl| &section_text[nl + 1..]);
         if after_heading.trim().is_empty() {
             continue; // an empty section has nothing to hide.
         }
@@ -920,7 +922,7 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
             section,
             start: heading.start,
             end,
-            count: count_entries(section, content),
+            count: count_entries(section, section_text),
         });
     }
     spans.sort_by_key(|span| span.start);
@@ -930,10 +932,11 @@ pub fn managed_section_spans(body: &str, kind: TargetKind) -> Vec<ManagedSpan> {
 /// Render the compact read body: managed-section spans replaced by
 /// HTML-comment markers (count + tool pointer) so managed content never
 /// renders in the default read surface, while the document stays
-/// lint-clean and the marker stays machine-readable.
+/// lint-clean and the marker stays machine-readable. A context that owns
+/// no managed section yields the body unchanged.
 #[must_use]
-pub fn compact_read_body(body: &str, kind: TargetKind) -> String {
-    let spans = managed_section_spans(body, kind);
+pub fn compact_read_body(body: &str, context: ProtectionContext) -> String {
+    let spans = managed_section_spans(body, context);
     if spans.is_empty() {
         return body.to_string();
     }
