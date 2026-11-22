@@ -209,11 +209,17 @@ fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
 
 /// The register key form of `path`: vault-root-relative, `/`-separated.
 /// `None` when an absolute path lies outside the vault root.
+///
+/// Both sides of the comparison are reduced with
+/// [`crate::vault::comparison_form`], the form the register loader compares
+/// with, so the loader and this context cannot disagree about which key a
+/// path maps to.
 fn register_key(vault: &Vault, path: &Path) -> Option<String> {
     let relative = if path.is_absolute() {
-        let root = fs::canonicalize(&vault.root).unwrap_or_else(|_| vault.root.clone());
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        path.strip_prefix(&root).ok()?.to_path_buf()
+        crate::vault::comparison_form(path)
+            .strip_prefix(crate::vault::comparison_form(&vault.root))
+            .ok()?
+            .to_path_buf()
     } else {
         path.to_path_buf()
     };

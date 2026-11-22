@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use nask_core::doc;
+use nask_core::edit_batch::Snapshot;
 use nask_core::issue;
 use nask_core::schema::SchemaError;
 use nask_core::target::{
@@ -307,6 +308,59 @@ fn resolves_unimported_markdown_as_plain_target() {
     let target = resolve(&vault, "docs/plain/plain-note.md").unwrap();
     assert!(matches!(target, Target::PlainMarkdown { .. }));
     assert_eq!(target.kind(), TargetKind::PlainMarkdown);
+}
+
+/// The standing constraint's resolver half: a path the register declares
+/// still resolves as plain Markdown, so no doc surface reaches the file
+/// before the refusals that bound it exist. The pin drives `resolve`, the
+/// entry the read paths use, rather than constructing a target — a resolver
+/// leg that types a registered path as a doc kind fails it.
+#[test]
+fn a_registered_path_still_resolves_as_plain_markdown() {
+    let vault = temp_vault("registered-still-plain");
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n## History\n\nProse.\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // `./README.md` is the explicit root path the read paths accept; a bare
+    // spelling reaches a register key only once the resolver's stem tier
+    // lands.
+    let target = resolve(&vault, "./README.md").unwrap();
+    let Target::PlainMarkdown { path } = &target else {
+        panic!(
+            "a registered path must resolve as plain Markdown before the resolver widens, not \
+             as `{}` ({target:?})",
+            target.kind().wire_name()
+        );
+    };
+    assert_eq!(target.kind(), TargetKind::PlainMarkdown);
+    assert_eq!(path.file_name().unwrap(), "README.md");
+    // The entry is live, so the assertion above is not passing because the
+    // register is empty.
+    assert!(target.protection_context(&vault).is_registered());
+
+    // A default read serves the authored heading; the register adds no
+    // compaction marker.
+    let snapshot = Snapshot::read(&vault, &target).unwrap();
+    let compact = snapshot.read_compact();
+    assert!(compact.contains("## History\n\nProse."), "{compact}");
+    assert!(!compact.contains("<!-- nask managed:"), "{compact}");
+
+    for reference in ["README", "README.md"] {
+        assert!(
+            matches!(resolve(&vault, reference), Err(TargetError::NotFound(_))),
+            "`{reference}` must not reach a root register key before the resolver's stem tier lands"
+        );
+    }
 }
 
 #[test]
@@ -1248,6 +1302,16 @@ fn register_membership_enters_the_protection_context() {
     let context = unregistered.protection_context(&vault);
     assert!(!context.is_registered());
     assert_eq!(context.register(), RegisterMembership::Unregistered);
+
+    // The key lookup uses the loader's comparison form, so a path spelled
+    // through a component that does not exist still folds to its key.
+    let spelled = Target::PlainMarkdown {
+        path: vault.root.join("absent/../README.md"),
+    };
+    assert!(
+        spelled.protection_context(&vault).is_registered(),
+        "the comparison form folds `..` before the key lookup"
+    );
 }
 
 #[test]
