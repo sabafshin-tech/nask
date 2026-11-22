@@ -46,8 +46,31 @@ impl NaskServer {
         // writers (delete_checked already takes the per-target lock; the
         // vault lock keeps different-target deletes ordered too).
         let _guard = self.mutation_lock.lock().await;
-        let resolved = target::resolve(&self.vault, &args.target)
-            .map_err(crate::tools::ToolError::rejection)?;
+        // The register entry owns the file's identity and the trash cannot
+        // carry it: a reference that resolves to a register entry is refused
+        // by name, and a reference that resolves to nothing but names a
+        // register key is refused the same way. A reference another
+        // resolver serves is never shadowed by the register.
+        let resolved = match target::resolve(&self.vault, &args.target) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if target::registered_reference(&self.vault, &args.target) {
+                    return Err(crate::tools::ToolError::rejection(format!(
+                        "delete does not apply to a registered file: {} is declared in \
+                         managed_paths in nask.yaml",
+                        args.target
+                    )));
+                }
+                return Err(crate::tools::ToolError::rejection(error));
+            }
+        };
+        if resolved.protection_context(&self.vault).is_registered() {
+            return Err(crate::tools::ToolError::rejection(format!(
+                "delete does not apply to a registered file: {} is declared in managed_paths \
+                 in nask.yaml",
+                args.target
+            )));
+        }
         let (id, kind, location) = match &resolved {
             target::Target::ImportedDoc { id, .. } => {
                 let destination = doc::delete_doc_checked(

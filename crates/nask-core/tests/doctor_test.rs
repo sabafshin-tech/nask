@@ -2710,3 +2710,65 @@ fn doctor_is_clean_for_a_registered_file_that_resolves() {
     let rows = managed_paths_rows(&vault);
     assert_eq!(rows, vec!["managed paths: ok".to_string()], "{rows:?}");
 }
+
+/// `doctor fix` never writes a register entry — not to backfill sections,
+/// not to normalize a skeleton, and not through the explicit document
+/// scope. The register reports only, so the file is byte-identical after
+/// both runs.
+#[test]
+fn doctor_fix_leaves_a_registered_file_untouched() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-doctor-registered-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\n## Context\n\nAn authored layout with no nask sections.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: true,
+        dry_run: false,
+        skeleton_only: true,
+        annotations: &[],
+    };
+    let run = doctor_run(&vault, &options).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the vault-wide repair leaves the registered file untouched"
+    );
+    // The register entry is live: the report carries its check.
+    assert!(
+        run.events.iter().any(|event| event.id == "managed-paths"),
+        "the managed-path check runs"
+    );
+
+    // The explicit document scope does not reach the file either.
+    let paths = [PathBuf::from("README.md")];
+    let options = DoctorOptions {
+        paths: &paths,
+        only: &[],
+        fix: true,
+        dry_run: false,
+        skeleton_only: true,
+        annotations: &[],
+    };
+    doctor_run(&vault, &options).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the explicit doc scope leaves the registered file untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

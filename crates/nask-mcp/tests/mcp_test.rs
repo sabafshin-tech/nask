@@ -20661,3 +20661,97 @@ async fn comments_tool_expect_version_description_states_the_op_aware_contract()
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// A hand-written register entry bounds every MCP surface that would write
+/// nask metadata into the repository-authored file: `delete` and `restore`
+/// refuse by name, `doc_import` reports `already_managed`, `comments` serves
+/// an empty thread for `list` and refuses `add`. The bytes never move.
+#[tokio::test]
+async fn registered_file_is_bounded_across_the_mcp_surfaces() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("registered-surfaces"), "TEST")?;
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n## Comments\n\nAuthored prose, not a thread.\n",
+    )?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config)?;
+    let before = fs::read(vault.root.join("README.md"))?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let delete = client
+        .call_tool(
+            CallToolRequestParams::new("delete")
+                .with_arguments(args(&json!({"target": "./README.md"}))),
+        )
+        .await?;
+    assert!(delete.is_error.unwrap_or(false), "delete must refuse");
+    assert!(
+        first_text(&delete).contains("registered file"),
+        "delete names the register: {}",
+        first_text(&delete)
+    );
+
+    let restore = client
+        .call_tool(
+            CallToolRequestParams::new("restore")
+                .with_arguments(args(&json!({"target": "README.md"}))),
+        )
+        .await?;
+    assert!(restore.is_error.unwrap_or(false), "restore must refuse");
+    assert!(
+        first_text(&restore).contains("registered file"),
+        "restore names the register: {}",
+        first_text(&restore)
+    );
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["README.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(
+        files[0]["outcome"], "already_managed",
+        "the import reports the register entry: {files:?}"
+    );
+
+    let list = call_comments(&client, json!({"target": "./README.md", "op": "list"})).await?;
+    assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
+    let listed = list.structured_content.expect("structured content");
+    assert!(
+        listed["comments"].as_array().is_some_and(Vec::is_empty),
+        "the authored heading is not a thread: {listed}"
+    );
+    assert_eq!(listed["total"].as_u64(), Some(0));
+
+    let add = call_comments(
+        &client,
+        json!({"target": "./README.md", "op": "add", "body": "hello"}),
+    )
+    .await?;
+    assert!(add.is_error.unwrap_or(false), "comment add must refuse");
+    assert!(
+        first_text(&add).contains("registered file"),
+        "comment add names the register: {}",
+        first_text(&add)
+    );
+
+    assert_eq!(
+        fs::read(vault.root.join("README.md"))?,
+        before,
+        "every MCP surface left the file byte-identical"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}

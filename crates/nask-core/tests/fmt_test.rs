@@ -584,3 +584,49 @@ fn a_doc_eof_variant_is_out_of_the_eof_scope() {
     assert_eq!(report.changed, 0, "{report:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
+
+/// The default walk stays the two content roots, so it never reaches a
+/// register entry; an explicit path stays served (D7 says formatting an
+/// authored file is an explicit act). The default run leaves the file
+/// byte-identical, and the explicit run formats it.
+#[test]
+fn the_default_walk_skips_a_registered_file_and_an_explicit_path_is_served() {
+    let vault = init_vault("registered-default-walk");
+    let path = write(&vault, "README.md", MD032_PLAIN);
+    let before = fs::read_to_string(&path).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let report = format_vault(&vault, &[], &FmtOptions::default()).expect("default walk");
+    assert_eq!(
+        report.checked, 0,
+        "the walk enumerates the content roots only: {report:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "`vault fmt` with no arguments leaves the registered file untouched"
+    );
+
+    let report = format_vault(
+        &vault,
+        &[PathBuf::from("README.md")],
+        &FmtOptions {
+            check: false,
+            ..FmtOptions::default()
+        },
+    )
+    .expect("explicit path");
+    assert_eq!(report.checked, 1, "the explicit path is served: {report:?}");
+    assert!(report.files[0].changed, "the MD032 fix applies: {report:?}");
+    assert_ne!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "explicit formatting mutates the authored file"
+    );
+}

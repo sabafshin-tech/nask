@@ -223,7 +223,18 @@ fn resolve_targets(
     config: &rumdl_lib::config::Config,
 ) -> Result<Vec<PathBuf>, FmtError> {
     let mut targets = if paths.is_empty() {
-        default_walk(vault, config)
+        let mut walked = default_walk(vault, config);
+        // The register is named, not walked: a managed file is formatted
+        // only when the caller passes it explicitly. A legal register key
+        // sits outside both content roots, so the retain states the
+        // walk's contract rather than leaving it incidental.
+        walked.retain(|path| {
+            !matches!(
+                crate::target::register_membership(vault, path),
+                crate::target::RegisterMembership::Registered
+            )
+        });
+        walked
     } else {
         lint::resolve_targets(vault, paths)?
     };
@@ -407,8 +418,11 @@ fn validate_output(
     after: &str,
 ) -> Result<(), String> {
     // 1. The fixed output parses, and docs/issues stay schema-valid
-    //    under the same delta rule the edit seam applies.
+    //    under the same delta rule the edit seam applies. A registered
+    //    target's output additionally carries no frontmatter block at
+    //    byte 0 — the register invariant every write path enforces.
     parse_output(target, after)?;
+    edit_batch::refuse_register_frontmatter(target.protection_context(vault), after)?;
     edit_batch::validate_effective_schema(vault, target, before, after)
         .map_err(|error| format!("schema validation failed: {error}"))?;
 

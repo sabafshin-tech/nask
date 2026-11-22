@@ -195,7 +195,11 @@ impl Target {
 }
 
 /// Whether `vault`'s register declares `path`.
-fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
+///
+/// The path may be absolute or vault-relative; both spellings name the
+/// same key. A configuration that cannot be read declares nothing.
+#[must_use]
+pub fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
     let text = crate::config::read_text(vault).unwrap_or_default();
     let register = crate::config::managed_paths_register(&text);
     if register.is_empty() {
@@ -207,22 +211,38 @@ fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
     }
 }
 
+/// Whether the vault's register declares the file a caller's reference
+/// names: an absolute path inside the vault, a vault-relative path, or a
+/// `./`-qualified path input. A bare stem is not a register key — the
+/// register names paths — so stemming stays the resolver's concern.
+#[must_use]
+pub fn registered_reference(vault: &Vault, reference: &str) -> bool {
+    let normalized = reference.strip_prefix("./").unwrap_or(reference);
+    matches!(
+        register_membership(vault, Path::new(normalized)),
+        RegisterMembership::Registered
+    )
+}
+
 /// The register key form of `path`: vault-root-relative, `/`-separated.
 /// `None` when an absolute path lies outside the vault root.
 ///
 /// Both sides of the comparison are reduced with
 /// [`crate::vault::comparison_form`], the form the register loader compares
 /// with, so the loader and this context cannot disagree about which key a
-/// path maps to.
+/// path maps to. A relative path is joined to the vault root first: the
+/// register stores vault-relative keys, and a `./` prefix is not part of
+/// one.
 fn register_key(vault: &Vault, path: &Path) -> Option<String> {
-    let relative = if path.is_absolute() {
-        crate::vault::comparison_form(path)
-            .strip_prefix(crate::vault::comparison_form(&vault.root))
-            .ok()?
-            .to_path_buf()
-    } else {
+    let absolute = if path.is_absolute() {
         path.to_path_buf()
+    } else {
+        vault.root.join(path)
     };
+    let relative = crate::vault::comparison_form(&absolute)
+        .strip_prefix(crate::vault::comparison_form(&vault.root))
+        .ok()?
+        .to_path_buf();
     Some(
         relative
             .to_string_lossy()

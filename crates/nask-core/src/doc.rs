@@ -104,6 +104,20 @@ pub enum DocError {
     /// No doc matches the id or path.
     #[error("doc not found: {0}")]
     NotFound(String),
+    /// The operation addresses a path the vault's `managed_paths:`
+    /// register declares. The register entry owns the repository-authored
+    /// file: trash destroys that identity and nothing inside nask can
+    /// bring it back, so the operation is refused by name.
+    #[error(
+        "{operation} does not apply to a registered file: {path} is declared in \
+         managed_paths in nask.yaml"
+    )]
+    Registered {
+        /// The refused operation (`delete` / `restore`).
+        operation: &'static str,
+        /// The caller's path as supplied.
+        path: String,
+    },
     /// The shared resolver could not name one document: the reference is
     /// ambiguous (two documents share a stem or an id) or it resolves to
     /// a target that is not a doc. The wrapped error carries every
@@ -873,6 +887,26 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
     format!("idx-{hex}")
 }
 
+/// The register belt the delete surfaces share: refuse a reference that
+/// names a register entry, because the entry owns the file's identity and
+/// the trash cannot carry it. A reference that resolves to another live
+/// target is left to that resolver — a bare name can address a docs-tree
+/// document, so the register must not shadow a file the resolver serves.
+/// Only a miss falls back to the raw key spelling.
+fn refuse_registered(vault: &Vault, operation: &'static str, input: &str) -> Result<(), DocError> {
+    let names_register = match crate::target::resolve(vault, input) {
+        Ok(target) => target.protection_context(vault).is_registered(),
+        Err(_) => crate::target::registered_reference(vault, input),
+    };
+    if names_register {
+        return Err(DocError::Registered {
+            operation,
+            path: input.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Soft-delete a doc: move it to `<docs_dir>/.trash/`.
 ///
 /// Returns the destination path. The move holds the trash directory's
@@ -891,6 +925,7 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
 /// candidate is taken (the last candidate is named) — never an
 /// overwrite.
 pub fn delete_doc(vault: &Vault, id_or_path: &str) -> Result<PathBuf, DocError> {
+    refuse_registered(vault, "delete", id_or_path)?;
     let path = resolve_doc_path(vault, id_or_path)?;
     trash_move(vault, &path, None)
 }
@@ -915,6 +950,7 @@ pub fn delete_doc_checked(
     id_or_path: &str,
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
+    refuse_registered(vault, "delete", id_or_path)?;
     if expected_version.is_empty() {
         return Err(DocError::Precondition(
             crate::mutation::PreconditionError::required(id_or_path),
@@ -1071,6 +1107,22 @@ fn strip_trash_stamp(stem: &str) -> Option<&str> {
 /// errors; [`DocError::Exists`] when every live name candidate is taken
 /// — never an overwrite.
 pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
+    match restore_doc_inner(vault, id_or_stem) {
+        // A register key has no trash record by construction (the entry
+        // cannot be trashed), so a miss on one names the register rather
+        // than the empty trash. A trashed docs-tree file with the same stem
+        // still restores: the scan's success wins over the register.
+        Err(DocError::NotFound(_)) if crate::target::registered_reference(vault, id_or_stem) => {
+            Err(DocError::Registered {
+                operation: "restore",
+                path: id_or_stem.to_string(),
+            })
+        }
+        other => other,
+    }
+}
+
+fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
     let docs = vault.docs_dir();
     let trash = docs.join(".trash");
     let _docs_lock = crate::edit_batch::lock_target_path(vault, &docs)?;
@@ -1612,6 +1664,10 @@ pub enum ImportOutcome {
     },
     /// The file was already a conformant nask doc; nothing to do.
     AlreadyNote,
+    /// The path is already managed by a `managed_paths:` register entry, so
+    /// the import has nothing to create and reports the management it
+    /// found. The file is left byte-identical.
+    AlreadyManaged,
 }
 
 /// Options of a doc import.
@@ -1833,6 +1889,14 @@ pub fn import_doc_opts_with_schema(
     opts: ImportOptions,
     schema: &DocSchema,
 ) -> Result<ImportOutcome, DocError> {
+    // A register entry already manages the file in place: the report is
+    // `already managed`, not the docs-tree miss an out-of-root path would
+    // otherwise produce.
+    if crate::target::register_membership(vault, path)
+        == crate::target::RegisterMembership::Registered
+    {
+        return Ok(ImportOutcome::AlreadyManaged);
+    }
     if !is_importable_path(vault, path) {
         return Err(DocError::NotFound(format!(
             "path is not an importable markdown file under docs/: {}",

@@ -26783,3 +26783,158 @@ fn a_fatal_register_stops_every_command_at_discovery() {
     assert!(stderr.contains("managed_paths"), "{stderr}");
     assert!(stderr.contains("./README.md"), "{stderr}");
 }
+
+// ---------------------------------------------------------------------------
+// A hand-written register entry bounds every CLI surface that would write
+// nask metadata into the repository-authored file.
+// ---------------------------------------------------------------------------
+
+/// Write a root `README.md` with an authored `## Comments` section and
+/// declare it in the register. Returns the file's bytes.
+fn register_readme_cli(dir: &std::path::Path) -> Vec<u8> {
+    fs::write(
+        dir.join("README.md"),
+        "# Readme\n\n## Comments\n\nAuthored prose, not a thread.\n\n- one\n- two\n",
+    )
+    .unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+    fs::read(dir.join("README.md")).unwrap()
+}
+
+#[test]
+fn registered_file_is_bounded_across_the_cli_surfaces() {
+    let dir = temp_dir("registered-cli-surfaces");
+    init_ok(&dir);
+    let before = register_readme_cli(&dir);
+
+    // `doc import README.md` reports the register entry instead of the
+    // docs-tree miss; nothing is written.
+    let import = nask()
+        .current_dir(&dir)
+        .args(["doc", "import", "README.md"])
+        .output()
+        .unwrap();
+    assert!(
+        import.status.success(),
+        "import: {}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&import.stdout).contains("already managed"),
+        "the import reports the register entry: {}",
+        String::from_utf8_lossy(&import.stdout)
+    );
+    assert_eq!(
+        fs::read(dir.join("README.md")).unwrap(),
+        before,
+        "the import leaves the file byte-identical"
+    );
+
+    // `vault fmt` with no arguments walks the content roots only.
+    let fmt = nask()
+        .current_dir(&dir)
+        .args(["vault", "fmt"])
+        .output()
+        .unwrap();
+    assert!(
+        fmt.status.success(),
+        "fmt: {}",
+        String::from_utf8_lossy(&fmt.stderr)
+    );
+    assert_eq!(
+        fs::read(dir.join("README.md")).unwrap(),
+        before,
+        "`vault fmt` leaves the registered file untouched"
+    );
+
+    // `vault doctor fix` repairs the content roots and the register, never
+    // the file.
+    let doctor = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix"])
+        .output()
+        .unwrap();
+    assert!(
+        doctor.status.success(),
+        "doctor fix: {}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert_eq!(
+        fs::read(dir.join("README.md")).unwrap(),
+        before,
+        "`vault doctor fix` leaves the registered file untouched"
+    );
+
+    // `delete` refuses by name, before the version gate.
+    // The gate carries a mandatory token, but the register refusal is
+    // decided before the token is even consulted.
+    let delete = nask()
+        .current_dir(&dir)
+        .args(["delete", "./README.md", "--expect-version", "stale"])
+        .output()
+        .unwrap();
+    assert!(!delete.status.success(), "delete must refuse the entry");
+    assert!(
+        String::from_utf8_lossy(&delete.stderr).contains("registered file"),
+        "delete names the register: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+
+    // `restore` refuses by name too (the raw input is read before the
+    // trash scan).
+    let restore = nask()
+        .current_dir(&dir)
+        .args(["restore", "README.md"])
+        .output()
+        .unwrap();
+    assert!(!restore.status.success(), "restore must refuse the entry");
+    assert!(
+        String::from_utf8_lossy(&restore.stderr).contains("registered file"),
+        "restore names the register: {}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+
+    // The comment listing is served and reports an empty thread without
+    // parsing the authored `## Comments` heading.
+    let list = nask()
+        .current_dir(&dir)
+        .args(["doc", "comment", "list", "./README.md"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "comment list: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let listed = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        listed.contains("0 of 0"),
+        "the authored heading is not a thread: {listed}"
+    );
+
+    // `comment add` is refused, naming the register.
+    let add = nask()
+        .current_dir(&dir)
+        .args(["doc", "comment", "add", "./README.md", "--body", "hello"])
+        .output()
+        .unwrap();
+    assert!(!add.status.success(), "comment add must refuse the entry");
+    assert!(
+        String::from_utf8_lossy(&add.stderr).contains("registered file"),
+        "comment add names the register: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    assert_eq!(
+        fs::read(dir.join("README.md")).unwrap(),
+        before,
+        "every CLI surface left the file byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

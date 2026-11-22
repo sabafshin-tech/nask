@@ -3694,3 +3694,81 @@ fn a_body_delete_that_would_remove_a_frontmatter_block_is_refused() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The register invariant on a produced text, at the one gate every write
+/// seam shares: a write to a registered file whose result opens with a
+/// frontmatter block at byte 0 is refused, naming the block's first key,
+/// and the file is left byte-identical. The shape here is an insert at
+/// line 1 — a body operation, not a frontmatter verb.
+#[test]
+fn registered_target_refuses_a_produced_frontmatter_block() {
+    let vault = temp_vault("registered-produced-frontmatter");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let target = Target::PlainMarkdown { path: path.clone() };
+    let snapshot = Snapshot::read(&vault, &target).unwrap();
+    assert!(
+        snapshot.protection_context().is_registered(),
+        "the fixture's context reads the register"
+    );
+    let error = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::insert(
+                EditTarget::Lines { start: 1, end: 1 },
+                "---\ntitle: Readme\n---\n",
+            )],
+        ),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("registered file"),
+        "the result gate names the register: {error}"
+    );
+    assert!(
+        error.contains("first key `title`"),
+        "the result gate names the block's first key: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the refused write left the file byte-identical"
+    );
+
+    // The unregistered neighbour keeps the pre-existing frontmatter-shape
+    // delta guard only — and the register wording is absent from it.
+    fs::write(vault.root.join("NOTES.md"), before).unwrap();
+    let plain_target = Target::PlainMarkdown {
+        path: vault.root.join("NOTES.md"),
+    };
+    let plain_snapshot = Snapshot::read(&vault, &plain_target).unwrap();
+    let error = apply_batch_to_target(
+        &vault,
+        &plain_snapshot,
+        &batch(
+            &plain_snapshot,
+            vec![EditOperation::insert(
+                EditTarget::Lines { start: 1, end: 1 },
+                "---\ntitle: Readme\n---\n",
+            )],
+        ),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        !error.contains("registered file"),
+        "an unregistered file is not refused by the register invariant: {error}"
+    );
+}

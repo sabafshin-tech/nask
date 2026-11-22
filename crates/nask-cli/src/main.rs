@@ -281,7 +281,29 @@ fn real_main() -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             // `--expect-version -` reads the token from stdin.
             let expect_version = read_expect_version(&expect_version)?;
-            let resolved = target::resolve(&vault, &target_ref)?;
+            // The register entry owns the file's identity and the trash
+            // cannot carry it: a reference that resolves to a register entry
+            // is refused by name, and a reference that resolves to nothing
+            // but names a register key is refused the same way. A reference
+            // another resolver serves is never shadowed by the register.
+            let resolved = match target::resolve(&vault, &target_ref) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    if target::registered_reference(&vault, &target_ref) {
+                        bail!(
+                            "delete does not apply to a registered file: {target_ref} is \
+                             declared in managed_paths in nask.yaml"
+                        );
+                    }
+                    return Err(error.into());
+                }
+            };
+            if resolved.protection_context(&vault).is_registered() {
+                bail!(
+                    "delete does not apply to a registered file: {target_ref} is declared in \
+                     managed_paths in nask.yaml"
+                );
+            }
             let (id, kind, location) = match &resolved {
                 target::Target::ImportedDoc { id, .. } => {
                     let destination =
@@ -2499,10 +2521,15 @@ enum CommentFamily {
 /// own).
 fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
-    let kind = nask_core::target::resolve(&vault, id)?.kind();
+    let resolved = nask_core::target::resolve(&vault, id)?;
+    let kind = resolved.kind();
+    // A register entry is a doc-shaped read even before the resolver types
+    // it as one: the shared comments seam serves it an empty thread, so the
+    // porcelain family gate must not refuse the read by kind.
+    let registered = resolved.protection_context(&vault).is_registered();
     match family {
         CommentFamily::Doc => anyhow::ensure!(
-            kind == nask_core::target::TargetKind::ImportedDoc,
+            kind == nask_core::target::TargetKind::ImportedDoc || registered,
             "`doc comment show` serves doc targets; `{id}` resolves to {kind:?} — \
              use `issue comment show` for issues"
         ),
@@ -2633,6 +2660,13 @@ fn cmd_doc_import(
     for (index, input) in paths.iter().enumerate() {
         let token = expect_version.get(index).map_or("", String::as_str);
         let input = input.to_string_lossy();
+        // A register key is already managed in place: check the raw input
+        // BEFORE `import_target` retargets it under `docs/`, so the report
+        // names the management the file already has.
+        if nask_core::target::registered_reference(&vault, &input) {
+            println!("already managed: {input}");
+            continue;
+        }
         let path = match doc::import_target(&vault, &input) {
             Ok(path) => path,
             Err(error) => {
@@ -2674,6 +2708,9 @@ fn cmd_doc_import(
             }
             Ok(doc::ImportOutcome::AlreadyNote) => {
                 println!("already a doc: {}", path.display());
+            }
+            Ok(doc::ImportOutcome::AlreadyManaged) => {
+                println!("already managed: {}", path.display());
             }
             Err(error) => {
                 eprintln!("import: {input}: {error}");

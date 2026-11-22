@@ -4197,3 +4197,136 @@ fn category_move_aborts_on_a_stale_inbound_token_and_writes_nothing() {
 //   verifies every rewritten link resolves.
 // - doc_rename binds to exact path under duplicate stems.
 // - doc_rename with no inbound links succeeds and returns the new path.
+
+/// Trash destroys the register-carried identity and nothing inside nask can
+/// bring it back, so `delete` and `restore` refuse a register entry by
+/// name, before the version gate and before any trash scan. The file is
+/// left byte-identical.
+#[test]
+fn registered_target_refuses_delete_and_restore_naming_the_register() {
+    let vault = init_vault("registered-delete-restore");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // An absent version token must not mask the register refusal: the
+    // operation is inadmissible, not stale.
+    let error = doc::delete_doc_checked(&vault, "./README.md", "").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "delete names the register: {error}"
+    );
+    let error = doc::delete_doc(&vault, "README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the tokenless seam names the register too: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "delete left the file byte-identical"
+    );
+
+    let error = doc::restore_doc(&vault, "README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "restore names the register: {error}"
+    );
+    let error = doc::restore_doc(&vault, "./README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "restore reads the `./` spelling as the same key: {error}"
+    );
+    assert!(path.is_file(), "the file is still in place");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "restore left the file byte-identical"
+    );
+}
+
+/// `doc import` on a register key reports `already managed` instead of the
+/// "not an importable markdown file under docs/" miss: the file is already
+/// managed by the hand-written entry. Nothing is written and the bytes are
+/// unchanged.
+#[test]
+fn importing_a_register_key_reports_already_managed() {
+    let vault = init_vault("registered-import");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // The raw input names the register before the import path resolution
+    // can retarget it under `docs/`.
+    assert!(nask_core::target::registered_reference(&vault, "README.md"));
+
+    let schema = doc::load_schema(&vault).unwrap();
+    let outcome =
+        doc::import_doc_opts_with_schema(&vault, &path, doc::ImportOptions::default(), &schema)
+            .unwrap();
+    assert_eq!(
+        outcome,
+        doc::ImportOutcome::AlreadyManaged,
+        "the core seam reports the register entry, not a docs-tree miss"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the import leaves the file byte-identical"
+    );
+}
+
+/// The register never shadows an address the resolver serves. A bare name
+/// that addresses a docs-tree document keeps addressing it in a vault that
+/// also declares a root `README.md`: `delete` removes the docs-tree file,
+/// and `restore` brings it back — the register's stem does not deny the
+/// document its own name.
+#[test]
+fn a_register_key_does_not_shadow_a_docs_tree_stem() {
+    let vault = init_vault("register-no-shadowing");
+    fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // A docs-tree document whose stem is the register key's stem.
+    let created = doc::create_doc(&vault, "doc", "Nested readme", None).unwrap();
+    let nested = vault.docs_dir().join("README.md");
+    fs::rename(&created.path, &nested).unwrap();
+
+    let destination = doc::delete_doc(&vault, "README.md").unwrap();
+    assert!(
+        destination.starts_with(vault.docs_dir().join(".trash")),
+        "the docs-tree document is the one deleted: {}",
+        destination.display()
+    );
+    assert!(!nested.exists(), "the docs-tree file moved to the trash");
+    assert!(
+        vault.root.join("README.md").is_file(),
+        "the registered file is untouched"
+    );
+
+    let restored = doc::restore_doc(&vault, "README.md").unwrap();
+    assert_eq!(restored, nested, "the docs-tree file comes back");
+    assert!(nested.is_file());
+    assert!(vault.root.join("README.md").is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
