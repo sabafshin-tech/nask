@@ -1,6 +1,6 @@
 # Configuring paths and multi-board layout
 
-`paths:` sets where the vault's docs and issues trees live — the default `<root>/docs` and `<root>/issues`, an external store, or a monorepo layout — and `projects:` switches the issue tree to per-project boards. Both keys relocate managed trees wholesale, so they are file-only and vetted by `nask vault doctor`.
+`paths:` sets where the vault's docs and issues trees live — the default `<root>/docs` and `<root>/issues`, an external store, or a monorepo layout — `projects:` switches the issue tree to per-project boards, and `managed_paths:` registers Markdown files managed in place outside those trees. All three keys are file-only, and `nask vault doctor` vets the layout they describe.
 
 ## `paths:` — content roots
 
@@ -23,6 +23,34 @@ paths:
 
 Run `nask config where` to see which layer supplies each root, and
 `nask config effective` for the resolved values the tools actually use.
+
+## `managed_paths:` — the in-place register
+
+`managed_paths:` names repository Markdown files that nask manages where they
+already live, outside the content roots: a `README.md` at the repository root,
+a `CONTRIBUTING.md`, a `.github/PULL_REQUEST_TEMPLATE.md`. Each key is the
+file's vault-root-relative path; each value is the doc type declared for it:
+
+```yaml
+managed_paths:
+  README.md: raw
+  .github/PULL_REQUEST_TEMPLATE.md: raw
+```
+
+| Aspect | Behaviour |
+| --- | --- |
+| Key shape | Vault-root-relative, `/`-separated, and ending in `.md` exactly. No `./` prefix, no `..`, and no absolute form: a key that is not already relative to the vault root is a config error, not a path to normalise. |
+| Declared type | `raw` only in this release. An in-place file carries no frontmatter and no generated sections, so any other declared type is a config error naming the key: declare `raw`, or keep the document in the docs tree. |
+| Missing or moved file | A finding, not a load error. The vault opens, and `nask vault validate`, `nask vault lint` and `nask vault doctor` report the entry by path, so the repair surface stays available. |
+| Set-ability | File-only (`config set managed_paths` refuses): the register is a mapping, hand-edited in `nask.yaml`. |
+| Duplicate keys | A config error, never last-wins: a path appears at most once, and two keys that differ only by ASCII case are rejected on every platform. |
+| Content-root overlap | A config error: a registered path inside `paths.docs` or `paths.issues` would give one file two identities. |
+
+A register that fails a key-shape, duplicate, case, content-root or
+declared-type check stops the vault from loading: `nask config check` and every
+vault command report the offending key. The filesystem-state checks report
+findings on a vault that opens, so a deleted file never blocks the vault from
+opening.
 
 ## Multi-board (`projects:`)
 
@@ -53,7 +81,7 @@ projects:
 
 ## See also
 
-- [Configuration reference](./reference.md) — the `paths` and `projects` rows.
+- [Configuration reference](./reference.md) — the `paths`, `projects` and `managed_paths` rows.
 - [Environment overrides](./environment.md) — `NASK_DOCS_DIR` and
   `NASK_ISSUES_DIR`, the layer above these keys.
 - [Nask vault guide](../guide/README.md) — vault layout and discovery rules.

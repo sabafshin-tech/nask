@@ -579,6 +579,25 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
             rows,
             false,
         );
+        // The in-place register: a declared path that no longer resolves,
+        // a symlinked component, a gitignored path, a case-mismatched
+        // spelling, a directory or a file carrying a frontmatter block.
+        // Report-only here: the register repairs land with their own
+        // doctor work.
+        let managed = crate::config::managed_path_findings(vault);
+        let managed_rows: Vec<String> = managed
+            .iter()
+            .map(|finding| format!("[{}] {finding}", finding.rule))
+            .collect();
+        let healthy = managed_rows.is_empty();
+        b.push_check(
+            "managed-paths",
+            None,
+            healthy,
+            "managed paths: ok".to_string(),
+            managed_rows,
+            false,
+        );
     }
 
     // ── Sections (conformance) ──────────────────────────────────────────

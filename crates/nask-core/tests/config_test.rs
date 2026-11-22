@@ -823,6 +823,11 @@ fn candidate_validation_covers_every_loader() {
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
         ("paths", "paths:\n  docs: .\n", "paths.docs"),
         (
+            "managed_paths",
+            "managed_paths:\n  ./README.md: raw\n",
+            "./README.md",
+        ),
+        (
             "git_links",
             "git_links:\n  max_commits: notanumber\n",
             "git_links",
@@ -1377,5 +1382,110 @@ fn config_list_names_retired_archive_keys_as_unrecognized() {
             listed.unrecognized
         );
     }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The in-place register is ONE structured registry row (a mapping), so
+/// every config surface covers it without a second key list: the row
+/// itself, `config list`/`config get`, the generated reference page and
+/// the editor schema. `config set` grows no structured editor for it.
+#[test]
+fn managed_paths_is_one_registry_row_covering_every_config_surface() {
+    let rows: Vec<&config::ConfigEntry> = config::REGISTRY
+        .iter()
+        .filter(|entry| entry.key == "managed_paths")
+        .collect();
+    assert_eq!(rows.len(), 1, "one row, not a per-path row family");
+    let row = rows[0];
+    assert_eq!(row.domain.label(), "paths");
+    assert_eq!(row.kind.label(), "map");
+    assert_eq!(row.strictness.label(), "fatal");
+    assert_eq!(row.set_ability.label(), "file");
+    assert!(!row.dynamic, "the register is not a `<path>` dynamic row");
+    assert!(row.env.is_none(), "no environment shadow");
+
+    let root = temp_vault("managed-row");
+    append_config(&root, "managed_paths:\n  README.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+
+    let listed = config::list(&vault).unwrap();
+    let entry = listed
+        .entries
+        .iter()
+        .find(|entry| entry.key == "managed_paths")
+        .unwrap();
+    assert_eq!(entry.kind, "map");
+    assert!(entry.present);
+    assert_eq!(entry.source, ConfigValueSource::File);
+    assert!(
+        entry
+            .raw
+            .as_deref()
+            .unwrap_or_default()
+            .contains("README.md: raw"),
+        "the raw rendering carries the block: {:?}",
+        entry.raw
+    );
+    assert_eq!(
+        config::get(&vault, "managed_paths").unwrap().entry.kind,
+        "map"
+    );
+
+    // The reference page IS the registry, so the row renders there.
+    let page = config::reference_page();
+    assert!(page.contains("`managed_paths`"), "the row renders");
+    assert!(page.contains(row.effect), "with its effect");
+
+    // The editor schema documents the block as a mapping of path to type
+    // name (the registry coverage gate asserts the key walk).
+    let schema: serde_json::Value =
+        serde_json::from_str(nask_core::resources::NASK_YAML_SCHEMA).unwrap();
+    assert_eq!(schema["properties"]["managed_paths"]["type"], "object");
+    assert_eq!(
+        schema["properties"]["managed_paths"]["additionalProperties"]["type"],
+        "string"
+    );
+
+    // Per-entry management belongs to the docs domain: `config set` has no
+    // structured editor for the block.
+    let token = config::version_token(&fs::read_to_string(root.join(".nask/nask.yaml")).unwrap());
+    let refused = nask_core::config_edit::apply(
+        &vault,
+        nask_core::config_edit::ConfigOp::Set,
+        "managed_paths",
+        Some("raw"),
+        &token,
+        false,
+        &annotations(),
+    );
+    assert!(
+        refused.is_err(),
+        "config set must refuse the register block"
+    );
+    assert!(
+        refused.unwrap_err().to_string().contains("managed_paths"),
+        "the refusal names the key"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// `config check` reports a register fatal on the current file, and every
+/// fatal names its key.
+#[test]
+fn config_check_reports_a_fatal_register_by_key() {
+    let root = temp_vault("managed-check");
+    let vault = Vault::discover(&root).unwrap();
+    append_config(&root, "managed_paths:\n  ./README.md: raw\n");
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(
+        check
+            .findings
+            .iter()
+            .any(|finding| finding.contains("./README.md")
+                && finding.contains("vault-root-relative")),
+        "the register fatal is a check finding: {:?}",
+        check.findings
+    );
     fs::remove_dir_all(&root).ok();
 }

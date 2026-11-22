@@ -1202,3 +1202,98 @@ fn paths_symlinked_overlap_is_rejected() {
     assert!(error.to_string().contains("same directory"), "{error}");
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The `managed_paths:` register at load: the configuration-string half is
+// fatal (the vault does not open), the filesystem half is a finding (the
+// vault opens and the repair surface stays available).
+// ---------------------------------------------------------------------------
+
+/// Append text to the vault config.
+fn append_vault_config(root: &std::path::Path, text: &str) {
+    let path = root.join(".nask/nask.yaml");
+    let mut current = fs::read_to_string(&path).unwrap();
+    if !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(text);
+    fs::write(path, current).unwrap();
+}
+
+#[test]
+fn a_fatal_register_stops_discovery_and_names_every_key() {
+    let dir = temp_dir("managed-fatal");
+    Vault::init(&dir, "NASK").expect("init");
+    append_vault_config(
+        &dir,
+        "managed_paths:\n  ./README.md: raw\n  docs/inside.md: raw\n",
+    );
+    let error = Vault::discover(&dir).expect_err("a fatal register must not open");
+    assert!(
+        matches!(error, VaultError::Config(_)),
+        "the config class: {error:?}"
+    );
+    let message = error.to_string();
+    for key in ["./README.md", "docs/inside.md"] {
+        assert!(message.contains(key), "the fatal names {key}: {message}");
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_case_only_register_pair_stops_discovery() {
+    let dir = temp_dir("managed-case-fatal");
+    Vault::init(&dir, "NASK").expect("init");
+    append_vault_config(&dir, "managed_paths:\n  README.md: raw\n  readme.md: raw\n");
+    let error = Vault::discover(&dir).expect_err("a case-only pair must not open");
+    assert!(error.to_string().contains("case"), "{error}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn git_rm_readme_leaves_a_vault_that_opens_and_reports_a_stale_entry() {
+    // The stated case: the register is committed, the file is deleted —
+    // the vault must still open, because a load error would take the
+    // repair surface down with it.
+    if !git_available() {
+        return;
+    }
+    let dir = temp_dir("managed-git-rm");
+    Vault::init(&dir, "NASK").expect("init");
+    append_vault_config(&dir, "managed_paths:\n  README.md: raw\n");
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+    git_init(&dir);
+    git(&dir, &["add", "README.md", ".nask/nask.yaml"]);
+    git(
+        &dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "seed",
+        ],
+    );
+    git(&dir, &["rm", "-q", "README.md"]);
+    assert!(!dir.join("README.md").exists(), "git rm removed the file");
+
+    let vault = Vault::discover(&dir).expect("the vault opens after git rm");
+    let findings = nask_core::config::managed_path_findings(&vault);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule, "MANAGED-STALE");
+    assert_eq!(findings[0].key, "README.md");
+    assert!(findings[0].to_string().contains("raw"), "{findings:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Run one git command in `dir`, asserting success.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?} must succeed");
+}

@@ -22,9 +22,12 @@
 //! (the `set`/`unset` write pipeline and `config check` share it).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_yaml::{Mapping, Value};
 use strsim::normalized_levenshtein;
 use thiserror::Error;
@@ -367,9 +370,10 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("prefix", ConfigDomain::Vault, ConfigKind::String, Some("NASK"), ConfigStrictness::Lenient, ConfigSetAbility::ReadOnly, "Id prefix for new docs/issues; changing it splits id identity"),
     entry("author", ConfigDomain::Vault, ConfigKind::String, None, ConfigStrictness::Lenient, ConfigSetAbility::Set, "Author chain stage 2 (NASK_ACTOR -> author -> git identity)"),
     entry("projects", ConfigDomain::Vault, ConfigKind::List, None, ConfigStrictness::Lenient, ConfigSetAbility::File, "Multi-board mode: issues/<project>/<status>/, project required at create"),
-    // ── content roots ───────────────────────────────────────────────
+    // ── content roots / the in-place register ───────────────────────
     with_env(entry("paths.docs", ConfigDomain::Paths, ConfigKind::String, Some("<root>/docs"), ConfigStrictness::Lenient, ConfigSetAbility::File, "Docs content root"), "NASK_DOCS_DIR"),
     with_env(entry("paths.issues", ConfigDomain::Paths, ConfigKind::String, Some("<root>/issues"), ConfigStrictness::Lenient, ConfigSetAbility::File, "Issues content root (archive follows)"), "NASK_ISSUES_DIR"),
+    entry("managed_paths", ConfigDomain::Paths, ConfigKind::Map, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Declared register of repository Markdown files managed in place: a vault-root-relative path key to its declared doc type"),
     // ── workflow ────────────────────────────────────────────────────
     entry("status_fsm", ConfigDomain::Workflow, ConfigKind::Bool, Some("false (absent = simple machine)"), ConfigStrictness::Mixed, ConfigSetAbility::Set, "Enables/disables transition enforcement"),
     entry("status_custom", ConfigDomain::Workflow, ConfigKind::Csv, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Extra statuses beyond the base set"),
@@ -1263,6 +1267,12 @@ fn registry_key_namespace() -> KeyNamespace {
             }
             node = node.children.entry(segment).or_default();
         }
+        // A mapping row's child names are the user's data — a register
+        // path, a client name — so the level is open: the key walk must
+        // never read one as a block child, however it is spelled.
+        if entry.kind == ConfigKind::Map {
+            node.open = true;
+        }
     }
     root
 }
@@ -1493,9 +1503,10 @@ const GUARD_KEY_PATH: &str = "deps.close_gating";
 /// one — loud and refused cannot diverge by position.
 ///
 /// It does not descend into the registry's open-ended namespaces (`types`,
-/// `issue_fields`, `doc_types`, `doc_sections`, `status_oslc_state`,
-/// `tools.clients.<id>`): their child names are user data, so a user field,
-/// type, or toggle named `close_gating` stays tolerated.
+/// `issue_fields`, `doc_types`, `doc_sections`, `managed_paths`,
+/// `status_oslc_state`, `tools.clients.<id>`): their child names are user
+/// data, so a user field, type, toggle, or registered path whose name is
+/// guard-shaped stays tolerated.
 fn guard_scan_mapping(
     findings: &mut Vec<KeyPlacement>,
     prefix: &str,
@@ -1699,6 +1710,649 @@ pub fn deps_key_findings(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ── `managed_paths:` — the declared in-place register ──────────────────
+//
+// The register names repository Markdown files that nask manages where
+// they are: the key is the document's address (a vault-root-relative,
+// `/`-separated path), and the value is its declared doc type. The load
+// is split in two halves. The configuration-string half is FATAL: a vault
+// whose register is malformed does not open, because the configuration is
+// wrong. The filesystem-state half is a FINDING: a deleted or moved file,
+// a symlinked component, a gitignored path, a case-mismatched spelling, a
+// directory, or a file carrying a frontmatter block leaves a vault that
+// opens and reports — a load error there would take the repair surface
+// down with it. Fatal wins: when the string half reports anything, the
+// filesystem half does not run, so a key that is not a `.md` path is
+// never also tested for existence, symlinks or gitignore.
+
+/// The only doc type this release admits in a register entry. Per-file
+/// typing widens later; the refusal states the release boundary and both
+/// remedies in user terms.
+const REGISTER_RELEASE_TYPE: &str = "raw";
+
+/// One declared register entry: the path key and its declared doc type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedPathEntry {
+    /// The register key, stored exactly as the configuration states it.
+    /// A load never rewrites a key.
+    pub key: String,
+    /// The declared doc type for the path.
+    pub declared_type: String,
+}
+
+/// The `managed_paths:` register, in declaration order.
+///
+/// Order is the file's own order (the config mapping preserves it), so
+/// every fatal and every finding is reported in register order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManagedPaths {
+    /// The declared entries, in register order, duplicates preserved.
+    entries: Vec<ManagedPathEntry>,
+}
+
+impl ManagedPaths {
+    /// The declared entries, in register order.
+    #[must_use]
+    pub fn entries(&self) -> &[ManagedPathEntry] {
+        &self.entries
+    }
+
+    /// Whether the register declares no entry.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The number of declared entries.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The first entry declared for `key`, verbatim match.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&ManagedPathEntry> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    /// The declared keys, in register order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.key.as_str())
+    }
+}
+
+/// One register-versus-tree finding: the filesystem half of the load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedPathFinding {
+    /// The register key, verbatim.
+    pub key: String,
+    /// The type the entry declares.
+    pub declared_type: String,
+    /// The stable rule name (`MANAGED-STALE`, `MANAGED-SYMLINK`, ...).
+    pub rule: &'static str,
+    /// Whether the finding is a `warn` rather than a plain finding.
+    pub warn: bool,
+    /// What is wrong, and the remedy where one exists.
+    pub message: String,
+}
+
+impl fmt::Display for ManagedPathFinding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.key, self.message)
+    }
+}
+
+/// The whole register load: the register as declared, the configuration
+/// fatals, and — only when no fatal fired — the filesystem findings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManagedPathsCheck {
+    /// The register as the configuration declares it (verbatim keys,
+    /// declaration order), even when it is unsound.
+    pub register: ManagedPaths,
+    /// The configuration-string fatals, each naming its key, in register
+    /// order. A non-empty set means the vault must not open.
+    pub fatals: Vec<String>,
+    /// The filesystem findings. Empty whenever [`Self::fatals`] is
+    /// non-empty: fatal wins and the filesystem checks short-circuit.
+    pub findings: Vec<ManagedPathFinding>,
+}
+
+impl ManagedPathsCheck {
+    /// Whether the configuration half loaded (the vault may open).
+    #[must_use]
+    pub const fn loaded(&self) -> bool {
+        self.fatals.is_empty()
+    }
+}
+
+/// The raw `managed_paths` block, with duplicate keys preserved.
+///
+/// `serde_yaml::Mapping` refuses a duplicate key while parsing, and a
+/// duplicate register key is a *config* finding that must name the key —
+/// so the block is read by a visitor that keeps every pair in source
+/// order instead of folding duplicates into one entry.
+#[derive(Debug, Default)]
+struct RawRegister {
+    /// Every pair of every `managed_paths` block, source order.
+    pairs: Vec<(Value, Value)>,
+    /// The block's value when it is not a mapping (the malformed class).
+    malformed: Option<Value>,
+    /// How many `managed_paths` keys the document carries.
+    blocks: usize,
+}
+
+/// One `managed_paths` value: a mapping (pairs preserved) or any other
+/// shape (the malformed class).
+enum RawBlock {
+    /// The block as source-order pairs.
+    Mapping(Vec<(Value, Value)>),
+    /// A scalar or sequence block.
+    Value(Value),
+}
+
+impl<'de> Deserialize<'de> for RawRegister {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ConfigVisitor;
+
+        impl<'de> Visitor<'de> for ConfigVisitor {
+            type Value = RawRegister;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("the nask.yaml mapping")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut raw = RawRegister::default();
+                while let Some(key) = map.next_key::<Value>()? {
+                    if key.as_str() != Some("managed_paths") {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
+                    }
+                    raw.blocks += 1;
+                    match map.next_value::<RawBlock>()? {
+                        RawBlock::Mapping(pairs) => raw.pairs.extend(pairs),
+                        RawBlock::Value(value) => raw.malformed = Some(value),
+                    }
+                }
+                Ok(raw)
+            }
+        }
+
+        deserializer.deserialize_map(ConfigVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawBlock {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct BlockVisitor;
+
+        impl<'de> Visitor<'de> for BlockVisitor {
+            type Value = RawBlock;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a mapping of path to declared doc type")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut pairs = Vec::new();
+                while let Some(key) = map.next_key::<Value>()? {
+                    pairs.push((key, map.next_value::<Value>()?));
+                }
+                Ok(RawBlock::Mapping(pairs))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Null))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Null))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                RawBlock::deserialize(deserializer)
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Bool(value)))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Number(value.into())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Number(value.into())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::Number(value.into())))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::String(value.to_string())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(RawBlock::Value(Value::String(value)))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<Value>()? {
+                    items.push(item);
+                }
+                Ok(RawBlock::Value(Value::Sequence(items)))
+            }
+        }
+
+        deserializer.deserialize_any(BlockVisitor)
+    }
+}
+
+/// The document's `managed_paths` block, or `None` when the document does
+/// not parse as a mapping at all (a broken document is the typed
+/// loaders' finding, not the register's).
+fn raw_register(text: &str) -> Option<RawRegister> {
+    serde_yaml::from_str::<RawRegister>(text).ok()
+}
+
+/// The register as the configuration declares it: verbatim keys in
+/// declaration order, duplicates preserved, non-string pairs and
+/// non-mapping blocks dropped. An unsound register is not consumed by
+/// any surface — [`managed_paths_check`] reports it as fatal instead.
+#[must_use]
+pub fn managed_paths_register(text: &str) -> ManagedPaths {
+    let entries = raw_register(text)
+        .unwrap_or_default()
+        .pairs
+        .into_iter()
+        .filter_map(|(key, value)| {
+            Some(ManagedPathEntry {
+                key: key.as_str()?.to_string(),
+                declared_type: value.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    ManagedPaths { entries }
+}
+
+/// Whether `key` is a vault-root-relative, `/`-separated `.md` path with
+/// no `./` prefix, no `..` component and no absolute form (no leading
+/// `/`, no drive prefix, no backslash separators).
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the key rule names `.md` exactly: `README.MD` is refused, so a \
+              case-insensitive extension match would admit a key the shape rule rejects"
+)]
+fn is_register_key(key: &str) -> bool {
+    let drive_prefix = key.split('/').next().is_some_and(|first| {
+        first.len() == 2 && first.ends_with(':') && first.as_bytes()[0].is_ascii_alphabetic()
+    });
+    !key.is_empty()
+        && !key.contains('\0')
+        && !key.contains('\\')
+        && !key.starts_with('/')
+        && !Path::new(key).is_absolute()
+        && !drive_prefix
+        && key.ends_with(".md")
+        && key
+            .split('/')
+            .all(|component| !component.is_empty() && component != "." && component != "..")
+}
+
+/// The declared doc type names for `vault`.
+///
+/// The schema loader owns its own failure report, so a schema that cannot
+/// load falls back to the compiled-in manifest instead of making the
+/// register the place where a broken schema surfaces — and the fallback
+/// keeps the register from silently accepting a name no shipped type
+/// declares.
+fn declared_doc_types(vault: &Vault) -> BTreeSet<String> {
+    crate::doc::load_schema(vault)
+        .unwrap_or_else(|_| crate::schema::builtin_schema())
+        .doc_types
+        .into_keys()
+        .collect()
+}
+
+/// The configuration-string fatals, each naming its key, in register
+/// order, first failing class per key.
+///
+/// The classes run in a stated order — key shape, duplicate key,
+/// case-only pair, content-root overlap, declared type — and every fatal
+/// is collected: no fatal is suppressed in favour of another.
+pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
+    let Some(raw) = raw_register(text) else {
+        return Vec::new();
+    };
+    if raw.blocks == 0 {
+        return Vec::new();
+    }
+    if raw.blocks > 1 {
+        return vec!["the block is declared more than once".to_string()];
+    }
+    if let Some(value) = raw.malformed {
+        return vec![format!(
+            "expected a mapping of vault-root-relative Markdown paths to a declared doc \
+             type, found: {} (an empty register is `{{}}` or an absent key)",
+            render_value(&value)
+        )];
+    }
+    let declared = declared_doc_types(vault);
+    let mut shaped: Vec<&str> = Vec::new();
+    let mut fatals = Vec::new();
+    for (key, value) in &raw.pairs {
+        let Some(key) = key.as_str() else {
+            fatals.push(format!(
+                "key {} is not a vault-root-relative, `/`-separated `.md` path (a key must be a \
+                 string)",
+                render_value(key)
+            ));
+            continue;
+        };
+        if !is_register_key(key) {
+            fatals.push(format!(
+                "key `{key}` is not a vault-root-relative, `/`-separated `.md` path (no `./` \
+                 prefix, no `..`, no absolute form)"
+            ));
+            continue;
+        }
+        if shaped.contains(&key) {
+            fatals.push(format!(
+                "key `{key}` is declared more than once (a duplicate key is a config error, not \
+                 last-wins)"
+            ));
+            continue;
+        }
+        if let Some(other) = shaped
+            .iter()
+            .find(|other| other.eq_ignore_ascii_case(key) && **other != key)
+        {
+            fatals.push(format!(
+                "keys `{other}` and `{key}` differ only by ASCII case (the register is committed \
+                 and a clone must resolve the same files on every machine)"
+            ));
+            continue;
+        }
+        shaped.push(key);
+        if let Some((label, root)) = content_root_hit(vault, &vault.root.join(key)) {
+            fatals.push(format!(
+                "key `{key}` sits inside the `{label}` content root ({}): one file must not have \
+                 two identities",
+                root.display()
+            ));
+            continue;
+        }
+        match value.as_str() {
+            None => fatals.push(format!(
+                "key `{key}` must name one declared doc type, found: {}",
+                render_value(value)
+            )),
+            Some(declared_type) if !declared.contains(declared_type) => fatals.push(format!(
+                "key `{key}` names `{declared_type}`, which is not a declared doc type"
+            )),
+            Some(declared_type) if declared_type != REGISTER_RELEASE_TYPE => fatals.push(format!(
+                "key `{key}` declares type `{declared_type}`; this release manages in-place files \
+                 as `raw` only — declare `raw`, or keep the document in the docs tree"
+            )),
+            Some(_) => {}
+        }
+    }
+    fatals
+}
+
+/// The content root `path` sits inside, with the root's label.
+fn content_root_hit(vault: &Vault, path: &Path) -> Option<(&'static str, PathBuf)> {
+    let resolved = crate::vault::comparison_form(path);
+    [("docs", vault.docs_dir()), ("issues", vault.issues_dir())]
+        .into_iter()
+        .find(|(_, root)| resolved.starts_with(crate::vault::comparison_form(root)))
+}
+
+/// The configuration-string fatals with the block's name prefixed — the
+/// rendering discovery and `config check` both report. (`validate_text`
+/// prefixes its own findings, so the loader takes the unprefixed set.)
+pub(crate) fn managed_paths_fatal_lines(vault: &Vault, text: &str) -> Vec<String> {
+    managed_paths_fatals(vault, text)
+        .into_iter()
+        .map(|fatal| format!("managed_paths: {fatal}"))
+        .collect()
+}
+
+/// The whole register load (see [`ManagedPathsCheck`]).
+#[must_use]
+pub fn managed_paths_check(vault: &Vault, text: &str) -> ManagedPathsCheck {
+    let register = managed_paths_register(text);
+    let fatals = managed_paths_fatal_lines(vault, text);
+    if !fatals.is_empty() {
+        return ManagedPathsCheck {
+            register,
+            fatals,
+            findings: Vec::new(),
+        };
+    }
+    let findings = register
+        .entries
+        .iter()
+        .flat_map(|entry| entry_findings(vault, entry))
+        .collect();
+    ManagedPathsCheck {
+        register,
+        fatals,
+        findings,
+    }
+}
+
+/// The register findings for the vault's current configuration.
+///
+/// This is the finding seam every surface reads (`validate`, `lint`,
+/// `doctor`); a vault whose register is fatal opens no surface at all, so
+/// the fatal half is reported by discovery and `config check` instead.
+#[must_use]
+pub fn managed_path_findings(vault: &Vault) -> Vec<ManagedPathFinding> {
+    let text = fs::read_to_string(config_path(vault)).unwrap_or_default();
+    managed_paths_check(vault, &text).findings
+}
+
+/// The filesystem-state findings for one declared entry.
+fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFinding> {
+    let mut findings = Vec::new();
+    let components: Vec<&str> = entry.key.split('/').collect();
+    let mut current = vault.root.clone();
+    let mut relative = String::new();
+    for (index, component) in components.iter().enumerate() {
+        let last = index + 1 == components.len();
+        if !relative.is_empty() {
+            relative.push('/');
+        }
+        relative.push_str(component);
+        let exact = current.join(component);
+        match fs::symlink_metadata(&exact) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    findings.push(entry.finding(
+                        "MANAGED-SYMLINK",
+                        false,
+                        format!(
+                            "the path has a symlinked component `{relative}` (resolving to `{}`); \
+                             a registered file and every directory between it and the vault root \
+                             must be real, or one file would hold two keys through a linked parent",
+                            fs::canonicalize(&exact).map_or_else(
+                                |_| exact.display().to_string(),
+                                |path| path.display().to_string()
+                            )
+                        ),
+                    ));
+                    return findings;
+                }
+                if last && metadata.is_dir() {
+                    findings.push(entry.finding(
+                        "MANAGED-DIRECTORY",
+                        false,
+                        "the key's last component is a directory, not a Markdown file".to_string(),
+                    ));
+                    return findings;
+                }
+                if !last && !exact.is_dir() {
+                    findings.push(entry.finding(
+                        "MANAGED-ANCESTOR",
+                        false,
+                        format!("the key's ancestor `{relative}` is not a directory"),
+                    ));
+                    return findings;
+                }
+                if let Some(actual) = case_spelling(&current, component) {
+                    findings.push(entry.case_finding(&relative, &actual, false));
+                }
+                current = exact;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(actual) = case_spelling(&current, component) {
+                    findings.push(entry.case_finding(&relative, &actual, true));
+                    return findings;
+                }
+                findings.push(entry.finding(
+                    "MANAGED-STALE",
+                    false,
+                    format!(
+                        "registered document is missing (declared type `{}`); restore the file at \
+                         this path or remove the entry",
+                        entry.declared_type
+                    ),
+                ));
+                return findings;
+            }
+            Err(error) => {
+                findings.push(entry.finding(
+                    "MANAGED-INSPECT",
+                    false,
+                    format!("cannot inspect the registered path: {error}"),
+                ));
+                return findings;
+            }
+        }
+    }
+    if frontmatter_at_byte_zero(&current) {
+        findings.push(
+            entry.finding(
+                "MANAGED-FRONTMATTER",
+                false,
+                "registered document carries a frontmatter block at byte 0: that is a second \
+             identity — remove the block and register the file in place, or keep the document in \
+             the docs tree"
+                    .to_string(),
+            ),
+        );
+    }
+    if let Some(reason) = gitignored_reason(vault, &entry.key) {
+        findings.push(entry.finding(
+            "MANAGED-GITIGNORED",
+            true,
+            format!(
+                "the path is gitignored ({reason}); the register is committed and the file is \
+                 not — track the file or remove the entry"
+            ),
+        ));
+    }
+    findings
+}
+
+impl ManagedPathEntry {
+    /// One finding for this entry.
+    fn finding(&self, rule: &'static str, warn: bool, message: String) -> ManagedPathFinding {
+        ManagedPathFinding {
+            key: self.key.clone(),
+            declared_type: self.declared_type.clone(),
+            rule,
+            warn,
+            message,
+        }
+    }
+
+    /// The case-mismatch finding. `stale` records the case-sensitive
+    /// state (the key's exact path does not exist and only a case variant
+    /// does); the other state is the case-insensitive one, where the key
+    /// and the on-disk spelling name one file.
+    fn case_finding(&self, relative: &str, actual: &str, stale: bool) -> ManagedPathFinding {
+        let consequence = if stale {
+            "the two names are different files here, so the entry is stale and the variant is \
+             offered"
+        } else {
+            "the names are one file here, so the spelling is repairable"
+        };
+        self.finding(
+            "MANAGED-CASE",
+            true,
+            format!(
+                "the on-disk spelling `{actual}` of `{relative}` differs only by ASCII case \
+                 (declared type `{}`); the load never rewrites a key: {consequence}",
+                self.declared_type
+            ),
+        )
+    }
+}
+
+/// The directory entry that differs from `component` only by ASCII case,
+/// when no byte-identical entry exists.
+fn case_spelling(dir: &Path, component: &str) -> Option<String> {
+    let names: Vec<String> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect();
+    if names.iter().any(|name| name == component) {
+        return None;
+    }
+    let mut variants: Vec<String> = names
+        .into_iter()
+        .filter(|name| name.eq_ignore_ascii_case(component))
+        .collect();
+    variants.sort();
+    variants.into_iter().next()
+}
+
+/// Whether the file's own frontmatter block opens at byte 0. A fenced
+/// example containing `---` is body content, so the question is asked of
+/// the document shape, not of the presence of a fence.
+fn frontmatter_at_byte_zero(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .is_ok_and(|text| matches!(crate::parse::split_frontmatter_raw(&text), Ok((Some(_), _))))
+}
+
+/// The ignore rule that hides `key`, when git reports one.
+fn gitignored_reason(vault: &Vault, key: &str) -> Option<String> {
+    crate::hygiene::git_ignore_source(&vault.root, key).or_else(|| {
+        (crate::hygiene::git_ignored(&vault.root, key) == Some(true))
+            .then(|| "an ignore rule".to_string())
+    })
+}
+
+/// The `managed_paths:` check: the configuration fatals (the vault fails
+/// to open on any of them) and nothing else — the filesystem half is a
+/// finding, never a load error.
+fn loader_managed_paths(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    managed_paths_fatals(vault, text)
+}
+
 /// One loader the candidate validator runs: a stable name (the finding
 /// prefix and the test-coverage key) plus its check.
 struct ConfigLoader {
@@ -1774,6 +2428,10 @@ const LOADERS: &[ConfigLoader] = &[
     ConfigLoader {
         name: "paths",
         check: loader_paths,
+    },
+    ConfigLoader {
+        name: "managed_paths",
+        check: loader_managed_paths,
     },
     ConfigLoader {
         name: "git_links",
@@ -2193,11 +2851,12 @@ pub fn reference_page() -> String {
          (`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,\n\
          `git_links`, `graph`) accept only the keys listed here. The\n\
          open-ended namespaces (`types`, `issue_fields`, `doc_types`,\n\
-         `doc_sections`, `status_oslc_state`, `tools.clients`) keep a tolerant\n\
-         child level — the child name is the user's to choose, except in\n\
-         `status_oslc_state`, which is keyed by the core status names — with\n\
-         their entry shapes closed, except a `tools.clients.<id>` entry, whose\n\
-         shape is open: an unknown sub-key is tolerated there. A config written\n\
+         `doc_sections`, `managed_paths`, `status_oslc_state`,\n\
+         `tools.clients`) keep a tolerant child level — the child name is the\n\
+         user's to choose, except in `status_oslc_state`, which is keyed by the\n\
+         core status names — with their entry shapes closed, except a\n\
+         `tools.clients.<id>` entry, whose shape is open: an unknown sub-key is\n\
+         tolerated there. A config written\n\
          for a newer nask fails loudly; the `version:` marker is the intended\n\
          compatibility mechanism for a real format change.\n\n",
     );
@@ -2229,4 +2888,524 @@ pub fn reference_page() -> String {
          win over the file; `nask config where` lists the ones in effect.\n",
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+
+    use std::fs;
+    use std::path::Path;
+
+    use super::{
+        ManagedPathsCheck, managed_path_findings, managed_paths_check, managed_paths_register,
+    };
+    use crate::vault::Vault;
+
+    /// A fresh vault whose root is a scratch directory.
+    fn scratch_vault(name: &str) -> Vault {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-managed-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Vault::init(&dir, "TEST").unwrap()
+    }
+
+    /// Write one fixture file (parent directories created).
+    fn write(root: &Path, relative: &str, text: &str) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    /// Render a well-formed register block from `(key, type)` pairs.
+    fn block(entries: &[(&str, &str)]) -> String {
+        use std::fmt::Write as _;
+        entries.iter().fold(
+            String::from("managed_paths:\n"),
+            |mut text, (key, value)| {
+                let _ = writeln!(text, "  {key}: {value}");
+                text
+            },
+        )
+    }
+
+    /// Whether a `git` binary is available (the skip gate for the
+    /// gitignore rows).
+    fn git_available() -> bool {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    /// `git init` in the fixture root.
+    fn git_init(root: &Path) {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["init", "-q"])
+            .status()
+            .expect("git init");
+        assert!(status.success(), "git init must succeed");
+    }
+
+    /// Check the fixture against `yaml`.
+    fn check(vault: &Vault, yaml: &str) -> ManagedPathsCheck {
+        managed_paths_check(vault, yaml)
+    }
+
+    // ── the configuration-string half (fatal) ──────────────────────────
+
+    #[test]
+    fn an_absent_register_is_empty_and_clean() {
+        let vault = scratch_vault("absent");
+        for yaml in ["", "prefix: TEST\n", "managed_paths: {}\n"] {
+            let checked = check(&vault, yaml);
+            assert!(checked.loaded(), "{yaml:?}: {}", checked.fatals[0]);
+            assert_eq!(checked.register.len(), 0);
+            assert_eq!(checked.findings, Vec::new(), "{yaml:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_block_is_fatal() {
+        let vault = scratch_vault("malformed");
+        for candidate in [
+            "managed_paths: raw\n",
+            "managed_paths:\n  - README.md\n",
+            "managed_paths:\n",
+            "managed_paths: 5\n",
+        ] {
+            let checked = check(&vault, candidate);
+            assert!(!checked.loaded(), "{candidate:?} must be fatal");
+            let message = &checked.fatals[0];
+            assert!(
+                message.contains("managed_paths") && message.contains("mapping"),
+                "{candidate:?}: {message}"
+            );
+            assert_eq!(
+                checked.findings,
+                Vec::new(),
+                "{candidate:?}: a fatal suppresses the findings"
+            );
+        }
+    }
+
+    #[test]
+    fn key_shape_violations_are_fatal() {
+        let vault = scratch_vault("shape");
+        for key in [
+            "./README.md",
+            "../README.md",
+            "docs/../README.md",
+            "/README.md",
+            "a\\b.md",
+            "C:/README.md",
+            "README",
+            "README.MD",
+            "a//b.md",
+            "a/./b.md",
+        ] {
+            let checked = check(&vault, &block(&[(key, "raw")]));
+            assert!(!checked.loaded(), "{key:?} must be a shape fatal");
+            let message = &checked.fatals[0];
+            assert!(
+                message.contains(key) && message.contains("vault-root-relative"),
+                "{key:?}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_must_be_one_declared_doc_type() {
+        let vault = scratch_vault("value");
+        for candidate in [
+            "managed_paths:\n  README.md: [raw]\n",
+            "managed_paths:\n  README.md:\n",
+            "managed_paths:\n  README.md: 5\n",
+            "managed_paths:\n  README.md: no-such-type\n",
+        ] {
+            let checked = check(&vault, candidate);
+            assert!(!checked.loaded(), "{candidate:?} must be fatal");
+            let message = &checked.fatals[0];
+            assert!(message.contains("README.md"), "{candidate:?}: {message}");
+            assert!(
+                message.contains("doc type"),
+                "{candidate:?}: the message names the declared-type rule: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_keys_are_fatal_before_yaml_can_collapse_them() {
+        let vault = scratch_vault("duplicate");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let candidate = "managed_paths:\n  README.md: raw\n  README.md: raw\n";
+        let checked = check(&vault, candidate);
+        assert!(!checked.loaded(), "a duplicate key must be fatal");
+        assert_eq!(checked.fatals.len(), 1, "{:?}", checked.fatals);
+        let message = &checked.fatals[0];
+        assert!(
+            message.contains("README.md") && message.contains("duplicate"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_non_string_register_key_is_fatal() {
+        let vault = scratch_vault("non-string-key");
+        let checked = check(&vault, "managed_paths:\n  5: raw\n");
+        assert!(!checked.loaded(), "a non-string key is not a path");
+        assert!(
+            checked.fatals[0].contains('5') && checked.fatals[0].contains("string"),
+            "{:?}",
+            checked.fatals
+        );
+    }
+
+    #[test]
+    fn a_repeated_register_block_is_fatal_once() {
+        let vault = scratch_vault("blocks");
+        let candidate = "managed_paths:\n  README.md: raw\nmanaged_paths:\n  AGENTS.md: raw\n";
+        let checked = check(&vault, candidate);
+        assert!(!checked.loaded());
+        assert_eq!(checked.fatals.len(), 1, "{:?}", checked.fatals);
+        assert!(
+            checked.fatals[0].contains("more than once"),
+            "{:?}",
+            checked.fatals
+        );
+    }
+
+    #[test]
+    fn a_case_only_pair_is_fatal_on_every_platform() {
+        let vault = scratch_vault("case-pair");
+        let checked = check(
+            &vault,
+            &block(&[("README.md", "raw"), ("readme.md", "raw")]),
+        );
+        assert!(!checked.loaded(), "a case-only pair must be fatal");
+        assert_eq!(checked.fatals.len(), 1, "{:?}", checked.fatals);
+        let message = &checked.fatals[0];
+        assert!(
+            message.contains("README.md")
+                && message.contains("readme.md")
+                && message.contains("case"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_path_inside_a_content_root_is_fatal() {
+        let vault = scratch_vault("content-root");
+        for (key, root) in [
+            ("docs/README.md", "docs"),
+            ("issues/NASK-000001-x.md", "issues"),
+        ] {
+            // The file exists and would resolve: the content-root class
+            // still wins, and no filesystem finding is reported.
+            write(vault.root.as_path(), key, "# Doc\n");
+            let checked = check(&vault, &block(&[(key, "raw")]));
+            assert!(!checked.loaded(), "{key:?} must be a content-root fatal");
+            assert!(
+                checked.findings.is_empty(),
+                "{key:?}: a fatal suppresses the findings"
+            );
+            let message = &checked.fatals[0];
+            assert!(
+                message.contains(key) && message.contains(root) && message.contains("content root"),
+                "{key:?}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_type_outside_the_release_boundary_is_fatal_in_user_terms() {
+        let vault = scratch_vault("boundary");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md", "readme")]));
+        assert!(!checked.loaded(), "a non-raw type must be fatal");
+        let message = &checked.fatals[0];
+        for needle in ["README.md", "readme", "raw"] {
+            assert!(message.contains(needle), "missing {needle:?}: {message}");
+        }
+        assert!(
+            message.contains("declare `raw`") && message.contains("in the docs tree"),
+            "the message names both remedies: {message}"
+        );
+        for forbidden in ["band", "NASK-"] {
+            assert!(
+                !message.contains(forbidden),
+                "internal vocabulary {forbidden:?} in a user-facing fatal: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_fatal_names_its_key_in_register_order_and_none_is_suppressed() {
+        let vault = scratch_vault("order");
+        let candidate = block(&[
+            ("../first.md", "raw"),
+            ("second.md", "no-such-type"),
+            ("third.md", "raw"),
+            ("./fourth.md", "raw"),
+        ]);
+        let checked = check(&vault, &candidate);
+        assert!(!checked.loaded());
+        assert_eq!(checked.fatals.len(), 3, "{:?}", checked.fatals);
+        assert!(
+            checked.fatals[0].contains("../first.md"),
+            "{:?}",
+            checked.fatals
+        );
+        assert!(
+            checked.fatals[1].contains("second.md"),
+            "{:?}",
+            checked.fatals
+        );
+        assert!(
+            checked.fatals[2].contains("./fourth.md"),
+            "{:?}",
+            checked.fatals
+        );
+        assert!(
+            checked
+                .fatals
+                .iter()
+                .all(|fatal| !fatal.contains("third.md")),
+            "a sound entry carries no fatal: {:?}",
+            checked.fatals
+        );
+    }
+
+    #[test]
+    fn fatal_wins_and_the_filesystem_checks_short_circuit() {
+        let vault = scratch_vault("fatal-wins");
+        if !git_available() {
+            return;
+        }
+        git_init(vault.root.as_path());
+        write(vault.root.as_path(), ".gitignore", "README.md\n");
+        // A wrongly shaped key that is also gitignored: one fatal, naming
+        // the key once, and no finding.
+        let checked = check(&vault, &block(&[("./README.md", "raw")]));
+        assert!(!checked.loaded());
+        assert_eq!(checked.fatals.len(), 1, "{:?}", checked.fatals);
+        assert_eq!(
+            checked.fatals[0].matches("./README.md").count(),
+            1,
+            "reported once: {:?}",
+            checked.fatals
+        );
+        assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+        // The candidate validator carries the same single row.
+        let findings = super::validate_text(&vault, &block(&[("./README.md", "raw")]), &[]);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].starts_with("managed_paths: "), "{findings:?}");
+    }
+
+    // ── the filesystem half (findings) ─────────────────────────────────
+
+    #[test]
+    fn a_missing_registered_file_is_a_stale_finding() {
+        let vault = scratch_vault("stale");
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-STALE");
+        assert!(!finding.warn, "a stale entry is a plain finding");
+        assert!(finding.to_string().contains("README.md"), "{finding}");
+        assert!(finding.to_string().contains("raw"), "{finding}");
+        assert!(finding.to_string().contains("missing"), "{finding}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_component_is_a_finding_naming_component_and_canonical_path() {
+        let vault = scratch_vault("symlink-dir");
+        write(vault.root.as_path(), "real/README.md", "# Readme\n");
+        std::os::unix::fs::symlink(vault.root.join("real"), vault.root.join("linked")).unwrap();
+        let checked = check(&vault, &block(&[("linked/README.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-SYMLINK");
+        let rendered = finding.to_string();
+        assert!(rendered.contains("linked"), "{rendered}");
+        assert!(
+            rendered.contains("real"),
+            "the canonical path is named: {rendered}"
+        );
+
+        // The file itself as the symlink is the same class.
+        let vault = scratch_vault("symlink-file");
+        write(vault.root.as_path(), "real.md", "# Real\n");
+        std::os::unix::fs::symlink(vault.root.join("real.md"), vault.root.join("README.md"))
+            .unwrap();
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
+        assert!(checked.findings[0].to_string().contains("real.md"));
+    }
+
+    #[test]
+    fn a_gitignored_path_warns_rather_than_failing() {
+        let vault = scratch_vault("gitignored");
+        if !git_available() {
+            return;
+        }
+        git_init(vault.root.as_path());
+        write(vault.root.as_path(), ".gitignore", "README.md\n");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.loaded(), "the vault opens: {:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-GITIGNORED");
+        assert!(finding.warn, "gitignored is a warn finding");
+        let rendered = finding.to_string();
+        assert!(rendered.contains("README.md"), "{rendered}");
+        assert!(
+            rendered.contains("gitignore"),
+            "the reason is named: {rendered}"
+        );
+    }
+
+    #[test]
+    fn a_case_mismatch_warns_and_no_key_is_rewritten() {
+        let vault = scratch_vault("case-mismatch");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let yaml = block(&[("readme.md", "raw")]);
+        let checked = check(&vault, &yaml);
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-CASE");
+        assert!(finding.warn, "a case mismatch is a warn finding");
+        let rendered = finding.to_string();
+        assert!(rendered.contains("readme.md"), "{rendered}");
+        assert!(rendered.contains("README.md"), "{rendered}");
+        assert!(rendered.contains("case"), "{rendered}");
+        // The load never rewrites the key.
+        let register = managed_paths_register(&yaml);
+        assert!(register.get("readme.md").is_some(), "{register:?}");
+        assert!(register.get("README.md").is_none(), "{register:?}");
+        assert_eq!(
+            checked.register.get("readme.md").unwrap().declared_type,
+            "raw"
+        );
+    }
+
+    #[test]
+    fn a_directory_is_not_a_document() {
+        let vault = scratch_vault("directory");
+        fs::create_dir_all(vault.root.join("guides.md")).unwrap();
+        let checked = check(&vault, &block(&[("guides.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-DIRECTORY");
+
+        // An ancestor that is a file, not a directory.
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md/nested.md", "raw")]));
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-ANCESTOR");
+    }
+
+    #[test]
+    fn frontmatter_at_byte_zero_is_a_finding_but_a_later_block_is_content() {
+        let vault = scratch_vault("frontmatter");
+        write(
+            vault.root.as_path(),
+            "README.md",
+            "---\ntype: \"raw\"\ntitle: \"Readme\"\n---\n\n# Readme\n",
+        );
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-FRONTMATTER");
+        assert!(checked.findings[0].to_string().contains("byte 0"));
+
+        // A fenced example containing `---` is body content.
+        let vault = scratch_vault("frontmatter-later");
+        write(
+            vault.root.as_path(),
+            "README.md",
+            "# Readme\n\n```yaml\n---\ntype: raw\n---\n```\n",
+        );
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+    }
+
+    #[test]
+    fn a_hidden_registered_path_is_named_not_walked() {
+        let vault = scratch_vault("hidden");
+        write(
+            vault.root.as_path(),
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            "## What\n",
+        );
+        let yaml = block(&[(".github/PULL_REQUEST_TEMPLATE.md", "raw")]);
+        let checked = check(&vault, &yaml);
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert!(
+            checked.findings.is_empty(),
+            "a named hidden path is admitted: {:?}",
+            checked.findings
+        );
+        assert!(
+            checked
+                .register
+                .get(".github/PULL_REQUEST_TEMPLATE.md")
+                .is_some(),
+            "the key is kept verbatim"
+        );
+        // The default walk still never sees it: `.github` is outside both
+        // content roots and hidden entries are not walked.
+        assert!(
+            crate::index::markdown_files(&vault.root)
+                .unwrap()
+                .iter()
+                .all(|path| path.file_name()
+                    != Some(std::ffi::OsStr::new("PULL_REQUEST_TEMPLATE.md"))),
+            "a default walk does not reach `.github`"
+        );
+    }
+
+    #[test]
+    fn a_register_key_is_user_data_and_never_a_block_key_finding() {
+        let vault = scratch_vault("key-walk");
+        write(vault.root.as_path(), "close_gating.md", "# Doc\n");
+        write(vault.root.as_path(), "deps.md", "# Doc\n");
+        let yaml = block(&[("close_gating.md", "raw"), ("deps.md", "raw")]);
+        let findings = super::block_key_findings(&yaml);
+        assert!(findings.is_empty(), "{findings:?}");
+        let validated = super::validate_text(&vault, &yaml, &[]);
+        assert!(validated.is_empty(), "{validated:?}");
+    }
+
+    #[test]
+    fn findings_read_the_vault_config_file() {
+        let vault = scratch_vault("from-file");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        fs::write(
+            vault.root.join(".nask/nask.yaml"),
+            format!("prefix: TEST\n{}", block(&[("README.md", "raw")])),
+        )
+        .unwrap();
+        assert_eq!(managed_path_findings(&vault), Vec::new());
+        fs::remove_file(vault.root.join("README.md")).unwrap();
+        let findings = managed_path_findings(&vault);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].rule, "MANAGED-STALE");
+    }
 }

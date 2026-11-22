@@ -520,7 +520,7 @@ fn parent_exclusion_findings(vault: &Vault) -> Vec<HygieneFinding> {
 
 /// `git check-ignore -q` in `cwd`: `Some(true)` = ignored, `Some(false)`
 /// = not ignored, `None` = git unavailable or no repository here.
-fn git_ignored(cwd: &std::path::Path, relative: &str) -> Option<bool> {
+pub(crate) fn git_ignored(cwd: &std::path::Path, relative: &str) -> Option<bool> {
     let output = std::process::Command::new("git")
         .current_dir(cwd)
         .args(["check-ignore", "-q", "--", relative])
@@ -537,7 +537,7 @@ fn git_ignored(cwd: &std::path::Path, relative: &str) -> Option<bool> {
 /// the offending ignore file and pattern), when git reports one. The
 /// line's trailing pathname (after the tab) is dropped — the finding
 /// already names the affected path.
-fn git_ignore_source(cwd: &std::path::Path, relative: &str) -> Option<String> {
+pub(crate) fn git_ignore_source(cwd: &std::path::Path, relative: &str) -> Option<String> {
     let output = std::process::Command::new("git")
         .current_dir(cwd)
         .args(["check-ignore", "-v", "--", relative])

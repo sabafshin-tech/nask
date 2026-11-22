@@ -100,6 +100,8 @@ const NASK_YAML_GLOB: &str = ".nask/nask.yaml";
 /// - `author` — `vault.rs` `author_config`.
 /// - `projects` — `vault.rs` projects (multi-board).
 /// - `paths` — `vault.rs` `read_paths`.
+/// - `managed_paths` — `config.rs` `managed_paths_register` /
+///   `managed_paths_fatals`.
 /// - `archive` — `archive.rs` `ArchiveConfig::load_from_config` (rejects
 ///   unknown keys).
 /// - `conformance` — `conformance.rs` `ConformanceConfig::load_from_config`;

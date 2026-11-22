@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::lint::{self, FileReport, LintError};
+use crate::lint::{self, FileReport, Finding, LintError, Severity};
 use crate::parse::Document;
 use crate::schema::{self, DocSchema};
 use crate::vault::Vault;
@@ -97,6 +97,13 @@ pub fn validate_run(
             Err(error) => violations.push(error.to_string()),
         }
     }
+    // The in-place register's findings ride the per-path report shape:
+    // a registered path is not one of the run's targets, but a deleted
+    // entry must still be reported by a whole-vault validate. A scoped run
+    // names files, so it keeps to them.
+    if options.paths.is_empty() {
+        findings.extend(managed_path_reports(vault));
+    }
     if options.findings_only {
         findings.retain(|report| !report.is_clean());
     }
@@ -106,6 +113,39 @@ pub fn validate_run(
         violations,
         findings,
     })
+}
+
+/// The in-place register's findings as per-path reports, so `validate`
+/// and `lint` render one row per registered path.
+///
+/// The path is the register key verbatim (the load never rewrites one),
+/// and the severity follows the finding: a gitignored entry and a
+/// case-mismatched spelling are warnings, the rest are errors.
+#[must_use]
+pub fn managed_path_reports(vault: &Vault) -> Vec<FileReport> {
+    let mut reports: Vec<FileReport> = Vec::new();
+    for finding in crate::config::managed_path_findings(vault) {
+        let row = Finding {
+            rule: finding.rule.to_string(),
+            severity: if finding.warn {
+                Severity::Warning
+            } else {
+                Severity::Error
+            },
+            line: 0,
+            column: 1,
+            message: finding.to_string(),
+        };
+        match reports.iter_mut().find(|report| report.path == finding.key) {
+            Some(report) => report.findings.push(row),
+            None => reports.push(FileReport {
+                path: finding.key,
+                findings: vec![row],
+                blocks: Vec::new(),
+            }),
+        }
+    }
+    reports
 }
 
 /// Schema-validate one file: `None` when valid, else the display line

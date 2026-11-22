@@ -8,11 +8,12 @@ An unknown key is rejected: the top level and every closed block
 (`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,
 `git_links`, `graph`) accept only the keys listed here. The
 open-ended namespaces (`types`, `issue_fields`, `doc_types`,
-`doc_sections`, `status_oslc_state`, `tools.clients`) keep a tolerant
-child level — the child name is the user's to choose, except in
-`status_oslc_state`, which is keyed by the core status names — with
-their entry shapes closed, except a `tools.clients.<id>` entry, whose
-shape is open: an unknown sub-key is tolerated there. A config written
+`doc_sections`, `managed_paths`, `status_oslc_state`,
+`tools.clients`) keep a tolerant child level — the child name is the
+user's to choose, except in `status_oslc_state`, which is keyed by the
+core status names — with their entry shapes closed, except a
+`tools.clients.<id>` entry, whose shape is open: an unknown sub-key is
+tolerated there. A config written
 for a newer nask fails loudly; the `version:` marker is the intended
 compatibility mechanism for a real format change.
 
@@ -110,6 +111,7 @@ compatibility mechanism for a real format change.
 | --- | --- | --- | --- | --- | --- |
 | `paths.docs` | string | <root>/docs | file | lenient | Docs content root |
 | `paths.issues` | string | <root>/issues | file | lenient | Issues content root (archive follows) |
+| `managed_paths` | map | — | file | fatal | Declared register of repository Markdown files managed in place: a vault-root-relative path key to its declared doc type |
 
 ## sections
 

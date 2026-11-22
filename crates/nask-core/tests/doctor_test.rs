@@ -2659,3 +2659,54 @@ fn the_id_repair_writes_through_the_atomic_seam() {
         "the repair must replace the file (temp + rename), not truncate it in place"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The in-place register: doctor reports the register-versus-tree findings
+// (a deleted entry is a finding, never a load error).
+// ---------------------------------------------------------------------------
+
+/// The rows of the `managed-paths` check.
+fn managed_paths_rows(vault: &Vault) -> Vec<String> {
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: false,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    let run = doctor_run(vault, &options).unwrap();
+    run.events
+        .iter()
+        .find(|event| event.id == "managed-paths")
+        .map_or_else(
+            || panic!("the managed-paths check must run in the full catalogue"),
+            |event| event.lines.clone(),
+        )
+}
+
+#[test]
+fn doctor_reports_a_stale_registered_entry_by_path() {
+    let vault = init_vault("managed-stale");
+    let mut config = fs::read_to_string(vault.root.join(".nask/nask.yaml")).unwrap();
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(vault.root.join(".nask/nask.yaml"), config).unwrap();
+
+    let rows = managed_paths_rows(&vault);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("MANAGED-STALE"), "{rows:?}");
+    assert!(rows[0].contains("README.md"), "{rows:?}");
+    assert!(rows[0].contains("raw"), "{rows:?}");
+}
+
+#[test]
+fn doctor_is_clean_for_a_registered_file_that_resolves() {
+    let vault = init_vault("managed-clean");
+    let mut config = fs::read_to_string(vault.root.join(".nask/nask.yaml")).unwrap();
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(vault.root.join(".nask/nask.yaml"), config).unwrap();
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+
+    let rows = managed_paths_rows(&vault);
+    assert_eq!(rows, vec!["managed paths: ok".to_string()], "{rows:?}");
+}

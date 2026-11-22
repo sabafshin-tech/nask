@@ -24,9 +24,10 @@ block name or a stray key cannot leave a setting silently unapplied. The
 same holds inside a closed block (`paths`, `archive`, `conformance`,
 `deps`, `index`, `lint`, `tools`, `git_links`, `graph`). The open-ended
 namespaces are the exception: in `types`, `issue_fields`, `doc_types`,
-`doc_sections`, and `tools.clients` the child *name* is yours to choose —
-a type, field, toggle, or client — so it stays tolerated, and the entry
-*shape* underneath is closed, with one exception: a `tools.clients.<id>`
+`doc_sections`, `managed_paths`, and `tools.clients` the child *name* is
+yours to choose — a type, field, toggle, client, or registered file
+path — so it stays tolerated, and the entry *shape* underneath is
+closed, with one exception: a `tools.clients.<id>`
 block tolerates an unknown sub-key, so a typo inside a client block
 passes silently. `status_oslc_state` is keyed by the core status names,
 not by a name you choose. There is no escape hatch for a tolerated
