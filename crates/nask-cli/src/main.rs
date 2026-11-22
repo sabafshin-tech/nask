@@ -719,6 +719,11 @@ fn cmd_init(prefix: Option<&str>, workflow: InitWorkflow, write_full: bool) -> a
         Err(VaultError::EnvVaultNotFound(pinned)) if !pin_within(&pinned, &cwd) => {
             return Err(VaultError::EnvVaultNotFound(pinned).into());
         }
+        // A pin that names a vault which exists and does not open is a
+        // loud failure as well: the configuration error is the real
+        // problem, and initialising the cwd would both leave the pin
+        // unsatisfied and bury that error behind a fresh skeleton.
+        Err(error @ VaultError::Config(_)) => return Err(error.into()),
         // Plain `NotFound`, or a pin the cwd satisfies: initialise here.
         Err(_) => {}
     }

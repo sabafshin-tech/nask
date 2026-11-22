@@ -110,6 +110,7 @@ compatibility mechanism for a real format change.
 | --- | --- | --- | --- | --- | --- |
 | `paths.docs` | string | <root>/docs | file | lenient | Docs content root |
 | `paths.issues` | string | <root>/issues | file | lenient | Issues content root (archive follows) |
+| `managed_paths` | map | — | file | fatal | Declared register of repository Markdown files managed in place: a vault-root-relative path key to its declared doc type |
 
 ## sections
 

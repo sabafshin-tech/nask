@@ -15313,6 +15313,54 @@ fn init_with_a_set_but_invalid_nask_vault_fails_loudly() {
     fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn init_with_a_pinned_broken_vault_refuses_instead_of_initialising_the_cwd() {
+    // A pin that resolves to a vault whose configuration is fatal is a
+    // found-but-invalid vault, not "no vault here": init must report the
+    // configuration error and refuse, never create a second skeleton in
+    // the cwd while the pin names a vault that does not open.
+    let dir = temp_dir_docs_walk("init-pin-broken");
+    fs::create_dir_all(&dir).unwrap();
+    let broken = nask_core::test_support::scratch_path(format!(
+        "nask-cli-init-pin-broken-vault-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&broken);
+    fs::create_dir_all(broken.join(".nask")).unwrap();
+    fs::write(
+        broken.join(".nask").join("nask.yaml"),
+        "version: \"1\"\nprefix: BROKEN\nmanaged_paths:\n  ./README.md: raw\n",
+    )
+    .unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .env("NASK_VAULT", &broken)
+        .args(["init", "--prefix", "PROBE"])
+        .output()
+        .unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "a pinned vault with a fatal config must stop init: {all}"
+    );
+    assert!(
+        all.contains("config error") && all.contains("managed_paths"),
+        "init reports the pinned vault's config error: {all}"
+    );
+    assert!(
+        !dir.join(".nask").exists(),
+        "init must not create a second vault in the cwd"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&broken).ok();
+}
+
 #[cfg(unix)]
 #[test]
 fn init_accepts_a_symlink_pin_resolving_to_the_cwd() {

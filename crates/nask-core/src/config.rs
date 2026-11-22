@@ -1725,7 +1725,8 @@ pub fn deps_key_findings(text: &str) -> Vec<String> {
 // never also tested for existence, symlinks or gitignore.
 
 /// The only doc type this release admits in a register entry. Per-file
-/// typing widens later; the refusal names the gate.
+/// typing widens later; the refusal states the release boundary and both
+/// remedies in user terms.
 const REGISTER_RELEASE_TYPE: &str = "raw";
 
 /// One declared register entry: the path key and its declared doc type.
@@ -2109,8 +2110,8 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
                 "key `{key}` names `{declared_type}`, which is not a declared doc type"
             )),
             Some(declared_type) if declared_type != REGISTER_RELEASE_TYPE => fatals.push(format!(
-                "key `{key}` declares type `{declared_type}`; this release admits `raw` only — \
-                 per-file typing returns in band A8 (NASK-xdqzt0)"
+                "key `{key}` declares type `{declared_type}`; this release manages in-place files \
+                 as `raw` only — declare `raw`, or keep the file outside the register"
             )),
             Some(_) => {}
         }
@@ -3125,14 +3126,24 @@ mod tests {
     }
 
     #[test]
-    fn a_type_outside_the_release_boundary_is_fatal_and_names_the_gate() {
+    fn a_type_outside_the_release_boundary_is_fatal_in_user_terms() {
         let vault = scratch_vault("boundary");
         write(vault.root.as_path(), "README.md", "# Readme\n");
         let checked = check(&vault, &block(&[("README.md", "readme")]));
         assert!(!checked.loaded(), "a non-raw type must be fatal");
         let message = &checked.fatals[0];
-        for needle in ["README.md", "readme", "raw", "band A8", "NASK-xdqzt0"] {
+        for needle in ["README.md", "readme", "raw"] {
             assert!(message.contains(needle), "missing {needle:?}: {message}");
+        }
+        assert!(
+            message.contains("declare `raw`") && message.contains("outside the register"),
+            "the message names both remedies: {message}"
+        );
+        for forbidden in ["band", "NASK-"] {
+            assert!(
+                !message.contains(forbidden),
+                "internal vocabulary {forbidden:?} in a user-facing fatal: {message}"
+            );
         }
     }
 
