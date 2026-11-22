@@ -52,7 +52,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::parse::{self, Document};
-use crate::target::{ProtectedRange, ProtectedRangeKind, Target, TargetError, TargetKind};
+use crate::target::{
+    ProtectedRange, ProtectedRangeKind, ProtectionContext, RegisterMembership, Target, TargetError,
+    TargetKind,
+};
 use crate::vault::Vault;
 
 /// Maximum bytes accepted in one operation payload.
@@ -66,6 +69,7 @@ pub const MAX_OPERATIONS: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     target: Target,
+    context: ProtectionContext,
     text: String,
     version: String,
     lines: Vec<SnapshotLine>,
@@ -77,11 +81,13 @@ pub struct Snapshot {
 impl Snapshot {
     /// Build a snapshot from text using the static managed-field registry.
     ///
-    /// This constructor is useful for callers that already hold source bytes.
-    /// Use [`Snapshot::read`] when a vault-specific document schema should
-    /// contribute protected fields. For an archived issue, `text` is the
-    /// issue's markdown form (the record rendered as an issue document);
-    /// the target's path stays the archive JSONL path.
+    /// This constructor is useful for callers that already hold source bytes
+    /// and have no vault to consult. It answers with an unregistered
+    /// context because it cannot read the register; use [`Snapshot::read`]
+    /// when the target's register membership is in hand.
+    /// For an archived issue, `text` is the issue's markdown form (the
+    /// record rendered as an issue document); the target's path stays the
+    /// archive JSONL path.
     ///
     /// # Errors
     ///
@@ -89,19 +95,21 @@ impl Snapshot {
     /// Markdown representation.
     pub fn from_text(target: Target, text: &str) -> Result<Self, SnapshotError> {
         validate_source(&target, text)?;
-        let kind = target.kind();
-        let protected_ranges = crate::target::protected_ranges(text, kind)
+        let context = ProtectionContext::new(target.kind(), RegisterMembership::Unregistered);
+        let protected_ranges = crate::target::protected_ranges(text, context)
             .map_err(|error| SnapshotError::Source(error.to_string()))?;
-        let frontmatter_classes = static_frontmatter_classes(text, kind)?;
-        Self::build(target, text, protected_ranges, frontmatter_classes)
+        let frontmatter_classes = static_frontmatter_classes(text, target.kind())?;
+        Self::build(target, context, text, protected_ranges, frontmatter_classes)
     }
 
     /// Read a target from disk and build its versioned snapshot.
     ///
-    /// The target path is canonicalized and must remain inside the vault. For
-    /// imported docs, effective vault schema fields are protected through
-    /// [`crate::target::protected_ranges_for`]. An archived issue's snapshot
-    /// is built from its effective record rendered as markdown (the archive
+    /// The target path is canonicalized and must remain inside the vault.
+    /// Protected ranges are resolved for the target's protection context —
+    /// its kind and its register membership — with effective vault schema
+    /// fields contributing protected frontmatter, and the snapshot carries
+    /// that context for its read surfaces. An archived issue's snapshot is
+    /// built from its effective record rendered as markdown (the archive
     /// log itself is never read as a Markdown document).
     ///
     /// # Errors
@@ -138,16 +146,31 @@ impl Snapshot {
             }
         })?;
         validate_source(&safe_target, &text)?;
-        let protected_ranges = crate::target::protected_ranges_for(vault, &safe_target, &text)
-            .map_err(|error| SnapshotError::Source(error.to_string()))?;
+        let context = safe_target.protection_context(vault);
+        let protected_ranges =
+            crate::target::protected_ranges_in(vault, &safe_target, context, &text)
+                .map_err(|error| SnapshotError::Source(error.to_string()))?;
         let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)?;
-        Self::build(safe_target, &text, protected_ranges, frontmatter_classes)
+        Self::build(
+            safe_target,
+            context,
+            &text,
+            protected_ranges,
+            frontmatter_classes,
+        )
     }
 
     /// Return the target represented by this snapshot.
     #[must_use]
     pub const fn target(&self) -> &Target {
         &self.target
+    }
+
+    /// Return the protection context carried by this snapshot: the target's
+    /// kind and its register membership at read time.
+    #[must_use]
+    pub const fn protection_context(&self) -> ProtectionContext {
+        self.context
     }
 
     /// Return the target kind.
@@ -204,17 +227,18 @@ impl Snapshot {
     /// not rendered — their spans are replaced by HTML-comment markers
     /// carrying the count and the dedicated tool pointer. The body stays
     /// lint-clean markdown; [`Self::read_complete`] restores the full
-    /// text. Plain Markdown has no managed tail, so the compact surface
+    /// text. A context that owns no managed section — plain Markdown and
+    /// any register entry — has nothing to compact, so the compact surface
     /// is the full text.
     #[must_use]
     pub fn read_compact(&self) -> String {
-        if self.kind() == TargetKind::PlainMarkdown {
+        if !self.context.owns_managed_sections() {
             return self.text.clone();
         }
         let Ok((frontmatter, body)) = parse::parse_frontmatter(&self.text) else {
-            return crate::fold::compact_read_body(&self.text, self.kind());
+            return crate::fold::compact_read_body(&self.text, self.context);
         };
-        let compact_body = crate::fold::compact_read_body(body, self.kind());
+        let compact_body = crate::fold::compact_read_body(body, self.context);
         let Some(frontmatter) = frontmatter else {
             return compact_body;
         };
@@ -288,6 +312,7 @@ impl Snapshot {
 
     fn build(
         target: Target,
+        context: ProtectionContext,
         text: &str,
         protected_ranges: Vec<ProtectedRange>,
         frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
@@ -336,6 +361,7 @@ impl Snapshot {
             .collect();
         Ok(Self {
             target,
+            context,
             text: text.to_string(),
             version: version_for(text),
             lines,
@@ -1489,12 +1515,22 @@ pub fn apply_batch_to_target(
         fs::read_to_string(&path).map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     validate_source(&safe_target, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
-    let protected_ranges = crate::target::protected_ranges_for(vault, &safe_target, &text)
+    // Re-derive the context under the lock: the version check guards the
+    // bytes, not the register, and a protection answer must come from the
+    // configuration that governs this write.
+    let context = safe_target.protection_context(vault);
+    let protected_ranges = crate::target::protected_ranges_in(vault, &safe_target, context, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
-    let current = Snapshot::build(safe_target, &text, protected_ranges, frontmatter_classes)
-        .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
+    let current = Snapshot::build(
+        safe_target,
+        context,
+        &text,
+        protected_ranges,
+        frontmatter_classes,
+    )
+    .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let recovery_target = snapshot.recovery_target();
     // The lock-held re-check is the guard form of the one check: the
     // caller's snapshot token against the bytes that won the lock.

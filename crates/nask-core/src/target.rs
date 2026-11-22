@@ -179,6 +179,49 @@ impl Target {
             Self::PlainMarkdown { .. } => None,
         }
     }
+
+    /// The protection context of this target in `vault`: its kind, and
+    /// whether the vault's `managed_paths:` register declares its path.
+    ///
+    /// Membership is a verbatim lookup of the path's vault-relative,
+    /// `/`-separated form in the register. The loader compares keys
+    /// exactly, so a key spelled with a different case than the file is a
+    /// finding rather than a member, and a configuration that cannot be
+    /// read declares nothing.
+    #[must_use]
+    pub fn protection_context(&self, vault: &Vault) -> ProtectionContext {
+        ProtectionContext::new(self.kind(), register_membership(vault, self.path()))
+    }
+}
+
+/// Whether `vault`'s register declares `path`.
+fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
+    let text = crate::config::read_text(vault).unwrap_or_default();
+    let register = crate::config::managed_paths_register(&text);
+    if register.is_empty() {
+        return RegisterMembership::Unregistered;
+    }
+    match register_key(vault, path) {
+        Some(key) if register.get(&key).is_some() => RegisterMembership::Registered,
+        _ => RegisterMembership::Unregistered,
+    }
+}
+
+/// The register key form of `path`: vault-root-relative, `/`-separated.
+/// `None` when an absolute path lies outside the vault root.
+fn register_key(vault: &Vault, path: &Path) -> Option<String> {
+    let relative = if path.is_absolute() {
+        let root = fs::canonicalize(&vault.root).unwrap_or_else(|_| vault.root.clone());
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        path.strip_prefix(&root).ok()?.to_path_buf()
+    } else {
+        path.to_path_buf()
+    };
+    Some(
+        relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
 }
 
 /// A candidate shown when resolution is ambiguous.
@@ -275,6 +318,74 @@ pub enum ManagedSection {
     Subtasks,
 }
 
+/// Whether a vault's `managed_paths:` register declares the target's path.
+///
+/// The register names repository Markdown files nask manages where they
+/// live. Membership is a property of the path, not of the target kind: the
+/// same path is a member from the moment its entry exists, whatever the
+/// resolver currently classifies it as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterMembership {
+    /// The register declares the target's path.
+    Registered,
+    /// The register does not declare the target's path.
+    Unregistered,
+}
+
+/// What decides a target's protection: its kind and its register
+/// membership.
+///
+/// Protection follows authorship. A register entry was authored by the
+/// repository, not by nask, so it owns no managed section and no
+/// frontmatter — its protected set is empty whatever its kind. Plain
+/// Markdown owns nothing for the same reason. Both facts are required to
+/// answer a protection question, so the only constructor takes both: no
+/// caller can answer one from a kind alone or from a membership alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProtectionContext {
+    kind: TargetKind,
+    register: RegisterMembership,
+}
+
+impl ProtectionContext {
+    /// Build the context from the two facts that decide protection.
+    #[must_use]
+    pub const fn new(kind: TargetKind, register: RegisterMembership) -> Self {
+        Self { kind, register }
+    }
+
+    /// The target kind.
+    #[must_use]
+    pub const fn kind(self) -> TargetKind {
+        self.kind
+    }
+
+    /// The register membership.
+    #[must_use]
+    pub const fn register(self) -> RegisterMembership {
+        self.register
+    }
+
+    /// Whether the register declares the target's path.
+    #[must_use]
+    pub const fn is_registered(self) -> bool {
+        matches!(self.register, RegisterMembership::Registered)
+    }
+
+    /// Whether this context owns nask-managed body sections.
+    ///
+    /// Only an unregistered structured target owns them: a register entry
+    /// is repository-authored, and plain Markdown is not a nask document.
+    /// Protected-range resolution, the section classifier, the managed-span
+    /// builder and the read compaction all read this one answer, so the
+    /// empty set cannot drift between the seams that must agree.
+    #[must_use]
+    pub const fn owns_managed_sections(self) -> bool {
+        matches!(self.register, RegisterMembership::Unregistered)
+            && !matches!(self.kind, TargetKind::PlainMarkdown)
+    }
+}
+
 /// The shared managed-field and managed-section registry.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ManagedRegistry;
@@ -289,10 +400,14 @@ impl ManagedRegistry {
         classify_field_impl(kind, name)
     }
 
-    /// Classify a body section for a target kind.
+    /// Classify a body section for a target's protection context.
     #[must_use]
-    pub fn classify_section(self, kind: TargetKind, title: &str) -> Option<ManagedSection> {
-        classify_section_impl(kind, title)
+    pub fn classify_section(
+        self,
+        context: ProtectionContext,
+        title: &str,
+    ) -> Option<ManagedSection> {
+        classify_section_impl(context, title)
     }
 }
 
@@ -616,19 +731,22 @@ pub fn classify_field_for(
     )
 }
 
-/// Classify a body section for a target kind.
+/// Classify a body section for a target's protection context.
 #[must_use]
-pub fn classify_section(kind: TargetKind, title: &str) -> Option<ManagedSection> {
-    MANAGED_REGISTRY.classify_section(kind, title)
+pub fn classify_section(context: ProtectionContext, title: &str) -> Option<ManagedSection> {
+    MANAGED_REGISTRY.classify_section(context, title)
 }
 
-fn classify_section_impl(kind: TargetKind, title: &str) -> Option<ManagedSection> {
+fn classify_section_impl(context: ProtectionContext, title: &str) -> Option<ManagedSection> {
+    if !context.owns_managed_sections() {
+        return None;
+    }
     let normalized = title.trim();
     MANAGED_SECTION_SPECS
         .iter()
         .find(|spec| {
             spec.name.eq_ignore_ascii_case(normalized)
-                && match kind {
+                && match context.kind() {
                     TargetKind::ImportedDoc => spec.docs,
                     TargetKind::LiveIssue | TargetKind::ArchivedIssue => spec.issues,
                     TargetKind::PlainMarkdown => false,
@@ -637,24 +755,32 @@ fn classify_section_impl(kind: TargetKind, title: &str) -> Option<ManagedSection
         .map(|spec| spec.section)
 }
 
-/// Compute protected ranges using the static registry.
+/// Compute protected ranges for a target's protection context.
 ///
-/// Ranges are byte offsets into the complete input text. Plain Markdown has
-/// no Nask-managed frontmatter or body sections, so it returns an empty list.
+/// Ranges are byte offsets into the complete input text. A context that
+/// owns no managed section — plain Markdown or any register entry — has no
+/// protected range at all, its frontmatter fence and field ranges included.
 ///
 /// # Errors
 ///
 /// Returns [`TargetError::Source`] when frontmatter or Markdown structure is
 /// malformed.
-pub fn protected_ranges(text: &str, kind: TargetKind) -> Result<Vec<ProtectedRange>, TargetError> {
-    protected_ranges_with_classifier(text, kind, |field| Ok(classify_field(kind, field)))
+pub fn protected_ranges(
+    text: &str,
+    context: ProtectionContext,
+) -> Result<Vec<ProtectedRange>, TargetError> {
+    protected_ranges_with_classifier(text, context, |field| {
+        Ok(classify_field(context.kind(), field))
+    })
 }
 
 /// Compute protected ranges with the effective per-vault field registry.
 ///
 /// This is the later edit layer's preferred API for imported docs: declared
 /// mandatory/optional schema fields are protected even when they are custom
-/// to the current vault.
+/// to the current vault. The target's protection context is derived from
+/// `vault`, so a registered path carries its empty set here without the
+/// caller restating it.
 ///
 /// # Errors
 ///
@@ -665,17 +791,30 @@ pub fn protected_ranges_for(
     target: &Target,
     text: &str,
 ) -> Result<Vec<ProtectedRange>, TargetError> {
-    protected_ranges_with_classifier(text, target.kind(), |field| {
+    protected_ranges_in(vault, target, target.protection_context(vault), text)
+}
+
+/// [`protected_ranges_for`] for a caller that already holds the context.
+///
+/// The context must be the target's own: resolving it twice would read the
+/// register twice and could answer from two different configurations.
+pub(crate) fn protected_ranges_in(
+    vault: &Vault,
+    target: &Target,
+    context: ProtectionContext,
+    text: &str,
+) -> Result<Vec<ProtectedRange>, TargetError> {
+    protected_ranges_with_classifier(text, context, |field| {
         classify_field_for(vault, target, field)
     })
 }
 
 fn protected_ranges_with_classifier(
     text: &str,
-    kind: TargetKind,
+    context: ProtectionContext,
     classify: impl Fn(&str) -> Result<FieldClass, TargetError>,
 ) -> Result<Vec<ProtectedRange>, TargetError> {
-    if kind == TargetKind::PlainMarkdown {
+    if !context.owns_managed_sections() {
         return Ok(Vec::new());
     }
     let (frontmatter, body) =
@@ -688,7 +827,7 @@ fn protected_ranges_with_classifier(
     }
     for heading in parse::flat_headings(body) {
         if heading.level >= 2
-            && let Some(section) = classify_section(kind, &heading.title)
+            && let Some(section) = classify_section(context, &heading.title)
         {
             let widened = crate::fold::widen_to_folded_block(body, heading.start, heading.end);
             // A BARE `## Comments` heading takes its end from the shared v2

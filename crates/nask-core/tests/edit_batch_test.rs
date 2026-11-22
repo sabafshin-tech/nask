@@ -141,6 +141,40 @@ fn snapshot_returns_identity_version_numbered_lines_sections_and_protected_range
 }
 
 #[test]
+fn read_snapshot_carries_the_targets_register_membership() {
+    let vault = temp_vault("register-membership");
+    let path = vault.root.join("README.md");
+    fs::write(
+        &path,
+        "# Readme\n\n## Body\n\ncontent\n\n## History\n\n- authored entry\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // The target still classifies as plain Markdown: the register does not
+    // reach resolution. The context carries the membership regardless.
+    let target = Target::PlainMarkdown { path };
+    let snapshot = Snapshot::read(&vault, &target).expect("read snapshot");
+    assert_eq!(snapshot.kind(), TargetKind::PlainMarkdown);
+    assert!(snapshot.protection_context().is_registered());
+    assert!(
+        snapshot.protected_ranges().is_empty(),
+        "a registered target has no protected range"
+    );
+    let compact = snapshot.read_compact();
+    assert!(
+        compact.contains("## History\n\n- authored entry"),
+        "an authored heading is not compacted away: {compact}"
+    );
+}
+
+#[test]
 fn read_snapshot_uses_effective_target_protection() {
     let vault = temp_vault("read-protection");
     let path = vault.docs_dir().join("effective.md");
