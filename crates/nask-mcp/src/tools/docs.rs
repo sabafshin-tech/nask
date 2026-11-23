@@ -1210,7 +1210,7 @@ pub struct DocImportArgs {
 /// on.
 pub(crate) fn summarize_doc(vault: &nask_core::vault::Vault, doc: &doc::Doc) -> DocSummary {
     DocSummary {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: doc::reported_id(vault, doc).unwrap_or_default(),
         path: doc.path.display().to_string(),
         doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),

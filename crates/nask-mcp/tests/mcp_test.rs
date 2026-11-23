@@ -2050,11 +2050,19 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     let root = temp_vault("registered-listing");
     let vault = Vault::init(&root, "TEST")?;
     fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n")?;
+    // A second entry carrying a stale block: the register owns the file's
+    // identity, so the block's id and type reach no listing row.
+    fs::write(
+        vault.root.join("GUIDE.md"),
+        "---\nid: TEST-stale01\ntype: adr\ntitle: Stale Title\n\
+         created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+         # Guide\n\nAuthored body.\n",
+    )?;
     let config_path = vault.root.join(".nask/nask.yaml");
     let config = fs::read_to_string(&config_path)?;
     fs::write(
         &config_path,
-        format!("{config}managed_paths:\n  README.md: raw\n"),
+        format!("{config}managed_paths:\n  README.md: raw\n  GUIDE.md: raw\n"),
     )?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
 
@@ -2077,7 +2085,7 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
     let list_json = list.structured_content.expect("structured content");
     let docs = list_json["docs"].as_array().expect("docs array");
-    assert_eq!(docs.len(), 2, "both sources listed: {list_json}");
+    assert_eq!(docs.len(), 3, "both sources listed: {list_json}");
     let entry = docs
         .iter()
         .find(|doc| {
@@ -2089,6 +2097,26 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     assert_eq!(
         entry["doc_type"], "raw",
         "the row reports the entry's declared type: {list_json}"
+    );
+    assert_eq!(
+        entry["id"], "",
+        "the register entry carries no id: {list_json}"
+    );
+    let stale = docs
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("GUIDE.md"))
+        })
+        .unwrap_or_else(|| panic!("the second entry is listed: {list_json}"));
+    assert_eq!(
+        stale["id"], "",
+        "the stale block's id never reaches the row: {list_json}"
+    );
+    assert_eq!(
+        stale["doc_type"], "raw",
+        "the entry's declared type decides, not the block's: {list_json}"
     );
     assert!(
         list_json["unimported"].as_array().is_none_or(Vec::is_empty),
@@ -2109,8 +2137,11 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     );
     let filtered_json = filtered.structured_content.expect("structured content");
     let rows = filtered_json["docs"].as_array().expect("docs array");
-    assert_eq!(rows.len(), 1, "the entry alone: {filtered_json}");
-    assert_eq!(rows[0]["path"], entry["path"], "{filtered_json}");
+    assert_eq!(rows.len(), 2, "the entries alone: {filtered_json}");
+    assert!(
+        rows.iter().any(|row| row["path"] == entry["path"]),
+        "the filter serves the entry: {filtered_json}"
+    );
 
     // The same name gives the same answer on `read`.
     let read = client

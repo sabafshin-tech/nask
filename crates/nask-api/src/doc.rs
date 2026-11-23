@@ -21,7 +21,8 @@ pub use nask_core::graph::RenameReport;
 /// A doc's frontmatter summary.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocSummary {
-    /// Frontmatter `id`.
+    /// The doc's id: frontmatter `id`, empty for a register entry, whose
+    /// identity is its register key.
     pub id: String,
     /// Absolute file path.
     pub path: String,

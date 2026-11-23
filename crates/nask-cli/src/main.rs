@@ -4238,7 +4238,7 @@ fn print_json<T: serde::Serialize>(value: &T) {
 /// the `doc` fallback.
 fn doc_summary(vault: &Vault, doc: &doc::Doc) -> DocSummary {
     DocSummary {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: doc::reported_id(vault, doc).unwrap_or_default(),
         path: doc.path.display().to_string(),
         doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),

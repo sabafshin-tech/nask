@@ -27157,6 +27157,71 @@ fn doc_list_serves_a_registered_file_and_read_and_show_agree() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A listing row reports the register identity: a registered file that
+/// still carries a stale frontmatter block lists with no id, the same
+/// identity `doc show` reports — the entry owns the file, the block does
+/// not.
+#[test]
+fn doc_list_reports_no_id_for_a_registered_file_with_a_stale_block() {
+    let dir = temp_dir("registered-stale-id");
+    init_ok(&dir);
+    let _ = register_readme_cli(&dir);
+    fs::write(
+        dir.join("README.md"),
+        "---\nid: NASK-stale01\ntype: adr\ntitle: Stale Title\n\
+         created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+         # Readme\n\nAuthored body.\n",
+    )
+    .unwrap();
+
+    let list = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "doc list --json: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let payload = parse_json(&list);
+    let entry = payload["docs"]
+        .as_array()
+        .expect("docs array")
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        })
+        .unwrap_or_else(|| panic!("the register entry is listed: {payload}"));
+    assert_eq!(
+        entry["id"], "",
+        "the register entry carries no id, whatever the block says: {payload}"
+    );
+    assert_eq!(
+        entry["doc_type"], "raw",
+        "the entry's declared type decides, not the block's: {payload}"
+    );
+
+    let shown = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        shown.status.success(),
+        "doc show README: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let detail = parse_json(&shown);
+    assert!(
+        detail.get("id").is_none(),
+        "doc show reports the same absent id: {detail}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// `doc show --json` names where the metadata lives: `register` for a
 /// register entry and `frontmatter` for a docs-tree document, the same
 /// report `read`'s `meta` view serves.
