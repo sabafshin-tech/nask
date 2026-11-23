@@ -20755,3 +20755,95 @@ async fn registered_file_is_bounded_across_the_mcp_surfaces() -> anyhow::Result<
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// A register key has no trash record, so `restore` keeps the issue stage
+/// open for the same raw reference: an issue whose id matches the key's
+/// stem restores through the `.md` spelling, while the register entry
+/// itself stays refused by name.
+#[tokio::test]
+async fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("restore-register-issue"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Register restore over the wire",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let version = mcp_issue_version(&client, &issue_id).await;
+    let deleted = client
+        .call_tool(
+            CallToolRequestParams::new("delete").with_arguments(args(&json!({
+                "target": issue_id,
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !deleted.is_error.unwrap_or(false),
+        "{}",
+        first_text(&deleted)
+    );
+
+    let key = format!("{issue_id}.md");
+    fs::write(vault.root.join(&key), "# Managed\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config = format!("{config}managed_paths:\n  {key}: raw\n");
+    fs::write(&config_path, config)?;
+    let before = fs::read(vault.root.join(&key))?;
+
+    // The register key spelling names the trashed issue: the doc stage's
+    // register clause is a miss for the combined restore, not a verdict.
+    let restore = client
+        .call_tool(
+            CallToolRequestParams::new("restore").with_arguments(args(&json!({
+                "target": key,
+            }))),
+        )
+        .await?;
+    assert!(
+        !restore.is_error.unwrap_or(false),
+        "restore: {}",
+        first_text(&restore)
+    );
+    let restored = restore.structured_content.expect("restore");
+    assert_eq!(restored["kind"], "issue");
+    assert_eq!(restored["id"], issue_id.as_str());
+
+    // The register entry is still not restorable for its own sake.
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("restore").with_arguments(args(&json!({
+                "target": format!("./{key}"),
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "the register entry is not restorable"
+    );
+    assert!(
+        first_text(&refused).contains("registered file"),
+        "the register clause stands with no trashed namesake: {}",
+        first_text(&refused)
+    );
+    assert_eq!(fs::read(vault.root.join(&key))?, before);
+
+    teardown(server_handle, client).await;
+    Ok(())
+}

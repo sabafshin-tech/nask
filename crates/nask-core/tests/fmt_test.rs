@@ -586,8 +586,8 @@ fn a_doc_eof_variant_is_out_of_the_eof_scope() {
 }
 
 /// The default walk stays the two content roots, so it never reaches a
-/// register entry; an explicit path stays served (D7 says formatting an
-/// authored file is an explicit act). The default run leaves the file
+/// register entry; an explicit path stays served — formatting an authored
+/// file is an explicit act. The default run leaves the file
 /// byte-identical, and the explicit run formats it.
 #[test]
 fn the_default_walk_skips_a_registered_file_and_an_explicit_path_is_served() {

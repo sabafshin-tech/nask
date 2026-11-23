@@ -142,12 +142,17 @@ impl NaskServer {
                     location: path.display().to_string(),
                 }));
             }
-            Err(doc_err @ doc::DocError::NotFound(_)) => {
-                // The doc side WAS searched and its NotFound carries
-                // the resolution info (trashed candidates / ambiguity).
-                // Keep it through the fall-through: the combined
-                // rejection must say what the doc side found before
-                // defaulting to the issue-side wording.
+            // Both a doc-side miss and a doc-side register clause leave the
+            // issue stage open: a register key has no trash record, yet the
+            // same raw reference may name a trashed issue, so the register
+            // clause is a doc-side miss for the combined restore rather
+            // than a verdict on it.
+            Err(doc_err @ (doc::DocError::NotFound(_) | doc::DocError::Registered { .. })) => {
+                // The doc side WAS searched and its error carries the
+                // resolution info (trashed candidates / ambiguity / the
+                // register clause). Keep it through the fall-through: the
+                // combined rejection must say what the doc side found
+                // before defaulting to the issue-side wording.
                 match issue::restore_issue(&self.vault, &args.target) {
                     Ok(path) => {
                         let id = issue::read_issue(&self.vault, &args.target)
@@ -159,7 +164,13 @@ impl NaskServer {
                             location: path.display().to_string(),
                         }))
                     }
-                    Err(issue::IssueError::NotFound(_)) => {
+                    // A register clause from the issue stage is that stage's
+                    // own conversion of its miss, not a second answer: both
+                    // stages were consulted.
+                    Err(issue::IssueError::NotFound(_) | issue::IssueError::Registered { .. }) => {
+                        if matches!(doc_err, doc::DocError::Registered { .. }) {
+                            return Err(crate::tools::ToolError::rejection(doc_err));
+                        }
                         Err(crate::tools::ToolError::rejection(format!(
                             "no trashed doc or issue matches {:?}; doc-side: {doc_err}",
                             args.target

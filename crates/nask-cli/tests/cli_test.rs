@@ -26931,10 +26931,108 @@ fn registered_file_is_bounded_across_the_cli_surfaces() {
         String::from_utf8_lossy(&add.stderr)
     );
 
+    // `doc comment show` passes the doc family gate for a register entry
+    // and serves the empty thread: the selected id is absent, which proves
+    // the gate admitted the read rather than refusing it by kind.
+    let show = nask()
+        .current_dir(&dir)
+        .args(["doc", "comment", "show", "./README.md", "c1"])
+        .output()
+        .unwrap();
+    assert!(!show.status.success(), "no comment carries the id");
+    let show_err = String::from_utf8_lossy(&show.stderr);
+    assert!(
+        show_err.contains("comment id `c1` not found"),
+        "the family gate served the register entry: {show_err}"
+    );
+    assert!(
+        !show_err.contains("serves doc targets"),
+        "the family gate must not refuse the read by kind: {show_err}"
+    );
+
     assert_eq!(
         fs::read(dir.join("README.md")).unwrap(),
         before,
         "every CLI surface left the file byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A register key has no trash record, so `restore` keeps the issue stage
+/// open for the same raw reference: an issue whose id matches the key's
+/// stem restores through the `.md` spelling, while the register entry
+/// itself stays refused by name.
+#[test]
+fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() {
+    let dir = temp_dir("restore-register-issue");
+    init_ok(&dir);
+    let id = create_issue(&dir, "Register restore");
+    let version = cli_issue_version(&dir, &id);
+    let delete = nask()
+        .current_dir(&dir)
+        .args(["issue", "delete", &id, "--expect-version", &version])
+        .output()
+        .unwrap();
+    assert!(
+        delete.status.success(),
+        "issue delete: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+
+    let key = format!("{id}.md");
+    fs::write(dir.join(&key), "# Managed\n").unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config = format!("{config}managed_paths:\n  {key}: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    // The register key spelling names the trashed issue: the doc stage's
+    // register clause is a miss for the combined restore, not a verdict.
+    let restore = nask()
+        .current_dir(&dir)
+        .args(["restore", &key])
+        .output()
+        .unwrap();
+    assert!(
+        restore.status.success(),
+        "restore: {}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&restore.stdout);
+    assert!(stdout.contains("restored issue"), "{stdout}");
+    let read = nask()
+        .current_dir(&dir)
+        .args(["issue", "read", &id])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "the issue is live again: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+
+    // The register entry is still not restorable for its own sake.
+    let refused = nask()
+        .current_dir(&dir)
+        .args(["restore", &format!("./{key}")])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "the register entry is not restorable"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("registered file"),
+        "the register clause stands with no trashed namesake: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        fs::read(dir.join(&key)).unwrap(),
+        b"# Managed\n",
+        "the registered file is byte-identical"
     );
     fs::remove_dir_all(&dir).ok();
 }

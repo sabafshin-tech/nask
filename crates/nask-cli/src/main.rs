@@ -355,11 +355,16 @@ fn real_main() -> anyhow::Result<()> {
                         location: path.display().to_string(),
                     }
                 }
-                Err(doc_err @ doc::DocError::NotFound(_)) => {
-                    // The doc side WAS searched, and its NotFound carries
-                    // the resolution info (trashed candidates /
-                    // ambiguity). Keep it through the fall-through: on a
-                    // combined no-match say both sides were consulted and
+                // Both a doc-side miss and a doc-side register clause leave
+                // the issue stage open: a register key has no trash record,
+                // yet the same raw reference may name a trashed issue, so
+                // the register clause is a doc-side miss for the combined
+                // restore rather than a verdict on it.
+                Err(doc_err @ (doc::DocError::NotFound(_) | doc::DocError::Registered { .. })) => {
+                    // The doc side WAS searched, and its error carries the
+                    // resolution info (trashed candidates / ambiguity / the
+                    // register clause). Keep it through the fall-through: on
+                    // a combined no-match say both sides were consulted and
                     // compose the doc-side diagnostic — the issue-side
                     // wording alone falsely claims the doc side was never
                     // checked.
@@ -374,7 +379,15 @@ fn real_main() -> anyhow::Result<()> {
                                 location: path.display().to_string(),
                             }
                         }
-                        Err(issue::IssueError::NotFound(_)) => {
+                        // A register clause from the issue stage is that
+                        // stage's own conversion of its miss, not a second
+                        // answer: both stages were consulted.
+                        Err(
+                            issue::IssueError::NotFound(_) | issue::IssueError::Registered { .. },
+                        ) => {
+                            if matches!(doc_err, doc::DocError::Registered { .. }) {
+                                return Err(anyhow::anyhow!("{doc_err}"));
+                            }
                             bail!(
                                 "no trashed doc or issue matches {target:?}; doc-side: {doc_err}"
                             );

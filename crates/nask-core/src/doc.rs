@@ -889,12 +889,18 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
 
 /// The register belt the delete surfaces share: refuse a reference that
 /// names a register entry, because the entry owns the file's identity and
-/// the trash cannot carry it. A reference that resolves to another live
-/// target is left to that resolver — a bare name can address a docs-tree
-/// document, so the register must not shadow a file the resolver serves.
-/// Only a miss falls back to the raw key spelling.
+/// the trash cannot carry it.
+///
+/// Membership is decided on the family the delete acts on: the delete
+/// moves the target [`crate::target::resolve_doc`] names, so the belt asks
+/// the same resolver. The kind-agnostic resolution would answer an issue
+/// for a bare `<id>.md` spelling (the issue ranks run first there) and let
+/// the delete through to a register file the doc family would have
+/// refused. A reference the doc family cannot place still falls back to
+/// the raw key spelling — a bare name can address a docs-tree document, so
+/// the register must not shadow a file the resolver serves.
 fn refuse_registered(vault: &Vault, operation: &'static str, input: &str) -> Result<(), DocError> {
-    let names_register = match crate::target::resolve(vault, input) {
+    let names_register = match crate::target::resolve_doc(vault, input) {
         Ok(target) => target.protection_context(vault).is_registered(),
         Err(_) => crate::target::registered_reference(vault, input),
     };
@@ -1102,33 +1108,66 @@ fn strip_trash_stamp(stem: &str) -> Option<&str> {
 ///
 /// # Errors
 ///
-/// [`DocError::NotFound`] when nothing matches (the message lists the
-/// mismatching trashed candidates); [`DocError::Io`] on filesystem
-/// errors; [`DocError::Exists`] when every live name candidate is taken
-/// — never an overwrite.
+/// [`DocError::Registered`] when the reference names a register entry and
+/// the trash holds no matching document; [`DocError::NotFound`] when
+/// nothing matches (the message lists the mismatching trashed candidates,
+/// or the candidates an ambiguous reference matched); [`DocError::Io`] on
+/// filesystem errors; [`DocError::Exists`] when every live name candidate
+/// is taken — never an overwrite.
 pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
     match restore_doc_inner(vault, id_or_stem) {
         // A register key has no trash record by construction (the entry
-        // cannot be trashed), so a miss on one names the register rather
-        // than the empty trash. A trashed docs-tree file with the same stem
-        // still restores: the scan's success wins over the register.
-        Err(DocError::NotFound(_)) if crate::target::registered_reference(vault, id_or_stem) => {
+        // cannot be trashed), so a genuine miss on one names the register
+        // rather than the empty trash. A trashed docs-tree file with the
+        // same stem still restores: the scan's success wins over the
+        // register. An ambiguous scan keeps its candidate list — the
+        // register clause answers a reference the scan placed nowhere, not
+        // one it placed twice.
+        Err(RestoreMiss::NoMatch(_)) if crate::target::registered_reference(vault, id_or_stem) => {
             Err(DocError::Registered {
                 operation: "restore",
                 path: id_or_stem.to_string(),
             })
         }
-        other => other,
+        Err(RestoreMiss::NoMatch(message) | RestoreMiss::Ambiguous(message)) => {
+            Err(DocError::NotFound(message))
+        }
+        Err(RestoreMiss::Failed(error)) => Err(error),
+        Ok(path) => Ok(path),
     }
 }
 
-fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError> {
+/// The outcome of a failed restore scan: why nothing could be moved back.
+enum RestoreMiss {
+    /// No trashed document matched the reference. The message names the
+    /// trashed candidates the scan saw.
+    NoMatch(String),
+    /// More than one trashed document matched. The message names every
+    /// candidate; the caller re-addresses the restore by id.
+    Ambiguous(String),
+    /// The scan could not complete: a read, lock or move failure.
+    Failed(DocError),
+}
+
+impl From<DocError> for RestoreMiss {
+    fn from(error: DocError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<std::io::Error> for RestoreMiss {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(DocError::Io(error))
+    }
+}
+
+fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, RestoreMiss> {
     let docs = vault.docs_dir();
     let trash = docs.join(".trash");
     let _docs_lock = crate::edit_batch::lock_target_path(vault, &docs)?;
     let _trash_lock = crate::edit_batch::lock_target_path(vault, &trash)?;
     if !trash.is_dir() {
-        return Err(DocError::NotFound(id_or_stem.to_string()));
+        return Err(RestoreMiss::NoMatch(id_or_stem.to_string()));
     }
     let wanted = id_or_stem.trim().trim_end_matches(".md");
     let mut id_matches: Vec<PathBuf> = Vec::new();
@@ -1157,7 +1196,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocErro
     let path = if id_matches.len() == 1 {
         id_matches.remove(0)
     } else if id_matches.len() > 1 {
-        return Err(DocError::NotFound(format!(
+        return Err(RestoreMiss::Ambiguous(format!(
             "restore {wanted:?}: {} trashed docs share the id ({})",
             id_matches.len(),
             id_matches
@@ -1169,7 +1208,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocErro
     } else if stem_matches.len() == 1 {
         stem_matches.remove(0)
     } else if !stem_matches.is_empty() {
-        return Err(DocError::NotFound(format!(
+        return Err(RestoreMiss::Ambiguous(format!(
             "restore {wanted:?} is ambiguous: {}",
             stem_matches
                 .iter()
@@ -1178,7 +1217,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocErro
                 .join(", ")
         )));
     } else {
-        return Err(DocError::NotFound(format!(
+        return Err(RestoreMiss::NoMatch(format!(
             "no trashed doc matches {wanted:?} (trashed: {})",
             if candidates.is_empty() {
                 "none".to_string()

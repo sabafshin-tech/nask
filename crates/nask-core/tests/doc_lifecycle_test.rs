@@ -4330,3 +4330,81 @@ fn a_register_key_does_not_shadow_a_docs_tree_stem() {
     assert!(vault.root.join("README.md").is_file());
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The register fallback replaces only a genuine miss. When the trash holds
+/// two documents whose shared stem the reference names, the ambiguity and
+/// its candidates stay visible: the register clause must not answer a
+/// restore the doc side never resolved to one file.
+#[test]
+fn a_register_key_miss_does_not_mask_a_trash_ambiguity() {
+    let vault = init_vault("register-ambiguity");
+    fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // Two documents share the stem `README` in different directories, so
+    // deleting both lands two trashed files whose base stem is `README`.
+    for directory in ["a", "b"] {
+        let created =
+            doc::create_doc(&vault, "doc", &format!("Nested readme {directory}"), None).unwrap();
+        fs::create_dir_all(vault.docs_dir().join(directory)).unwrap();
+        fs::rename(
+            &created.path,
+            vault.docs_dir().join(directory).join("README.md"),
+        )
+        .unwrap();
+    }
+    doc::delete_doc(&vault, "docs/a/README.md").unwrap();
+    doc::delete_doc(&vault, "docs/b/README.md").unwrap();
+
+    let error = doc::restore_doc(&vault, "README.md").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("is ambiguous"),
+        "the trash ambiguity is reported: {message}"
+    );
+    assert!(
+        !message.contains("registered file"),
+        "the register clause does not replace the candidates: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The delete belt decides membership on the target the delete acts on —
+/// the doc family — not on the wider kind-agnostic resolution. A register
+/// key whose stem is a live issue id is refused as a register entry: a
+/// wider family answers the issue, lets the delete through, and the
+/// doc-side resolution would then trash the registered file.
+#[test]
+fn a_register_key_whose_stem_is_a_live_issue_id_still_refuses_delete() {
+    let vault = init_vault("register-issue-collision");
+    let issue = nask_core::issue::create_issue(&vault, "Collision", None).unwrap();
+    let key = format!("{}.md", issue.id);
+    let path = vault.root.join(&key);
+    let before = "# Managed readme\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  {key}: raw\n"),
+    )
+    .unwrap();
+
+    let error = doc::delete_doc(&vault, &key).unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the bare key names the register: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "delete left the file byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
