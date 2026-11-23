@@ -699,9 +699,7 @@ pub fn doc_related_add(
     if !sections.enabled(&doc_type, crate::doc_sections::Section::Related) {
         return Err(LinksError::SectionDisabled(doc_type));
     }
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     let self_target = vault_relative(vault, &doc.path);
     let targets = link_targets(vault)?;
     // Targets are written trimmed — the read-back list
@@ -767,6 +765,15 @@ pub fn doc_related_add(
         label,
         entry,
     })
+}
+
+/// The identity a related-links report carries: the frontmatter id when
+/// the doc has one, else the doc's vault-relative path. A register entry's
+/// identity is its path, so the related body family serves it without
+/// inventing an id for the file.
+fn doc_identity(vault: &Vault, doc: &doc::Doc) -> String {
+    doc.field_str("id")
+        .unwrap_or_else(|| vault_relative(vault, &doc.path))
 }
 
 /// Verify that a `related add` entry is actually present in the doc on
@@ -1002,9 +1009,7 @@ pub fn doc_related_remove(
     }
     let doc = doc::read_doc(vault, id)?;
     doc::validate_version(&doc, expected_version)?;
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     let self_target = vault_relative(vault, &doc.path);
     let (out, removed) =
         edit_ops::related_remove(&doc.doc.body, kind.into(), target, &self_target)?;
@@ -1076,9 +1081,7 @@ pub fn issue_related_remove(
 /// [`LinksError::NotFound`] when the doc does not exist.
 pub fn doc_related_list(vault: &Vault, id: &str) -> Result<RelatedListOut, LinksError> {
     let doc = doc::read_doc(vault, id)?;
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     Ok(RelatedListOut {
         id: doc_id,
         entries: edit_ops::related_list(&doc.doc.body),

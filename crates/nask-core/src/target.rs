@@ -246,7 +246,7 @@ pub fn registered_reference(vault: &Vault, reference: &str) -> bool {
 /// path maps to. A relative path is joined to the vault root first: the
 /// register stores vault-relative keys, and a `./` prefix is not part of
 /// one.
-fn register_key(vault: &Vault, path: &Path) -> Option<String> {
+pub(crate) fn register_key(vault: &Vault, path: &Path) -> Option<String> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -487,10 +487,12 @@ impl ProtectedRange {
 
 /// Resolve an input using the shared deterministic precedence rules.
 ///
-/// The one precedence, applied by every surface: an explicit path, then a
-/// live issue id, then an archived issue id, then a doc frontmatter id,
-/// then a unique doc stem. Same-rank candidates are rejected instead of
-/// depending on filesystem iteration order.
+/// The one precedence, applied by every surface: an explicit path (hard — a
+/// path is a path, and it is never reduced to a name), then a live issue
+/// id, then an archived issue id, then a doc frontmatter id, then a unique
+/// doc stem over one candidate set (docs-tree documents and resolvable
+/// register keys at any depth). Same-rank candidates are rejected instead
+/// of depending on filesystem iteration order.
 ///
 /// # Errors
 ///
@@ -509,7 +511,8 @@ pub enum Family {
     /// Every target kind (the kind-agnostic surfaces).
     Any,
     /// The doc family: a document whose canonical path is inside the docs
-    /// tree.
+    /// tree, or a repository file the vault's `managed_paths:` register
+    /// declares.
     Doc,
     /// The issue family: live and archived records.
     Issue,
@@ -587,21 +590,33 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
     if let Some(target) = resolve_direct_path(vault, input, family)? {
         return Ok(target);
     }
-
-    let needle = lookup_name(input);
-    if needle.is_empty() {
+    // The path leg is hard: a path resolves exactly one file or nothing.
+    // It is never reinterpreted against the docs tree and never reduced to
+    // a bare name — one spelling names one file, and a miss stays a miss.
+    if is_path_shaped(input) {
         return Err(TargetError::NotFound(input.to_string()));
     }
 
+    let name = lookup_name(input);
+    if name.is_empty() {
+        return Err(TargetError::NotFound(input.to_string()));
+    }
+
+    // A suffix means the input names a file, not an id: `ID.md` is the
+    // file and `ID` is the issue. The issue ranks therefore run for the
+    // suffix-less spelling alone — an id never carries a file suffix, and
+    // a suffix may not reach the issue's prefix rank either.
+    let stem = stem_name(&name);
+    let file_spelling = stem != name;
     // Issue ids are not doc addresses: a doc surface skips those ranks
     // entirely rather than ranking a candidate it must then refuse. A doc
     // scan never answers an issue surface either.
-    if family != Family::Doc {
-        let candidates = live_issue_candidates(vault, &needle)?;
+    if family != Family::Doc && !file_spelling {
+        let candidates = live_issue_candidates(vault, &name)?;
         if !candidates.is_empty() {
             return finish_candidates(input, candidates);
         }
-        let candidates = archived_issue_candidates(vault, &needle, None)?;
+        let candidates = archived_issue_candidates(vault, &name, None)?;
         if !candidates.is_empty() {
             return finish_candidates(input, candidates);
         }
@@ -611,7 +626,11 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
         return Err(TargetError::NotFound(input.to_string()));
     }
 
-    let lookup = doc_lookup(vault, &needle, family)?;
+    // A bare name is ONE stem tier: with or without a `.md` suffix it is
+    // reduced to its stem and resolved against one candidate set. The
+    // suffix-less spelling alone reaches the frontmatter-id rank.
+    let id_needle = (!file_spelling).then_some(name.as_str());
+    let lookup = doc_lookup(vault, id_needle, stem, family)?;
     if lookup.candidates.is_empty() && !lookup.skipped.is_empty() {
         // An unreadable document must not become an unaddressable one
         // without anyone noticing: the miss names what it could not
@@ -623,6 +642,14 @@ fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, 
         )));
     }
     finish_candidates(input, lookup.candidates)
+}
+
+/// Whether the input is an explicit path: absolute, or qualified with a
+/// path separator / a `./` prefix. Such an input never reaches the name
+/// ranks.
+fn is_path_shaped(input: &str) -> bool {
+    let path = Path::new(input.split_once('#').map_or(input, |(path, _)| path));
+    path.is_absolute() || input.contains('/')
 }
 
 /// Render the recorded skips for a miss — bounded, so a systematically
@@ -657,19 +684,39 @@ fn target_in_family(family: Family, vault: &Vault, target: &Target) -> bool {
 }
 
 fn is_doc_target(vault: &Vault, target: &Target) -> bool {
-    match target.kind() {
-        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => is_doc_path(vault, target.path()),
-        TargetKind::LiveIssue | TargetKind::ArchivedIssue => false,
-    }
+    candidate_in_family(Family::Doc, vault, target.kind(), target.path())
 }
 
-/// Whether a resolved path belongs to the docs tree. The ONE containment
+/// Whether a resolved path belongs to the doc family. The ONE containment
 /// predicate the doc surfaces share: a resolved target is contained when
 /// its kind is a doc kind and this returns true, and a surface holding only
 /// a kind and a path (the doc-scoped read alias) applies it directly.
+///
+/// The docs tree and the register are the two homes of a doc: a path is a
+/// doc path when it sits under the docs root **or** when it is a resolvable
+/// register key. A stale key names no file — the loader reports it — so it
+/// adds no doc path and can make no name ambiguous.
 #[must_use]
 pub fn is_doc_path(vault: &Vault, path: &Path) -> bool {
-    path.starts_with(canonical_docs_root(vault))
+    if path.starts_with(canonical_docs_root(vault)) {
+        return true;
+    }
+    register_key(vault, path).is_some_and(|key| crate::config::managed_path_resolvable(vault, &key))
+}
+
+/// Whether a resolvable candidate of `kind` at `path` belongs to `family`.
+/// The one family gate: the resolver's ranks and the doc-only filter use
+/// it, so a register key cannot be a candidate on one leg and refused on
+/// the next.
+fn candidate_in_family(family: Family, vault: &Vault, kind: TargetKind, path: &Path) -> bool {
+    match family {
+        Family::Any => true,
+        Family::Doc => {
+            matches!(kind, TargetKind::ImportedDoc | TargetKind::PlainMarkdown)
+                && is_doc_path(vault, path)
+        }
+        Family::Issue => matches!(kind, TargetKind::LiveIssue | TargetKind::ArchivedIssue),
+    }
 }
 
 /// The vault-relative form of a path, for user-facing messages.
@@ -1067,6 +1114,18 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
             id: parsed.id,
         });
     }
+    // The register is the classifier's first question: a resolvable entry
+    // owns the file's identity, so the path is a doc before any
+    // frontmatter is consulted. Its declared type comes from the entry and
+    // it carries no frontmatter id.
+    if let Some(key) = register_key(vault, path)
+        && crate::config::managed_path_resolvable(vault, &key)
+    {
+        return Ok(Target::ImportedDoc {
+            path: path.to_path_buf(),
+            id: None,
+        });
+    }
     match doc_identity_lenient(vault, path)? {
         Some(id) => Ok(Target::ImportedDoc {
             path: path.to_path_buf(),
@@ -1076,6 +1135,29 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
             path: path.to_path_buf(),
         }),
     }
+}
+
+/// The register's resolvable keys as canonical file paths, in register
+/// order — the enumeration the resolver's stem tier and the doc listings
+/// share.
+///
+/// A key is resolvable when its file exists, is a regular file and has no
+/// symlinked component below the canonical vault root; a stale key joins no
+/// candidate set and is reported by the loader instead. Order is the
+/// register's own, so a caller that lists or counts these paths is
+/// deterministic.
+#[must_use]
+pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
+    let text = crate::config::read_text(vault).unwrap_or_default();
+    let register = crate::config::managed_paths_register(&text);
+    let root = crate::vault::comparison_form(&vault.root);
+    register
+        .keys()
+        .filter(|key| crate::config::key_is_resolvable(vault, key))
+        .filter_map(|key| fs::canonicalize(vault.root.join(key)).ok())
+        .map(|path| normalize_verbatim(&path))
+        .filter(|path| path.starts_with(&root))
+        .collect()
 }
 
 /// The docs-tree walk: every Markdown path under the docs root, bucketed
@@ -1112,21 +1194,30 @@ struct DocLookup {
 }
 
 /// The doc ranks: frontmatter id first, then a unique stem. The id rank
-/// runs only for a vault-shaped needle — no document can hold any other
-/// id — so a stem lookup never opens a document it does not serve.
-fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, TargetError> {
+/// runs only for a vault-shaped needle without a file suffix — an id never
+/// carries one — and returns the skipped files so a miss can name them.
+/// The stem tier then resolves against ONE candidate set: every docs-tree
+/// document at any depth and every resolvable register key, both filtered
+/// through the family gate.
+fn doc_lookup(
+    vault: &Vault,
+    id_needle: Option<&str>,
+    stem: &str,
+    family: Family,
+) -> Result<DocLookup, TargetError> {
     let walk = doc_walk(vault)?;
-    let docs_root = canonical_docs_root(vault);
     let mut skipped = Vec::new();
 
-    if doc::is_valid_id(vault, needle) {
+    if let Some(needle) = id_needle
+        && doc::is_valid_id(vault, needle)
+    {
         let schema =
             doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
         let mut candidates = Vec::new();
         for path in &walk.paths {
             match doc_identity_strict(&schema, path) {
                 Ok(Some(id)) if id.as_str() == needle => {
-                    if family == Family::Any || path.starts_with(&docs_root) {
+                    if candidate_in_family(family, vault, TargetKind::ImportedDoc, path) {
                         candidates.push(TargetCandidate {
                             kind: TargetKind::ImportedDoc,
                             path: path.clone(),
@@ -1147,9 +1238,9 @@ fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, 
     }
 
     let mut candidates = Vec::new();
-    if let Some(paths) = walk.by_stem.get(needle) {
+    if let Some(paths) = walk.by_stem.get(stem) {
         for path in paths {
-            if family == Family::Doc && !path.starts_with(&docs_root) {
+            if !candidate_in_family(family, vault, TargetKind::PlainMarkdown, path) {
                 continue;
             }
             let candidate = match doc_identity_lenient(vault, path)? {
@@ -1166,6 +1257,21 @@ fn doc_lookup(vault: &Vault, needle: &str, family: Family) -> Result<DocLookup, 
             };
             candidates.push(candidate);
         }
+    }
+    // A register key's file name minus `.md` is its stem. Its register
+    // entry is its identity, so the candidate carries no frontmatter id.
+    for path in resolvable_register_paths(vault) {
+        if path.file_stem().and_then(|stem| stem.to_str()) != Some(stem) {
+            continue;
+        }
+        if !candidate_in_family(family, vault, TargetKind::ImportedDoc, &path) {
+            continue;
+        }
+        candidates.push(TargetCandidate {
+            kind: TargetKind::ImportedDoc,
+            path,
+            identifier: None,
+        });
     }
     Ok(DocLookup {
         candidates,
@@ -1618,23 +1724,22 @@ fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
     })
 }
 
-/// The explicit-path candidates of a reference, in precedence order.
+/// The explicit-path candidates of a reference.
 ///
-/// A `./`-qualified name is vault-root-relative first; when no file
-/// exists there it also names the docs tree, which is the form the
-/// doc-scoped surfaces have always accepted. Every other form yields one
-/// candidate. The flag marks a HARD form: one that must exist, so a miss
-/// is a loud not-found rather than a fall-through to name resolution.
+/// A path is a path: the reference is vault-root-relative (the configured
+/// docs and issues roots map onto their trees), and it names exactly one
+/// file. A `./`-qualified path is the same vault-root-relative path with
+/// the prefix removed — it is not also a docs-relative name, and it is
+/// never completed against the docs tree. The ONE completion is the docs
+/// tree's advertised suffix-less address: `docs/<name>` may omit `.md`, so
+/// the completion is tried only when the exact path is absent and it names
+/// at most one file either way.
 fn path_references(vault: &Vault, input: &str) -> Vec<PathBuf> {
     let input_path = Path::new(input);
     if input_path.is_absolute() {
         return vec![input_path.to_path_buf()];
     }
-    let explicit_relative = input.starts_with("./");
     let normalized = input.strip_prefix("./").unwrap_or(input);
-    // The docs tree's configured spelling (`docs/` by default, the
-    // `paths.docs` value otherwise): a docs-tree path may omit the `.md`
-    // suffix, and a file name is the same address with or without it.
     let docs_prefix = crate::doc::docs_root_prefix(vault);
     if !docs_prefix.is_empty()
         && let Some(relative) = normalized.strip_prefix(docs_prefix.as_str())
@@ -1648,23 +1753,8 @@ fn path_references(vault: &Vault, input: &str) -> Vec<PathBuf> {
     if let Some(relative) = normalized.strip_prefix("issues/") {
         return vec![vault.issues_dir().join(relative)];
     }
-    if explicit_relative || normalized.contains('/') {
-        let mut candidates = vec![vault.root.join(normalized)];
-        if explicit_relative {
-            candidates.push(vault.docs_dir().join(normalized));
-            // `./<stem>` is the docs-relative name in path clothing: the
-            // same address with or without its `.md` suffix.
-            if Path::new(normalized).extension().is_none() {
-                candidates.push(vault.docs_dir().join(format!("{normalized}.md")));
-            }
-        }
-        return candidates;
-    }
-    if std::path::Path::new(normalized)
-        .extension()
-        .is_some_and(|extension| extension == "md")
-    {
-        return vec![vault.docs_dir().join(normalized)];
+    if input.starts_with("./") || normalized.contains('/') {
+        return vec![vault.root.join(normalized)];
     }
     Vec::new()
 }
@@ -1684,8 +1774,21 @@ fn path_from_reference(vault: &Vault, input: &str) -> Result<PathBuf, TargetErro
     Err(TargetError::InvalidPath(input.to_string()))
 }
 
+/// The bare name of a non-path reference: its last `/` segment, verbatim.
+/// The id ranks read this spelling and match it exactly — an id never
+/// carries a file suffix.
 fn lookup_name(input: &str) -> String {
     let normalized = input.strip_prefix("./").unwrap_or(input);
-    let basename = normalized.rsplit('/').next().unwrap_or(normalized);
-    basename.trim_end_matches(".md").to_string()
+    normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized)
+        .to_string()
+}
+
+/// A name reduced to its stem: exactly one trailing `.md` removed. A file
+/// name minus `.md` is how the stem tier and a register key name the same
+/// document.
+fn stem_name(name: &str) -> &str {
+    name.strip_suffix(".md").unwrap_or(name)
 }

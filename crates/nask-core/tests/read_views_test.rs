@@ -132,7 +132,7 @@ fn meta_view_returns_metadata_frontmatter_inventory_and_version() {
         nask_core::unified::ReadViewResult::Meta(meta) => meta,
         other => panic!("meta view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "NASK-rrrr00");
+    assert_eq!(out.id.as_deref(), Some("NASK-rrrr00"));
     assert!(out.path.ends_with("docs/views.md"), "{}", out.path);
     assert_eq!(out.doc_type, "doc");
     assert_eq!(out.title, "Views");
@@ -214,7 +214,7 @@ fn meta_view_serves_live_issues_with_the_raw_frontmatter_inventory() {
         nask_core::unified::ReadViewResult::Meta(meta) => meta,
         other => panic!("meta view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, issue.id);
+    assert_eq!(out.id.as_deref(), Some(issue.id.as_str()));
     assert!(
         out.path.contains("issues/") && out.path.contains(&issue.id),
         "the served path is the issue file: {}",
@@ -3208,8 +3208,57 @@ fn a_non_contract_id_keeps_the_kind_gated_meta_view_working() {
         nask_core::unified::ReadViewResult::Meta(meta) => meta,
         other => panic!("meta view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "alpha-note");
+    assert_eq!(out.id.as_deref(), Some("alpha-note"));
     assert_eq!(out.doc_type, "doc");
     assert_eq!(out.title, "Legacy Import");
     assert!(out.path.ends_with("docs/legacy-import.md"), "{}", out.path);
+}
+
+/// The `meta` view never lies about where the metadata lives: a registered
+/// file reports `source: register`, the register entry's declared type, no
+/// frontmatter id and an empty field inventory.
+#[test]
+fn meta_reports_the_register_as_the_metadata_source() {
+    let vault = temp_vault("meta-register");
+    fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let out = match read_view(
+        &vault,
+        "README",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .expect("meta view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Meta(meta) => meta,
+        other => panic!("meta view payload expected, got {other:?}"),
+    };
+    assert_eq!(out.source, nask_core::unified::MetaSource::Register);
+    assert_eq!(out.id, None, "the register entry is the identity");
+    assert_eq!(
+        out.doc_type, "raw",
+        "the declared type comes from the entry"
+    );
+    assert_eq!(out.title, "Readme");
+    assert!(out.fields.is_empty(), "{:?}", out.fields);
+    assert!(out.path.ends_with("README.md"), "{}", out.path);
+
+    // A docs-tree document still reports its frontmatter as the source.
+    let created = nask_core::doc::create_doc(&vault, "doc", "Plain doc", None).unwrap();
+    let id = created.field_str("id").unwrap();
+    let out = match read_view(&vault, &id, ReadView::Meta, &ReadViewOptions::default())
+        .expect("meta view serves a doc")
+    {
+        nask_core::unified::ReadViewResult::Meta(meta) => meta,
+        other => panic!("meta view payload expected, got {other:?}"),
+    };
+    assert_eq!(out.source, nask_core::unified::MetaSource::Frontmatter);
+    assert_eq!(out.id.as_deref(), Some(id.as_str()));
 }

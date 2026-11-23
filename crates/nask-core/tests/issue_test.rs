@@ -2715,14 +2715,12 @@ fn delete_issue_moves_to_trash_and_hides_from_list() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// The delete belt decides membership on the family the delete acts on:
-/// `delete_issue` normalises the reference to an issue id, so the belt
-/// asks `resolve_issue`. A register key whose stem is a live issue id must
-/// not shadow that issue — the `./` spelling names the issue the
-/// operation would trash, not the register entry. A reference the issue
-/// family cannot place still falls back to the raw register key.
+/// A register key whose stem is a live issue id: the id leg owns the bare
+/// spelling, so `delete_issue <id>` trashes the issue, while the file
+/// spellings (bare-with-suffix and `./`) name the register entry and are
+/// refused by name. The registered file is byte-identical throughout.
 #[test]
-fn delete_issue_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
+fn a_register_key_with_an_issue_id_stem_refuses_the_file_spellings() {
     let vault = temp_vault("register-collision");
     let issue = nask_core::issue::create_issue(&vault, "Collision", None).unwrap();
     let key = format!("{}.md", issue.id);
@@ -2741,7 +2739,14 @@ fn delete_issue_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
     )
     .unwrap();
 
-    let target = nask_core::issue::delete_issue(&vault, &format!("./{key}")).unwrap();
+    for spelling in [key.clone(), format!("./{key}")] {
+        let error = nask_core::issue::delete_issue(&vault, &spelling).unwrap_err();
+        assert!(
+            matches!(error, IssueError::Registered { .. }),
+            "`{spelling}` names the register file: {error}"
+        );
+    }
+    let target = nask_core::issue::delete_issue(&vault, &issue.id).unwrap();
     assert!(
         target.ends_with("trash.jsonl"),
         "the issue is the target: {}",

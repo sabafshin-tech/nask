@@ -311,14 +311,16 @@ fn resolves_unimported_markdown_as_plain_target() {
     assert_eq!(target.kind(), TargetKind::PlainMarkdown);
 }
 
-/// The standing constraint's resolver half: a path the register declares
-/// still resolves as plain Markdown, so no doc surface reaches the file
-/// before the refusals that bound it exist. The pin drives `resolve`, the
-/// entry the read paths use, rather than constructing a target — a resolver
-/// leg that types a registered path as a doc kind fails it.
+/// The widened classifier (D7, D9): a path the register declares resolves
+/// as a doc — `ImportedDoc`, wire `doc` — with the register entry as its
+/// identity, so `identifier()` is `None` and the four spellings name the
+/// same file. The negative half is the standing constraint's other side:
+/// an unregistered root file stays plain and every doc surface refuses it.
+/// The pin drives `resolve`, the entry the read paths use, rather than a
+/// hand-built target — a kind-keyed resolver fails it.
 #[test]
-fn a_registered_path_still_resolves_as_plain_markdown() {
-    let vault = temp_vault("registered-still-plain");
+fn a_registered_path_resolves_as_a_doc_without_a_frontmatter_id() {
+    let vault = temp_vault("registered-doc-kind");
     fs::write(
         vault.root.join("README.md"),
         "# Readme\n\n## History\n\nProse.\n",
@@ -332,36 +334,49 @@ fn a_registered_path_still_resolves_as_plain_markdown() {
     )
     .unwrap();
 
-    // `./README.md` is the explicit root path the read paths accept; a bare
-    // spelling reaches a register key only once the resolver's stem tier
-    // lands.
-    let target = resolve(&vault, "./README.md").unwrap();
-    let Target::PlainMarkdown { path } = &target else {
-        panic!(
-            "a registered path must resolve as plain Markdown before the resolver widens, not \
-             as `{}` ({target:?})",
-            target.kind().wire_name()
+    for reference in ["./README.md", "README", "README.md"] {
+        let target = resolve(&vault, reference).unwrap();
+        assert_eq!(
+            target.kind(),
+            TargetKind::ImportedDoc,
+            "`{reference}` is a doc, not plain Markdown ({target:?})"
         );
-    };
-    assert_eq!(target.kind(), TargetKind::PlainMarkdown);
-    assert_eq!(path.file_name().unwrap(), "README.md");
-    // The entry is live, so the assertion above is not passing because the
-    // register is empty.
-    assert!(target.protection_context(&vault).is_registered());
+        assert_eq!(target.identifier(), None, "`{reference}` has no id");
+        assert_eq!(
+            target.path().file_name().unwrap(),
+            "README.md",
+            "`{reference}` names the root file"
+        );
+        assert!(target.protection_context(&vault).is_registered());
+        // The doc surface serves it through the same precedence.
+        let by_doc = resolve_doc(&vault, reference).unwrap();
+        assert_eq!(by_doc.path(), target.path(), "`{reference}` on resolve_doc");
+    }
 
     // A default read serves the authored heading; the register adds no
     // compaction marker.
+    let target = resolve(&vault, "README").unwrap();
     let snapshot = Snapshot::read(&vault, &target).unwrap();
     let compact = snapshot.read_compact();
     assert!(compact.contains("## History\n\nProse."), "{compact}");
     assert!(!compact.contains("<!-- nask managed:"), "{compact}");
 
-    for reference in ["README", "README.md"] {
-        assert!(
-            matches!(resolve(&vault, reference), Err(TargetError::NotFound(_))),
-            "`{reference}` must not reach a root register key before the resolver's stem tier lands"
-        );
-    }
+    // The negative pin: an unregistered root file stays plain, and every
+    // doc surface refuses it by name.
+    fs::write(vault.root.join("NOTES.md"), "# Notes\n\nbody\n").unwrap();
+    let plain = resolve(&vault, "./NOTES.md").unwrap();
+    assert!(matches!(plain, Target::PlainMarkdown { .. }));
+    let error = resolve_doc(&vault, "./NOTES.md").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TargetError::WrongKind {
+                found: TargetKind::PlainMarkdown,
+                ..
+            }
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -788,22 +803,44 @@ fn duplicate_valid_ids_are_a_loud_ambiguity() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// A root-level file of the same name must not deny the doc surface the
-/// docs-relative interpretation of the same reference.
+/// A path is a path (D9 rule 1): the `./` form names the vault-root file
+/// and nothing else, while the docs-tree document keeps the bare name. One
+/// spelling never names two files, so the doc surface refuses the root
+/// file by name instead of silently serving the docs document.
 #[test]
-fn a_root_file_does_not_deny_the_docs_relative_dot_form() {
+fn the_dot_form_names_the_root_file_and_the_bare_name_the_doc() {
     let vault = temp_vault("root-readme");
     let doc = imported_doc(&vault, "Readme");
     let root_file = vault.root.join("readme.md");
     fs::write(&root_file, "# Root\n").unwrap();
 
-    for form in ["./readme.md", "./readme"] {
+    // The explicit path is the root file on the kind-agnostic surface, and
+    // the doc surface refuses it by name rather than answering the docs
+    // document under the same spelling.
+    let target = resolve(&vault, "./readme.md").unwrap();
+    assert_eq!(target.path(), &root_file);
+    let error = resolve_doc(&vault, "./readme.md").unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TargetError::WrongKind {
+                found: TargetKind::PlainMarkdown,
+                ..
+            }
+        ),
+        "the doc surface names the plain root target: {error}"
+    );
+
+    // The bare name is the docs-tree document, with or without its suffix.
+    for form in ["readme", "readme.md"] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &doc.path, "form {form:?}");
     }
-    // The kind-agnostic surface still serves the root file.
-    let target = resolve(&vault, "./readme.md").unwrap();
-    assert_eq!(target.path(), &root_file);
+    // `./<stem>` is a path, not a docs-relative name: no such root file.
+    assert!(matches!(
+        resolve(&vault, "./readme"),
+        Err(TargetError::NotFound(_))
+    ));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -935,22 +972,23 @@ fn a_doc_symlink_escaping_the_docs_tree_is_not_a_doc_target() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// An extension-less reference that names the docs tree is the same
-/// address with or without its `.md` suffix: `./<stem>` and the
-/// configured docs root spelling both resolve.
+/// The docs tree's suffix-less address stays: `docs/<stem>` and the bare
+/// stem resolve the document. A `./` path is a vault-root path and does
+/// not fall through to the docs tree — the reference names no file.
 #[test]
-fn extension_less_dot_prefixed_and_docs_root_stems_resolve() {
+fn docs_root_stem_forms_resolve_and_dot_paths_do_not_fall_through() {
     let vault = temp_vault("extensionless-docs-root");
     let created = imported_doc(&vault, "Hello World");
 
-    for form in [
-        "./hello-world",
-        "./hello-world.md",
-        "hello-world",
-        "docs/hello-world",
-    ] {
+    for form in ["hello-world", "docs/hello-world", "docs/hello-world.md"] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &created.path, "form {form:?}");
+    }
+    for form in ["./hello-world", "./hello-world.md"] {
+        assert!(
+            matches!(resolve_doc(&vault, form), Err(TargetError::NotFound(_))),
+            "form {form:?} is a path, not a docs-relative name"
+        );
     }
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -1022,16 +1060,20 @@ fn resolves_live_issue_by_full_slug_stem_like_show() {
     );
     assert_eq!(by_stem.path(), &expected);
 
-    // The `.md`-suffixed stem form: `show` accepts it, and `read` parity
-    // must extend to it as well.
+    // A suffix makes the spelling a file name (D9 rule 2): an id never
+    // carries one, so the suffixed slug is not an issue address. `show`
+    // keeps its own stem matcher; the unified read surface reserves the
+    // suffixed spelling for a file, and no file here carries that stem.
     let with_ext = format!("{full_stem}.md");
     assert_eq!(
         issue::find_issue_path(&vault, &with_ext).unwrap(),
         expected,
         "show accepts this form as well"
     );
-    let by_ext = resolve(&vault, &with_ext).unwrap();
-    assert_eq!(by_ext.path(), &expected);
+    assert!(
+        matches!(resolve(&vault, &with_ext), Err(TargetError::NotFound(_))),
+        "a suffixed slug is a file spelling, and no file carries it"
+    );
 }
 
 #[test]
@@ -1845,5 +1887,210 @@ fn register_membership_reads_every_spelling_of_one_key() {
     assert!(!registered_reference(&vault, "NOTES.md"));
     assert!(!registered_reference(&vault, "docs/README.md"));
 
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// D9: one name, one document. The bare name is one stem tier over
+// docs-tree documents and resolvable register keys at any depth; the path
+// is a path; a stale key and an unreachable key join no candidate set.
+// ---------------------------------------------------------------------------
+
+/// `README` and `README.md` are one name and produce the same answer — for
+/// a registered root file, a nested docs-tree document and a docs-root
+/// document alike.
+#[test]
+fn one_stem_tier_serves_registered_and_docs_tree_documents() {
+    let vault = temp_vault("one-stem-tier");
+    fs::create_dir_all(vault.docs_dir().join("guides")).unwrap();
+    fs::write(vault.root.join("README.md"), "# Readme\n\nbody\n").unwrap();
+    fs::write(
+        vault.docs_dir().join("guides/GUIDE.md"),
+        "# Guide\n\nbody\n",
+    )
+    .unwrap();
+    fs::write(vault.docs_dir().join("NOTES.md"), "# Notes\n\nbody\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    for (stem, expected) in [
+        ("README", vault.root.join("README.md")),
+        ("GUIDE", vault.docs_dir().join("guides/GUIDE.md")),
+        ("NOTES", vault.docs_dir().join("NOTES.md")),
+    ] {
+        let suffixed = format!("{stem}.md");
+        let bare = resolve(&vault, stem).unwrap();
+        let with_suffix = resolve(&vault, &suffixed).unwrap();
+        assert_eq!(bare.path(), with_suffix.path(), "stem {stem:?}");
+        assert_eq!(
+            bare.path(),
+            fs::canonicalize(&expected).unwrap(),
+            "stem {stem:?} names the file"
+        );
+        assert_eq!(
+            bare.kind(),
+            with_suffix.kind(),
+            "stem {stem:?} keeps one kind"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A root registered `README.md` beside `docs/guides/README.md` is one
+/// loud ambiguity under both bare spellings, naming both candidates; the
+/// path spellings are the escapes and name each file exactly.
+#[test]
+fn a_shared_stem_is_a_loud_ambiguity_naming_both_candidates() {
+    let vault = temp_vault("shared-stem");
+    fs::create_dir_all(vault.docs_dir().join("guides")).unwrap();
+    fs::write(vault.root.join("README.md"), "# Root readme\n\nbody\n").unwrap();
+    fs::write(
+        vault.docs_dir().join("guides/README.md"),
+        "# Nested readme\n\nbody\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    for spelling in ["README", "README.md"] {
+        let error = resolve(&vault, spelling).unwrap_err();
+        match &error {
+            TargetError::Ambiguous { candidates, .. } => {
+                assert_eq!(candidates.len(), 2, "{spelling}: {error}");
+                let rendered = error.to_string();
+                assert!(rendered.contains("README.md"), "{spelling}: {rendered}");
+                assert!(
+                    rendered.contains("guides"),
+                    "both candidates are named: {spelling}: {rendered}"
+                );
+            }
+            other => panic!("`{spelling}` must be a loud ambiguity, got {other:?}"),
+        }
+    }
+
+    // The escapes: each path names one file.
+    let root = resolve(&vault, "./README.md").unwrap();
+    assert_eq!(
+        root.path(),
+        fs::canonicalize(vault.root.join("README.md")).unwrap()
+    );
+    let nested = resolve(&vault, "docs/guides/README.md").unwrap();
+    assert_eq!(
+        nested.path(),
+        fs::canonicalize(vault.docs_dir().join("guides/README.md")).unwrap()
+    );
+    // A stale key is not a candidate: once the root file is gone the docs
+    // document owns the name again, with no ambiguity naming a file that
+    // does not exist.
+    fs::remove_file(vault.root.join("README.md")).unwrap();
+    let survivor = resolve(&vault, "README").unwrap();
+    assert_eq!(
+        survivor.path(),
+        fs::canonicalize(vault.docs_dir().join("guides/README.md")).unwrap(),
+        "the surviving docs document takes the name back"
+    );
+    assert!(matches!(
+        resolve(&vault, "./README.md"),
+        Err(TargetError::NotFound(_))
+    ));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A register key whose stem equals a live issue id: the id leg owns the
+/// bare spelling, so the file is reached by its `.md` name and by its
+/// path, and the bare stem is the issue.
+#[test]
+fn a_register_key_with_an_issue_id_stem_is_reached_by_its_file_spellings() {
+    let vault = temp_vault("id-collision");
+    let issue = nask_core::issue::create_issue(&vault, "Collision", None).unwrap();
+    let key = format!("{}.md", issue.id);
+    fs::write(vault.root.join(&key), "# Managed readme\n\nbody\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  {key}: raw\n"),
+    )
+    .unwrap();
+
+    for spelling in [key.clone(), format!("./{key}")] {
+        let file = resolve(&vault, &spelling).unwrap();
+        assert_eq!(file.kind(), TargetKind::ImportedDoc, "{spelling}");
+        assert_eq!(file.identifier(), None, "{spelling}");
+        assert_eq!(
+            file.path(),
+            fs::canonicalize(vault.root.join(&key)).unwrap()
+        );
+    }
+    let bare = resolve(&vault, &issue.id).unwrap();
+    assert_eq!(
+        bare.kind(),
+        TargetKind::LiveIssue,
+        "the bare stem is the issue"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A key under a symlinked directory names no resolvable file, so it joins
+/// no candidate set: the path still canonicalises to the real file, but it
+/// is plain Markdown — the register never reaches it through the link.
+#[cfg(unix)]
+#[test]
+fn a_register_key_with_a_symlinked_component_joins_no_candidate_set() {
+    let vault = temp_vault("register-symlink");
+    fs::create_dir_all(vault.root.join("real")).unwrap();
+    fs::write(vault.root.join("real/README.md"), "# Readme\n\nbody\n").unwrap();
+    if !symlink_or_skip(&vault.root.join("real"), &vault.root.join("linked")) {
+        return;
+    }
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  linked/README.md: raw\n"),
+    )
+    .unwrap();
+
+    let target = resolve(&vault, "./linked/README.md").unwrap();
+    assert_eq!(
+        target.kind(),
+        TargetKind::PlainMarkdown,
+        "a key through a symlinked component is not resolvable: {target:?}"
+    );
+    assert_eq!(
+        nask_core::target::resolvable_register_paths(&vault).len(),
+        0,
+        "a key through a symlinked component joins no candidate set"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An id never carries a file suffix: the suffixed spelling is a file name
+/// and does not reach the frontmatter-id rank.
+#[test]
+fn a_suffixed_id_is_a_file_spelling_not_an_id() {
+    let vault = temp_vault("suffixed-id");
+    let created = imported_doc(&vault, "Suffixed");
+    let id = created.field_str("id").unwrap();
+
+    let by_id = resolve(&vault, &id).unwrap();
+    assert_eq!(by_id.path(), &created.path, "the bare id addresses the doc");
+    assert!(
+        matches!(
+            resolve(&vault, &format!("{id}.md")),
+            Err(TargetError::NotFound(_))
+        ),
+        "the suffixed spelling does not resolve by id"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }

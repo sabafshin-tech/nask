@@ -1995,6 +1995,72 @@ pub fn managed_paths_register(text: &str) -> ManagedPaths {
     ManagedPaths { entries }
 }
 
+/// Whether the register key `key` is resolvable in `vault`: the file
+/// exists, is a regular file, and no component between it and the vault
+/// root is a symlink.
+///
+/// This is D9's membership rule, the one question a name resolution may
+/// ask about a register key. A stale key — a file that was deleted or
+/// moved — is the loader's finding to report and joins no candidate set:
+/// it cannot be the answer to a name, and it must not make a name
+/// ambiguous against a file nobody can open. The component walk is the
+/// same one the loader's symlink finding performs, so the loader and the
+/// resolver cannot disagree about which key names a file.
+#[must_use]
+pub fn managed_path_resolvable(vault: &Vault, key: &str) -> bool {
+    if !is_register_key(key) {
+        return false;
+    }
+    let text = fs::read_to_string(config_path(vault)).unwrap_or_default();
+    if managed_paths_register(&text).get(key).is_none() {
+        return false;
+    }
+    key_is_resolvable(vault, key)
+}
+
+/// The filesystem half of [`managed_path_resolvable`] for a key the
+/// caller already knows the register declares: the file exists, is a
+/// regular file, and no component between it and the vault root is a
+/// symlink.
+pub(crate) fn key_is_resolvable(vault: &Vault, key: &str) -> bool {
+    let components: Vec<&str> = key.split('/').collect();
+    let mut current = vault.root.clone();
+    for (index, component) in components.iter().enumerate() {
+        let last = index + 1 == components.len();
+        let exact = current.join(component);
+        let Ok(metadata) = fs::symlink_metadata(&exact) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() {
+            return false;
+        }
+        if last {
+            return metadata.is_file();
+        }
+        if !metadata.is_dir() {
+            return false;
+        }
+        current = exact;
+    }
+    false
+}
+
+/// The declared doc type of the register entry that names `path`, when
+/// the entry is resolvable. `None` for a path outside the register and
+/// for a stale entry alike: a stale key names no document, so it has no
+/// declared type to report.
+#[must_use]
+pub fn registered_declared_type(vault: &Vault, path: &Path) -> Option<String> {
+    let key = crate::target::register_key(vault, path)?;
+    if !managed_path_resolvable(vault, &key) {
+        return None;
+    }
+    let text = fs::read_to_string(config_path(vault)).unwrap_or_default();
+    managed_paths_register(&text)
+        .get(&key)
+        .map(|entry| entry.declared_type.clone())
+}
+
 /// Whether `key` is a vault-root-relative, `/`-separated `.md` path with
 /// no `./` prefix, no `..` component and no absolute form (no leading
 /// `/`, no drive prefix, no backslash separators).

@@ -13192,10 +13192,12 @@ fn doc_show_accepts_docs_prefixed_path() {
         .unwrap();
     assert!(create.status.success());
 
+    // A `./` path is vault-root-relative: the docs tree is named by its
+    // `docs/` path or its bare stem, never by a docs-relative dot form.
     for form in [
         "docs/hello-world.md",
         "./docs/hello-world.md",
-        "./hello-world.md",
+        "hello-world",
         "docs/hello-world",
     ] {
         let out = nask()
@@ -27037,10 +27039,10 @@ fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The typed issue delete acts on an issue id, so a register key whose
-/// stem is that id does not shadow it: the `./`-qualified spelling reaches
-/// the issue the operation would trash, and the register entry is left
-/// byte-identical.
+/// The typed issue delete acts on an issue id: the id leg owns the bare
+/// spelling, so the id trashes the issue, while a register key whose stem
+/// is that id claims the file spellings and refuses them by name. The
+/// registered file is byte-identical throughout.
 #[test]
 fn issue_delete_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
     let dir = temp_dir("issue-delete-register-collision");
@@ -27057,12 +27059,34 @@ fn issue_delete_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
     fs::write(&config_path, config).unwrap();
     let before = fs::read(dir.join(&key)).unwrap();
 
+    for spelling in [key.clone(), format!("./{key}")] {
+        let refused = nask()
+            .current_dir(&dir)
+            .args([
+                "issue",
+                "delete",
+                &spelling,
+                "--expect-version",
+                &cli_issue_version(&dir, &id),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success(),
+            "`{spelling}` names the register file, not the issue"
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("registered file"),
+            "`{spelling}` refuses by name: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
     let delete = nask()
         .current_dir(&dir)
         .args([
             "issue",
             "delete",
-            &format!("./{key}"),
+            &id,
             "--expect-version",
             &cli_issue_version(&dir, &id),
         ])
@@ -27070,7 +27094,7 @@ fn issue_delete_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
         .unwrap();
     assert!(
         delete.status.success(),
-        "the issue is the target: {}",
+        "the id is the target: {}",
         String::from_utf8_lossy(&delete.stderr)
     );
     assert!(

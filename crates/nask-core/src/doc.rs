@@ -124,6 +124,11 @@ pub enum DocError {
     /// never writes managed metadata into a repository-authored file.
     #[error("{0}")]
     RegisteredWrite(String),
+    /// An operation that would relocate a registered file is refused:
+    /// the register entry is the file's identity, so an operation that
+    /// computes a destination has no meaning on it.
+    #[error("{0}")]
+    RegisteredRelocation(String),
     /// The shared resolver could not name one document: the reference is
     /// ambiguous (two documents share a stem or an id) or it resolves to
     /// a target that is not a doc. The wrapped error carries every
@@ -919,6 +924,84 @@ fn refuse_registered(vault: &Vault, operation: &'static str, input: &str) -> Res
     Ok(())
 }
 
+/// The relocation operations a registered file is refused for. Each names
+/// the user-facing verb its refusal carries; the identity clause differs
+/// between a move into the docs tree (rename) and a group or category the
+/// file does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegisteredRelocation {
+    /// `doc rename`: the shipped destination is the docs tree.
+    Rename,
+    /// `doc group set`: a register entry's directory is its location.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the group operation has no dispatch site; the shared predicate is its single gate, so the arm is carried here"
+        )
+    )]
+    Group,
+    /// `doc category set`: a register entry has no category.
+    Category,
+}
+
+impl RegisteredRelocation {
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::Rename => "doc rename",
+            Self::Group => "doc group set",
+            Self::Category => "doc category set",
+        }
+    }
+
+    const fn identity(self) -> &'static str {
+        match self {
+            Self::Rename => {
+                "The file's identity is its register entry, so a rename would move it into \
+                 the docs tree and leave the entry naming nothing."
+            }
+            Self::Group | Self::Category => {
+                "A registered file has no category or group: its path is its identity, and its \
+                 directory is its location."
+            }
+        }
+    }
+}
+
+/// The membership-keyed refusal shared by every operation that would
+/// relocate a resolved doc: a register entry's path is its identity, so an
+/// operation that computes a destination — rename, group, category — is
+/// inadmissible on it, and the answer is the same before and after any
+/// version check. The caller resolves first, so an ambiguous reference
+/// surfaces as [`crate::target::TargetError::Ambiguous`] rather than being
+/// reported as registered.
+pub(crate) fn refuse_registered_relocation(
+    vault: &Vault,
+    operation: RegisteredRelocation,
+    target: &Target,
+) -> Result<(), DocError> {
+    if !target.protection_context(vault).is_registered() {
+        return Ok(());
+    }
+    Err(DocError::RegisteredRelocation(format!(
+        "{} does not apply to a registered file: {} is declared in managed_paths in nask.yaml. \
+         {} Move it with git, update its managed_paths key, and repair the links that named it.",
+        operation.verb(),
+        crate::graph::vault_relative_path(vault, target.path()),
+        operation.identity(),
+    )))
+}
+
+/// The resolved target a doc-side operation acts on, so the shared
+/// register predicate can answer from the resolved document rather than a
+/// second resolution.
+fn doc_target(doc: &Doc) -> Target {
+    Target::ImportedDoc {
+        path: doc.path.clone(),
+        id: doc.field_str("id"),
+    }
+}
+
 /// Soft-delete a doc: move it to `<docs_dir>/.trash/`.
 ///
 /// Returns the destination path. The move holds the trash directory's
@@ -1124,20 +1207,28 @@ pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError>
     match restore_doc_inner(vault, id_or_stem) {
         // A register key has no trash record by construction (the entry
         // cannot be trashed), so a genuine miss on one names the register
-        // rather than the empty trash. A trashed docs-tree file with the
-        // same stem still restores: the scan's success wins over the
-        // register. An ambiguous scan keeps its candidate list — the
-        // register clause answers a reference the scan placed nowhere, not
-        // one it placed twice.
-        Err(RestoreMiss::NoMatch(_)) if crate::target::registered_reference(vault, id_or_stem) => {
-            Err(DocError::Registered {
-                operation: "restore",
-                path: id_or_stem.to_string(),
-            })
+        // rather than the empty trash. The doc family decides: the bare
+        // spelling resolves a registered file once the resolver names it,
+        // and an explicit path spelling still falls back to the raw key. A
+        // trashed docs-tree file with the same stem still restores: the
+        // scan's success wins over the register. An ambiguous scan keeps
+        // its candidate list — the register clause answers a reference the
+        // scan placed nowhere, not one it placed twice.
+        Err(RestoreMiss::NoMatch(message)) => {
+            let names_register = match crate::target::resolve_doc(vault, id_or_stem) {
+                Ok(target) => target.protection_context(vault).is_registered(),
+                Err(_) => crate::target::registered_reference(vault, id_or_stem),
+            };
+            if names_register {
+                Err(DocError::Registered {
+                    operation: "restore",
+                    path: id_or_stem.to_string(),
+                })
+            } else {
+                Err(DocError::NotFound(message))
+            }
         }
-        Err(RestoreMiss::NoMatch(message) | RestoreMiss::Ambiguous(message)) => {
-            Err(DocError::NotFound(message))
-        }
+        Err(RestoreMiss::Ambiguous(message)) => Err(DocError::NotFound(message)),
         Err(RestoreMiss::Failed(error)) => Err(error),
         Ok(path) => Ok(path),
     }
@@ -2340,6 +2431,10 @@ pub fn set_doc_category(
     category: &str,
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
+    // A registered file has no category: its path is its identity, and a
+    // category move would relocate it on the strength of a field it does
+    // not carry. Refused before the type check and before any write.
+    refuse_registered_relocation(vault, RegisteredRelocation::Category, &doc_target(&doc))?;
     let doc_type = doc.field_str("type").unwrap_or_default();
     if doc_type != "research-note" {
         return Err(DocError::CategoryType(doc_type));
@@ -2517,6 +2612,10 @@ fn set_doc_category_checked_inner(
     plan: Option<InboundPlan>,
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
+    // The register refusal is inadmissibility, not staleness: it answers
+    // before the caller's token is even looked at, and before the
+    // research-note check the type gate performs.
+    refuse_registered_relocation(vault, RegisteredRelocation::Category, &doc_target(&doc))?;
     validate_version(&doc, expected_version)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
@@ -2690,6 +2789,13 @@ pub fn doc_rename_checked(
     // Resolution is the shared precedence, so a duplicate stem is a loud
     // ambiguity here rather than a rename of whichever file sorted first.
     let current = read_doc(vault, id_or_path)?;
+    // The gate that rides the widening: the shipped destination is
+    // `docs/<stem>.md`, so a rename of a registered file would move the
+    // repository file into the docs tree and leave its register entry
+    // naming nothing. Refused against the RESOLVED target (an ambiguous
+    // reference has already surfaced as an ambiguity), before the
+    // version check: an inadmissible target is never reported stale.
+    refuse_registered_relocation(vault, RegisteredRelocation::Rename, &doc_target(&current))?;
     if expected_version.is_empty() {
         return Err(DocError::Precondition(
             crate::mutation::PreconditionError::required(id_or_path),
@@ -4266,7 +4372,75 @@ mod tests {
         reason = "tests exercise failure paths and unwrap freely"
     )]
 
-    use super::{inbound_rewrite_span, trashed_base_stem};
+    use super::{
+        RegisteredRelocation, inbound_rewrite_span, refuse_registered_relocation, trashed_base_stem,
+    };
+
+    /// The shared relocation predicate is membership-keyed, not kind-keyed:
+    /// every operation that would compute a destination for a registered
+    /// file is refused in user terms, while the same kinds outside the
+    /// register pass. The pins are the clauses a caller reads: the verb,
+    /// the register, the identity reason and the remedy — and no band
+    /// letter or tracker id.
+    #[test]
+    fn registered_relocation_refusals_are_membership_keyed() {
+        use crate::target::Target;
+
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-relocation-refusal-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = crate::vault::Vault::init(&dir, "TEST").unwrap();
+        std::fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            format!("{config}managed_paths:\n  README.md: raw\n"),
+        )
+        .unwrap();
+
+        let registered = Target::ImportedDoc {
+            path: vault.root.join("README.md"),
+            id: None,
+        };
+        for operation in [
+            RegisteredRelocation::Rename,
+            RegisteredRelocation::Group,
+            RegisteredRelocation::Category,
+        ] {
+            let message = refuse_registered_relocation(&vault, operation, &registered)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains(operation.verb()), "{message}");
+            assert!(message.contains("managed_paths"), "{message}");
+            assert!(message.contains("README.md"), "{message}");
+            assert!(
+                message.contains("Move it with git, update its managed_paths key"),
+                "{message}"
+            );
+            assert!(!message.contains("A1b"), "no band letter: {message}");
+            assert!(!message.contains("NASK-"), "no tracker id: {message}");
+        }
+
+        let docs_doc = Target::ImportedDoc {
+            path: vault.docs_dir().join("a.md"),
+            id: Some("NASK-aaaaaa".to_string()),
+        };
+        for operation in [
+            RegisteredRelocation::Rename,
+            RegisteredRelocation::Group,
+            RegisteredRelocation::Category,
+        ] {
+            assert!(
+                refuse_registered_relocation(&vault, operation, &docs_doc).is_ok(),
+                "a docs-tree document is not refused"
+            );
+        }
+        std::fs::remove_dir_all(&vault.root).ok();
+    }
 
     /// The inbound-rewrite scope follows the target's protection context:
     /// a register entry is a doc kind that owns no managed span, so a

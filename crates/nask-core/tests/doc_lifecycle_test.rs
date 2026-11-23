@@ -689,11 +689,15 @@ fn read_doc_accepts_dot_docs_prefixed_path() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A `./` spelling is a vault-root path, not a docs-relative name: the
+/// docs tree is named by its bare stem or its `docs/` path.
 #[test]
-fn read_doc_accepts_dot_prefixed_relative_path() {
+fn read_doc_refuses_a_dot_path_that_names_no_root_file() {
     let vault = init_vault("dot-relative");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let doc = doc::read_doc(&vault, "./hello-world.md").unwrap();
+    let error = doc::read_doc(&vault, "./hello-world.md").unwrap_err();
+    assert!(matches!(error, DocError::NotFound(_)), "{error}");
+    let doc = doc::read_doc(&vault, "docs/hello-world.md").unwrap();
     assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -4216,33 +4220,30 @@ fn registered_target_refuses_delete_and_restore_naming_the_register() {
     )
     .unwrap();
 
-    // An absent version token must not mask the register refusal: the
-    // operation is inadmissible, not stale.
-    let error = doc::delete_doc_checked(&vault, "./README.md", "").unwrap_err();
-    assert!(
-        error.to_string().contains("registered file"),
-        "delete names the register: {error}"
-    );
-    let error = doc::delete_doc(&vault, "README.md").unwrap_err();
-    assert!(
-        error.to_string().contains("registered file"),
-        "the tokenless seam names the register too: {error}"
-    );
+    // Every spelling names the same register entry: the bare stem, the
+    // `.md` name and the explicit path. An absent version token must not
+    // mask the refusal — the operation is inadmissible, not stale.
+    for spelling in ["README", "README.md", "./README.md"] {
+        let error = doc::delete_doc_checked(&vault, spelling, "").unwrap_err();
+        assert!(
+            error.to_string().contains("registered file"),
+            "delete {spelling:?} names the register: {error}"
+        );
+        let error = doc::delete_doc(&vault, spelling).unwrap_err();
+        assert!(
+            error.to_string().contains("registered file"),
+            "the tokenless seam names the register for {spelling:?}: {error}"
+        );
+        let error = doc::restore_doc(&vault, spelling).unwrap_err();
+        assert!(
+            error.to_string().contains("registered file"),
+            "restore {spelling:?} names the register: {error}"
+        );
+    }
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         before,
-        "delete left the file byte-identical"
-    );
-
-    let error = doc::restore_doc(&vault, "README.md").unwrap_err();
-    assert!(
-        error.to_string().contains("registered file"),
-        "restore names the register: {error}"
-    );
-    let error = doc::restore_doc(&vault, "./README.md").unwrap_err();
-    assert!(
-        error.to_string().contains("registered file"),
-        "restore reads the `./` spelling as the same key: {error}"
+        "delete and restore left the file byte-identical"
     );
     assert!(path.is_file(), "the file is still in place");
     assert_eq!(
@@ -4290,14 +4291,15 @@ fn importing_a_register_key_reports_already_managed() {
     );
 }
 
-/// The register never shadows an address the resolver serves. A bare name
-/// that addresses a docs-tree document keeps addressing it in a vault that
-/// also declares a root `README.md`: `delete` removes the docs-tree file,
-/// and `restore` brings it back — the register's stem does not deny the
-/// document its own name.
+/// One shared stem is one loud ambiguity, and the path spellings are the
+/// escapes. A docs-tree `README.md` beside a registered root `README.md`
+/// makes the bare name — with or without its suffix — ambiguous, while
+/// `docs/README.md` names the docs document (delete removes it, restore
+/// brings it back) and `./README.md` names the register entry (delete
+/// refuses it). The registered file is byte-identical throughout.
 #[test]
-fn a_register_key_does_not_shadow_a_docs_tree_stem() {
-    let vault = init_vault("register-no-shadowing");
+fn a_shared_register_stem_is_ambiguous_and_the_paths_are_the_escapes() {
+    let vault = init_vault("register-shared-stem");
     fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
     let config_path = vault.root.join(".nask/nask.yaml");
     let config = fs::read_to_string(&config_path).unwrap();
@@ -4312,7 +4314,19 @@ fn a_register_key_does_not_shadow_a_docs_tree_stem() {
     let nested = vault.docs_dir().join("README.md");
     fs::rename(&created.path, &nested).unwrap();
 
-    let destination = doc::delete_doc(&vault, "README.md").unwrap();
+    for spelling in ["README", "README.md"] {
+        let error = doc::read_doc(&vault, spelling).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("ambiguous"),
+            "`{spelling}` is one loud ambiguity: {message}"
+        );
+        assert!(message.contains("README.md"), "{message}");
+    }
+
+    // The docs document is named by its path: delete removes it from the
+    // docs tree and restore brings it back.
+    let destination = doc::delete_doc(&vault, "docs/README.md").unwrap();
     assert!(
         destination.starts_with(vault.docs_dir().join(".trash")),
         "the docs-tree document is the one deleted: {}",
@@ -4323,10 +4337,15 @@ fn a_register_key_does_not_shadow_a_docs_tree_stem() {
         vault.root.join("README.md").is_file(),
         "the registered file is untouched"
     );
-
     let restored = doc::restore_doc(&vault, "README.md").unwrap();
     assert_eq!(restored, nested, "the docs-tree file comes back");
-    assert!(nested.is_file());
+
+    // The register entry is named by its path, and the delete refuses it.
+    let error = doc::delete_doc(&vault, "./README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the root path names the register: {error}"
+    );
     assert!(vault.root.join("README.md").is_file());
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -4406,5 +4425,177 @@ fn a_register_key_whose_stem_is_a_live_issue_id_still_refuses_delete() {
         before,
         "delete left the file byte-identical"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The relocation gates ride the widening: the merge that makes a registered
+// file reachable as a doc also refuses every operation whose shipped
+// destination would move it into the docs tree.
+// ---------------------------------------------------------------------------
+
+/// `doc rename` on a single hand-written registered target is refused
+/// against the resolved target, before the version gate: the file's
+/// identity is its register entry, a rename would move it into the docs
+/// tree and leave the entry naming nothing, and the remedy is stated in
+/// user terms. The path and the bytes are unchanged.
+#[test]
+fn a_registered_target_refuses_rename_naming_the_register_and_the_remedy() {
+    let vault = init_vault("registered-rename");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let current = doc::read_doc(&vault, "README.md").unwrap();
+    let version = current.version();
+    for token in ["", version.as_str()] {
+        let error =
+            doc::doc_rename_checked(&vault, "README.md", "contributing", token).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("doc rename does not apply to a registered file"),
+            "{message}"
+        );
+        assert!(message.contains("README.md"), "{message}");
+        assert!(message.contains("managed_paths"), "{message}");
+        assert!(
+            message.contains("identity is its register entry"),
+            "the reason is stated: {message}"
+        );
+        assert!(
+            message.contains("move it into the docs tree and leave the entry naming nothing"),
+            "{message}"
+        );
+        assert!(
+            message
+                .contains("Move it with git, update its managed_paths key, and repair the links"),
+            "the interim remedy is stated: {message}"
+        );
+        assert!(!message.contains("A1b"), "no band letter: {message}");
+        assert!(!message.contains("A4"), "no band letter: {message}");
+        assert!(!message.contains("NASK-"), "no tracker id: {message}");
+    }
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the refused rename left the file byte-identical"
+    );
+    assert!(path.is_file());
+    assert!(
+        !vault.docs_dir().join("contributing.md").exists(),
+        "nothing landed in the docs tree"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `doc category set` refuses a registered target by membership, ahead of
+/// the version gate and ahead of the research-note check: a registered
+/// file has no category or group, and its location is its identity.
+#[test]
+fn a_registered_target_refuses_category_moves_before_the_type_check() {
+    let vault = init_vault("registered-category");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    for spelling in ["README", "README.md", "./README.md"] {
+        let error = doc::set_doc_category(&vault, spelling, "projects").unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("doc category set does not apply to a registered file"),
+            "{spelling}: {message}"
+        );
+        assert!(message.contains("no category or group"), "{message}");
+        assert!(message.contains("its path is its identity"), "{message}");
+        assert!(
+            !message.contains("research-note"),
+            "the type check did not run: {message}"
+        );
+    }
+    let error = doc::set_doc_category_checked(&vault, "README.md", "", "projects").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the checked seam refuses before the version gate: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the refused move left the file byte-identical"
+    );
+    assert!(path.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The nested collision errors on every write surface without touching
+/// either file: the bare spellings are one loud ambiguity, so `edit` and
+/// `doc rename` refuse before writing or moving anything.
+#[test]
+fn a_collision_refuses_edit_and_rename_without_touching_either_file() {
+    let vault = init_vault("registered-collision-writes");
+    let root = vault.root.join("README.md");
+    fs::create_dir_all(vault.docs_dir().join("guides")).unwrap();
+    let nested = vault.docs_dir().join("guides/README.md");
+    fs::write(&root, "# Root readme\n\nRoot prose.\n").unwrap();
+    fs::write(&nested, "# Nested readme\n\nNested prose.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+    let root_before = fs::read_to_string(&root).unwrap();
+    let nested_before = fs::read_to_string(&nested).unwrap();
+
+    for spelling in ["README", "README.md"] {
+        let error = doc::doc_rename_checked(&vault, spelling, "contributing", "")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("ambiguous"),
+            "rename {spelling:?} errors on the pair: {error}"
+        );
+        assert!(
+            error.contains("guides"),
+            "the ambiguity names the nested candidate: {error}"
+        );
+
+        let error = nask_core::unified::edit(
+            &vault,
+            &nask_core::unified::UnifiedEditRequest {
+                target: spelling.to_string(),
+                version: String::new(),
+                operations: vec![nask_core::unified::UnifiedEditOp::section(
+                    vec!["Readme".to_string(), "Body".to_string()],
+                    "## Body\n\nreplacement\n",
+                )],
+                dry_run: false,
+                include_text: false,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("ambiguous"),
+            "edit {spelling:?} errors on the pair: {error}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&root).unwrap(), root_before);
+    assert_eq!(fs::read_to_string(&nested).unwrap(), nested_before);
+    assert!(!vault.docs_dir().join("contributing.md").exists());
     fs::remove_dir_all(&vault.root).ok();
 }

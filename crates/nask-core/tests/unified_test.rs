@@ -7152,37 +7152,41 @@ fn registered_target_refuses_every_frontmatter_op_naming_the_register() {
         }),
     ];
 
-    for op in ops {
-        let tag = op.tag();
-        // The empty token proves the refusal precedes the version gate:
-        // the operation is inadmissible, not stale.
-        let error = unified::edit_elements(
-            &vault,
-            "./README.md",
-            "",
-            std::slice::from_ref(&op),
-            false,
-            false,
-        )
-        .unwrap_err();
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("registered file"),
-            "{tag} names the register: {rendered}"
-        );
-        assert!(
-            rendered.contains("managed_paths"),
-            "{tag} names the register the entry is declared in: {rendered}"
-        );
-        assert!(
-            !rendered.contains("plain Markdown"),
-            "{tag} no longer refuses by kind: {rendered}"
-        );
-        assert_eq!(
-            fs::read_to_string(vault.root.join("README.md")).unwrap(),
-            before,
-            "{tag} left the file byte-identical"
-        );
+    // Every spelling names the same register entry now that the resolver
+    // is live: the bare stem, the `.md` name and the explicit path.
+    for reference in ["README", "README.md", "./README.md"] {
+        for op in &ops {
+            let tag = op.tag();
+            // The empty token proves the refusal precedes the version gate:
+            // the operation is inadmissible, not stale.
+            let error = unified::edit_elements(
+                &vault,
+                reference,
+                "",
+                std::slice::from_ref(op),
+                false,
+                false,
+            )
+            .unwrap_err();
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains("registered file"),
+                "{tag} for {reference:?} names the register: {rendered}"
+            );
+            assert!(
+                rendered.contains("managed_paths"),
+                "{tag} for {reference:?} names the register the entry is declared in: {rendered}"
+            );
+            assert!(
+                !rendered.contains("plain Markdown"),
+                "{tag} for {reference:?} no longer refuses by kind: {rendered}"
+            );
+            assert_eq!(
+                fs::read_to_string(vault.root.join("README.md")).unwrap(),
+                before,
+                "{tag} for {reference:?} left the file byte-identical"
+            );
+        }
     }
 }
 
@@ -7273,29 +7277,31 @@ fn registered_target_serves_an_empty_comment_thread_and_refuses_comment_writes()
     );
 
     let read = unified::read(&vault, "./README.md", UnifiedReadOptions::default()).unwrap();
-    let listed = unified::comments(
-        &vault,
-        "./README.md",
-        CommentOp::List,
-        None,
-        None,
-        None,
-        None,
-        None,
-        0,
-    )
-    .expect("a registered target serves the comment listing");
-    assert!(
-        listed.comments.is_empty(),
-        "the authored heading is not a thread: {:?}",
-        listed.comments
-    );
-    assert_eq!(listed.total, Some(0));
-    assert!(!listed.changed);
-    assert_eq!(
-        listed.version, read.version,
-        "the empty thread still carries the file's current version token"
-    );
+    for reference in ["README", "README.md", "./README.md"] {
+        let listed = unified::comments(
+            &vault,
+            reference,
+            CommentOp::List,
+            None,
+            None,
+            None,
+            None,
+            None,
+            0,
+        )
+        .expect("a registered target serves the comment listing");
+        assert!(
+            listed.comments.is_empty(),
+            "{reference:?}: the authored heading is not a thread: {:?}",
+            listed.comments
+        );
+        assert_eq!(listed.total, Some(0));
+        assert!(!listed.changed);
+        assert_eq!(
+            listed.version, read.version,
+            "{reference:?}: the empty thread still carries the file's current version token"
+        );
+    }
 
     let shown = unified::comments(
         &vault,
@@ -7314,35 +7320,193 @@ fn registered_target_serves_an_empty_comment_thread_and_refuses_comment_writes()
         "show reports the id it could not find: {shown}"
     );
 
-    for (op, comment_id, body) in [
-        (CommentOp::Add, None, Some("a comment")),
-        (
-            CommentOp::Update,
-            Some("comment-c1"),
-            Some("replacement body"),
-        ),
-    ] {
-        let error = unified::comments(
-            &vault,
-            "./README.md",
-            op,
-            comment_id,
-            body,
-            None,
-            None,
-            None,
-            0,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            error.contains("registered file"),
-            "{op:?} names the register: {error}"
-        );
+    for reference in ["README", "README.md", "./README.md"] {
+        for (op, comment_id, body) in [
+            (CommentOp::Add, None, Some("a comment")),
+            (
+                CommentOp::Update,
+                Some("comment-c1"),
+                Some("replacement body"),
+            ),
+        ] {
+            let error =
+                unified::comments(&vault, reference, op, comment_id, body, None, None, None, 0)
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                error.contains("registered file"),
+                "{op:?} for {reference:?} names the register: {error}"
+            );
+            assert_eq!(
+                fs::read_to_string(vault.root.join("README.md")).unwrap(),
+                before,
+                "{op:?} for {reference:?} left the file byte-identical"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The end-to-end register pin: a hand-written registered README is a doc on
+// every surface, and its managed-titled headings are ordinary content. The
+// fixture is resolved through the public entry (`target::resolve`), never a
+// hand-built `Target`, so a kind-keyed resolver or a kind-keyed protection
+// seam fails this test.
+// ---------------------------------------------------------------------------
+
+const REGISTERED_README_PIN: &str = "# Readme\n\nIntro prose.\n\n## History\n\nAuthored history prose.\n\n## Comments\n\nAuthored comment prose.\n\n## Related\n\n- [Example](https://example.com)\n";
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end pin over one fixture: the resolved read, the three authored-section edits, the related add and the negative half are one sequential story; splitting it would re-create the vault per half and lose the shared state"
+)]
+#[test]
+fn a_registered_readme_serves_its_authored_sections_end_to_end() {
+    let vault = temp_vault("registered-e2e");
+    let path = vault.root.join("README.md");
+    let _ = register_readme(&vault, REGISTERED_README_PIN);
+
+    // The bare name and the `.md` name are one stem tier; the explicit
+    // path goes through the classifier. All three name the root registered
+    // file as a doc — never plain.
+    for spelling in ["README", "README.md", "./README.md"] {
+        let target = nask_core::target::resolve(&vault, spelling).unwrap();
+        assert_eq!(target.kind(), TargetKind::ImportedDoc, "{spelling}");
+        assert_eq!(target.identifier(), None, "{spelling}");
         assert_eq!(
-            fs::read_to_string(vault.root.join("README.md")).unwrap(),
-            before,
-            "{op:?} left the file byte-identical"
+            target.path(),
+            fs::canonicalize(&path).unwrap(),
+            "{spelling}"
         );
     }
+
+    // The snapshot's protected set is empty: nothing on the file is nask's.
+    let resolved = nask_core::target::resolve(&vault, "README").unwrap();
+    let snapshot = nask_core::edit_batch::Snapshot::read(&vault, &resolved).unwrap();
+    assert!(
+        snapshot.protected_ranges().is_empty(),
+        "a registered target owns no protected range: {:?}",
+        snapshot.protected_ranges()
+    );
+
+    // A default read shows every authored heading, hides nothing and
+    // carries no managed marker.
+    let read = unified::read(&vault, "README", UnifiedReadOptions::default()).unwrap();
+    assert_eq!(read.target, TargetKind::ImportedDoc);
+    assert!(read.read.hidden.is_empty(), "{:?}", read.read.hidden);
+    assert_eq!(read.read.hidden_hint, None);
+    for heading in ["## History", "## Comments", "## Related"] {
+        let line = read
+            .read
+            .lines
+            .iter()
+            .find(|line| line.text == heading)
+            .unwrap_or_else(|| panic!("`{heading}` is served: {:?}", read.read.lines));
+        assert!(!line.protected, "`{heading}` is ordinary content");
+    }
+    assert!(
+        !read
+            .read
+            .lines
+            .iter()
+            .any(|line| line.text.contains("nask managed")),
+        "no compaction marker is written into the payload"
+    );
+    assert!(
+        read.read
+            .lines
+            .iter()
+            .any(|line| line.text == "Authored comment prose."),
+        "the authored comment prose is served"
+    );
+
+    // An edit into each authored managed-titled section succeeds and
+    // changes the body. Persistence appends no auto History entry and
+    // folds no tail: the authored section stays the only `## History`.
+    for (heading, replacement) in [
+        ("History", "## History\n\nRevised history prose.\n"),
+        ("Comments", "## Comments\n\nRevised comment prose.\n"),
+        (
+            "Related",
+            "## Related\n\n- [Example](https://example.com)\n- [Rust](https://rust-lang.org)\n",
+        ),
+    ] {
+        let current = nask_core::target::resolve(&vault, "README").unwrap();
+        let read = nask_core::edit_batch::Snapshot::read(&vault, &current).unwrap();
+        let version = read.version().to_string();
+        let request = nask_core::unified::UnifiedEditRequest {
+            target: "README".to_string(),
+            version,
+            operations: vec![UnifiedEditOp::section(
+                vec!["Readme".to_string(), heading.to_string()],
+                replacement,
+            )],
+            dry_run: false,
+            include_text: false,
+        };
+        let result = unified::edit(&vault, &request)
+            .unwrap_or_else(|error| panic!("a registered `## {heading}` edit is served: {error}"));
+        assert!(result.changed, "`## {heading}` changed");
+        assert_eq!(result.history_entry, None, "no auto History entry");
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("## History").count(), 1, "{text}");
+    assert!(
+        !text.contains("<details>"),
+        "no managed tail was folded: {text}"
+    );
+    assert!(text.contains("Revised history prose."), "{text}");
+    assert!(text.contains("Revised comment prose."), "{text}");
+    assert!(text.contains("[Rust](https://rust-lang.org)"), "{text}");
+
+    // `related_add` appends inside the authored `## Related` and the bytes
+    // still parse.
+    let current = nask_core::target::resolve(&vault, "README").unwrap();
+    let read = nask_core::edit_batch::Snapshot::read(&vault, &current).unwrap();
+    let version = read.version().to_string();
+    let id = current.path().display().to_string();
+    nask_core::links::doc_related_add(
+        &vault,
+        &id,
+        nask_core::links::RelatedKind::Uri,
+        "https://example.org",
+        None,
+        &version,
+    )
+    .expect("related_add is served on a registered target");
+    let text = fs::read_to_string(&path).unwrap();
+    let related = text.find("## Related").expect("Related");
+    let entry = text
+        .find("https://example.org")
+        .expect("the new related entry");
+    assert!(
+        related < entry,
+        "the entry appends inside the authored section: {text}"
+    );
+    assert!(
+        nask_core::parse::Document::parse(&text).is_ok(),
+        "the written bytes still parse"
+    );
+
+    // The negative half: an unregistered root file stays plain and every
+    // doc surface refuses it by name.
+    fs::write(vault.root.join("NOTES.md"), REGISTERED_README_PIN).unwrap();
+    let plain = nask_core::target::resolve(&vault, "./NOTES.md").unwrap();
+    assert_eq!(plain.kind(), TargetKind::PlainMarkdown);
+    assert!(nask_core::target::resolve_doc(&vault, "./NOTES.md").is_err());
+    assert!(nask_core::doc::read_doc(&vault, "./NOTES.md").is_err());
+    let error = unified::read_view(
+        &vault,
+        "./NOTES.md",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the meta view serves doc and live issue targets")
+            && error.to_string().contains("PlainMarkdown"),
+        "the meta view refuses the plain target by name: {error}"
+    );
 }

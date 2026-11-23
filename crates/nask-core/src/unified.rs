@@ -1667,12 +1667,17 @@ pub struct ReadCommitsResult {
 /// research-notes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocMetaResult {
-    /// Frontmatter `id`.
-    pub id: String,
+    /// Frontmatter `id`; absent for a register entry, whose identity is
+    /// its register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Absolute file path.
     pub path: String,
-    /// Frontmatter `type`.
+    /// The declared doc type: the frontmatter `type`, or the register
+    /// entry's declared type for a registered file.
     pub doc_type: String,
+    /// Where the metadata lives: `frontmatter` or `register`.
+    pub source: MetaSource,
     /// The display title (frontmatter `title`, first body H1, file
     /// stem).
     pub title: String,
@@ -1687,6 +1692,18 @@ pub struct DocMetaResult {
     pub fields: Vec<DocFrontmatterEntry>,
     /// SHA-256 version token of the doc's current bytes.
     pub version: String,
+}
+
+/// Where a [`DocMetaResult`]'s metadata comes from: the file's own
+/// frontmatter, or the vault's `managed_paths:` register entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetaSource {
+    /// The file carries its metadata in a frontmatter block.
+    Frontmatter,
+    /// The register entry carries the file's identity and declared type;
+    /// the file has no frontmatter.
+    Register,
 }
 
 /// One frontmatter field of the [`DocMetaResult`] inventory: the key and
@@ -2179,7 +2196,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            meta_view(&target).map(ReadViewResult::Meta)
+            meta_view(vault, &target).map(ReadViewResult::Meta)
         }
         ReadView::Section => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2332,9 +2349,30 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
 /// The caller passes the already-resolved target, so the kind branch
 /// rides the gate's resolution instead of resolving the reference a
 /// second time.
-fn meta_view(target: &Target) -> Result<DocMetaResult, ReadViewError> {
+///
+/// A registered target reports `source: register`: its declared type is
+/// the register entry's, it has no frontmatter id, and its field
+/// inventory is empty. The view never presents a register entry as a
+/// frontmatter document.
+fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResult, ReadViewError> {
     if let Target::LiveIssue { path, .. } = target {
         return issue_meta_view(path);
+    }
+    if target.protection_context(vault).is_registered() {
+        let doc = crate::doc::read_doc_at(target.path())?;
+        let declared_type = crate::config::registered_declared_type(vault, target.path())
+            .unwrap_or_else(|| "raw".to_string());
+        return Ok(DocMetaResult {
+            id: None,
+            path: doc.path.display().to_string(),
+            doc_type: declared_type,
+            title: crate::doc::display_title(&doc),
+            status: None,
+            category: None,
+            fields: Vec::new(),
+            version: doc.version(),
+            source: MetaSource::Register,
+        });
     }
     let doc = crate::doc::read_doc_at(target.path())?;
     let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".into());
@@ -2359,9 +2397,10 @@ fn meta_view(target: &Target) -> Result<DocMetaResult, ReadViewError> {
         })
         .unwrap_or_default();
     Ok(DocMetaResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: doc.field_str("id"),
         path: doc.path.display().to_string(),
         doc_type,
+        source: MetaSource::Frontmatter,
         title: crate::doc::display_title(&doc),
         status: doc.field_str("status"),
         category,
@@ -2381,9 +2420,10 @@ fn issue_meta_view(path: &std::path::Path) -> Result<DocMetaResult, ReadViewErro
     let fields = issue_frontmatter_fields(&text)?;
     let version = issue.version();
     Ok(DocMetaResult {
-        id: issue.id,
+        id: Some(issue.id),
         path: path.display().to_string(),
         doc_type: issue.r#type,
+        source: MetaSource::Frontmatter,
         title: issue.title,
         status: Some(issue.status.to_string()),
         category: None,
