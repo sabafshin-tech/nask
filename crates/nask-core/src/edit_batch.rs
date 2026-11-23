@@ -76,6 +76,11 @@ pub struct Snapshot {
     sections: Vec<SnapshotSection>,
     protected_ranges: Vec<ProtectedRange>,
     frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
+    /// The doc type the read surface serves for this target: the register
+    /// entry's declared type for a registered file, else the frontmatter
+    /// `type`. Resolved when the snapshot is built, so every read of it
+    /// attributes the same type.
+    named_type: Option<String>,
 }
 
 impl Snapshot {
@@ -84,7 +89,9 @@ impl Snapshot {
     /// This constructor is useful for callers that already hold source bytes
     /// and have no vault to consult. It answers with an unregistered
     /// context because it cannot read the register; use [`Snapshot::read`]
-    /// when the target's register membership is in hand.
+    /// when the target's register membership is in hand. The doc type it
+    /// serves is therefore the text's own frontmatter `type` — without the
+    /// vault a register entry's declared type is unknown.
     /// For an archived issue, `text` is the issue's markdown form (the
     /// record rendered as an issue document); the target's path stays the
     /// archive JSONL path.
@@ -99,7 +106,14 @@ impl Snapshot {
         let protected_ranges = crate::target::protected_ranges(text, context)
             .map_err(|error| SnapshotError::Source(error.to_string()))?;
         let frontmatter_classes = static_frontmatter_classes(text, target.kind())?;
-        Self::build(target, context, text, protected_ranges, frontmatter_classes)
+        Self::build(
+            target,
+            context,
+            text,
+            protected_ranges,
+            frontmatter_classes,
+            frontmatter_str(text, "type"),
+        )
     }
 
     /// Read a target from disk and build its versioned snapshot.
@@ -151,12 +165,18 @@ impl Snapshot {
             crate::target::protected_ranges_in(vault, &safe_target, context, &text)
                 .map_err(|error| SnapshotError::Source(error.to_string()))?;
         let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)?;
+        let named_type = crate::doc::named_type_at(
+            vault,
+            safe_target.path(),
+            frontmatter_str(&text, "type").as_deref(),
+        );
         Self::build(
             safe_target,
             context,
             &text,
             protected_ranges,
             frontmatter_classes,
+            named_type,
         )
     }
 
@@ -316,6 +336,7 @@ impl Snapshot {
         text: &str,
         protected_ranges: Vec<ProtectedRange>,
         frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
+        named_type: Option<String>,
     ) -> Result<Self, SnapshotError> {
         let body_start = parse::parse_frontmatter(text)
             .map_err(|error| SnapshotError::Source(error.to_string()))?
@@ -325,7 +346,7 @@ impl Snapshot {
             body_start,
             body_offset,
             text,
-            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+            crate::edit_ops::SpanOwnership::for_context(context),
         );
         // The ONE line-model splitter.
         let ranges = crate::line_edit::byte_ranges(text);
@@ -368,6 +389,7 @@ impl Snapshot {
             sections,
             protected_ranges,
             frontmatter_classes,
+            named_type,
         })
     }
 
@@ -497,7 +519,7 @@ impl Snapshot {
         Ok(NumberedRead {
             id: self.identifier().map(str::to_string),
             path: self.path().to_path_buf(),
-            doc_type: frontmatter_str(&self.text, "type"),
+            doc_type: self.named_type.clone(),
             title: read_title(&self.text, self.path()),
             // The entity's status rides the payload
             // (issues always carry one; docs when present) — inferring
@@ -788,11 +810,13 @@ const fn managed_section_title(section: crate::target::ManagedSection) -> &'stat
 /// The numbered read surface of a [`Snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct NumberedRead {
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: PathBuf,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Display title: frontmatter `title`, first body H1, or the file
     /// stem (mirrors `doc::display_title`).
@@ -1524,12 +1548,18 @@ pub fn apply_batch_to_target(
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
+    let named_type = crate::doc::named_type_at(
+        vault,
+        safe_target.path(),
+        frontmatter_str(&text, "type").as_deref(),
+    );
     let current = Snapshot::build(
         safe_target,
         context,
         &text,
         protected_ranges,
         frontmatter_classes,
+        named_type,
     )
     .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let recovery_target = snapshot.recovery_target();
@@ -1549,33 +1579,31 @@ pub fn apply_batch_to_target(
 
     match current.kind() {
         TargetKind::PlainMarkdown => {
-            // Plain markdown writes end with exactly one
-            // trailing newline — trailing blank lines and whitespace are
-            // normalized on every write.
-            let prepared = crate::doc::ensure_single_trailing_newline(&result.text);
-            // The normalized text is what persists, so the
-            // artifact pass must run on it — the batch pass above ran on
-            // the pre-normalization output and can name a finding the
-            // normalization strips.
-            result.warnings = final_artifact_warnings(
+            persist_plain_bytes(
                 vault,
-                &current.target,
-                current.text(),
-                &prepared,
+                &current,
+                &mut result,
                 &rules,
                 mode,
-                &result.addressed_spans,
                 &display_path,
-            )?;
-            write_checked(
-                current.path(),
-                current.text(),
-                &prepared,
-                &current.version,
                 &recovery_target,
             )?;
-            result.text = prepared;
-            result.version = version_for(&result.text);
+        }
+        // A registered doc is repository-authored: it owns no managed
+        // tail and no frontmatter, so the canonical doc preparation
+        // (unfold/refold, heading renumbering, the auto TOC and the auto
+        // History entry) must not run. It takes the plain byte
+        // discipline: the produced bytes, one trailing newline.
+        TargetKind::ImportedDoc if !current.protection_context().owns_managed_sections() => {
+            persist_plain_bytes(
+                vault,
+                &current,
+                &mut result,
+                &rules,
+                mode,
+                &display_path,
+                &recovery_target,
+            )?;
         }
         TargetKind::ImportedDoc => {
             let written =
@@ -1640,6 +1668,46 @@ pub fn apply_batch_to_target(
         }
     }
     Ok(result)
+}
+
+/// Persist a batch's produced bytes under the plain discipline: exactly
+/// one trailing newline, the artifact gates re-run on the bytes that will
+/// persist, and no managed block written. Plain Markdown and a registered
+/// doc share it — both are repository-authored, so the write changes only
+/// what the caller asked for.
+fn persist_plain_bytes(
+    vault: &Vault,
+    current: &Snapshot,
+    result: &mut BatchResult,
+    rules: &crate::lint::MarkdownRules,
+    mode: crate::conformance::ConformanceWrites,
+    display_path: &str,
+    recovery_target: &str,
+) -> Result<(), EditBatchError> {
+    let prepared = crate::doc::ensure_single_trailing_newline(&result.text);
+    // The normalized text is what persists, so the artifact pass must
+    // run on it — the batch pass above ran on the pre-normalization
+    // output and can name a finding the normalization strips.
+    result.warnings = final_artifact_warnings(
+        vault,
+        &current.target,
+        current.text(),
+        &prepared,
+        rules,
+        mode,
+        &result.addressed_spans,
+        display_path,
+    )?;
+    write_checked(
+        current.path(),
+        current.text(),
+        &prepared,
+        &current.version,
+        recovery_target,
+    )?;
+    result.text = prepared;
+    result.version = version_for(&result.text);
+    Ok(())
 }
 
 /// The result of persisting a batch edit to an archived issue.
@@ -2053,7 +2121,7 @@ fn resolve_target(snapshot: &Snapshot, edit: &EditOperation) -> Result<(usize, u
             if let Some(message) = crate::edit_ops::span_write_refusal(
                 snapshot.text(),
                 &path_refs,
-                crate::edit_ops::SpanOwnership::for_kind(snapshot.kind()),
+                crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
             ) {
                 return Err(OpFailure {
                     reason: message,
@@ -2582,7 +2650,7 @@ pub(crate) fn validate_produced_text(
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
     validate_source(target, text)?;
     refuse_register_frontmatter(context, text).map_err(SnapshotError::Source)?;
-    let span = crate::edit_ops::SpanOwnership::for_kind(target.kind());
+    let span = crate::edit_ops::SpanOwnership::for_context(context);
     lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
 }
 
@@ -2788,7 +2856,13 @@ fn schema_conformance_delta(
         tolerated: Vec::new(),
         newly: Vec::new(),
     };
-    if target.kind() == TargetKind::PlainMarkdown {
+    // A target that owns no managed section has no frontmatter field
+    // inventory and no doc-type section contract to conform to: plain
+    // Markdown, and a register entry whose declared type is the
+    // register's, not a frontmatter `type`. Running the doc-shaped
+    // passes here would report a missing frontmatter or a mandatory
+    // field the file has no way to carry.
+    if !target.protection_context(vault).owns_managed_sections() {
         return Ok(delta);
     }
     let display_path = crate::graph::vault_relative_path(vault, target.path());

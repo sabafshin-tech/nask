@@ -804,3 +804,75 @@ fn doc_codeblock_and_details_lines_and_offsets_are_file_relative() {
         assert_eq!(item["end_offset"], serde_json::json!(block.end), "{wire:?}");
     }
 }
+
+/// A register entry's element listings report the entry, not an identity
+/// the caller cannot resolve: on a registered file that still carries a
+/// stale `id:` and a differing `type:`, the `map`, `related` and
+/// `codeblock` views report the caller's reference, as the comments read
+/// does. A frontmatter-free register entry reports its reference too — the
+/// stale block changes nothing — and a managed docs-tree doc reports its
+/// own frontmatter id.
+#[test]
+fn every_element_listing_attributes_the_register_entry_not_the_stale_block() {
+    let vault = temp_vault("register-elements");
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n---\n\n\
+         # Readme\n\n## Code\n\n```rust\nfn main() {}\n```\n\n\
+         ## Related\n\n- [Example](https://example.com)\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("GUIDE.md"),
+        "# Guide\n\n## Code\n\n```rust\nfn guide() {}\n```\n\n\
+         ## Related\n\n- [Guide](https://example.com/guide)\n",
+    )
+    .unwrap();
+    write_doc(
+        &vault,
+        "managed",
+        "---\nid: NASK-mng001\ntype: doc\ntitle: Managed\n\
+         created: now\nupdated: now\n---\n\n# Managed\n\n\
+         ## Code\n\n```rust\nfn managed() {}\n```\n\n\
+         ## Related\n\n- [Managed](https://example.com/managed)\n",
+    );
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n  GUIDE.md: raw\n"),
+    )
+    .unwrap();
+
+    for view in [
+        ElementView::Map,
+        ElementView::Related,
+        ElementView::Codeblock,
+    ] {
+        for (reference, expected) in [
+            ("README", "README"),
+            ("./README.md", "./README.md"),
+            ("GUIDE", "GUIDE"),
+            ("managed", "NASK-mng001"),
+        ] {
+            let listing = elements(&vault, reference, view, &[], WINDOW, 0)
+                .unwrap_or_else(|error| panic!("{view:?} serves {reference:?}: {error}"));
+            assert_eq!(
+                element_listing_id(&listing),
+                expected,
+                "{view:?} on {reference:?} reports the entry, not the frontmatter id"
+            );
+        }
+    }
+}
+
+/// The id one element listing reports.
+fn element_listing_id(result: &ElementsResult) -> &str {
+    match result {
+        ElementsResult::Map(map) => map.id.as_str(),
+        ElementsResult::Codeblock(listing) | ElementsResult::Related(listing) => {
+            listing.id.as_str()
+        }
+        other => panic!("expected a map/related/codeblock arm: {other:?}"),
+    }
+}

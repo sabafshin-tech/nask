@@ -553,14 +553,10 @@ impl UnifiedEditResult {
     /// findings of the resulting text. Exact matches run nothing and
     /// keep `verify` empty.
     #[must_use]
-    pub fn with_verify(mut self, text: &str) -> Self {
+    pub fn with_verify(mut self, text: &str, span: crate::edit_ops::SpanOwnership) -> Self {
         if self.match_kind.is_approximate() {
             let rules = crate::lint::MarkdownRules::default();
-            let findings = crate::lint::lint_markdown_scoped(
-                text,
-                &rules,
-                crate::edit_ops::SpanOwnership::for_kind(self.target),
-            );
+            let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
             self.verify = findings.iter().map(VerifyFinding::from_finding).collect();
         }
         self
@@ -603,6 +599,7 @@ impl UnifiedEditResult {
         vault: &crate::vault::Vault,
         source_path: &str,
         before: &str,
+        span: crate::edit_ops::SpanOwnership,
     ) -> Self {
         let Some(text) = self.text.as_deref() else {
             self.reparse_ok = false;
@@ -610,7 +607,6 @@ impl UnifiedEditResult {
         };
         self.reparse_ok = crate::parse::parse_frontmatter(text).is_ok();
         let rules = crate::lint::MarkdownRules::default();
-        let span = crate::edit_ops::SpanOwnership::for_kind(self.target);
         let baseline = crate::lint::lint_markdown_scoped(before, &rules, span);
         let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
         self.new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
@@ -980,7 +976,7 @@ fn markdown_view(
             let content = doc.doc.to_markdown();
             let version = crate::edit_batch::version_for(&content);
             Ok(ReadMarkdownResult {
-                id: doc.field_str("id"),
+                id: crate::doc::reported_id(vault, &doc),
                 version,
                 content,
             })
@@ -1093,7 +1089,7 @@ fn slice_view(
         if let Some(message) = crate::edit_ops::span_address_refusal(
             snapshot.text(),
             &refs,
-            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         ) {
             return Err(ReadViewError::Invalid {
                 view: ReadView::Slice,
@@ -1555,13 +1551,15 @@ pub enum ReadViewResult {
 pub struct ReadMapResult {
     /// Every structural section, in document order.
     pub map: Vec<SectionMapEntry>,
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Frontmatter `status`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1579,13 +1577,15 @@ pub struct ReadMapResult {
 pub struct ReadSliceResult {
     /// The canonical section map (the slice resolves from it).
     pub map: Vec<SectionMapEntry>,
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Frontmatter `status`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1614,8 +1614,9 @@ pub struct ReadSliceResult {
 /// construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReadMarkdownResult {
-    /// The target's frontmatter/issue id, when it has one; absent for
-    /// plain Markdown.
+    /// The target's identity: the frontmatter/issue id when it has one;
+    /// absent for a register entry, whose register key is its identity,
+    /// and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// SHA-256 version token — the hash of `content` (the version
@@ -1631,8 +1632,9 @@ pub struct ReadMarkdownResult {
 /// canonical version token — the constant-cost bare fetch, no body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReadVersionResult {
-    /// The target's frontmatter/issue id, when it has one; absent for
-    /// plain Markdown.
+    /// The target's identity: the frontmatter/issue id when it has one;
+    /// absent for a register entry, whose register key is its identity,
+    /// and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// SHA-256 version token of the target's current canonical text —
@@ -1671,12 +1673,17 @@ pub struct ReadCommitsResult {
 /// research-notes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocMetaResult {
-    /// Frontmatter `id`.
-    pub id: String,
+    /// Frontmatter `id`; absent for a register entry, whose identity is
+    /// its register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Absolute file path.
     pub path: String,
-    /// Frontmatter `type`.
+    /// The declared doc type: the frontmatter `type`, or the register
+    /// entry's declared type for a registered file.
     pub doc_type: String,
+    /// Where the metadata lives: `frontmatter` or `register`.
+    pub source: MetaSource,
     /// The display title (frontmatter `title`, first body H1, file
     /// stem).
     pub title: String,
@@ -1691,6 +1698,18 @@ pub struct DocMetaResult {
     pub fields: Vec<DocFrontmatterEntry>,
     /// SHA-256 version token of the doc's current bytes.
     pub version: String,
+}
+
+/// Where a [`DocMetaResult`]'s metadata comes from: the file's own
+/// frontmatter, or the vault's `managed_paths:` register entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetaSource {
+    /// The file carries its metadata in a frontmatter block.
+    Frontmatter,
+    /// The register entry carries the file's identity and declared type;
+    /// the file has no frontmatter.
+    Register,
 }
 
 /// One frontmatter field of the [`DocMetaResult`] inventory: the key and
@@ -1709,7 +1728,8 @@ pub struct DocFrontmatterEntry {
 /// Markdown).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocSectionResult {
-    /// The target's id; absent for plain Markdown.
+    /// The target's id; absent for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The section markdown (heading + content, children included).
@@ -1723,7 +1743,8 @@ pub struct DocSectionResult {
 /// read by the shared table scanner over the target's canonical text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTableResult {
-    /// The target's id; absent for plain Markdown.
+    /// The target's id; absent for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Header cells of the first table in the section.
@@ -1751,8 +1772,10 @@ pub struct DocTocEntry {
 /// would write it. Read-only — nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTocResult {
-    /// The doc id.
-    pub id: String,
+    /// The doc id; absent for a register entry, whose identity is its
+    /// register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The heading entries in document order.
     pub entries: Vec<DocTocEntry>,
     /// The rendered TOC section block (markdown).
@@ -1774,8 +1797,10 @@ pub struct DocTocResult {
 /// (docs, live and archived issues), over the vault graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocLinksResult {
-    /// The target's id.
-    pub id: String,
+    /// The target's id; absent for a register entry, whose identity is its
+    /// register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The display title of the target (frontmatter → first H1 → stem
     /// for docs; the issue title for live and archived issues).
     pub title: String,
@@ -2183,7 +2208,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            meta_view(&target).map(ReadViewResult::Meta)
+            meta_view(vault, &target).map(ReadViewResult::Meta)
         }
         ReadView::Section => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2210,7 +2235,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            toc_view(&target).map(ReadViewResult::Toc)
+            toc_view(vault, &target).map(ReadViewResult::Toc)
         }
         ReadView::Links => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2336,12 +2361,31 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
 /// The caller passes the already-resolved target, so the kind branch
 /// rides the gate's resolution instead of resolving the reference a
 /// second time.
-fn meta_view(target: &Target) -> Result<DocMetaResult, ReadViewError> {
+///
+/// A registered target reports `source: register`: its declared type is
+/// the register entry's, it has no frontmatter id, and its field
+/// inventory is empty. The view never presents a register entry as a
+/// frontmatter document.
+fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResult, ReadViewError> {
     if let Target::LiveIssue { path, .. } = target {
         return issue_meta_view(path);
     }
+    if target.protection_context(vault).is_registered() {
+        let doc = crate::doc::read_doc_at(target.path())?;
+        return Ok(DocMetaResult {
+            id: crate::doc::reported_id(vault, &doc),
+            path: doc.path.display().to_string(),
+            doc_type: crate::doc::reported_type(vault, &doc),
+            title: crate::doc::display_title(&doc),
+            status: None,
+            category: None,
+            fields: Vec::new(),
+            version: doc.version(),
+            source: MetaSource::Register,
+        });
+    }
     let doc = crate::doc::read_doc_at(target.path())?;
-    let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".into());
+    let doc_type = crate::doc::reported_type(vault, &doc);
     let category = if doc_type == "research-note" {
         doc.field_str("category")
             .filter(|value| !value.trim().is_empty())
@@ -2363,9 +2407,10 @@ fn meta_view(target: &Target) -> Result<DocMetaResult, ReadViewError> {
         })
         .unwrap_or_default();
     Ok(DocMetaResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: crate::doc::reported_id(vault, &doc),
         path: doc.path.display().to_string(),
         doc_type,
+        source: MetaSource::Frontmatter,
         title: crate::doc::display_title(&doc),
         status: doc.field_str("status"),
         category,
@@ -2385,9 +2430,10 @@ fn issue_meta_view(path: &std::path::Path) -> Result<DocMetaResult, ReadViewErro
     let fields = issue_frontmatter_fields(&text)?;
     let version = issue.version();
     Ok(DocMetaResult {
-        id: issue.id,
+        id: Some(issue.id),
         path: path.display().to_string(),
         doc_type: issue.r#type,
+        source: MetaSource::Frontmatter,
         title: issue.title,
         status: Some(issue.status.to_string()),
         category: None,
@@ -2423,7 +2469,8 @@ fn issue_frontmatter_fields(text: &str) -> Result<Vec<DocFrontmatterEntry>, Read
 /// resolution shared by `section` and `table` (the three-way match
 /// `markdown_view` already uses), never a per-kind copy.
 struct CanonicalText {
-    /// The target's id; `None` for plain Markdown.
+    /// The target's id; `None` for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     id: Option<String>,
     /// The canonical text the heading path addresses.
     text: String,
@@ -2442,7 +2489,7 @@ fn canonical_text(
         TargetKind::ImportedDoc => {
             let doc = crate::doc::read_doc_at(target.path())?;
             Ok(CanonicalText {
-                id: doc.field_str("id"),
+                id: crate::doc::reported_id(vault, &doc),
                 text: doc.doc.body.clone(),
                 version: doc.version(),
             })
@@ -2485,7 +2532,7 @@ fn section_view(
     let content = crate::edit_ops::section_read(
         &canonical.text,
         &path,
-        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
     )?;
     Ok(DocSectionResult {
         id: canonical.id,
@@ -2512,7 +2559,7 @@ fn table_view(
     let all = crate::edit_ops::table_rows(
         &canonical.text,
         &path,
-        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
     )?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
@@ -2552,8 +2599,10 @@ fn table_view(
 }
 
 /// Render the `toc` view over the heading readers (entries, rendered
-/// block, presence — the retired computation, unchanged).
-fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
+/// block, presence — the retired computation, unchanged). The reported
+/// type is the register entry's declared one for a registered doc, so the
+/// note never names a type the file does not carry.
+fn toc_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocTocResult, ReadViewError> {
     let doc = crate::doc::read_doc_at(target.path())?;
     let body = &doc.doc.body;
     let entries = crate::heading::toc_entries(body);
@@ -2564,7 +2613,7 @@ fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
                 .eq_ignore_ascii_case(crate::heading::TOC_HEADING)
     });
     Ok(DocTocResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: crate::doc::reported_id(vault, &doc),
         entries: entries
             .into_iter()
             .map(|entry| DocTocEntry {
@@ -2582,11 +2631,7 @@ fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
         note: if present {
             String::new()
         } else {
-            crate::heading::toc_missing_note(
-                doc.field_str("type")
-                    .unwrap_or_else(|| "doc".to_string())
-                    .as_str(),
-            )
+            crate::heading::toc_missing_note(&crate::doc::reported_type(vault, &doc))
         },
         version: doc.version(),
     })
@@ -2612,7 +2657,7 @@ fn links_view(
             let issue = read_target_issue(vault, target)?;
             let path = crate::graph::archived_node_path(vault, &issue.id);
             Ok(DocLinksResult {
-                id: issue.id.clone(),
+                id: Some(issue.id.clone()),
                 title: issue.title.clone(),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),
@@ -2625,7 +2670,7 @@ fn links_view(
             let issue = read_target_issue(vault, target)?;
             let path = path_key(vault, target.path());
             Ok(DocLinksResult {
-                id: issue.id.clone(),
+                id: Some(issue.id.clone()),
                 title: issue.title.clone(),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),
@@ -2638,7 +2683,7 @@ fn links_view(
             let doc = crate::doc::read_doc_at(target.path())?;
             let path = path_key(vault, &doc.path);
             Ok(DocLinksResult {
-                id: doc.field_str("id").unwrap_or_default(),
+                id: crate::doc::reported_id(vault, &doc),
                 title: crate::doc::display_title(&doc),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),
@@ -2917,14 +2962,24 @@ fn edit_with_snapshot(
                 .map_err(UnifiedEditError::Batch)?
                 .into();
         result.dry_run = true;
-        result = result.with_edit_verification(vault, &source_path, snapshot.text());
+        result = result.with_edit_verification(
+            vault,
+            &source_path,
+            snapshot.text(),
+            crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+        );
         result.advisories.extend(advisories);
         return Ok(result.apply_text_policy(request.include_text));
     }
     let mut result = <UnifiedEditResult as From<crate::edit_batch::BatchResult>>::from(
         apply_batch_to_target(vault, snapshot, &batch)?,
     )
-    .with_edit_verification(vault, &source_path, snapshot.text())
+    .with_edit_verification(
+        vault,
+        &source_path,
+        snapshot.text(),
+        crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+    )
     .apply_text_policy(request.include_text);
     // The delta warnings ride the payload from the batch's artifact
     // gates; the separator-shape advisories append after them.
@@ -3346,6 +3401,7 @@ fn edit_elements_pipeline(
         self_target: &self_target,
         self_id: self_id.as_deref(),
         entity: crate::target::TargetKind::ImportedDoc,
+        span: crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         targets: targets.as_ref(),
     };
 
@@ -3638,6 +3694,7 @@ fn edit_elements_pipeline(
             vault,
             &crate::graph::vault_relative_path(vault, &final_path),
             &baseline_for_compare,
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         )
         .apply_text_policy(include_text),
         path: final_path,
@@ -3833,7 +3890,9 @@ fn edit_elements_issue(
                     crate::edit_ops::span_write_refusal(
                         &before_text,
                         &refs,
-                        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+                        crate::edit_ops::SpanOwnership::for_context(
+                            target.protection_context(vault),
+                        ),
                     )
                 })
                 .map(|message| (index, message))
@@ -3952,6 +4011,7 @@ fn edit_elements_issue(
         self_target: &self_target,
         self_id: Some(&issue_id_for_ctx),
         entity: target.kind(),
+        span: crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         targets: targets.as_ref(),
     };
 
@@ -4381,6 +4441,7 @@ fn edit_elements_issue(
             vault,
             &crate::graph::vault_relative_path(vault, &final_path),
             &before_text,
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         )
         .apply_text_policy(include_text),
         path: final_path,
@@ -4821,12 +4882,16 @@ fn line_edit_seam(
             result.similarity = resolved.similarity_score();
         }
         let verify_text = result.text.clone().unwrap_or_default();
-        result = result.with_verify(&verify_text);
+        result = result.with_verify(
+            &verify_text,
+            crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+        );
     }
     result = result.with_edit_verification(
         vault,
         &crate::graph::vault_relative_path(vault, snapshot.path()),
         snapshot.text(),
+        crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
     );
     Ok(result.apply_text_policy(include_text))
 }
@@ -5539,7 +5604,8 @@ pub enum ElementsResult {
 /// [`ElementView::supports`], one source of truth.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct ElementsMapResult {
-    /// The doc/issue id.
+    /// The doc/issue id — the caller's reference for a register entry,
+    /// whose register key is its identity.
     pub id: String,
     /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
     /// `ArchivedIssue` — the `read` tool's convention).
@@ -5570,7 +5636,8 @@ pub struct ElementSupport {
 /// fields.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct ElementsListing {
-    /// The doc/issue id.
+    /// The doc/issue id — the caller's reference for a register entry,
+    /// whose register key is its identity.
     pub id: String,
     /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
     /// `ArchivedIssue` — the `read` tool's convention).
@@ -5713,7 +5780,10 @@ pub fn elements(
     match kind {
         TargetKind::ImportedDoc => {
             let doc = crate::doc::read_doc(vault, reference)?;
-            let id = doc.field_str("id").unwrap_or_else(|| reference.to_string());
+            // A register entry was authored by the repository: its register
+            // entry is its identity, so the listing reports the caller's
+            // reference rather than an id the file's stale block carries.
+            let id = crate::doc::reported_id(vault, &doc).unwrap_or_else(|| reference.to_string());
             let version = doc.version();
             if view == ElementView::Map {
                 return Ok(ElementsResult::Map(catalogue(id, kind, version)));

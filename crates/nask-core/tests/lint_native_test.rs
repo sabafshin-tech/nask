@@ -1693,8 +1693,14 @@ fn tool_written_details_blocks_are_lint_clean() {
     let vault = init_vault("details-clean");
     let d = doc::create_doc(&vault, "doc", "Detailed", None).expect("doc");
     let text = fs::read_to_string(&d.path).expect("read");
-    let change =
-        nask_core::details::details_add(&text, None, "Why?", "Because.\n").expect("add details");
+    let change = nask_core::details::details_add(
+        &text,
+        None,
+        "Why?",
+        "Because.\n",
+        nask_core::edit_ops::SpanOwnership::Managed,
+    )
+    .expect("add details");
     doc::write_doc_text(&vault, &d.field_str("id").expect("id"), &change.text).expect("write");
     let reports = lint_vault(&vault);
     for report in &reports {

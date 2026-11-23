@@ -525,39 +525,46 @@ pub fn details_add(
     before: Option<usize>,
     summary: &str,
     content: &str,
+    ownership: crate::edit_ops::SpanOwnership,
 ) -> Result<DetailsChange, DetailsError> {
     let scan = details_blocks(doc);
     let count = scan.blocks.len();
     // Canonical tail order: an appended block lands before
     // `## History` / `## Comments` when either exists — History stays
-    // the last section, so later history entries never split it.
-    let tail_anchor = scan
-        .blocks
-        .iter()
-        .find(|block| crate::fold::is_managed_summary(&block.summary))
-        .map(|block| (block.start, block.index));
-    let tail_anchor = tail_anchor.or_else(|| {
-        crate::parse::flat_headings(doc)
-            .into_iter()
-            .filter(|heading| {
-                heading.level >= 2
-                    && matches!(heading.title.as_str(), "History" | "Comments")
-                    && !scan
+    // the last section, so later history entries never split it. A
+    // context that owns no managed section has no tail: an authored
+    // heading there is ordinary content, so the block lands at the end.
+    let tail_anchor = if ownership == crate::edit_ops::SpanOwnership::Unowned {
+        None
+    } else {
+        let tail_anchor = scan
+            .blocks
+            .iter()
+            .find(|block| crate::fold::is_managed_summary(&block.summary))
+            .map(|block| (block.start, block.index));
+        tail_anchor.or_else(|| {
+            crate::parse::flat_headings(doc)
+                .into_iter()
+                .filter(|heading| {
+                    heading.level >= 2
+                        && matches!(heading.title.as_str(), "History" | "Comments")
+                        && !scan
+                            .blocks
+                            .iter()
+                            .any(|block| block.start <= heading.start && heading.start < block.end)
+                })
+                .map(|heading| {
+                    let index = scan
                         .blocks
                         .iter()
-                        .any(|block| block.start <= heading.start && heading.start < block.end)
-            })
-            .map(|heading| {
-                let index = scan
-                    .blocks
-                    .iter()
-                    .filter(|block| block.start < heading.start)
-                    .count()
-                    + 1;
-                (heading.start, index)
-            })
-            .next()
-    });
+                        .filter(|block| block.start < heading.start)
+                        .count()
+                        + 1;
+                    (heading.start, index)
+                })
+                .next()
+        })
+    };
     let (at, index) = match before {
         Some(n) if n > 0 && n <= count => (scan.blocks[n - 1].start, n),
         Some(n) => return Err(DetailsError::IndexOutOfRange { index: n, count }),

@@ -80,7 +80,7 @@ impl NaskServer {
                 )
                 .map_err(crate::tools::ToolError::rejection)?;
                 (
-                    id.clone(),
+                    id.clone().unwrap_or_else(|| args.target.clone()),
                     "doc".to_string(),
                     destination.display().to_string(),
                 )

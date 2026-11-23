@@ -691,17 +691,16 @@ pub fn doc_related_add(
     // The `## Related` section is config-gated (doc_sections config):
     // a doc type with `doc_sections.related: false` cannot receive
     // entries — the section would be created or extended against the
-    // vault's config.
-    let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".to_string());
+    // vault's config. The type is the one the read surfaces attribute:
+    // a register entry's declared type, else the frontmatter type.
+    let doc_type = crate::doc::reported_type(vault, &doc);
     let sections = vault
         .doc_sections_config()
         .map_err(|error| LinksError::Config(error.to_string()))?;
     if !sections.enabled(&doc_type, crate::doc_sections::Section::Related) {
         return Err(LinksError::SectionDisabled(doc_type));
     }
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     let self_target = vault_relative(vault, &doc.path);
     let targets = link_targets(vault)?;
     // Targets are written trimmed — the read-back list
@@ -726,6 +725,11 @@ pub fn doc_related_add(
         RelatedKind::Uri => Some(label.map_or_else(|| written_target.clone(), str::to_string)),
     };
     let entry = related_entry_line(kind, &written_target, label.as_deref());
+    let span = edit_ops::SpanOwnership::for_context(crate::target::context_for_path(
+        vault,
+        crate::target::TargetKind::ImportedDoc,
+        &doc.path,
+    ));
     let out = match kind {
         RelatedKind::Issue => {
             assert_issue_target(vault, target)?;
@@ -735,13 +739,14 @@ pub fn doc_related_add(
                 label.as_deref(),
                 &self_target,
                 &targets,
+                span,
             )?
         }
         RelatedKind::Doc | RelatedKind::Uri => {
             // The write validates the caller's input (the issue-path
             // convention check keys on it) and emits the canonical form.
             let label = label.as_deref().unwrap_or(&written_target);
-            edit_ops::related_add(&doc.doc.body, label, target, &self_target, &targets)?
+            edit_ops::related_add(&doc.doc.body, label, target, &self_target, &targets, span)?
         }
     };
     if out != doc.doc.body {
@@ -761,6 +766,14 @@ pub fn doc_related_add(
         label,
         entry,
     })
+}
+
+/// The identity a related-links report carries: the frontmatter id when
+/// the doc has one, else the doc's vault-relative path. A register entry's
+/// identity is its path, so the related body family serves it without
+/// inventing an id for the file.
+fn doc_identity(vault: &Vault, doc: &doc::Doc) -> String {
+    crate::doc::reported_id(vault, doc).unwrap_or_else(|| vault_relative(vault, &doc.path))
 }
 
 /// Verify that a `related add` entry is actually present in the doc on
@@ -885,6 +898,11 @@ pub fn issue_related_add(
         RelatedKind::Uri => Some(label.map_or_else(|| written_target.clone(), str::to_string)),
     };
     let entry = related_entry_line(kind, &written_target, label.as_deref());
+    let span = edit_ops::SpanOwnership::for_context(crate::target::context_for_path(
+        vault,
+        crate::target::TargetKind::LiveIssue,
+        std::path::Path::new(&self_target),
+    ));
     let out = match kind {
         RelatedKind::Issue => {
             assert_issue_target(vault, target)?;
@@ -894,13 +912,14 @@ pub fn issue_related_add(
                 label.as_deref(),
                 &self_target,
                 &targets,
+                span,
             )?
         }
         RelatedKind::Doc | RelatedKind::Uri => {
             // The write validates the caller's input (the issue-path
             // convention check keys on it) and emits the canonical form.
             let label = label.as_deref().unwrap_or(&written_target);
-            edit_ops::related_add(&issue.body, label, target, &self_target, &targets)?
+            edit_ops::related_add(&issue.body, label, target, &self_target, &targets, span)?
         }
     };
     if out != issue.body {
@@ -990,9 +1009,7 @@ pub fn doc_related_remove(
     }
     let doc = doc::read_doc(vault, id)?;
     doc::validate_version(&doc, expected_version)?;
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     let self_target = vault_relative(vault, &doc.path);
     let (out, removed) =
         edit_ops::related_remove(&doc.doc.body, kind.into(), target, &self_target)?;
@@ -1064,9 +1081,7 @@ pub fn issue_related_remove(
 /// [`LinksError::NotFound`] when the doc does not exist.
 pub fn doc_related_list(vault: &Vault, id: &str) -> Result<RelatedListOut, LinksError> {
     let doc = doc::read_doc(vault, id)?;
-    let doc_id = doc
-        .field_str("id")
-        .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
+    let doc_id = doc_identity(vault, &doc);
     Ok(RelatedListOut {
         id: doc_id,
         entries: edit_ops::related_list(&doc.doc.body),

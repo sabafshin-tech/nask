@@ -41,7 +41,7 @@ fn batch(snapshot: &Snapshot, operations: Vec<EditOperation>) -> EditBatch {
 fn imported_target(path: PathBuf) -> Target {
     Target::ImportedDoc {
         path,
-        id: "NASK-aaaaaa".to_string(),
+        id: Some("NASK-aaaaaa".to_string()),
     }
 }
 
@@ -3770,5 +3770,246 @@ fn registered_target_refuses_a_produced_frontmatter_block() {
     assert!(
         !error.contains("registered file"),
         "an unregistered file is not refused by the register invariant: {error}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A registered document is repository-authored: it owns no managed tail, no
+// frontmatter and no doc-format machinery. Every write-path seam keys on the
+// target's protection context, so these pinned behaviours hold before the
+// resolver can reach such a target (the hand-built target is the fixture; the
+// end-to-end pin on the public resolver entry lands with the widening).
+// ---------------------------------------------------------------------------
+
+/// Register `key` in the vault's `managed_paths:` block, keeping the rest of
+/// the configuration.
+fn register_managed_path(vault: &Vault, key: &str) {
+    let config_path = vault.root.join(".nask").join("nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  {key}: raw\n"),
+    )
+    .unwrap();
+}
+
+/// Replace the vault config with a `doc_sections:` block enabling every
+/// doc-format toggle on the `doc` type (the type a frontmatter-less file
+/// defaults to, so a wrongly routed write would reshape the body).
+fn enable_all_doc_format_toggles(vault: &Vault) {
+    let text = format!(
+        "version: \"1\"\nprefix: {}\nstatus_fsm: false\ndoc_sections:\n  doc:\n    history: true\n    toc: true\n    numbering: true\n",
+        vault.prefix
+    );
+    fs::write(vault.root.join(".nask").join("nask.yaml"), text).unwrap();
+}
+
+const REGISTERED_README: &str = "# Readme\n\nIntro.\n\n## Section\n\n### Sub\n\nprose\n\n## History\n\n- authored entry\n\n## Comments\n\nAuthored prose.\n";
+
+#[test]
+fn a_registered_doc_persists_through_the_byte_discipline() {
+    let vault = temp_vault("registered-persist");
+    enable_all_doc_format_toggles(&vault);
+    register_managed_path(&vault, "README.md");
+    let path = vault.root.join("README.md");
+    fs::write(&path, REGISTERED_README).unwrap();
+
+    let target = Target::ImportedDoc {
+        path: path.clone(),
+        id: None,
+    };
+    let snapshot = Snapshot::read(&vault, &target).expect("snapshot");
+    assert!(
+        snapshot.protection_context().is_registered(),
+        "the fixture's context reads the register"
+    );
+    let line = snapshot
+        .lines()
+        .iter()
+        .position(|line| line.text == "Intro.")
+        .expect("intro line")
+        + 1;
+    let result = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::update(
+                EditTarget::Lines {
+                    start: line,
+                    end: line,
+                },
+                "Intro changed.",
+            )],
+        ),
+    )
+    .expect("a registered body edit is served");
+
+    assert!(result.changed);
+    assert_eq!(
+        result.history_entry, None,
+        "a registered write appends no managed History entry"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        result.text,
+        "the persisted bytes are the produced bytes"
+    );
+    assert_eq!(
+        result.text.matches("## History").count(),
+        1,
+        "the authored History stays the only one: {}",
+        result.text
+    );
+    assert!(
+        !result.text.contains("updated\n"),
+        "no auto History entry was appended: {}",
+        result.text
+    );
+    assert!(
+        !result.text.contains("<details>"),
+        "no managed tail was folded in: {}",
+        result.text
+    );
+    assert!(
+        !result.text.contains("## Table of Contents"),
+        "no TOC was inserted: {}",
+        result.text
+    );
+    assert!(
+        result.text.contains("\n## Section\n\n### Sub\n"),
+        "headings were not renumbered: {}",
+        result.text
+    );
+    assert!(result.text.contains("Intro changed."), "{}", result.text);
+}
+
+/// The schema/conformance delta is blind to a registered target: it has no
+/// frontmatter to validate and no doc-shaped spec to conform to. A schema
+/// whose `doc` type demands `title` must not turn a body edit on a
+/// frontmatter-less registered README into a `missing frontmatter` error or
+/// a SCHEMA finding.
+#[test]
+fn a_registered_doc_is_not_asked_for_a_schema_or_conformance_delta() {
+    let vault = temp_vault("registered-schema-delta");
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n",
+    )
+    .unwrap();
+    register_managed_path(&vault, "README.md");
+    let path = vault.root.join("README.md");
+    fs::write(&path, REGISTERED_README).unwrap();
+
+    let target = Target::ImportedDoc { path, id: None };
+    let snapshot = Snapshot::read(&vault, &target).expect("snapshot");
+    let line = snapshot
+        .lines()
+        .iter()
+        .position(|line| line.text == "Intro.")
+        .expect("intro line")
+        + 1;
+    let result = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::update(
+                EditTarget::Lines {
+                    start: line,
+                    end: line,
+                },
+                "Intro changed.",
+            )],
+        ),
+    )
+    .expect("a registered body edit is served without a frontmatter-shaped gate");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .all(|warning| warning.rule != "SCHEMA"),
+        "no SCHEMA warning is manufactured: {:?}",
+        result.warnings
+    );
+}
+
+/// The snapshot's section model is the authored one for a registered target:
+/// the protected-heading fold and the comments-span scope must not drop an
+/// authored subtree from `Snapshot::sections()` (the `read --mode map`
+/// source).
+#[test]
+fn a_registered_doc_snapshot_keeps_every_authored_heading() {
+    let vault = temp_vault("registered-sections");
+    register_managed_path(&vault, "README.md");
+    let path = vault.root.join("README.md");
+    fs::write(
+        &path,
+        "# Readme\n\n## Comments\n\n### Authored thread note\n\nprose\n\n## Body\n\ncontent\n",
+    )
+    .unwrap();
+
+    let target = Target::ImportedDoc { path, id: None };
+    let snapshot = Snapshot::read(&vault, &target).expect("snapshot");
+    let paths: Vec<Vec<String>> = snapshot
+        .sections()
+        .iter()
+        .map(|section| section.path.clone())
+        .collect();
+    assert!(
+        paths.contains(&vec![
+            "Readme".to_string(),
+            "Comments".to_string(),
+            "Authored thread note".to_string()
+        ]),
+        "the authored subtree under `## Comments` is structure on a registered target: {paths:?}"
+    );
+    assert!(
+        paths.contains(&vec!["Readme".to_string(), "Body".to_string()]),
+        "{paths:?}"
+    );
+    assert_eq!(
+        snapshot.protected_ranges().len(),
+        0,
+        "a registered target has no protected range"
+    );
+}
+
+/// The pre-write cheap-warning pass is blind to a registered file's
+/// frontmatter-shaped contract — it has none — and does not mask the
+/// authored `## Comments` region, which is ordinary content there. The
+/// unregistered neighbour keeps both behaviours, so the pin is not passing
+/// because the passes are asleep.
+#[test]
+fn a_registered_doc_carries_no_schema_warning_from_the_cheap_pass() {
+    let vault = temp_vault("registered-cheap-warnings");
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n",
+    )
+    .unwrap();
+    register_managed_path(&vault, "README.md");
+
+    let path = vault.root.join("README.md");
+    let text = "# Readme\n\n## Comments\n\nan authored line with trailing space   \n";
+    fs::write(&path, text).unwrap();
+    let warnings = nask_core::warning::cheap_warnings(&vault, &path, text);
+    assert!(
+        warnings.iter().all(|warning| warning.rule != "SCHEMA"),
+        "a registered file has no frontmatter contract to violate: {warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|warning| warning.rule == "MD009"),
+        "the authored Comments line is content, so its finding is visible: {warnings:?}"
+    );
+
+    let notes = vault.root.join("NOTES.md");
+    fs::write(&notes, text).unwrap();
+    let warnings = nask_core::warning::cheap_warnings(&vault, &notes, text);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.rule == "SCHEMA" && warning.message.contains("title")),
+        "the unregistered neighbour still reports the missing mandatory title: {warnings:?}"
     );
 }

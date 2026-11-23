@@ -432,7 +432,7 @@ fn validate_output(
         before,
         after,
         input.rules,
-        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
     )
     .map_err(|error| format!("the fix pass is not clean: {error}"))?;
     // ...extended to the nask-native findings.
@@ -537,11 +537,18 @@ fn non_convergence_reason(pass: &FixPass) -> String {
     }
 }
 
-/// Classify one markdown path the way the edit layer's path resolution
-/// does: an issues-tree file that parses is a live issue, a docs-tree
-/// file with a frontmatter `id` is an imported doc, everything else is
-/// plain markdown. A file that does not parse under its tree's contract
-/// is refused.
+/// Classify one markdown path with the resolver's own classifier: an
+/// issues-tree file that parses is a live issue; every other path is
+/// whatever [`crate::target::target_from_markdown_path`] says — a
+/// declared-type document with a frontmatter id is an imported doc, a
+/// register entry is a doc without one, and everything else is plain
+/// markdown. A file that does not parse under its tree's contract is
+/// refused, so the formatter never rewrites unparseable content.
+///
+/// The resolver is the ONE authority. Classifying on a frontmatter id
+/// here made fmt disagree with every read and write surface for a file
+/// whose id carries no declared type, and would have made it disagree
+/// for a register entry — two classifiers for one path.
 fn classify_target(vault: &Vault, path: &Path, text: &str) -> Result<Target, String> {
     if path.starts_with(vault.issues_dir()) {
         let parsed = issue::parse_issue(&path.display().to_string(), text)
@@ -551,22 +558,9 @@ fn classify_target(vault: &Vault, path: &Path, text: &str) -> Result<Target, Str
             id: parsed.id,
         });
     }
-    let document =
-        Document::parse(text).map_err(|error| format!("the document does not parse: {error}"))?;
-    let id = document
-        .frontmatter
-        .as_ref()
-        .and_then(|frontmatter| frontmatter.get(serde_yaml::Value::String("id".to_string())))
-        .and_then(serde_yaml::Value::as_str);
-    match id {
-        Some(id) => Ok(Target::ImportedDoc {
-            path: path.to_path_buf(),
-            id: id.to_string(),
-        }),
-        None => Ok(Target::PlainMarkdown {
-            path: path.to_path_buf(),
-        }),
-    }
+    Document::parse(text).map_err(|error| format!("the document does not parse: {error}"))?;
+    crate::target::target_from_markdown_path(vault, path)
+        .map_err(|error| format!("the path could not be classified: {error}"))
 }
 
 /// Render a unified diff of one changed file for the human review mode.
@@ -795,5 +789,67 @@ mod tests {
         assert_eq!(report.conflicts.len(), 1, "{report:?}");
         assert_eq!(report.written, 0, "{report:?}");
         assert!(!path.exists(), "the removal is never undone");
+    }
+
+    /// The formatter classifies a file exactly as the resolver does: ONE
+    /// classifier, so fmt can never give a path a different kind (and a
+    /// different protection contract) from the surface that reads and
+    /// writes it. A frontmatter id alone is not a doc identity — the
+    /// resolver requires a declared type — and a register entry is a doc
+    /// the resolver names.
+    #[test]
+    fn classify_target_agrees_with_the_resolver() {
+        let vault = scratch_vault("classify-agreement");
+
+        let plain_id_only = vault.docs_dir().join("id-only.md");
+        std::fs::write(
+            &plain_id_only,
+            "---\nid: NASK-aaaaaa\ntitle: No type\n---\n\n# No type\n\nbody\n",
+        )
+        .unwrap();
+
+        let doc_path = vault.docs_dir().join("real-doc.md");
+        std::fs::write(
+            &doc_path,
+            "---\nid: NASK-bbbbbb\ntype: doc\ntitle: Real\ncreated: now\nupdated: now\n---\n\n# Real\n\nbody\n",
+        )
+        .unwrap();
+
+        let registered = vault.root.join("README.md");
+        std::fs::write(&registered, "# Readme\n\nbody\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            format!("{config}managed_paths:\n  README.md: raw\n"),
+        )
+        .unwrap();
+
+        for path in [&plain_id_only, &doc_path, &registered] {
+            let text = std::fs::read_to_string(path).unwrap();
+            if path == &registered {
+                // Pre-widening the resolver cannot name a bare root path;
+                // the explicit input is the one both classify.
+                let by_reference = crate::target::resolve(&vault, &path.display().to_string())
+                    .expect("resolve the explicit path");
+                let by_fmt = classify_target(&vault, path, &text).expect("fmt classify");
+                assert_eq!(
+                    by_fmt,
+                    by_reference,
+                    "fmt and the resolver must name one target for {}",
+                    path.display()
+                );
+                continue;
+            }
+            let by_reference = crate::target::resolve(&vault, &path.display().to_string())
+                .expect("resolve the explicit path");
+            let by_fmt = classify_target(&vault, path, &text).expect("fmt classify");
+            assert_eq!(
+                by_fmt,
+                by_reference,
+                "fmt and the resolver must name one target for {}",
+                path.display()
+            );
+        }
     }
 }

@@ -126,8 +126,14 @@ fn section_add_after_derives_child_level_and_inserts_after_section() {
     let body = "# Alpha\n\n## Beta\n\nb\n";
     // The section named by the path spans its children, so the new
     // level-2 section lands after `## Beta` as a second child of Alpha.
-    let out = section_add(body, &["Alpha"], "### Gamma\ng\n", SectionPosition::After)
-        .expect("add succeeds");
+    let out = section_add(
+        body,
+        &["Alpha"],
+        "### Gamma\ng\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect("add succeeds");
     // The inserted block self-canonicalizes — the inserted heading
     // carries the blank line below it (MD022).
     assert_eq!(out, "# Alpha\n\n## Beta\n\nb\n\n## Gamma\n\ng\n");
@@ -140,16 +146,28 @@ fn section_add_after_derives_child_level_and_inserts_after_section() {
 #[test]
 fn section_add_after_not_found_or_empty_path_errors_loudly() {
     let body = "# Alpha\n\nx\n";
-    let err = section_add(body, &["Nope"], "# Beta\ny\n", SectionPosition::After)
-        .expect_err("after a missing section must error");
+    let err = section_add(
+        body,
+        &["Nope"],
+        "# Beta\ny\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect_err("after a missing section must error");
     assert!(matches!(err, ParseError::SectionNotFound { .. }));
     assert_eq!(
         err.to_string(),
         "section not found: [\"Nope\"] (addressable sections: Alpha)"
     );
 
-    let err = section_add("", &[], "# New\n\nbody\n", SectionPosition::After)
-        .expect_err("after an empty path must error");
+    let err = section_add(
+        "",
+        &[],
+        "# New\n\nbody\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect_err("after an empty path must error");
     assert!(matches!(err, ParseError::EmptySectionPath(_)));
 }
 
@@ -162,8 +180,14 @@ fn section_add_end_lands_before_history_with_blank_line() {
     // level-1 title), the conventional content level 2 is used
     // (`title level + 1`), so `# Gamma` is normalized to `## Gamma`.
     let body = "# Alpha\n\nx\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
-    let out =
-        section_add(body, &["Alpha"], "# Gamma\ng\n", SectionPosition::End).expect("add at end");
+    let out = section_add(
+        body,
+        &["Alpha"],
+        "# Gamma\ng\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     let gamma_at = out.find("## Gamma").expect("new section at level 2");
     let history_at = out.find("## History").expect("history");
     assert!(
@@ -189,16 +213,28 @@ fn section_add_position_end_matches_the_last_section_level() {
     // position:end yields a SIBLING of the last real section —
     // `## Appendix` on a doc ending in `## Beta` stays `## Appendix`.
     let body = "# T\n\n## Alpha\n\na\n\n## Beta\n\nb\n";
-    let out = section_add(body, &["T"], "## Appendix\n\napp\n", SectionPosition::End)
-        .expect("add at end");
+    let out = section_add(
+        body,
+        &["T"],
+        "## Appendix\n\napp\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     assert_eq!(
         out, "# T\n\n## Alpha\n\na\n\n## Beta\n\nb\n\n## Appendix\n\napp\n",
         "level-2 sibling at the end: {out}"
     );
     // A doc whose last section is level 3 gets a level-3 sibling.
     let deep = "# T\n\n## Alpha\n\n### Leaf\n\nx\n";
-    let out =
-        section_add(deep, &["T"], "### New\n\nn\n", SectionPosition::End).expect("add at end");
+    let out = section_add(
+        deep,
+        &["T"],
+        "### New\n\nn\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     assert!(
         out.ends_with("\n\n### New\n\nn\n"),
         "level follows the last section: {out}"
@@ -210,7 +246,14 @@ fn section_add_position_end_falls_back_to_level_two_without_sections() {
     // A doc with no H2+ content section (title + body only) normalizes
     // the new section to the conventional level 2 (`title level + 1`).
     let body = "# T\n\nintro only\n";
-    let out = section_add(body, &["T"], "# New\n\nn\n", SectionPosition::End).expect("add at end");
+    let out = section_add(
+        body,
+        &["T"],
+        "# New\n\nn\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     assert_eq!(
         out, "# T\n\nintro only\n\n## New\n\nn\n",
         "fallback level 2: {out}"
@@ -220,8 +263,14 @@ fn section_add_position_end_falls_back_to_level_two_without_sections() {
 #[test]
 fn section_add_position_end_appends_at_document_end() {
     let body = "# Alpha\n\nx\n\n## Beta\n\ny\n";
-    let out =
-        section_add(body, &["Alpha"], "## Gamma\ng\n", SectionPosition::End).expect("add at end");
+    let out = section_add(
+        body,
+        &["Alpha"],
+        "## Gamma\ng\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     // The block self-canonicalizes (MD022 blank below heading); the last
     // section (`## Beta`) is level 2, so the new section is a level-2
     // sibling.
@@ -240,6 +289,7 @@ fn section_add_after_writes_blank_line_before_next_heading() {
         &["Alpha", "Beta"],
         "## Inserted\ni\n",
         SectionPosition::After,
+        SpanOwnership::Managed,
     )
     .expect("add after");
     // No `## Inserted\n## Gamma` adjacency: a blank line must separate
@@ -264,6 +314,7 @@ fn section_add_renormalizes_first_heading_level_only() {
         &["Alpha"],
         "#### Sub\n\n# Deep\n\ntext\n",
         SectionPosition::After,
+        SpanOwnership::Managed,
     )
     .expect("add succeeds");
     assert!(out.contains("## Sub\n\n# Deep\n\ntext\n"), "got: {out}");
@@ -275,8 +326,14 @@ fn section_add_renormalizes_first_heading_level_only() {
 
 #[test]
 fn section_add_content_without_heading_errors_loudly() {
-    let err = section_add("# A\n", &[], "no heading here\n", SectionPosition::End)
-        .expect_err("content needs a heading");
+    let err = section_add(
+        "# A\n",
+        &[],
+        "no heading here\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect_err("content needs a heading");
     assert!(matches!(err, ParseError::EditFailed { .. }));
     assert!(err.to_string().contains("section_add"));
 }
@@ -285,8 +342,14 @@ fn section_add_content_without_heading_errors_loudly() {
 fn section_add_keeps_frontmatter_like_prefix_parseable() {
     let body = "---\n---\n# After\n\ntext\n";
     // `# After` is the root section, so the derived level is 2.
-    let out = section_add(body, &["After"], "# More\n\nm\n", SectionPosition::After)
-        .expect("add succeeds");
+    let out = section_add(
+        body,
+        &["After"],
+        "# More\n\nm\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect("add succeeds");
     assert_eq!(out, "---\n---\n# After\n\ntext\n\n## More\n\nm\n");
     assert!(Document::parse(&out).is_ok(), "output must re-parse");
 }
@@ -294,7 +357,7 @@ fn section_add_keeps_frontmatter_like_prefix_parseable() {
 #[test]
 fn section_move_moves_section_with_children_after_target() {
     let body = "# A\n\n## A1\n\nx\n\n## A2\n\ny\n\n# B\n\nb\n";
-    let out = section_move(body, &["A"], &["B"]).expect("move succeeds");
+    let out = section_move(body, &["A"], &["B"], SpanOwnership::Managed).expect("move succeeds");
     // The moved heading is blank-line separated from the target section's
     // content (MD022) and the document keeps exactly one trailing newline
     // (MD047).
@@ -308,21 +371,24 @@ fn section_move_moves_section_with_children_after_target() {
 #[test]
 fn section_move_child_after_sibling() {
     let body = "# A\n\n## A1\n\nx\n\n## A2\n\ny\n\n# B\n\nb\n";
-    let out = section_move(body, &["A", "A1"], &["A", "A2"]).expect("move succeeds");
+    let out = section_move(body, &["A", "A1"], &["A", "A2"], SpanOwnership::Managed)
+        .expect("move succeeds");
     assert_eq!(out, "# A\n\n## A2\n\ny\n\n## A1\n\nx\n\n# B\n\nb\n");
 }
 
 #[test]
 fn section_move_after_ancestor_moves_to_section_end() {
     let body = "# A\n\n## A1\n\nx\n\n## A2\n\ny\n\n# B\n\nb\n";
-    let out = section_move(body, &["A", "A1"], &["A"]).expect("move succeeds");
+    let out =
+        section_move(body, &["A", "A1"], &["A"], SpanOwnership::Managed).expect("move succeeds");
     assert_eq!(out, "# A\n\n## A2\n\ny\n\n## A1\n\nx\n\n# B\n\nb\n");
 }
 
 #[test]
 fn section_move_after_descendant_errors() {
     let body = "# A\n\n## A1\n\nx\n\n# B\n\nb\n";
-    let err = section_move(body, &["A"], &["A", "A1"]).expect_err("cannot nest into itself");
+    let err = section_move(body, &["A"], &["A", "A1"], SpanOwnership::Managed)
+        .expect_err("cannot nest into itself");
     assert!(matches!(err, ParseError::EditFailed { .. }));
     assert!(err.to_string().contains("section_move"));
 }
@@ -330,19 +396,21 @@ fn section_move_after_descendant_errors() {
 #[test]
 fn section_move_same_path_is_byte_stable_noop() {
     let body = "# A\n\n## A1\n\nx\n\n# B\n\nb\n";
-    let out = section_move(body, &["A"], &["A"]).expect("no-op succeeds");
+    let out = section_move(body, &["A"], &["A"], SpanOwnership::Managed).expect("no-op succeeds");
     assert_eq!(out, body);
 }
 
 #[test]
 fn section_move_not_found_errors_with_path() {
     let body = "# A\n\nb\n";
-    let err = section_move(body, &["Nope"], &["A"]).expect_err("missing source");
+    let err =
+        section_move(body, &["Nope"], &["A"], SpanOwnership::Managed).expect_err("missing source");
     assert_eq!(
         err.to_string(),
         "section not found: [\"Nope\"] (addressable sections: A)"
     );
-    let err = section_move(body, &["A"], &["Nope"]).expect_err("missing target");
+    let err =
+        section_move(body, &["A"], &["Nope"], SpanOwnership::Managed).expect_err("missing target");
     assert_eq!(
         err.to_string(),
         "section not found: [\"Nope\"] (addressable sections: A)"
@@ -355,7 +423,7 @@ fn section_move_keeps_line_boundaries_when_target_has_no_trailing_newline() {
     // The moved heading gets a blank line above it (MD022), and the
     // document keeps exactly one trailing newline (MD047).
     let body = "# A\n\nx\n\n# B\ntail";
-    let out = section_move(body, &["A"], &["B"]).expect("move succeeds");
+    let out = section_move(body, &["A"], &["B"], SpanOwnership::Managed).expect("move succeeds");
     assert_eq!(out, "# B\ntail\n\n# A\n\nx\n");
 }
 
@@ -369,7 +437,8 @@ fn section_move_keeps_the_blank_line_before_the_following_heading_in_a_single_ne
     // (MD047).
     let body =
         "# Issue\n\n## Context\n\nintro\n\n## Acceptance\n\n- [ ] pending\n\n## Notes\n\nnotes\n";
-    let out = section_move(body, &["Notes"], &["Context"]).expect("move succeeds");
+    let out = section_move(body, &["Notes"], &["Context"], SpanOwnership::Managed)
+        .expect("move succeeds");
     assert_eq!(
         out,
         "# Issue\n\n## Context\n\nintro\n\n## Notes\n\nnotes\n\n## Acceptance\n\n- [ ] pending\n"
@@ -384,7 +453,8 @@ fn section_move_keeps_the_blank_line_before_the_following_heading_in_a_single_ne
 #[test]
 fn section_delete_removes_section_with_children() {
     let body = "# Alpha\n\nsome\n\n## Beta\n\nmore\n\n# Gamma\n\nend\n";
-    let out = section_delete(body, &["Alpha", "Beta"]).expect("delete succeeds");
+    let out =
+        section_delete(body, &["Alpha", "Beta"], SpanOwnership::Managed).expect("delete succeeds");
     assert_eq!(out, "# Alpha\n\nsome\n\n# Gamma\n\nend\n");
 }
 
@@ -393,18 +463,19 @@ fn section_delete_last_and_only_sections() {
     let body = "# Alpha\n\nsome\n\n# Gamma\n\nend\n";
     // The blank line that preceded the deleted heading stays behind.
     assert_eq!(
-        section_delete(body, &["Gamma"]).expect("delete last"),
+        section_delete(body, &["Gamma"], SpanOwnership::Managed).expect("delete last"),
         "# Alpha\n\nsome\n\n"
     );
     assert_eq!(
-        section_delete("# Only\n", &["Only"]).expect("delete only"),
+        section_delete("# Only\n", &["Only"], SpanOwnership::Managed).expect("delete only"),
         ""
     );
 }
 
 #[test]
 fn section_delete_not_found_errors() {
-    let err = section_delete("# A\n", &["Nope"]).expect_err("missing section");
+    let err =
+        section_delete("# A\n", &["Nope"], SpanOwnership::Managed).expect_err("missing section");
     assert!(matches!(err, ParseError::SectionNotFound { .. }));
 }
 
@@ -419,7 +490,8 @@ fn section_delete_rejects_history_and_comments() {
     // span heading itself takes the span door on a write (the v2 span is
     // authoritative).
     let body = "## Alpha\n\nx\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n## Comments\n\n```yaml\n- id: \"c1\"\n  body: \"hello\"\n```\n";
-    let err = section_delete(body, &["History"]).expect_err("must be rejected");
+    let err =
+        section_delete(body, &["History"], SpanOwnership::Managed).expect_err("must be rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     let message = err.to_string();
     assert!(message.contains("History"), "names the section: {message}");
@@ -427,7 +499,8 @@ fn section_delete_rejects_history_and_comments() {
         message.contains("must stay the last section"),
         "mirrors the section_add guard: {message}"
     );
-    let err = section_delete(body, &["Comments"]).expect_err("must be rejected");
+    let err =
+        section_delete(body, &["Comments"], SpanOwnership::Managed).expect_err("must be rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     let message = err.to_string();
     assert!(
@@ -436,7 +509,7 @@ fn section_delete_rejects_history_and_comments() {
         "the span door owns the span heading on a write: {message}"
     );
     // A plain section still deletes.
-    section_delete(body, &["Alpha"]).expect("plain section deletes");
+    section_delete(body, &["Alpha"], SpanOwnership::Managed).expect("plain section deletes");
 }
 
 /// Fixture: a non-canonical `### Related` (the shape a hand-authored
@@ -462,7 +535,8 @@ fn section_delete_clamps_before_folded_managed_tail() {
     // section range must clamp to the fold's start, keeping the managed
     // block atomic.
     let body = H3_RELATED_BEFORE_FOLDED_HISTORY;
-    let out = section_delete(body, &["T", "Related"]).expect("delete succeeds");
+    let out =
+        section_delete(body, &["T", "Related"], SpanOwnership::Managed).expect("delete succeeds");
     let block = folded_history_block(body);
     assert_eq!(
         out,
@@ -482,7 +556,8 @@ fn section_delete_clamps_nested_h3_related_before_folded_tail() {
     // the inner `## History` inside the fold. Deleting by the nested path
     // must not split the block either.
     let body = "# T\n\nintro\n\n## Over\n\ntext\n\n### Related\n\n- [[NASK-aaaaaa]] — related\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n</details>\n";
-    let out = section_delete(body, &["T", "Over", "Related"]).expect("delete succeeds");
+    let out = section_delete(body, &["T", "Over", "Related"], SpanOwnership::Managed)
+        .expect("delete succeeds");
     let block = folded_history_block(body);
     assert_eq!(
         out,
@@ -501,7 +576,8 @@ fn section_delete_keeps_folded_tail_intact_before_h2_section() {
     // folded tail computes its end at the inner `## History` heading too
     // (same level, first heading after). The clamp applies at every level.
     let body = "# T\n\nintro\n\n## Related\n\n- [[NASK-aaaaaa]] — related\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n</details>\n";
-    let out = section_delete(body, &["T", "Related"]).expect("delete succeeds");
+    let out =
+        section_delete(body, &["T", "Related"], SpanOwnership::Managed).expect("delete succeeds");
     let block = folded_history_block(body);
     assert_eq!(
         out,
@@ -520,7 +596,8 @@ fn section_move_keeps_folded_tail_intact() {
     // splice drops the moved section between `<summary>` and the heading,
     // splitting the block. The clamp keeps the move outside the fold.
     let body = "# T\n\nintro\n\n## A\n\na\n\n## Over\n\nx\n\n### Related\n\n- r\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n</details>\n";
-    let out = section_move(body, &["T", "A"], &["T", "Over"]).expect("move succeeds");
+    let out = section_move(body, &["T", "A"], &["T", "Over"], SpanOwnership::Managed)
+        .expect("move succeeds");
     let block = folded_history_block(body);
     assert!(
         out.ends_with(block),
@@ -543,16 +620,26 @@ fn section_move_rejects_managed_tail_targets() {
     // paths naming the tail are rejected upfront with the typed guard.
     let bare = "# T\n\nintro\n\n## Alpha\n\na\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
     // `to` names the managed tail: the moved section would land after it.
-    let err = section_move(bare, &["T", "Alpha"], &["T", "History"])
-        .expect_err("moving after the tail is rejected");
+    let err = section_move(
+        bare,
+        &["T", "Alpha"],
+        &["T", "History"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("moving after the tail is rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     assert!(
         err.to_string().contains("must stay the last section"),
         "mirrors the sibling guards: {err}"
     );
     // `from` names the managed tail: the move displaces the tail section.
-    let err = section_move(bare, &["T", "History"], &["T", "Alpha"])
-        .expect_err("moving the tail itself is rejected");
+    let err = section_move(
+        bare,
+        &["T", "History"],
+        &["T", "Alpha"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("moving the tail itself is rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     assert!(
         err.to_string().contains("must stay the last section"),
@@ -560,23 +647,44 @@ fn section_move_rejects_managed_tail_targets() {
     );
     // Comments is guarded the same way.
     let comments = "# T\n\nintro\n\n## Alpha\n\na\n\n## Comments\n\n```yaml\n[]\n```\n";
-    let err = section_move(comments, &["T", "Alpha"], &["T", "Comments"])
-        .expect_err("moving after Comments is rejected");
+    let err = section_move(
+        comments,
+        &["T", "Alpha"],
+        &["T", "Comments"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("moving after Comments is rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     // A folded tail is guarded by the same typed guard — not left to the
     // write seam's post-hoc fold-damage rejection.
     let folded = "# T\n\nintro\n\n## Alpha\n\na\n\n<details>\n<summary>History (1 entry) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-08-01T00:00:00Z created\n\n</details>\n";
-    let err = section_move(folded, &["T", "Alpha"], &["T", "History"])
-        .expect_err("folded to-tail move is rejected");
+    let err = section_move(
+        folded,
+        &["T", "Alpha"],
+        &["T", "History"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("folded to-tail move is rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
-    let err = section_move(folded, &["T", "History"], &["T", "Alpha"])
-        .expect_err("folded from-tail move is rejected");
+    let err = section_move(
+        folded,
+        &["T", "History"],
+        &["T", "Alpha"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("folded from-tail move is rejected");
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
 
     // A plain move still moves — the guard does not over-block.
     let plain =
         "# T\n\n## Alpha\n\na\n\n## Beta\n\nb\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
-    let out = section_move(plain, &["T", "Alpha"], &["T", "Beta"]).expect("plain move");
+    let out = section_move(
+        plain,
+        &["T", "Alpha"],
+        &["T", "Beta"],
+        SpanOwnership::Managed,
+    )
+    .expect("plain move");
     let alpha_at = out.find("## Alpha").expect("moved section present");
     let beta_at = out.find("## Beta").expect("target section present");
     assert!(beta_at < alpha_at, "Alpha follows Beta: {out:?}");
@@ -598,10 +706,17 @@ fn section_ops_take_the_span_door_before_resolution() {
         let door =
             format!("cannot write into the managed `## Comments` span: {path:?} is inside it");
         let refusals = [
-            section_add(body, path, "## New bit", SectionPosition::After).expect_err("add"),
-            section_move(body, path, &["Summary"]).expect_err("move from"),
-            section_move(body, &["Summary"], path).expect_err("move to"),
-            section_delete(body, path).expect_err("delete"),
+            section_add(
+                body,
+                path,
+                "## New bit",
+                SectionPosition::After,
+                SpanOwnership::Managed,
+            )
+            .expect_err("add"),
+            section_move(body, path, &["Summary"], SpanOwnership::Managed).expect_err("move from"),
+            section_move(body, &["Summary"], path, SpanOwnership::Managed).expect_err("move to"),
+            section_delete(body, path, SpanOwnership::Managed).expect_err("delete"),
         ];
         for err in refusals {
             assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
@@ -627,8 +742,14 @@ fn section_add_end_clamps_before_folded_managed_tail() {
     // History heading inside), which the write seam's unfold/re-fold
     // cycle then churns on every write.
     let body = H3_RELATED_BEFORE_FOLDED_HISTORY;
-    let out =
-        section_add(body, &["T"], "## App\n\napp\n", SectionPosition::End).expect("add at end");
+    let out = section_add(
+        body,
+        &["T"],
+        "## App\n\napp\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("add at end");
     let app_at = out.find("App\n\napp").expect("new section present");
     let details_at = out.find("<details>").expect("fold present");
     let related_at = out.find("### Related").expect("related section present");
@@ -711,7 +832,13 @@ fn table_rows_errors_loudly() {
 fn table_insert_row_appends_and_rerenders_compactly() {
     // Rows are re-rendered compact (single spaces, no width padding) —
     // the MD060 compact target shape.
-    let out = table_insert_row(TABLE_BODY, &["Report"], &["c", "10"]).expect("insert succeeds");
+    let out = table_insert_row(
+        TABLE_BODY,
+        &["Report"],
+        &["c", "10"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert_eq!(
         out,
         "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 10 |\n"
@@ -721,7 +848,13 @@ fn table_insert_row_appends_and_rerenders_compactly() {
 
 #[test]
 fn table_insert_row_keeps_alignment_invariant() {
-    let out = table_insert_row(TABLE_BODY, &["Report"], &["c", "10"]).expect("insert succeeds");
+    let out = table_insert_row(
+        TABLE_BODY,
+        &["Report"],
+        &["c", "10"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     let rows = table_rows(&out, &["Report"], SpanOwnership::Managed).expect("output re-parses");
     for row in &rows {
         assert_eq!(row.len(), 2, "every row must have the same cell count");
@@ -730,14 +863,16 @@ fn table_insert_row_keeps_alignment_invariant() {
 
 #[test]
 fn table_insert_row_duplicate_of_last_row_is_byte_stable_noop() {
-    let out = table_insert_row(TABLE_BODY, &["Report"], &["b", "2"]).expect("no-op succeeds");
+    let out = table_insert_row(TABLE_BODY, &["Report"], &["b", "2"], SpanOwnership::Managed)
+        .expect("no-op succeeds");
     assert_eq!(out, TABLE_BODY);
 }
 
 #[test]
 fn table_insert_row_cell_count_mismatch_errors() {
     for row in [&["x"][..], &["x", "y", "z"][..], &[][..]] {
-        let err = table_insert_row(TABLE_BODY, &["Report"], row).expect_err("mismatched row");
+        let err = table_insert_row(TABLE_BODY, &["Report"], row, SpanOwnership::Managed)
+            .expect_err("mismatched row");
         assert!(matches!(err, ParseError::EditFailed { .. }));
         assert!(err.to_string().contains("table_insert_row"));
     }
@@ -745,8 +880,14 @@ fn table_insert_row_cell_count_mismatch_errors() {
 
 #[test]
 fn table_insert_column_extends_header_delimiter_and_rows() {
-    let out = table_insert_column(TABLE_BODY, &["Report"], "Status", &["ok", "done"])
-        .expect("insert succeeds");
+    let out = table_insert_column(
+        TABLE_BODY,
+        &["Report"],
+        "Status",
+        &["ok", "done"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert_eq!(
         out,
         "# Report\n\n| Name | Qty | Status |\n| --- | --- | --- |\n| a | 1 | ok |\n| b | 2 | done |\n"
@@ -764,7 +905,8 @@ fn table_rerender_is_compact_for_wide_cells() {
     // display-width padding for CJK or emoji). Round-trip cell content
     // is unchanged.
     let body = "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n";
-    let out = table_insert_row(body, &["Report"], &["日本語", "2"]).expect("insert succeeds");
+    let out = table_insert_row(body, &["Report"], &["日本語", "2"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out,
         "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| 日本語 | 2 |\n"
@@ -784,7 +926,8 @@ fn table_rerender_is_compact_for_wide_cells() {
 #[test]
 fn table_rerender_is_compact_for_emoji() {
     let body = "# T\n\n| Icon | Note |\n| --- | --- |\n| x | go |\n";
-    let out = table_insert_row(body, &["T"], &["🚀", "launch"]).expect("insert succeeds");
+    let out = table_insert_row(body, &["T"], &["🚀", "launch"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out,
         "# T\n\n| Icon | Note |\n| --- | --- |\n| x | go |\n| 🚀 | launch |\n"
@@ -806,7 +949,13 @@ fn table_insert_row_delimiter_is_exactly_three_hyphens() {
     // Re-rendering must not width-pad the delimiter row — every
     // delimiter cell is exactly `---`; rows are compact, never
     // width-padded either.
-    let out = table_insert_row(TABLE_BODY, &["Report"], &["c", "10"]).expect("insert succeeds");
+    let out = table_insert_row(
+        TABLE_BODY,
+        &["Report"],
+        &["c", "10"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert_eq!(
         out,
         "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 10 |\n"
@@ -819,7 +968,13 @@ fn table_insert_row_keeps_alignment_markers_with_exactly_three_hyphens() {
     // `:---`, `:---:`, `---:` keep their colons and exactly three
     // hyphens through a re-render (no width padding).
     let body = "# T\n\n| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n";
-    let out = table_insert_row(body, &["T"], &["wide cell", "x", "y"]).expect("insert succeeds");
+    let out = table_insert_row(
+        body,
+        &["T"],
+        &["wide cell", "x", "y"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert_eq!(
         out,
         "# T\n\n| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n| wide cell | x | y |\n"
@@ -828,8 +983,14 @@ fn table_insert_row_keeps_alignment_markers_with_exactly_three_hyphens() {
 
 #[test]
 fn table_insert_column_delimiter_is_exactly_three_hyphens() {
-    let out = table_insert_column(TABLE_BODY, &["Report"], "Status", &["ok", "done"])
-        .expect("insert succeeds");
+    let out = table_insert_column(
+        TABLE_BODY,
+        &["Report"],
+        "Status",
+        &["ok", "done"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert_eq!(
         out,
         "# Report\n\n| Name | Qty | Status |\n| --- | --- | --- |\n| a | 1 | ok |\n| b | 2 | done |\n"
@@ -845,7 +1006,8 @@ fn table_insert_column_preserves_existing_alignment_markers() {
     // The new column's delimiter is exactly `---` and the
     // existing `:---` / `---:` markers are untouched (no min-1 dash pad).
     let body = "# T\n\n| L | R |\n| :--- | ---: |\n| a | b |\n";
-    let out = table_insert_column(body, &["T"], "M", &["x"]).expect("insert succeeds");
+    let out = table_insert_column(body, &["T"], "M", &["x"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out,
         "# T\n\n| L | R | M |\n| :--- | ---: | --- |\n| a | b | x |\n"
@@ -857,12 +1019,14 @@ fn table_ops_normalize_overlong_delimiter_cells() {
     // A hand-written over-long separator (`| ----- |`) is
     // normalized to exactly `---` when a table op re-renders the table.
     let body = "# T\n\n| Name | Qty |\n| ----- | --- |\n| a | 1 |\n";
-    let out = table_insert_row(body, &["T"], &["b", "2"]).expect("insert succeeds");
+    let out = table_insert_row(body, &["T"], &["b", "2"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out,
         "# T\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n"
     );
-    let out = table_insert_column(body, &["T"], "S", &["x"]).expect("insert succeeds");
+    let out = table_insert_column(body, &["T"], "S", &["x"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out,
         "# T\n\n| Name | Qty | S |\n| --- | --- | --- |\n| a | 1 | x |\n"
@@ -922,7 +1086,8 @@ fn table_with_mismatched_delimiter_is_not_a_table() {
         let err = table_rows(body, &["T"], SpanOwnership::Managed).expect_err("malformed table");
         assert!(matches!(err, ParseError::TableNotFound { .. }), "{err}");
         assert!(matches!(
-            table_insert_row(body, &["T"], &["x", "y"]).expect_err("malformed table"),
+            table_insert_row(body, &["T"], &["x", "y"], SpanOwnership::Managed)
+                .expect_err("malformed table"),
             ParseError::TableNotFound { .. }
         ));
     }
@@ -930,15 +1095,27 @@ fn table_with_mismatched_delimiter_is_not_a_table() {
 
 #[test]
 fn table_insert_column_duplicate_header_is_byte_stable_noop() {
-    let out =
-        table_insert_column(TABLE_BODY, &["Report"], "Name", &["x", "y"]).expect("no-op succeeds");
+    let out = table_insert_column(
+        TABLE_BODY,
+        &["Report"],
+        "Name",
+        &["x", "y"],
+        SpanOwnership::Managed,
+    )
+    .expect("no-op succeeds");
     assert_eq!(out, TABLE_BODY);
 }
 
 #[test]
 fn table_insert_column_value_count_mismatch_errors() {
-    let err = table_insert_column(TABLE_BODY, &["Report"], "Status", &["only-one"])
-        .expect_err("mismatched values");
+    let err = table_insert_column(
+        TABLE_BODY,
+        &["Report"],
+        "Status",
+        &["only-one"],
+        SpanOwnership::Managed,
+    )
+    .expect_err("mismatched values");
     assert!(matches!(err, ParseError::EditFailed { .. }));
     assert!(err.to_string().contains("table_insert_column"));
 }
@@ -948,14 +1125,21 @@ fn table_insert_column_on_table_without_data_rows() {
     // A header-only table's delimiter is exactly `---` per cell (no
     // min-1 dash pad).
     let body = "# Notes\n\n| a | b |\n| --- | --- |\n";
-    let out = table_insert_column(body, &["Notes"], "c", &[]).expect("insert succeeds");
+    let out = table_insert_column(body, &["Notes"], "c", &[], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(out, "# Notes\n\n| a | b | c |\n| --- | --- | --- |\n");
 }
 
 #[test]
 fn table_insert_column_escapes_pipes_in_new_cells() {
-    let out = table_insert_column(TABLE_BODY, &["Report"], "a|b", &["x|y", "1"])
-        .expect("insert succeeds");
+    let out = table_insert_column(
+        TABLE_BODY,
+        &["Report"],
+        "a|b",
+        &["x|y", "1"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert succeeds");
     assert!(out.contains("| a\\|b |"), "header must escape pipes: {out}");
     assert!(out.contains("| x\\|y |"), "cells must escape pipes: {out}");
 }
@@ -973,21 +1157,26 @@ fn table_ops_rerender_is_md060_compact_clean() {
     // Delimiter cells stay exactly `---` with alignment colons preserved —
     // also MD060-compact-clean.
     let body = "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n";
-    let out = table_insert_row(body, &["Report"], &["日本語", "2"]).expect("insert succeeds");
+    let out = table_insert_row(body, &["Report"], &["日本語", "2"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out, "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| 日本語 | 2 |\n",
         "rows must be compact (no width padding): {out:?}"
     );
-    let out = table_insert_column(body, &["Report"], "S", &["x"]).expect("insert succeeds");
+    let out = table_insert_column(body, &["Report"], "S", &["x"], SpanOwnership::Managed)
+        .expect("insert succeeds");
     assert_eq!(
         out, "# Report\n\n| Name | Qty | S |\n| --- | --- | --- |\n| a | 1 | x |\n",
         "rows must be compact (no width padding): {out:?}"
     );
     let rules = MarkdownRules::default();
     for rendered in [
-        table_insert_row(body, &["Report"], &["日本語", "2"]).expect("insert succeeds"),
-        table_insert_column(body, &["Report"], "S", &["x"]).expect("insert succeeds"),
-        table_insert_row(body, &["Report"], &["a", "1"]).expect("no-op succeeds"),
+        table_insert_row(body, &["Report"], &["日本語", "2"], SpanOwnership::Managed)
+            .expect("insert succeeds"),
+        table_insert_column(body, &["Report"], "S", &["x"], SpanOwnership::Managed)
+            .expect("insert succeeds"),
+        table_insert_row(body, &["Report"], &["a", "1"], SpanOwnership::Managed)
+            .expect("no-op succeeds"),
     ] {
         let findings = lint_markdown(&rendered, &rules)
             .into_iter()
@@ -1007,14 +1196,16 @@ fn table_ops_rerender_is_md060_compact_clean() {
 #[test]
 fn list_item_add_appends_to_last_list() {
     let body = "# Ops\n\n- one\n- two\n";
-    let out = list_item_add(body, &["Ops"], "three", "-").expect("append succeeds");
+    let out = list_item_add(body, &["Ops"], "three", "-", SpanOwnership::Managed)
+        .expect("append succeeds");
     assert_eq!(out, "# Ops\n\n- one\n- two\n- three\n");
 }
 
 #[test]
 fn list_item_add_numbered_bullet() {
     let body = "# Ops\n\n1. one\n2. two\n";
-    let out = list_item_add(body, &["Ops"], "three", "3.").expect("append succeeds");
+    let out = list_item_add(body, &["Ops"], "three", "3.", SpanOwnership::Managed)
+        .expect("append succeeds");
     assert_eq!(out, "# Ops\n\n1. one\n2. two\n3. three\n");
 }
 
@@ -1024,7 +1215,8 @@ fn list_item_add_unordered_bullet_onto_ordered_run_starts_fresh_list() {
     // DIFFERENT list (MD032), so the op starts a fresh list separated by a
     // blank line instead of gluing the marker onto the `1.` run.
     let body = "# Ops\n\n1. one\n2. two\n";
-    let out = list_item_add(body, &["Ops"], "item", "-").expect("append succeeds");
+    let out = list_item_add(body, &["Ops"], "item", "-", SpanOwnership::Managed)
+        .expect("append succeeds");
     assert_eq!(out, "# Ops\n\n1. one\n2. two\n\n- item\n");
 }
 
@@ -1035,7 +1227,8 @@ fn list_item_add_ordered_bullet_onto_unordered_run_starts_fresh_list() {
     // (digits == 0 → false) so the kind change fires the blank-line
     // separator.
     let body = "# Ops\n\n- a\n- b\n";
-    let out = list_item_add(body, &["Ops"], "first", "1.").expect("append succeeds");
+    let out = list_item_add(body, &["Ops"], "first", "1.", SpanOwnership::Managed)
+        .expect("append succeeds");
     assert_eq!(out, "# Ops\n\n- a\n- b\n\n1. first\n");
 }
 
@@ -1053,8 +1246,22 @@ fn list_item_add_mixed_kind_is_md032_clean_under_vault_rules() {
     let vault = Vault::init(&dir, "NASK").expect("vault init");
     let rules = vault_markdown_rules(&vault);
     for out in [
-        list_item_add("# Ops\n\n1. one\n2. two\n", &["Ops"], "item", "-").expect("mixed add"),
-        list_item_add("# Ops\n\n- a\n- b\n", &["Ops"], "first", "1.").expect("mixed add"),
+        list_item_add(
+            "# Ops\n\n1. one\n2. two\n",
+            &["Ops"],
+            "item",
+            "-",
+            SpanOwnership::Managed,
+        )
+        .expect("mixed add"),
+        list_item_add(
+            "# Ops\n\n- a\n- b\n",
+            &["Ops"],
+            "first",
+            "1.",
+            SpanOwnership::Managed,
+        )
+        .expect("mixed add"),
     ] {
         let findings = lint_markdown(&out, &rules)
             .into_iter()
@@ -1071,14 +1278,15 @@ fn list_item_add_mixed_kind_is_md032_clean_under_vault_rules() {
 #[test]
 fn list_item_add_starts_new_list_when_section_has_none() {
     let body = "# Ops\n\nplain text\n";
-    let out = list_item_add(body, &["Ops"], "item", "-").expect("new list");
+    let out = list_item_add(body, &["Ops"], "item", "-", SpanOwnership::Managed).expect("new list");
     assert_eq!(out, "# Ops\n\nplain text\n\n- item\n");
 }
 
 #[test]
 fn list_item_add_in_empty_section() {
     let body = "# Empty\n";
-    let out = list_item_add(body, &["Empty"], "item", "*").expect("new list");
+    let out =
+        list_item_add(body, &["Empty"], "item", "*", SpanOwnership::Managed).expect("new list");
     assert_eq!(out, "# Empty\n\n* item\n");
 }
 
@@ -1086,7 +1294,8 @@ fn list_item_add_in_empty_section() {
 fn list_item_add_invalid_arguments_error() {
     let body = "# Ops\n\n- one\n";
     for (item, bullet) in [("", "-"), ("a\nb", "-"), ("item", ""), ("item", "x.")] {
-        let err = list_item_add(body, &["Ops"], item, bullet).expect_err("invalid args");
+        let err = list_item_add(body, &["Ops"], item, bullet, SpanOwnership::Managed)
+            .expect_err("invalid args");
         assert!(matches!(err, ParseError::EditFailed { .. }));
         assert!(err.to_string().contains("list_item_add"));
     }
@@ -1095,20 +1304,29 @@ fn list_item_add_invalid_arguments_error() {
 #[test]
 fn callout_add_doc_multiline() {
     let body = "# Ops\n\ntext\n";
-    let out = callout_add(body, &["Ops"], "NOTE", "hello\nworld").expect("callout");
+    let out = callout_add(
+        body,
+        &["Ops"],
+        "NOTE",
+        "hello\nworld",
+        SpanOwnership::Managed,
+    )
+    .expect("callout");
     assert_eq!(out, "# Ops\n\ntext\n\n> [!NOTE]\n> hello\n> world\n");
 }
 
 #[test]
 fn callout_add_kind_is_case_insensitive_and_blank_lines_become_plain_quotes() {
     let body = "# Ops\n\n";
-    let out = callout_add(body, &["Ops"], "warning", "a\n\nb").expect("callout");
+    let out =
+        callout_add(body, &["Ops"], "warning", "a\n\nb", SpanOwnership::Managed).expect("callout");
     assert_eq!(out, "# Ops\n\n> [!WARNING]\n> a\n>\n> b\n");
 }
 
 #[test]
 fn callout_add_rejects_unknown_kind() {
-    let err = callout_add("# Ops\n", &["Ops"], "INFO", "hi").expect_err("unknown kind");
+    let err = callout_add("# Ops\n", &["Ops"], "INFO", "hi", SpanOwnership::Managed)
+        .expect_err("unknown kind");
     assert!(matches!(err, ParseError::EditFailed { .. }));
     assert!(err.to_string().contains("callout_add"));
     assert!(err.to_string().contains("INFO"));
@@ -1117,7 +1335,7 @@ fn callout_add_rejects_unknown_kind() {
 #[test]
 fn callout_add_appends_at_end_of_section_not_document() {
     let body = "# A\n\nx\n\n# B\n\ny\n";
-    let out = callout_add(body, &["A"], "NOTE", "hi").expect("callout");
+    let out = callout_add(body, &["A"], "NOTE", "hi", SpanOwnership::Managed).expect("callout");
     // The callout keeps a blank line before the next heading (MD022) —
     // the block never merges into the heading.
     assert_eq!(out, "# A\n\nx\n\n> [!NOTE]\n> hi\n\n# B\n\ny\n");
@@ -1126,14 +1344,22 @@ fn callout_add_appends_at_end_of_section_not_document() {
 #[test]
 fn code_block_add_basic() {
     let body = "# Ops\n\n";
-    let out = code_block_add(body, &["Ops"], "rust", "fn main() {}").expect("code block");
+    let out = code_block_add(
+        body,
+        &["Ops"],
+        "rust",
+        "fn main() {}",
+        SpanOwnership::Managed,
+    )
+    .expect("code block");
     assert_eq!(out, "# Ops\n\n```rust\nfn main() {}\n```\n");
 }
 
 #[test]
 fn code_block_add_widens_fence_when_code_contains_backticks() {
     let body = "# Ops\n\n";
-    let out = code_block_add(body, &["Ops"], "text", "x ``` y").expect("code block");
+    let out = code_block_add(body, &["Ops"], "text", "x ``` y", SpanOwnership::Managed)
+        .expect("code block");
     assert_eq!(out, "# Ops\n\n````text\nx ``` y\n````\n");
 }
 
@@ -1144,7 +1370,8 @@ fn code_block_add_requires_nonempty_language() {
     // for plain text.
     let body = "# Ops\n\n";
     for language in ["", " ", "\t"] {
-        let err = code_block_add(body, &["Ops"], language, "x").expect_err("empty language");
+        let err = code_block_add(body, &["Ops"], language, "x", SpanOwnership::Managed)
+            .expect_err("empty language");
         assert!(matches!(err, ParseError::EditFailed { .. }));
         let message = err.to_string();
         assert!(
@@ -1158,7 +1385,14 @@ fn code_block_add_requires_nonempty_language() {
         assert!(message.contains("text"), "must suggest `text`: {message}");
     }
     // A valid language still writes a language-bearing fence (MD040).
-    let out = code_block_add(body, &["Ops"], "rust", "fn main() {}").expect("rust block");
+    let out = code_block_add(
+        body,
+        &["Ops"],
+        "rust",
+        "fn main() {}",
+        SpanOwnership::Managed,
+    )
+    .expect("rust block");
     assert_eq!(out, "# Ops\n\n```rust\nfn main() {}\n```\n");
 }
 
@@ -1169,7 +1403,8 @@ fn code_block_add_widens_fence_past_embedded_backtick_runs() {
     // output re-parses with the block intact.
     let body = "# Ops\n\n";
     let code = "let a = ``; // two ticks\nlet b = ```; // three ticks\n";
-    let out = code_block_add(body, &["Ops"], "rust", code).expect("code block");
+    let out =
+        code_block_add(body, &["Ops"], "rust", code, SpanOwnership::Managed).expect("code block");
     assert_eq!(out, format!("# Ops\n\n````rust\n{code}````\n"));
     assert!(Document::parse(&out).is_ok(), "output must re-parse");
     let blocks = nask_core::codeblock::codeblocks(&out);
@@ -1192,9 +1427,22 @@ fn list_item_add_new_list_is_blank_line_clean() {
     // one after it when a heading follows (MD032 + MD022).
     let rules = MarkdownRules::default();
     let rendered = [
-        list_item_add("# Ops\n\nplain text\n", &["Ops"], "item", "-").expect("new list"),
-        list_item_add("# Ops\n\nplain text\n\n# Next\n", &["Ops"], "item", "-")
-            .expect("new list before heading"),
+        list_item_add(
+            "# Ops\n\nplain text\n",
+            &["Ops"],
+            "item",
+            "-",
+            SpanOwnership::Managed,
+        )
+        .expect("new list"),
+        list_item_add(
+            "# Ops\n\nplain text\n\n# Next\n",
+            &["Ops"],
+            "item",
+            "-",
+            SpanOwnership::Managed,
+        )
+        .expect("new list before heading"),
     ];
     assert_eq!(rendered[0], "# Ops\n\nplain text\n\n- item\n");
     assert_eq!(
@@ -1218,12 +1466,14 @@ fn table_insert_ops_keep_one_blank_line_around_table() {
     // (MD058) — the table never merges into prose or a heading.
     let body = "# Report\n\nintro\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n\nconclusion\n";
     let rules = MarkdownRules::default();
-    let row = table_insert_row(body, &["Report"], &["b", "2"]).expect("insert row");
+    let row = table_insert_row(body, &["Report"], &["b", "2"], SpanOwnership::Managed)
+        .expect("insert row");
     assert_eq!(
         row,
         "# Report\n\nintro\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n\nconclusion\n"
     );
-    let column = table_insert_column(body, &["Report"], "S", &["x"]).expect("insert column");
+    let column = table_insert_column(body, &["Report"], "S", &["x"], SpanOwnership::Managed)
+        .expect("insert column");
     assert_eq!(
         column,
         "# Report\n\nintro\n\n| Name | Qty | S |\n| --- | --- | --- |\n| a | 1 | x |\n\nconclusion\n"
@@ -1251,6 +1501,7 @@ fn section_add_with_table_keeps_md058_clean_boundaries() {
         &["Alpha"],
         "## Data\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n",
         SectionPosition::After,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(
@@ -1274,7 +1525,8 @@ fn section_move_and_delete_keep_blank_line_hygiene() {
     // adjacent prose — the moved section keeps its internal blank-line
     // separation and its heading gets one above it (MD022).
     let body = "# A\n\nintro\n\n## Data\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n\n# B\n\n```rust\nfn main() {}\n```\n\n- one\n";
-    let out = section_move(body, &["A", "Data"], &["B"]).expect("move succeeds");
+    let out =
+        section_move(body, &["A", "Data"], &["B"], SpanOwnership::Managed).expect("move succeeds");
     assert_eq!(
         out,
         "# A\n\nintro\n\n# B\n\n```rust\nfn main() {}\n```\n\n- one\n\n## Data\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n"
@@ -1292,7 +1544,8 @@ fn section_move_and_delete_keep_blank_line_hygiene() {
     // boundaries (the blank line that preceded the deleted heading
     // stays behind — the doc write path normalizes the trailing). The
     // moved `## Data` now nests under `# B`.
-    let out = section_delete(&out, &["B", "Data"]).expect("delete succeeds");
+    let out =
+        section_delete(&out, &["B", "Data"], SpanOwnership::Managed).expect("delete succeeds");
     assert_eq!(
         out,
         "# A\n\nintro\n\n# B\n\n```rust\nfn main() {}\n```\n\n- one\n\n"
@@ -1312,6 +1565,7 @@ fn link_add_bare_url_never_written_bare() {
         "https://rfc-editor.org/rfc/rfc9686",
         "",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(
@@ -1351,7 +1605,14 @@ fn list_item_add_never_targets_the_history_tail() {
     // The last list of the root section IS the history list: an
     // unclamped op appends into it, breaking the tail and firing MD076
     // (the history list is loose — blank-separated entries).
-    let out = list_item_add(HISTORY_TAIL_DOC, &["Ops"], "item", "-").expect("new list");
+    let out = list_item_add(
+        HISTORY_TAIL_DOC,
+        &["Ops"],
+        "item",
+        "-",
+        SpanOwnership::Managed,
+    )
+    .expect("new list");
     assert_eq!(
         out, "# Ops\n\ntext\n\n- item\n\n## History\n\n- 2026-08-14T00:00:00Z created\n",
         "the new list lands before the tail, never inside it: {out}"
@@ -1366,8 +1627,14 @@ fn list_item_add_never_targets_the_history_tail() {
 
 #[test]
 fn code_block_add_lands_before_history_tail() {
-    let out =
-        code_block_add(HISTORY_TAIL_DOC, &["Ops"], "rust", "fn main() {}\n").expect("code block");
+    let out = code_block_add(
+        HISTORY_TAIL_DOC,
+        &["Ops"],
+        "rust",
+        "fn main() {}\n",
+        SpanOwnership::Managed,
+    )
+    .expect("code block");
     assert_eq!(
         out,
         "# Ops\n\ntext\n\n```rust\nfn main() {}\n```\n\n## History\n\n- 2026-08-14T00:00:00Z created\n",
@@ -1386,7 +1653,14 @@ fn code_block_add_lands_before_history_tail() {
 
 #[test]
 fn callout_add_lands_before_history_tail() {
-    let out = callout_add(HISTORY_TAIL_DOC, &["Ops"], "NOTE", "hi").expect("callout");
+    let out = callout_add(
+        HISTORY_TAIL_DOC,
+        &["Ops"],
+        "NOTE",
+        "hi",
+        SpanOwnership::Managed,
+    )
+    .expect("callout");
     assert_eq!(
         out, "# Ops\n\ntext\n\n> [!NOTE]\n> hi\n\n## History\n\n- 2026-08-14T00:00:00Z created\n",
         "the callout lands before the tail: {out}"
@@ -1409,6 +1683,7 @@ fn link_add_lands_before_history_tail() {
         "https://rfc-editor.org/rfc/rfc9686",
         "",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(
@@ -1427,8 +1702,16 @@ fn link_add_lands_before_history_tail() {
 #[test]
 fn wikilink_add_lands_before_history_tail() {
     let targets = &LinkTargets::live(["docs/a.md"]);
-    let out =
-        wikilink_add(HISTORY_TAIL_DOC, &["Ops"], "docs/a.md", None, "", targets).expect("add");
+    let out = wikilink_add(
+        HISTORY_TAIL_DOC,
+        &["Ops"],
+        "docs/a.md",
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("add");
     assert_eq!(
         out, "# Ops\n\ntext\n\n[[docs/a.md]]\n\n## History\n\n- 2026-08-14T00:00:00Z created\n",
         "the wikilink lands before the tail: {out}"
@@ -1455,6 +1738,7 @@ fn wikilink_add_plain_and_aliased() {
         None,
         "",
         &LinkTargets::live(resolvable),
+        SpanOwnership::Managed,
     )
     .expect("plain link");
     assert_eq!(plain, "# Links\n\nsee [[foo]] and [[bar|Bar]]\n\n[[baz]]\n");
@@ -1465,6 +1749,7 @@ fn wikilink_add_plain_and_aliased() {
         Some("Baz"),
         "",
         &LinkTargets::live(resolvable),
+        SpanOwnership::Managed,
     )
     .expect("aliased link");
     assert_eq!(
@@ -1489,6 +1774,7 @@ fn wikilink_add_invalid_targets_error() {
             alias,
             "",
             &LinkTargets::live(["a"]),
+            SpanOwnership::Managed,
         )
         .expect_err("invalid target");
         assert!(matches!(err, ParseError::EditFailed { .. }));
@@ -1515,15 +1801,23 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
         ("a", Some("b]]c"), "alias must not contain `]]`"),
     ];
     for (target, alias, expected) in cases {
-        let err = wikilink_add(body, &["Links"], target, *alias, "", targets)
-            .expect_err("wikilink_add must reject");
+        let err = wikilink_add(
+            body,
+            &["Links"],
+            target,
+            *alias,
+            "",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("wikilink_add must reject");
         assert_eq!(
             err.to_string(),
             format!("wikilink_add: {expected}"),
             "wikilink_add {target:?}/{alias:?}"
         );
 
-        let err = related_add_issue(body, target, *alias, "", targets)
+        let err = related_add_issue(body, target, *alias, "", targets, SpanOwnership::Managed)
             .expect_err("related_add_issue must reject");
         assert_eq!(
             err.to_string(),
@@ -1531,8 +1825,17 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
             "related_add_issue {target:?}/{alias:?}"
         );
 
-        let err = wikilink_edit(body, &["Links"], 1, Some(*target), *alias, "", targets)
-            .expect_err("wikilink_edit must reject");
+        let err = wikilink_edit(
+            body,
+            &["Links"],
+            1,
+            Some(*target),
+            *alias,
+            "",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("wikilink_edit must reject");
         assert_eq!(
             err.to_string(),
             format!("wikilink_edit: {expected}"),
@@ -1541,8 +1844,17 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
     }
     // The alias-only edit path (target unchanged) validates the alias
     // through the same grammar site.
-    let err = wikilink_edit(body, &["Links"], 1, None, Some("b]]c"), "", targets)
-        .expect_err("alias-only edit must reject");
+    let err = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some("b]]c"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("alias-only edit must reject");
     assert_eq!(
         err.to_string(),
         "wikilink_edit: alias must not contain `]]`"
@@ -1553,20 +1865,31 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
 fn element_ops_missing_section_errors() {
     let body = "# Ops\n\n";
     assert!(matches!(
-        list_item_add(body, &["Nope"], "x", "-").expect_err("missing section"),
-        ParseError::SectionNotFound { .. }
-    ));
-    assert!(matches!(
-        callout_add(body, &["Nope"], "NOTE", "x").expect_err("missing section"),
-        ParseError::SectionNotFound { .. }
-    ));
-    assert!(matches!(
-        code_block_add(body, &["Nope"], "", "x").expect_err("missing section"),
-        ParseError::SectionNotFound { .. }
-    ));
-    assert!(matches!(
-        wikilink_add(body, &["Nope"], "x", None, "", &LinkTargets::default())
+        list_item_add(body, &["Nope"], "x", "-", SpanOwnership::Managed)
             .expect_err("missing section"),
+        ParseError::SectionNotFound { .. }
+    ));
+    assert!(matches!(
+        callout_add(body, &["Nope"], "NOTE", "x", SpanOwnership::Managed)
+            .expect_err("missing section"),
+        ParseError::SectionNotFound { .. }
+    ));
+    assert!(matches!(
+        code_block_add(body, &["Nope"], "", "x", SpanOwnership::Managed)
+            .expect_err("missing section"),
+        ParseError::SectionNotFound { .. }
+    ));
+    assert!(matches!(
+        wikilink_add(
+            body,
+            &["Nope"],
+            "x",
+            None,
+            "",
+            &LinkTargets::default(),
+            SpanOwnership::Managed
+        )
+        .expect_err("missing section"),
         ParseError::SectionNotFound { .. }
     ));
 }
@@ -1588,6 +1911,7 @@ fn link_add_appends_resolving_relative_target() {
         "docs/a.md",
         "docs/links.md",
         &LinkTargets::live(LINK_RESOLVABLE),
+        SpanOwnership::Managed,
     )
     .expect("add succeeds");
     assert_eq!(out, "# Links\n\nintro\n\n[Doc A](./a.md)\n");
@@ -1597,7 +1921,16 @@ fn link_add_appends_resolving_relative_target() {
 fn link_add_accepts_missing_md_extension_and_external_urls() {
     let body = "# Links\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = link_add(body, &["Links"], "A", "docs/a", "docs/links.md", targets).expect("add");
+    let out = link_add(
+        body,
+        &["Links"],
+        "A",
+        "docs/a",
+        "docs/links.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("add");
     assert_eq!(out, "# Links\n\n[A](./a.md)\n");
     let out = link_add(
         body,
@@ -1606,6 +1939,7 @@ fn link_add_accepts_missing_md_extension_and_external_urls() {
         "https://rfc-editor.org/rfc/rfc9686",
         "",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(
@@ -1619,6 +1953,7 @@ fn link_add_accepts_missing_md_extension_and_external_urls() {
         "http://example.com/x",
         "",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(out, "# Links\n\n[HTTP](http://example.com/x)\n");
@@ -1630,6 +1965,7 @@ fn link_add_accepts_missing_md_extension_and_external_urls() {
         "docs/b.md#intro",
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("add");
     assert_eq!(out, "# Links\n\n[Sec](./b.md#intro)\n");
@@ -1640,15 +1976,31 @@ fn link_add_rejects_unresolvable_self_links_and_bad_forms() {
     let body = "# Links\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
     // Unresolvable relative target names the target.
-    let err =
-        link_add(body, &["Links"], "X", "docs/nope.md", "", targets).expect_err("unresolvable");
+    let err = link_add(
+        body,
+        &["Links"],
+        "X",
+        "docs/nope.md",
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("unresolvable");
     assert!(matches!(err, ParseError::EditFailed { .. }));
     assert!(err.to_string().contains("link_add"));
     assert!(err.to_string().contains("docs/nope.md"));
     // Self-link, exact or extension-less.
     for uri in ["docs/a.md", "docs/a"] {
-        let err =
-            link_add(body, &["Links"], "X", uri, "docs/a.md", targets).expect_err("self-link");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "docs/a.md",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("self-link");
         assert!(err.to_string().contains("self"), "{uri}: {err}");
     }
     // Traversal, absolute, and unsupported schemes.
@@ -1659,7 +2011,16 @@ fn link_add_rejects_unresolvable_self_links_and_bad_forms() {
         "mailto:x@y.z",
         "ftp://x/y",
     ] {
-        let err = link_add(body, &["Links"], "X", uri, "", targets).expect_err("bad uri");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("bad uri");
         assert!(err.to_string().contains("link_add"), "{uri}: {err}");
     }
     // Structural form errors (empty label/uri, newlines, brackets,
@@ -1675,7 +2036,16 @@ fn link_add_rejects_unresolvable_self_links_and_bad_forms() {
         ("x", "docs/a(b.md"),
         ("x", "docs/a)b.md"),
     ] {
-        let err = link_add(body, &["Links"], label, uri, "", targets).expect_err("invalid form");
+        let err = link_add(
+            body,
+            &["Links"],
+            label,
+            uri,
+            "",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("invalid form");
         assert!(
             err.to_string().contains("link_add"),
             "{label:?} {uri:?}: {err}"
@@ -1694,7 +2064,16 @@ fn link_add_rejects_issue_path_form_with_convention_error() {
     let body = "# Links\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
     for uri in ["issues/TASK-1.md", "issues/TASK-1", "issues/open/TASK-1.md"] {
-        let err = link_add(body, &["Links"], "X", uri, "", targets).expect_err("issue path");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("issue path");
         assert!(matches!(err, ParseError::EditFailed { .. }));
         let message = err.to_string();
         let locked = format!(
@@ -1718,8 +2097,16 @@ fn link_add_rejects_the_source_relative_issue_path_spelling() {
     let body = "# Links\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
     for uri in ["../issues/TASK-1.md", "./../issues/TASK-1.md"] {
-        let err = link_add(body, &["Links"], "X", uri, "docs/links.md", targets)
-            .expect_err("a source-relative issue path is the always-broken path form");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "docs/links.md",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("a source-relative issue path is the always-broken path form");
         assert!(matches!(err, ParseError::EditFailed { .. }), "{uri}: {err}");
         let message = err.to_string();
         assert!(
@@ -1746,6 +2133,7 @@ fn link_edit_rejects_the_source_relative_issue_path_spelling() {
         Some("../issues/TASK-1.md"),
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect_err("a source-relative issue path must be rejected");
     assert!(
@@ -1760,8 +2148,15 @@ fn related_add_rejects_the_source_relative_issue_path_spelling() {
     // The third writer on the same validator.
     let body = "# Doc\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let err = related_add(body, "Issue", "../issues/TASK-1.md", "docs/doc.md", targets)
-        .expect_err("a source-relative issue path must be rejected");
+    let err = related_add(
+        body,
+        "Issue",
+        "../issues/TASK-1.md",
+        "docs/doc.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("a source-relative issue path must be rejected");
     assert!(
         err.to_string()
             .contains("issue refs must use [[PREFIX-xxxx]]"),
@@ -1777,11 +2172,27 @@ fn relative_doc_destinations_still_resolve_and_emit_canonically() {
     // canonical relative form.
     let body = "# Links\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = link_add(body, &["Links"], "B", "./b.md", "docs/links.md", targets)
-        .expect("a sibling doc link must still resolve");
+    let out = link_add(
+        body,
+        &["Links"],
+        "B",
+        "./b.md",
+        "docs/links.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("a sibling doc link must still resolve");
     assert_eq!(out, "# Links\n\n[B](./b.md)\n");
-    let out = link_add(body, &["Links"], "A", "docs/a", "docs/links.md", targets)
-        .expect("the extension-less vault-root form must still resolve");
+    let out = link_add(
+        body,
+        &["Links"],
+        "A",
+        "docs/a",
+        "docs/links.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("the extension-less vault-root form must still resolve");
     assert_eq!(out, "# Links\n\n[A](./a.md)\n");
     let out = link_add(
         body,
@@ -1790,6 +2201,7 @@ fn relative_doc_destinations_still_resolve_and_emit_canonically() {
         "../docs/b.md",
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("a `../` destination inside the docs tree must still resolve");
     assert_eq!(out, "# Links\n\n[B](./b.md)\n");
@@ -1809,13 +2221,29 @@ fn relative_escapes_and_self_links_still_reject() {
         "..\\peer.md",
         "../peer.md",
     ] {
-        let err = link_add(body, &["Links"], "X", uri, "docs/links.md", targets)
-            .expect_err("an escaping or absolute destination must stay rejected");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "docs/links.md",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("an escaping or absolute destination must stay rejected");
         assert!(err.to_string().contains("link_add"), "{uri}: {err}");
     }
     for uri in ["docs/a.md", "docs/a", "./a.md", "../docs/a.md"] {
-        let err = link_add(body, &["Links"], "X", uri, "docs/a.md", targets)
-            .expect_err("a self-link must stay rejected");
+        let err = link_add(
+            body,
+            &["Links"],
+            "X",
+            uri,
+            "docs/a.md",
+            targets,
+            SpanOwnership::Managed,
+        )
+        .expect_err("a self-link must stay rejected");
         assert!(err.to_string().contains("self"), "{uri}: {err}");
     }
 }
@@ -1876,7 +2304,17 @@ fn link_list_reports_a_code_span_label_unmasked() {
 fn link_edit_replaces_label_uri_or_both() {
     let body = "# Links\n\n[Old](docs/a.md)\n\n[Keep](https://example.com)\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = link_edit(body, &["Links"], 1, Some("New"), None, "", targets).expect("label edit");
+    let out = link_edit(
+        body,
+        &["Links"],
+        1,
+        Some("New"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("label edit");
     assert_eq!(
         out,
         "# Links\n\n[New](docs/a.md)\n\n[Keep](https://example.com)\n"
@@ -1889,6 +2327,7 @@ fn link_edit_replaces_label_uri_or_both() {
         Some("docs/b.md"),
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("uri edit");
     assert_eq!(
@@ -1903,6 +2342,7 @@ fn link_edit_replaces_label_uri_or_both() {
         Some("docs/b.md"),
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("both edit");
     assert_eq!(
@@ -1910,7 +2350,17 @@ fn link_edit_replaces_label_uri_or_both() {
         "# Links\n\n[Both](./b.md)\n\n[Keep](https://example.com)\n"
     );
     // Re-applying the same label is a byte-stable no-op.
-    let noop = link_edit(body, &["Links"], 1, Some("Old"), None, "", targets).expect("no-op");
+    let noop = link_edit(
+        body,
+        &["Links"],
+        1,
+        Some("Old"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("no-op");
     assert_eq!(noop, body);
 }
 
@@ -1928,6 +2378,7 @@ fn link_edit_without_label_preserves_a_code_span_label() {
         Some("docs/b.md"),
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("uri edit");
     assert_eq!(
@@ -1944,6 +2395,7 @@ fn link_edit_without_label_preserves_a_code_span_label() {
         Some("docs/a.md"),
         "docs/links.md",
         targets,
+        SpanOwnership::Managed,
     )
     .expect("no-op");
     assert_eq!(noop, canonical);
@@ -1953,14 +2405,41 @@ fn link_edit_without_label_preserves_a_code_span_label() {
 fn link_edit_errors_loudly() {
     let body = "# Links\n\n[Old](docs/a.md)\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let err =
-        link_edit(body, &["Links"], 2, Some("X"), None, "", targets).expect_err("out of range");
+    let err = link_edit(
+        body,
+        &["Links"],
+        2,
+        Some("X"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("out of range");
     assert!(err.to_string().contains("link 2 not found"));
-    let err =
-        link_edit(body, &["Links"], 1, None, None, "", targets).expect_err("nothing to change");
+    let err = link_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("nothing to change");
     assert!(err.to_string().contains("nothing to change"));
-    let err = link_edit(body, &["Links"], 1, None, Some("docs/nope.md"), "", targets)
-        .expect_err("changed uri must validate");
+    let err = link_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some("docs/nope.md"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("changed uri must validate");
     assert!(err.to_string().contains("docs/nope.md"));
     // Editing a link onto an issue path is rejected with the convention
     // error, exactly like link_add — the locked verbatim message.
@@ -1972,6 +2451,7 @@ fn link_edit_errors_loudly() {
         Some("issues/TASK-1.md"),
         "",
         targets,
+        SpanOwnership::Managed,
     )
     .expect_err("issue path");
     assert!(
@@ -1981,8 +2461,17 @@ fn link_edit_errors_loudly() {
         ),
         "locked verbatim message: {err}"
     );
-    let err = link_edit(body, &["Links"], 1, Some("a\nb"), None, "", targets)
-        .expect_err("changed label must validate");
+    let err = link_edit(
+        body,
+        &["Links"],
+        1,
+        Some("a\nb"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("changed label must validate");
     assert!(err.to_string().contains("link_edit"));
 }
 
@@ -1990,16 +2479,16 @@ fn link_edit_errors_loudly() {
 fn link_remove_drops_blank_lines_and_keeps_inline_context() {
     let body = "# Links\n\n[Standalone](docs/a.md)\n\nsee [Inline](https://example.com) for more\n";
     // Removing the standalone link drops its whole line.
-    let out = link_remove(body, &["Links"], 1).expect("remove line");
+    let out = link_remove(body, &["Links"], 1, SpanOwnership::Managed).expect("remove line");
     assert_eq!(
         out,
         "# Links\n\nsee [Inline](https://example.com) for more\n"
     );
     // Removing the inline link keeps the line (now with a gap).
-    let out = link_remove(&out, &["Links"], 1).expect("remove inline");
+    let out = link_remove(&out, &["Links"], 1, SpanOwnership::Managed).expect("remove inline");
     assert_eq!(out, "# Links\n\nsee  for more\n");
     // Out-of-range errors loudly with the link count.
-    let err = link_remove(body, &["Links"], 3).expect_err("out of range");
+    let err = link_remove(body, &["Links"], 3, SpanOwnership::Managed).expect_err("out of range");
     assert!(err.to_string().contains("link 3 not found"));
     assert!(err.to_string().contains("2 links"));
 }
@@ -2008,7 +2497,15 @@ fn link_remove_drops_blank_lines_and_keeps_inline_context() {
 fn related_add_creates_related_section_at_end() {
     let body = "# Doc\n\nintro\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = related_add(body, "Doc A", "docs/a.md", "docs/doc.md", targets).expect("related add");
+    let out = related_add(
+        body,
+        "Doc A",
+        "docs/a.md",
+        "docs/doc.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("related add");
     assert_eq!(out, "# Doc\n\nintro\n\n## Related\n\n- [Doc A](./a.md)\n");
 }
 
@@ -2019,7 +2516,15 @@ fn related_add_rejects_issue_path_form_with_convention_error() {
     // rejected with the locked convention message.
     let body = "# Doc\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let err = related_add(body, "Issue", "issues/TASK-1.md", "", targets).expect_err("issue path");
+    let err = related_add(
+        body,
+        "Issue",
+        "issues/TASK-1.md",
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("issue path");
     let message = err.to_string();
     let locked = "issue refs must use [[PREFIX-xxxx]] — issue paths change on status move and \
                   compact to the archive (issues/TASK-1.md)";
@@ -2034,7 +2539,15 @@ fn related_add_creates_section_before_history() {
     // HISTORY lint rule).
     let body = "# Doc\n\nintro\n\n## History\n\n- 2026-08-08T00:00:00Z created\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = related_add(body, "Doc A", "docs/a.md", "docs/doc.md", targets).expect("related add");
+    let out = related_add(
+        body,
+        "Doc A",
+        "docs/a.md",
+        "docs/doc.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("related add");
     assert_eq!(
         out,
         "# Doc\n\nintro\n\n## Related\n\n- [Doc A](./a.md)\n\n## History\n\n- 2026-08-08T00:00:00Z created\n"
@@ -2047,7 +2560,15 @@ fn related_add_creates_section_before_comments_when_no_history() {
     // (still the canonical tail order).
     let body = "# Doc\n\nintro\n\n## Comments\n\n```yaml\n- id: c1\n```\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let out = related_add(body, "Doc A", "docs/a.md", "docs/doc.md", targets).expect("related add");
+    let out = related_add(
+        body,
+        "Doc A",
+        "docs/a.md",
+        "docs/doc.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("related add");
     assert_eq!(
         out,
         "# Doc\n\nintro\n\n## Related\n\n- [Doc A](./a.md)\n\n## Comments\n\n```yaml\n- id: c1\n```\n"
@@ -2067,9 +2588,25 @@ fn related_add_issue_writes_plain_and_aliased_wikilink_entries() {
         issues_prefix: "issues".to_string(),
         trash_archive: "issues/.archive/trash.jsonl".to_string(),
     };
-    let out = related_add_issue(body, "NASK-closed", None, "", &targets).expect("archived id");
+    let out = related_add_issue(
+        body,
+        "NASK-closed",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("archived id");
     assert_eq!(out, "# Doc\n\nintro\n\n## Related\n\n- [[NASK-closed]]\n");
-    let out = related_add_issue(body, "TASK-1", Some("Task one"), "", &targets).expect("live stem");
+    let out = related_add_issue(
+        body,
+        "TASK-1",
+        Some("Task one"),
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("live stem");
     assert_eq!(
         out,
         "# Doc\n\nintro\n\n## Related\n\n- [[TASK-1|Task one]]\n"
@@ -2087,7 +2624,8 @@ fn related_add_issue_creates_section_before_history() {
         issues_prefix: "issues".to_string(),
         trash_archive: "issues/.archive/trash.jsonl".to_string(),
     };
-    let out = related_add_issue(body, "TASK-1", None, "", &targets).expect("related add issue");
+    let out = related_add_issue(body, "TASK-1", None, "", &targets, SpanOwnership::Managed)
+        .expect("related add issue");
     assert_eq!(
         out,
         "# Doc\n\nintro\n\n## Related\n\n- [[TASK-1]]\n\n## History\n\n- created\n"
@@ -2105,14 +2643,30 @@ fn related_add_issue_validates_targets_like_wikilink() {
         issues_prefix: "issues".to_string(),
         trash_archive: "issues/.archive/trash.jsonl".to_string(),
     };
-    let err = related_add_issue(body, "NASK-dead", None, "", &targets).expect_err("trashed");
+    let err = related_add_issue(
+        body,
+        "NASK-dead",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("trashed");
     let message = err.to_string();
     assert!(message.contains("deleted issue"), "{message}");
     assert!(message.contains("trash.jsonl"), "{message}");
-    let err = related_add_issue(body, "ghost", None, "", &targets).expect_err("unresolvable");
+    let err = related_add_issue(body, "ghost", None, "", &targets, SpanOwnership::Managed)
+        .expect_err("unresolvable");
     assert!(err.to_string().contains("does not resolve"), "{err}");
-    let err = related_add_issue(body, "TASK-1", None, "issues/open/TASK-1.md", &targets)
-        .expect_err("self-link");
+    let err = related_add_issue(
+        body,
+        "TASK-1",
+        None,
+        "issues/open/TASK-1.md",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("self-link");
     assert!(err.to_string().contains("self-link"), "{err}");
 }
 
@@ -2284,6 +2838,7 @@ fn related_add_appends_to_existing_related_list() {
         "docs/b.md",
         "docs/doc.md",
         &LinkTargets::live(LINK_RESOLVABLE),
+        SpanOwnership::Managed,
     )
     .expect("related add");
     assert_eq!(
@@ -2296,9 +2851,25 @@ fn related_add_appends_to_existing_related_list() {
 fn related_add_keeps_link_validation() {
     let body = "# Doc\n\n";
     let targets = &LinkTargets::live(LINK_RESOLVABLE);
-    let err = related_add(body, "X", "docs/nope.md", "", targets).expect_err("unresolvable");
+    let err = related_add(
+        body,
+        "X",
+        "docs/nope.md",
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("unresolvable");
     assert!(err.to_string().contains("related_add"));
-    let err = related_add(body, "X", "docs/a.md", "docs/a.md", targets).expect_err("self-link");
+    let err = related_add(
+        body,
+        "X",
+        "docs/a.md",
+        "docs/a.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("self-link");
     assert!(err.to_string().contains("self"));
 }
 
@@ -2307,18 +2878,61 @@ fn wikilink_add_resolves_targets_and_rejects_self_links() {
     let body = "# Links\n\n";
     let resolvable = ["docs/a.md", "docs/b.md"];
     let targets = &LinkTargets::live(resolvable);
-    let out = wikilink_add(body, &["Links"], "docs/a.md", None, "", targets).expect("exact target");
+    let out = wikilink_add(
+        body,
+        &["Links"],
+        "docs/a.md",
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("exact target");
     assert_eq!(out, "# Links\n\n[[docs/a.md]]\n");
-    let out = wikilink_add(body, &["Links"], "b", Some("B"), "", targets).expect("stem target");
+    let out = wikilink_add(
+        body,
+        &["Links"],
+        "b",
+        Some("B"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("stem target");
     assert_eq!(out, "# Links\n\n[[b|B]]\n");
-    let err = wikilink_add(body, &["Links"], "nope", None, "", targets).expect_err("unresolvable");
+    let err = wikilink_add(
+        body,
+        &["Links"],
+        "nope",
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("unresolvable");
     assert!(err.to_string().contains("wikilink_add"));
     assert!(err.to_string().contains("nope"));
-    let err =
-        wikilink_add(body, &["Links"], "a", None, "docs/a.md", targets).expect_err("self-link");
+    let err = wikilink_add(
+        body,
+        &["Links"],
+        "a",
+        None,
+        "docs/a.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("self-link");
     assert!(err.to_string().contains("self"), "{err}");
-    let err = wikilink_add(body, &["Links"], "docs/a.md", None, "docs/a.md", targets)
-        .expect_err("self-link exact");
+    let err = wikilink_add(
+        body,
+        &["Links"],
+        "docs/a.md",
+        None,
+        "docs/a.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("self-link exact");
     assert!(err.to_string().contains("self"), "{err}");
 }
 
@@ -2336,14 +2950,40 @@ fn wikilink_add_is_archive_aware() {
         issues_prefix: "issues".to_string(),
         trash_archive: "issues/.archive/trash.jsonl".to_string(),
     };
-    let out = wikilink_add(body, &["Links"], "NASK-1234", None, "", &targets).expect("archived id");
+    let out = wikilink_add(
+        body,
+        &["Links"],
+        "NASK-1234",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("archived id");
     assert_eq!(out, "# Links\n\n[[NASK-1234]]\n");
-    let err = wikilink_add(body, &["Links"], "NASK-dead", None, "", &targets).expect_err("trashed");
+    let err = wikilink_add(
+        body,
+        &["Links"],
+        "NASK-dead",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("trashed");
     let message = err.to_string();
     assert!(message.contains("deleted issue"), "{message}");
     assert!(message.contains("trash.jsonl"), "{message}");
-    let err =
-        wikilink_add(body, &["Links"], "NASK-ghost", None, "", &targets).expect_err("unknown");
+    let err = wikilink_add(
+        body,
+        &["Links"],
+        "NASK-ghost",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("unknown");
     assert!(err.to_string().contains("does not resolve"), "{}", err);
 }
 
@@ -2352,18 +2992,55 @@ fn wikilink_edit_updates_target_alias_and_clears_alias() {
     let body = "# Links\n\n[[a|A]]\n\n[[b]]\n";
     let resolvable = ["a", "b"];
     let targets = &LinkTargets::live(resolvable);
-    let out =
-        wikilink_edit(body, &["Links"], 1, Some("b"), None, "", targets).expect("target edit");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        Some("b"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("target edit");
     assert_eq!(out, "# Links\n\n[[b|A]]\n\n[[b]]\n");
-    let out =
-        wikilink_edit(body, &["Links"], 1, None, Some("Alpha"), "", targets).expect("alias edit");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some("Alpha"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("alias edit");
     assert_eq!(out, "# Links\n\n[[a|Alpha]]\n\n[[b]]\n");
     // An empty alias clears it.
-    let out =
-        wikilink_edit(body, &["Links"], 1, None, Some(""), "", targets).expect("alias cleared");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some(""),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("alias cleared");
     assert_eq!(out, "# Links\n\n[[a]]\n\n[[b]]\n");
     // Re-applying the same target is a byte-stable no-op.
-    let noop = wikilink_edit(body, &["Links"], 1, Some("a"), None, "", targets).expect("no-op");
+    let noop = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        Some("a"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("no-op");
     assert_eq!(noop, body);
 }
 
@@ -2378,6 +3055,7 @@ fn wikilink_edit_errors_loudly() {
         None,
         "",
         &LinkTargets::live(["a"]),
+        SpanOwnership::Managed,
     )
     .expect_err("out of range");
     assert!(err.to_string().contains("wikilink 2 not found"));
@@ -2389,6 +3067,7 @@ fn wikilink_edit_errors_loudly() {
         None,
         "",
         &LinkTargets::live(["a"]),
+        SpanOwnership::Managed,
     )
     .expect_err("nothing to change");
     assert!(err.to_string().contains("nothing to change"));
@@ -2400,6 +3079,7 @@ fn wikilink_edit_errors_loudly() {
         None,
         "",
         &LinkTargets::live(["a"]),
+        SpanOwnership::Managed,
     )
     .expect_err("target must resolve");
     assert!(err.to_string().contains("nope"));
@@ -2452,11 +3132,30 @@ fn wikilink_edit_without_alias_preserves_a_code_span_alias() {
     // to change: the re-render reads the current alias from the source.
     let body = "# Links\n\n[[a|`alias`]] and [[b]]\n";
     let targets = &LinkTargets::live(["a", "b"]);
-    let out =
-        wikilink_edit(body, &["Links"], 1, Some("b"), None, "", targets).expect("target edit");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        Some("b"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("target edit");
     assert_eq!(out, "# Links\n\n[[b|`alias`]] and [[b]]\n");
     // Already-canonical source: a same-target edit stays byte-stable.
-    let noop = wikilink_edit(body, &["Links"], 1, Some("a"), None, "", targets).expect("no-op");
+    let noop = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        Some("a"),
+        None,
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("no-op");
     assert_eq!(noop, body);
 }
 
@@ -2468,31 +3167,68 @@ fn wikilink_edit_alias_only_keeps_a_masked_target() {
     // target: only the alias bytes in the source change.
     let body = "# Links\n\n[[`a|b`|old]] and [[`c]]d`]]\n";
     let targets = &LinkTargets::default();
-    let out = wikilink_edit(body, &["Links"], 1, None, Some("new"), "", targets)
-        .expect("an alias-only edit must not re-validate the unchanged target");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some("new"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("an alias-only edit must not re-validate the unchanged target");
     assert_eq!(out, "# Links\n\n[[`a|b`|new]] and [[`c]]d`]]\n");
     // Re-applying the same alias is a byte-stable no-op.
-    let noop = wikilink_edit(&out, &["Links"], 1, None, Some("new"), "", targets)
-        .expect("the same-alias call is a no-op");
+    let noop = wikilink_edit(
+        &out,
+        &["Links"],
+        1,
+        None,
+        Some("new"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("the same-alias call is a no-op");
     assert_eq!(noop, out);
     // The masked-`]]` target takes an alias-only edit too.
-    let out = wikilink_edit(body, &["Links"], 2, None, Some("see"), "", targets)
-        .expect("a masked `]]` target must accept an alias-only edit");
+    let out = wikilink_edit(
+        body,
+        &["Links"],
+        2,
+        None,
+        Some("see"),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("a masked `]]` target must accept an alias-only edit");
     assert_eq!(out, "# Links\n\n[[`a|b`|old]] and [[`c]]d`|see]]\n");
     // Clearing the alias drops the alias bytes and nothing else.
-    let cleared =
-        wikilink_edit(body, &["Links"], 1, None, Some(""), "", targets).expect("the alias clears");
+    let cleared = wikilink_edit(
+        body,
+        &["Links"],
+        1,
+        None,
+        Some(""),
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("the alias clears");
     assert_eq!(cleared, "# Links\n\n[[`a|b`]] and [[`c]]d`]]\n");
 }
 
 #[test]
 fn wikilink_remove_drops_blank_lines_and_keeps_inline_context() {
     let body = "# Links\n\n[[a]]\n\nkeep [[b]] here\n";
-    let out = wikilink_remove(body, &["Links"], 1).expect("remove line");
+    let out = wikilink_remove(body, &["Links"], 1, SpanOwnership::Managed).expect("remove line");
     assert_eq!(out, "# Links\n\nkeep [[b]] here\n");
-    let out = wikilink_remove(&out, &["Links"], 1).expect("remove inline");
+    let out = wikilink_remove(&out, &["Links"], 1, SpanOwnership::Managed).expect("remove inline");
     assert_eq!(out, "# Links\n\nkeep  here\n");
-    let err = wikilink_remove(body, &["Links"], 3).expect_err("out of range");
+    let err =
+        wikilink_remove(body, &["Links"], 3, SpanOwnership::Managed).expect_err("out of range");
     assert!(err.to_string().contains("wikilink 3 not found"));
 }
 
@@ -2517,6 +3253,10 @@ fn assert_lint_clean(label: &str, text: &str, rules: &MarkdownRules) {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequential lint-clean gate over every op in dispatch order; splitting it would re-seed the document and lose the cross-op invariant"
+)]
 fn gate_tool_written_docs_lint_clean_under_default_rules() {
     // Create a canonical doc (frontmatter + body) and apply every edit op
     // in sequence — after EACH op the output lints clean under
@@ -2552,54 +3292,103 @@ fn gate_tool_written_docs_lint_clean_under_default_rules() {
         &["Gate"],
         "## Data\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n",
         SectionPosition::After,
+        SpanOwnership::Managed,
     )
     .expect("section add");
     assert_lint_clean("section_add", &out, &rules);
 
     // Table ops.
-    out = table_insert_row(&out, &["Gate", "Data"], &["b", "2"]).expect("insert row");
+    out = table_insert_row(&out, &["Gate", "Data"], &["b", "2"], SpanOwnership::Managed)
+        .expect("insert row");
     assert_lint_clean("table_insert_row", &out, &rules);
-    out = table_insert_column(&out, &["Gate", "Data"], "S", &["x", "y"]).expect("insert column");
+    out = table_insert_column(
+        &out,
+        &["Gate", "Data"],
+        "S",
+        &["x", "y"],
+        SpanOwnership::Managed,
+    )
+    .expect("insert column");
     assert_lint_clean("table_insert_column", &out, &rules);
 
     // Block elements appended to the section (at the document end).
-    out = list_item_add(&out, &["Gate"], "item", "-").expect("list item");
+    out = list_item_add(&out, &["Gate"], "item", "-", SpanOwnership::Managed).expect("list item");
     assert_lint_clean("list_item_add", &out, &rules);
-    out = code_block_add(&out, &["Gate"], "rust", "fn main() {}\n").expect("code block");
+    out = code_block_add(
+        &out,
+        &["Gate"],
+        "rust",
+        "fn main() {}\n",
+        SpanOwnership::Managed,
+    )
+    .expect("code block");
     assert_lint_clean("code_block_add", &out, &rules);
-    out = callout_add(&out, &["Gate"], "NOTE", "note").expect("callout");
+    out = callout_add(&out, &["Gate"], "NOTE", "note", SpanOwnership::Managed).expect("callout");
     assert_lint_clean("callout_add", &out, &rules);
-    out = link_add(&out, &["Gate"], "Doc A", "docs/a.md", "", &targets).expect("link add");
+    out = link_add(
+        &out,
+        &["Gate"],
+        "Doc A",
+        "docs/a.md",
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("link add");
     assert_lint_clean("link_add", &out, &rules);
-    out = wikilink_add(&out, &["Gate"], "docs/a.md", None, "", &targets).expect("wikilink add");
+    out = wikilink_add(
+        &out,
+        &["Gate"],
+        "docs/a.md",
+        None,
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("wikilink add");
     assert_lint_clean("wikilink_add", &out, &rules);
 
     // A second top-level section: the block ops on the first section
     // now land directly before a heading — the blank-after boundary.
     // `position: end` is a SIBLING of the last real section (`## Data`
     // is level 2), so the new section normalizes to level 2.
-    out = section_add(&out, &["Gate"], "## Extra\n\nmore\n", SectionPosition::End)
-        .expect("section add end");
+    out = section_add(
+        &out,
+        &["Gate"],
+        "## Extra\n\nmore\n",
+        SectionPosition::End,
+        SpanOwnership::Managed,
+    )
+    .expect("section add end");
     assert_lint_clean("section_add end", &out, &rules);
-    out = list_item_add(&out, &["Gate"], "second", "-").expect("list before heading");
+    out = list_item_add(&out, &["Gate"], "second", "-", SpanOwnership::Managed)
+        .expect("list before heading");
     assert_lint_clean("list_item_add before heading", &out, &rules);
-    out = code_block_add(&out, &["Gate"], "python", "print(1)\n").expect("code before heading");
+    out = code_block_add(
+        &out,
+        &["Gate"],
+        "python",
+        "print(1)\n",
+        SpanOwnership::Managed,
+    )
+    .expect("code before heading");
     assert_lint_clean("code_block_add before heading", &out, &rules);
 
     // Section move: the moved section keeps blank lines around it. The
     // moved `## Data` lands after `## Extra` (both level-2 children of
     // Gate — with level-2 Extra there is no nesting under it).
-    out = section_move(&out, &["Gate", "Data"], &["Extra"]).expect("section move");
+    out = section_move(&out, &["Gate", "Data"], &["Extra"], SpanOwnership::Managed)
+        .expect("section move");
     assert_lint_clean("section_move", &out, &rules);
 
     // Section delete: neighbors rejoin on clean boundaries. After the
     // move `## Data` follows `## Extra` but stays child of `# Gate`, so
     // it is deleted by its Gate-anchored path.
-    out = section_delete(&out, &["Gate", "Data"]).expect("section delete");
+    out = section_delete(&out, &["Gate", "Data"], SpanOwnership::Managed).expect("section delete");
     assert_lint_clean("section_delete", &out, &rules);
 
     // Details ops (append, edit, insert-before).
-    out = details_add(&out, None, "Why?", "Because.\n")
+    out = details_add(&out, None, "Why?", "Because.\n", SpanOwnership::Managed)
         .expect("details add")
         .text;
     assert_lint_clean("details_add", &out, &rules);
@@ -2607,13 +3396,21 @@ fn gate_tool_written_docs_lint_clean_under_default_rules() {
         .expect("details edit")
         .text;
     assert_lint_clean("details_edit", &out, &rules);
-    out = details_add(&out, Some(1), "Before", "x\n")
+    out = details_add(&out, Some(1), "Before", "x\n", SpanOwnership::Managed)
         .expect("details add before")
         .text;
     assert_lint_clean("details_add before", &out, &rules);
 
     // Related section creation.
-    out = related_add(&out, "Doc A", "docs/a.md", "", &targets).expect("related add");
+    out = related_add(
+        &out,
+        "Doc A",
+        "docs/a.md",
+        "",
+        &targets,
+        SpanOwnership::Managed,
+    )
+    .expect("related add");
     assert_lint_clean("related_add", &out, &rules);
 }
 
@@ -2643,7 +3440,7 @@ proptest! {
     ) {
         let body = FIXTURES[idx];
         let position = if position { SectionPosition::After } else { SectionPosition::End };
-        let result = section_add(body, &str_slice(&path), &content, position);
+        let result = section_add(body, &str_slice(&path), &content, position, SpanOwnership::Managed);
         assert_loud_or_parses(body, result)?;
     }
 
@@ -2654,7 +3451,7 @@ proptest! {
         to_path in prop::collection::vec("[A-Za-z]{1,8}", 0..3),
     ) {
         let body = FIXTURES[idx];
-        let result = section_move(body, &str_slice(&from_path), &str_slice(&to_path));
+        let result = section_move(body, &str_slice(&from_path), &str_slice(&to_path), SpanOwnership::Managed);
         if from_path == to_path
             && let Ok(out) = &result
         {
@@ -2669,7 +3466,7 @@ proptest! {
         path in prop::collection::vec("[A-Za-z]{1,8}", 0..3),
     ) {
         let body = FIXTURES[idx];
-        let result = section_delete(body, &str_slice(&path));
+        let result = section_delete(body, &str_slice(&path), SpanOwnership::Managed);
         assert_loud_or_parses(body, result)?;
     }
 
@@ -2697,7 +3494,7 @@ proptest! {
         row in prop::collection::vec("[A-Za-z ]{0,8}", 0..4),
     ) {
         let body = FIXTURES[idx];
-        let result = table_insert_row(body, &str_slice(&section_path), &str_slice(&row));
+        let result = table_insert_row(body, &str_slice(&section_path), &str_slice(&row), SpanOwnership::Managed);
         assert_loud_or_parses(body, result)?;
     }
 
@@ -2710,7 +3507,7 @@ proptest! {
     ) {
         let body = FIXTURES[idx];
         let result =
-            table_insert_column(body, &str_slice(&section_path), &header, &str_slice(&values));
+            table_insert_column(body, &str_slice(&section_path), &header, &str_slice(&values), SpanOwnership::Managed);
         assert_loud_or_parses(body, result)?;
     }
 
@@ -2727,9 +3524,9 @@ proptest! {
         let body = FIXTURES[idx];
         let path = str_slice(&section_path);
         let result = match op {
-            0 => list_item_add(body, &path, &item, bullet),
-            1 => callout_add(body, &path, &kind, &text),
-            2 => code_block_add(body, &path, &language, &code),
+            0 => list_item_add(body, &path, &item, bullet, SpanOwnership::Managed),
+            1 => callout_add(body, &path, &kind, &text, SpanOwnership::Managed),
+            2 => code_block_add(body, &path, &language, &code, SpanOwnership::Managed),
             // The generated target is its own resolvable node, so the
             // success path (resolution) is exercised too.
             _ => wikilink_add(
@@ -2739,6 +3536,7 @@ proptest! {
                 alias.as_deref(),
                 "",
                 &LinkTargets::live([target.as_str()]),
+        SpanOwnership::Managed
             ),
         };
         assert_loud_or_parses(body, result)?;
@@ -2774,6 +3572,7 @@ fn wikilink_add_resolves_doc_frontmatter_ids() {
         None,
         "docs/other.md",
         &doc_id_targets(),
+        SpanOwnership::Managed,
     )
     .expect("doc id must resolve");
     assert_eq!(out, "# Links\n\n[[NASK-x1y2z3]]\n");
@@ -2789,6 +3588,7 @@ fn wikilink_add_self_doc_id_is_a_self_link_error() {
         None,
         "docs/my-note.md",
         &doc_id_targets(),
+        SpanOwnership::Managed,
     )
     .expect_err("the doc's own id is a self-link");
     let message = err.to_string();
@@ -2810,6 +3610,7 @@ fn link_add_resolves_doc_frontmatter_ids_and_rejects_self() {
         "NASK-x1y2z3",
         "docs/other.md",
         &targets,
+        SpanOwnership::Managed,
     )
     .expect("doc id must resolve for markdown links too");
     assert_eq!(out, "# Links\n\n[note](NASK-x1y2z3)\n");
@@ -2820,6 +3621,7 @@ fn link_add_resolves_doc_frontmatter_ids_and_rejects_self() {
         "NASK-y3z4w5",
         "docs/other.md",
         &targets,
+        SpanOwnership::Managed,
     )
     .expect_err("the doc's own id is a self-link");
     assert!(err.to_string().contains("self-link"), "{err}");
@@ -2835,6 +3637,7 @@ fn unresolvable_target_error_names_the_id_format() {
         None,
         "docs/my-note.md",
         &doc_id_targets(),
+        SpanOwnership::Managed,
     )
     .expect_err("invalid id");
     let message = err.to_string();
@@ -2874,6 +3677,7 @@ fn link_add_rejects_a_live_issue_id_as_a_markdown_destination() {
         "NASK-5ndj2c",
         "docs/my-note.md",
         &targets,
+        SpanOwnership::Managed,
     )
     .expect_err("a live issue id must not be a markdown-link destination");
     assert!(
@@ -2888,6 +3692,7 @@ fn link_add_rejects_a_live_issue_id_as_a_markdown_destination() {
         None,
         "docs/my-note.md",
         &targets,
+        SpanOwnership::Managed,
     )
     .expect("the issue id still resolves as a wikilink");
     assert_eq!(out, "# Links\n\n[[NASK-5ndj2c]]\n");
@@ -2914,8 +3719,16 @@ fn section_read_empty_path_targets_the_doc_root() {
 fn edit_ops_reject_empty_section_paths_with_an_actionable_error() {
     let body = "# Title\n\n## Related\n";
     let targets = &LinkTargets::live(["docs/a.md"]);
-    let err = wikilink_add(body, &[], "docs/a.md", None, "docs/b.md", targets)
-        .expect_err("empty path must not be 'section not found: []'");
+    let err = wikilink_add(
+        body,
+        &[],
+        "docs/a.md",
+        None,
+        "docs/b.md",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect_err("empty path must not be 'section not found: []'");
     let message = err.to_string();
     assert!(
         !message.contains("section not found: []"),
@@ -2956,7 +3769,13 @@ fn table_rows_finds_tables_nested_in_list_items() {
 
 #[test]
 fn table_insert_row_on_a_nested_table_rerenders_canonically() {
-    let out = table_insert_row(NESTED_TABLE_BODY, &["Nested"], &["p", "q"]).expect("nested edit");
+    let out = table_insert_row(
+        NESTED_TABLE_BODY,
+        &["Nested"],
+        &["p", "q"],
+        SpanOwnership::Managed,
+    )
+    .expect("nested edit");
     assert!(
         out.contains("| p | q |"),
         "the appended row is compact: {out}"
@@ -3021,4 +3840,146 @@ fn section_scoped_add_ops_require_path_in_the_schema() {
             "{tag} keeps `path` optional in the schema"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Protection is the target's, not the kind's: a target that owns no managed
+// section (a register entry, plain Markdown) has no `## Comments` span, no
+// History/Comments tail and no tail-ordered `## Related`. The authored
+// headings stay ordinary content the caller may write, delete and extend.
+// ---------------------------------------------------------------------------
+
+/// A registered file's authored managed-titled headings, in the shape a
+/// repository front door carries.
+const AUTHORED_TAIL_DOC: &str =
+    "# Readme\n\ntext\n\n## History\n\nAuthored prose.\n\n## Comments\n\nAuthored comment prose.\n";
+
+#[test]
+fn span_ownership_follows_the_protection_context() {
+    use nask_core::target::{ProtectionContext, RegisterMembership, TargetKind};
+
+    for (context, expected) in [
+        (
+            ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Unregistered),
+            SpanOwnership::Managed,
+        ),
+        (
+            ProtectionContext::new(TargetKind::ImportedDoc, RegisterMembership::Registered),
+            SpanOwnership::Unowned,
+        ),
+        (
+            ProtectionContext::new(TargetKind::LiveIssue, RegisterMembership::Unregistered),
+            SpanOwnership::Managed,
+        ),
+        (
+            ProtectionContext::new(TargetKind::PlainMarkdown, RegisterMembership::Unregistered),
+            SpanOwnership::Unowned,
+        ),
+    ] {
+        assert_eq!(SpanOwnership::for_context(context), expected, "{context:?}");
+    }
+}
+
+#[test]
+fn the_span_door_skips_a_target_that_owns_no_managed_section() {
+    let body = AUTHORED_TAIL_DOC;
+    let added = section_add(
+        body,
+        &["Comments"],
+        "### Note\n\nprose\n",
+        SectionPosition::After,
+        SpanOwnership::Unowned,
+    )
+    .expect("an authored Comments heading is ordinary content");
+    assert!(added.contains("### Note"), "{added}");
+    assert!(
+        matches!(
+            section_add(
+                body,
+                &["Comments"],
+                "### Note\n",
+                SectionPosition::After,
+                SpanOwnership::Managed
+            ),
+            Err(ParseError::EditFailed { .. })
+        ),
+        "the docs-tree span door stays armed"
+    );
+}
+
+#[test]
+fn the_tail_clamp_skips_a_target_that_owns_no_managed_section() {
+    let body = AUTHORED_TAIL_DOC;
+    let unowned = list_item_add(body, &["Readme"], "later item", "-", SpanOwnership::Unowned)
+        .expect("an authored History list is ordinary content");
+    assert!(
+        unowned.ends_with("- later item\n"),
+        "the item appends into the authored list at the document end: {unowned}"
+    );
+    let managed = list_item_add(body, &["Readme"], "later item", "-", SpanOwnership::Managed)
+        .expect("clamped append");
+    assert!(
+        !managed.ends_with("- later item\n"),
+        "the docs-tree tail clamp keeps the item before `## History`: {managed}"
+    );
+    assert!(
+        managed.contains("## History\n\nAuthored prose."),
+        "the tail stays last on the docs-tree context: {managed}"
+    );
+}
+
+#[test]
+fn the_tail_guards_skip_a_target_that_owns_no_managed_section() {
+    let body = AUTHORED_TAIL_DOC;
+    let deleted = section_delete(body, &["History"], SpanOwnership::Unowned)
+        .expect("an authored History section is ordinary content");
+    assert!(!deleted.contains("## History"), "{deleted}");
+    assert!(
+        matches!(
+            section_delete(body, &["History"], SpanOwnership::Managed),
+            Err(ParseError::EditFailed { .. })
+        ),
+        "the docs-tree tail guard stays armed"
+    );
+
+    let moved = section_move(body, &["Comments"], &["Readme"], SpanOwnership::Unowned)
+        .expect("an authored Comments section is ordinary content");
+    assert!(moved.contains("## Comments"), "{moved}");
+}
+
+#[test]
+fn related_add_treats_an_authored_history_as_content_for_an_unowned_span() {
+    let body = "# Readme\n\ntext\n\n## History\n\nAuthored prose.\n";
+    let targets = &LinkTargets::live(LINK_RESOLVABLE);
+    let unowned = related_add(
+        body,
+        "Site",
+        "https://example.com",
+        "",
+        targets,
+        SpanOwnership::Unowned,
+    )
+    .expect("the fresh Related section lands at the document end");
+    let history = unowned.find("## History").expect("History");
+    let related = unowned.find("## Related").expect("Related");
+    assert!(
+        history < related,
+        "an authored History heading is not the tail: {unowned}"
+    );
+
+    let managed = related_add(
+        body,
+        "Site",
+        "https://example.com",
+        "",
+        targets,
+        SpanOwnership::Managed,
+    )
+    .expect("the fresh Related section lands before the tail");
+    let history = managed.find("## History").expect("History");
+    let related = managed.find("## Related").expect("Related");
+    assert!(
+        related < history,
+        "the docs-tree context keeps the canonical tail order: {managed}"
+    );
 }

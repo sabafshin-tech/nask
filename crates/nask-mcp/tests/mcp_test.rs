@@ -20847,3 +20847,228 @@ async fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() -> anyh
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// A register entry's identity and type ride every served read view, and
+/// the `doc_sections` gate attributes the entry's declared type: a
+/// registered `README.md` carrying a stale `id:`/`type:` block reports no
+/// id from `read`'s `meta`, `toc` and `links` views and the declared type
+/// on `meta`; on a second register entry that carries no frontmatter,
+/// `edit`'s `related_add` lands under a `doc` override while a `raw`
+/// override refuses it by the declared type.
+#[tokio::test]
+async fn register_identity_and_declared_type_ride_the_read_and_edit_surfaces() -> anyhow::Result<()>
+{
+    let vault = Vault::init(&temp_vault("register-stale-identity"), "TEST")?;
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Readme\n\nAuthored body.\n\n## Details\n\nProse.\n",
+    )?;
+    fs::write(vault.root.join("GUIDE.md"), "# Guide\n\nAuthored body.\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n  GUIDE.md: raw\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    for view in ["meta", "toc", "links"] {
+        let out = client
+            .call_tool(
+                CallToolRequestParams::new("read")
+                    .with_arguments(args(&json!({"target": "./README.md", "view": view}))),
+            )
+            .await?;
+        assert!(!out.is_error.unwrap_or(false), "{}", first_text(&out));
+        let payload = out.structured_content.expect("payload");
+        assert!(
+            payload.get("id").is_none(),
+            "the register entry is the identity on view {view}: {payload}"
+        );
+        if view == "meta" {
+            assert_eq!(payload["doc_type"], "raw", "{payload}");
+        }
+        if view == "toc" {
+            assert!(
+                payload["note"]
+                    .as_str()
+                    .is_some_and(|note| note.contains("doc type `raw`")),
+                "the note names the declared type: {payload}"
+            );
+        }
+    }
+
+    // The rule is the register's, not the doc family's: a managed doc
+    // still reports its id on the same views.
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Managed",
+                "body": "# Managed\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let managed_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+    for view in ["meta", "toc", "links"] {
+        let out = client
+            .call_tool(
+                CallToolRequestParams::new("read")
+                    .with_arguments(args(&json!({"target": managed_id, "view": view}))),
+            )
+            .await?;
+        assert!(!out.is_error.unwrap_or(false), "{}", first_text(&out));
+        let payload = out.structured_content.expect("payload");
+        assert_eq!(
+            payload["id"], managed_id,
+            "a managed doc keeps its id on view {view}: {payload}"
+        );
+    }
+
+    // The `doc_sections` gate reads the declared type: a `doc` override
+    // does not bound the `raw` entry, so the write lands.
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  doc:\n    related: false\n"),
+    )?;
+    let version = mcp_doc_version(&client, "./GUIDE.md").await;
+    let added = call_edit_elements(
+        &client,
+        "./GUIDE.md",
+        &version,
+        json!([{ "op": "related_add", "uri": "https://example.net" }]),
+        false,
+    )
+    .await?;
+    assert!(
+        !added.is_error.unwrap_or(false),
+        "a `doc` override does not bound a `raw` entry: {}",
+        first_text(&added)
+    );
+    assert!(
+        fs::read_to_string(vault.root.join("GUIDE.md"))?.contains("https://example.net"),
+        "the entry lands in the register entry's file"
+    );
+
+    // The declared type's own override bounds the write and names it.
+    let config = fs::read_to_string(&config_path)?;
+    let config = config.replace(
+        "doc_sections:\n  doc:\n    related: false\n",
+        "doc_sections:\n  raw:\n    related: false\n",
+    );
+    fs::write(&config_path, config)?;
+    let version = mcp_doc_version(&client, "./GUIDE.md").await;
+    let refused = call_edit_elements(
+        &client,
+        "./GUIDE.md",
+        &version,
+        json!([{ "op": "related_add", "uri": "https://example.org" }]),
+        false,
+    )
+    .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a `raw` override bounds the entry"
+    );
+    assert!(
+        first_text(&refused).contains("`related` section is disabled for doc type `raw`"),
+        "the gate names the declared type: {}",
+        first_text(&refused)
+    );
+    assert!(
+        !fs::read_to_string(vault.root.join("GUIDE.md"))?.contains("https://example.org"),
+        "a refused write lands nothing"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// The `elements` tool reports a register entry's identity: on a registered
+/// file that still carries a stale `id:` block, the `map`, `related` and
+/// `codeblock` views report the caller's reference — never the frontmatter
+/// id — while a frontmatter-free register entry reports its reference too
+/// and a managed docs-tree doc reports its own id.
+#[tokio::test]
+async fn element_listings_report_the_register_entry_not_the_stale_block() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("register-elements"), "TEST")?;
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n---\n\n\
+         # Readme\n\n## Code\n\n```rust\nfn main() {}\n```\n\n\
+         ## Related\n\n- [Example](https://example.com)\n",
+    )?;
+    fs::write(
+        vault.root.join("GUIDE.md"),
+        "# Guide\n\n## Code\n\n```rust\nfn guide() {}\n```\n\n\
+         ## Related\n\n- [Guide](https://example.com/guide)\n",
+    )?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n  GUIDE.md: raw\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Managed",
+                "body": "# Managed\n\n## Summary\n\ns\n\n## Context\n\nc\n\n\
+                         ## Details\n\n```rust\nfn managed() {}\n```\n\n\
+                         ## Related\n\n- [Managed](https://example.com/managed)\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let managed_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+
+    for view in ["map", "related", "codeblock"] {
+        for (reference, expected) in [
+            ("README", "README"),
+            ("./README.md", "./README.md"),
+            ("GUIDE", "GUIDE"),
+            (managed_id.as_str(), managed_id.as_str()),
+        ] {
+            let listed = client
+                .call_tool(
+                    CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                        "target": reference, "view": view
+                    }))),
+                )
+                .await?;
+            assert!(
+                !listed.is_error.unwrap_or(false),
+                "{view} on {reference}: {}",
+                first_text(&listed)
+            );
+            let payload = listed.structured_content.expect("payload");
+            assert_eq!(
+                payload["id"], expected,
+                "{view} on {reference:?} reports the entry, not the frontmatter id"
+            );
+        }
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}

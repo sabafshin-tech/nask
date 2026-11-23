@@ -31,6 +31,7 @@ use nask_core::codeblock::{
     CODEBLOCK_LANGS, CodeBlockChange, CodeBlockError, codeblock_add, codeblock_add_to_section,
     codeblock_edit, codeblock_remove, codeblocks, is_valid_lang, suggest_lang,
 };
+use nask_core::edit_ops::SpanOwnership;
 use nask_core::parse::Document;
 use proptest::prelude::*;
 
@@ -288,6 +289,7 @@ fn codeblock_add_to_section_refuses_the_comments_section() {
         &["Comments"],
         Some("text"),
         "plain content",
+        SpanOwnership::Managed,
     )
     .expect_err("targeting the comments section is refused");
     // The span door: the refused path, the reason, and the one channel
@@ -608,6 +610,7 @@ fn add_to_section_places_the_block_at_the_section_end() {
         &["Alpha"],
         Some("rust"),
         "fn main() {}\n",
+        SpanOwnership::Managed,
     )
     .expect("section add");
     assert!(change.changed);
@@ -632,6 +635,7 @@ fn add_to_section_reports_the_index_in_document_order() {
         &["Alpha"],
         Some("rust"),
         "fn main() {}\n",
+        SpanOwnership::Managed,
     )
     .expect("section add");
     // The yaml block is block 1; the new rust block lands in Alpha → 2.
@@ -642,8 +646,14 @@ fn add_to_section_reports_the_index_in_document_order() {
 #[test]
 fn add_to_section_unknown_section_is_loud() {
     let doc = "# Root\n\nIntro.\n";
-    let err = nask_core::codeblock::codeblock_add_to_section(doc, &["Nope"], Some("rust"), "x")
-        .expect_err("unknown section");
+    let err = nask_core::codeblock::codeblock_add_to_section(
+        doc,
+        &["Nope"],
+        Some("rust"),
+        "x",
+        SpanOwnership::Managed,
+    )
+    .expect_err("unknown section");
     assert!(
         matches!(err, CodeBlockError::SectionNotFound(_)),
         "expected SectionNotFound, got {err:?}"

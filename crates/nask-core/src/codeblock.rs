@@ -476,6 +476,7 @@ pub fn codeblock_add_to_section(
     section_path: &[&str],
     lang: Option<&str>,
     content: &str,
+    span: crate::edit_ops::SpanOwnership,
 ) -> Result<CodeBlockChange, CodeBlockError> {
     let (lang, suggested, suggestion) = resolve_lang(lang, content);
     validate_lang(&lang)?;
@@ -485,11 +486,7 @@ pub fn codeblock_add_to_section(
     // only, so the door stays armed here. The codeblock-shaped refusal
     // below stays for adds that merely overlap the span's range from an
     // ancestor section.
-    if let Some(message) = crate::edit_ops::span_write_refusal(
-        doc,
-        section_path,
-        crate::edit_ops::SpanOwnership::Managed,
-    ) {
+    if let Some(message) = crate::edit_ops::span_write_refusal(doc, section_path, span) {
         return Err(CodeBlockError::ProtectedCommentsSpan { message });
     }
     // A path that resolves into the `## Comments` span targets the comment
@@ -507,7 +504,7 @@ pub fn codeblock_add_to_section(
         return Err(CodeBlockError::ClosingFenceInContent { line, column });
     }
     let block = render_block(&lang, content);
-    let (text, at) = crate::edit_ops::insert_block_into_section(doc, section_path, &block)
+    let (text, at) = crate::edit_ops::insert_block_into_section(doc, section_path, &block, span)
         .map_err(|error| CodeBlockError::SectionNotFound(error.to_string()))?;
     // Document-order index: blocks starting before the insertion point,
     // plus the new block itself.
