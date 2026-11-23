@@ -1850,12 +1850,12 @@ fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> Grap
 }
 
 /// The comments-span mask of one scanned file, `None` when the file owns
-/// no managed span or carries none. The ownership test is the graph-side
-/// twin of `SpanOwnership::for_kind`: only a managed entity (a nask doc
-/// under the docs root, a live issue under the issues root) owns a
-/// tool-written thread, so a file the resolver refuses or calls plain —
-/// a `templates`-tree path, plain Markdown — keeps its user `## Comments`
-/// links in the graph. The native lint's link checks read this same mask,
+/// no managed span or carries none. The ownership test answers the same
+/// question as the resolver's protection context from the graph's own
+/// inputs: only a managed entity (a nask doc under the docs root, a live
+/// issue under the issues root) owns a tool-written thread, so a file the
+/// resolver refuses or calls plain — a `templates`-tree path, plain
+/// Markdown — keeps its user `## Comments` links in the graph. The native lint's link checks read this same mask,
 /// so the graph and the lint scope the span through one classification.
 /// Pure in
 /// `(path, text, roots)`: the full build and the per-file incremental

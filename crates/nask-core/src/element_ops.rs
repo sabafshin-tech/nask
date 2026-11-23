@@ -1351,6 +1351,11 @@ pub struct PrepareCtx<'a> {
     /// The resolved entity kind of the batch target (docs vs issues —
     /// `doc_sections` config gates apply to docs only).
     pub entity: crate::target::TargetKind,
+    /// The target's span ownership: whether a managed `## Comments` span
+    /// and the managed History/Comments tail exist on this target. Derived
+    /// from the target's protection context, so an authored heading on a
+    /// registered file stays ordinary content.
+    pub span: crate::edit_ops::SpanOwnership,
     /// The batch-level link-target context (`None` when no op in the
     /// batch needs it).
     pub targets: Option<&'a crate::edit_ops::LinkTargets>,
@@ -1586,7 +1591,14 @@ impl ElementOp {
                 let emitted_uri = crate::link_form::emit(ctx.self_target, &op.uri);
                 let mutate = |body: &str| match placement {
                     crate::params::LinkPlacement::Related => {
-                        crate::edit_ops::related_add(body, &op.label, &op.uri, ctx.self_target, targets)
+                        crate::edit_ops::related_add(
+                            body,
+                            &op.label,
+                            &op.uri,
+                            ctx.self_target,
+                            targets,
+                            ctx.span,
+                        )
                     }
                     crate::params::LinkPlacement::Section => crate::edit_ops::link_add(
                         body,
@@ -1595,6 +1607,7 @@ impl ElementOp {
                         &op.uri,
                         ctx.self_target,
                         targets,
+                        ctx.span,
                     ),
                 };
                 let phrase = match placement {
@@ -1626,6 +1639,7 @@ impl ElementOp {
                         op.uri.as_deref(),
                         ctx.self_target,
                         targets,
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, LINK_FALLBACK)?;
@@ -1645,7 +1659,7 @@ impl ElementOp {
             Self::LinkRemove(op) => {
                 reject_managed_issue_section(ctx, self.tag(), &op.path)?;
                 let mutate = |body: &str| {
-                    crate::edit_ops::link_remove(body, &path_refs(&op.path), op.index)
+                    crate::edit_ops::link_remove(body, &path_refs(&op.path), op.index, ctx.span)
                 };
                 let (changed, out) = prepare_body(text, mutate, LINK_FALLBACK)?;
                 let phrase = if changed {
@@ -1672,6 +1686,7 @@ impl ElementOp {
                         op.alias.as_deref(),
                         ctx.self_target,
                         targets,
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, LINK_FALLBACK)?;
@@ -1698,6 +1713,7 @@ impl ElementOp {
                         op.alias.as_deref(),
                         ctx.self_target,
                         targets,
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, LINK_FALLBACK)?;
@@ -1717,7 +1733,12 @@ impl ElementOp {
             Self::WikilinkRemove(op) => {
                 reject_managed_issue_section(ctx, self.tag(), &op.path)?;
                 let mutate = |body: &str| {
-                    crate::edit_ops::wikilink_remove(body, &path_refs(&op.path), op.index)
+                    crate::edit_ops::wikilink_remove(
+                        body,
+                        &path_refs(&op.path),
+                        op.index,
+                        ctx.span,
+                    )
                 };
                 let (changed, out) = prepare_body(text, mutate, LINK_FALLBACK)?;
                 let phrase = if changed {
@@ -1744,7 +1765,13 @@ impl ElementOp {
                             .to_string(),
                     })?;
                 let mutate = |body: &str| {
-                    crate::edit_ops::section_add(body, &path_refs(&op.path), &op.content, position)
+                    crate::edit_ops::section_add(
+                        body,
+                        &path_refs(&op.path),
+                        &op.content,
+                        position,
+                        ctx.span,
+                    )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
                 // The porcelain phrase names the first heading (the
@@ -1775,6 +1802,7 @@ impl ElementOp {
                         body,
                         &path_refs(&op.from),
                         &path_refs(&op.to),
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
@@ -1795,8 +1823,9 @@ impl ElementOp {
                 })
             }
             Self::SectionDelete(op) => {
-                let mutate =
-                    |body: &str| crate::edit_ops::section_delete(body, &path_refs(&op.path));
+                let mutate = |body: &str| {
+                    crate::edit_ops::section_delete(body, &path_refs(&op.path), ctx.span)
+                };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
                 Ok(PreparedElementOp {
                     changed,
@@ -1812,6 +1841,7 @@ impl ElementOp {
                         body,
                         &path_refs(&op.path),
                         &str_refs(&op.row),
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
@@ -1835,6 +1865,7 @@ impl ElementOp {
                         &path_refs(&op.path),
                         &op.header,
                         &str_refs(&op.values),
+                        ctx.span,
                     )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
@@ -1857,7 +1888,13 @@ impl ElementOp {
             Self::ItemAdd(op) => {
                 let bullet = op.bullet.as_deref().unwrap_or("-");
                 let mutate = |body: &str| {
-                    crate::edit_ops::list_item_add(body, &path_refs(&op.path), &op.item, bullet)
+                    crate::edit_ops::list_item_add(
+                        body,
+                        &path_refs(&op.path),
+                        &op.item,
+                        bullet,
+                        ctx.span,
+                    )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
                 Ok(PreparedElementOp {
@@ -1873,7 +1910,13 @@ impl ElementOp {
             }
             Self::CalloutAdd(op) => {
                 let mutate = |body: &str| {
-                    crate::edit_ops::callout_add(body, &path_refs(&op.path), &op.kind, &op.text)
+                    crate::edit_ops::callout_add(
+                        body,
+                        &path_refs(&op.path),
+                        &op.kind,
+                        &op.text,
+                        ctx.span,
+                    )
                 };
                 let (changed, out) = prepare_body(text, mutate, BLOCK_FALLBACK)?;
                 Ok(PreparedElementOp {
@@ -1926,6 +1969,7 @@ impl ElementOp {
                         &path_refs(&op.path),
                         Some(lang),
                         &op.content,
+                        ctx.span,
                     )
                 }
                 .map_err(|error| ElementOpError::Failed {
@@ -1995,7 +2039,13 @@ impl ElementOp {
                 })
             }
             Self::DetailsAdd(op) => {
-                let change = crate::details::details_add(text, op.index, &op.summary, &op.content)
+                let change = crate::details::details_add(
+                    text,
+                    op.index,
+                    &op.summary,
+                    &op.content,
+                    ctx.span,
+                )
                     .map_err(|error| ElementOpError::Failed {
                         reason: error.to_string(),
                         suggestion: details_suggestion(&error),
@@ -2133,6 +2183,7 @@ impl ElementOp {
                             label.as_deref(),
                             ctx.self_target,
                             targets,
+                            ctx.span,
                         )
                     }
                     crate::links::RelatedKind::Doc | crate::links::RelatedKind::Uri => {
@@ -2142,6 +2193,7 @@ impl ElementOp {
                             target,
                             ctx.self_target,
                             targets,
+                            ctx.span,
                         )
                     }
                 };
@@ -2468,6 +2520,7 @@ mod tests {
                 self_target: "docs/t.md",
                 self_id: None,
                 entity: crate::target::TargetKind::ImportedDoc,
+                span: crate::edit_ops::SpanOwnership::Managed,
                 targets: targets.as_ref(),
             };
             self.prepare_text(text, &ctx)

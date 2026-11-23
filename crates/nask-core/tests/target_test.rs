@@ -1340,6 +1340,47 @@ fn protects_quoted_managed_keys_and_multiline_values() {
     }));
 }
 
+/// A registered document has no frontmatter fields, so the field
+/// classifier must not refine a name against the doc schema for it: the
+/// answer is the static kind classification. The same name on a
+/// docs-tree document is schema-declared, so the pin is not passing
+/// because the schema cannot see the field.
+#[test]
+fn a_registered_target_is_never_asked_for_field_classes() {
+    let vault = temp_vault("registered-field-classes");
+    fs::write(vault.root.join("README.md"), "# Readme\n\nBody prose.\n").unwrap();
+    let created = imported_doc(&vault, "Effective schema");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{config}doc_types:\n  doc:\n    fields:\n      owner:\n        kind: mandatory\n\
+             managed_paths:\n  README.md: raw\n"
+        ),
+    )
+    .unwrap();
+
+    let registered = Target::ImportedDoc {
+        path: vault.root.join("README.md"),
+        id: None,
+    };
+    assert_eq!(
+        classify_field_for(&vault, &registered, "owner").unwrap(),
+        FieldClass::Custom,
+        "a registered file carries no fields to classify against the doc schema"
+    );
+
+    let docs_target = resolve(&vault, created.field_str("id").unwrap().as_str()).unwrap();
+    assert_eq!(
+        classify_field_for(&vault, &docs_target, "owner").unwrap(),
+        FieldClass::DocSchemaTemplate,
+        "the same name on a docs-tree document is schema-declared"
+    );
+
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn classifies_effective_custom_doc_fields_as_custom() {
     let vault = temp_vault("effective-custom-field");
@@ -1713,6 +1754,42 @@ fn a_broken_sibling_does_not_break_an_unrelated_id_lookup() {
         TargetError::WrongKind { found, .. } => assert_eq!(found, TargetKind::LiveIssue),
         other => panic!("expected WrongKind despite the broken sibling, got {other:?}"),
     }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered document carries no identity of its own: the register
+/// entry is its address (D1). The representation must say so
+/// structurally, so `identifier()` answers `None`, the snapshot's
+/// recovery target is the path rather than an empty id, and the
+/// snapshot's protection context is the registered one.
+#[test]
+fn a_registered_imported_doc_carries_no_identifier() {
+    let vault = temp_vault("registered-identity");
+    fs::write(vault.root.join("README.md"), "# Readme\n\nBody prose.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let target = Target::ImportedDoc {
+        path: vault.root.join("README.md"),
+        id: None,
+    };
+    assert_eq!(target.kind(), TargetKind::ImportedDoc);
+    assert_eq!(target.identifier(), None);
+
+    let snapshot = Snapshot::read(&vault, &target).unwrap();
+    assert!(snapshot.protection_context().is_registered());
+    assert_eq!(snapshot.identifier(), None);
+    assert_eq!(
+        snapshot.recovery_target(),
+        snapshot.path().display().to_string(),
+        "the recovery target of a registered file is its path, never an empty id"
+    );
+
     fs::remove_dir_all(&vault.root).ok();
 }
 

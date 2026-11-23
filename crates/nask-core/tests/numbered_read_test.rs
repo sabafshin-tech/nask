@@ -32,7 +32,7 @@ use nask_core::target::Target;
 fn imported_target(path: &str) -> Target {
     Target::ImportedDoc {
         path: PathBuf::from(path),
-        id: "NASK-aaaaaa".to_string(),
+        id: Some("NASK-aaaaaa".to_string()),
     }
 }
 

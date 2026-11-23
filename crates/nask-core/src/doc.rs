@@ -34,6 +34,7 @@ use crate::edit_ops::SpanOwnership;
 use crate::issue;
 use crate::parse::{self, Document, ParseError};
 use crate::schema::{self, AUTO_FIELDS, DocSchema, FieldKind, SchemaError};
+use crate::target::Target;
 use crate::template::{self, TemplateError};
 use crate::vault::Vault;
 
@@ -118,6 +119,11 @@ pub enum DocError {
         /// The caller's path as supplied.
         path: String,
     },
+    /// A write to a registered file would give it a frontmatter block at
+    /// byte 0. The register entry owns the file's identity, so nask
+    /// never writes managed metadata into a repository-authored file.
+    #[error("{0}")]
+    RegisteredWrite(String),
     /// The shared resolver could not name one document: the reference is
     /// ambiguous (two documents share a stem or an id) or it resolves to
     /// a target that is not a doc. The wrapped error carries every
@@ -1480,8 +1486,26 @@ pub(crate) fn prepare_doc_text(
         path: path.to_path_buf(),
         doc: current,
     };
-    let current_logical_body = crate::fold::unfold_managed_tail(&current_doc.doc.body);
     let mut parsed = Document::parse(text)?;
+    // A registered file is repository-authored: it owns no managed tail
+    // and no frontmatter, so the canonical doc preparation (unfold and
+    // refold, heading renumbering, the auto TOC, the auto History entry
+    // and the auto fields) must not run. The write is the caller's bytes,
+    // and the frontmatter invariant is checked on them.
+    if crate::target::context_for_path(vault, crate::target::TargetKind::ImportedDoc, path)
+        .is_registered()
+    {
+        crate::edit_batch::refuse_register_frontmatter(
+            crate::target::context_for_path(vault, crate::target::TargetKind::ImportedDoc, path),
+            text,
+        )
+        .map_err(DocError::RegisteredWrite)?;
+        return Ok(Doc {
+            path: path.to_path_buf(),
+            doc: parsed,
+        });
+    }
+    let current_logical_body = crate::fold::unfold_managed_tail(&current_doc.doc.body);
     // Managed tails are a render concern. Work on the logical body while
     // appending history or applying formatting, then fold them again at the
     // canonical write boundary below.
@@ -2821,12 +2845,12 @@ pub enum InboundRewrite {
     /// A live issue, by id; write back via
     /// [`crate::issue::write_issue_checked`].
     Issue(String),
-    /// A plain-Markdown file under the docs root that is not a nask doc
-    /// (no frontmatter — the vault's unimported state); the rewrite is
-    /// applied to its whole text and written back byte-for-byte, so only
-    /// the link bytes change. The arm reads through the docs resolver, so
-    /// an unimported inbound file under another content root aborts the
-    /// rename loudly instead of being rewritten.
+    /// A repository-authored file that owns no managed tail — plain
+    /// Markdown (the vault's unimported state) or a register entry. The
+    /// rewrite is applied to its whole text and written back
+    /// byte-for-byte, so only the link bytes change: the doc writer
+    /// would inject a managed History entry and fold a tail into a file
+    /// nask does not own.
     PlainMarkdown(PathBuf),
 }
 
@@ -2886,71 +2910,67 @@ fn plan_inbound_rewrites(
         if !source_os.is_file() {
             continue;
         }
-        let (address, body, version) =
-            match crate::target::resolve(vault, &source_os.display().to_string()) {
-                Ok(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
-                    let id = target.identifier().unwrap_or_default().to_string();
-                    let issue = crate::issue::read_issue(vault, &id).map_err(map_issue_error)?;
-                    (
-                        InboundRewrite::Issue(id),
-                        issue.body.clone(),
-                        issue.version(),
-                    )
-                }
-                Ok(target) if target.kind() == crate::target::TargetKind::PlainMarkdown => {
-                    // A file nask does not manage: repoint the link in its
-                    // text and write the whole text back verbatim. The doc
-                    // writer would recompute auto fields and append a
-                    // managed History entry, injecting managed blocks into
-                    // a file nask does not own.
-                    let source_doc = read_doc(vault, &source_os.display().to_string())?;
-                    let body = source_doc.doc.body.clone();
-                    // A plain file owns no managed span: its user
-                    // `## Comments` links are graph edges like any other.
-                    let rewritten_body = rewrite_inbound_links(
-                        &body,
-                        &source_rel,
-                        old_rel,
-                        new_rel,
-                        &graph,
-                        SpanOwnership::Unowned,
-                    );
-                    if rewritten_body == body {
-                        continue;
-                    }
-                    let mut parsed = source_doc.doc.clone();
-                    parsed.body = rewritten_body;
-                    plan.push((
-                        InboundRewrite::PlainMarkdown(source_os.clone()),
-                        source_doc.version(),
-                        parsed.to_markdown(),
-                    ));
+        let resolved = crate::target::resolve(vault, &source_os.display().to_string());
+        // The rewrite scope is the source target's protection context: a
+        // managed body's `## Comments` span is verbatim comment content
+        // and is never a rewrite target; a repository-authored file
+        // (plain Markdown, or a register entry) owns no managed span, so
+        // its user `## Comments` links are graph edges like any other.
+        let span = resolved.as_ref().map_or(SpanOwnership::Managed, |target| {
+            inbound_rewrite_span(vault, target)
+        });
+        let (address, body, version) = match resolved {
+            Ok(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
+                let id = target.identifier().unwrap_or_default().to_string();
+                let issue = crate::issue::read_issue(vault, &id).map_err(map_issue_error)?;
+                (
+                    InboundRewrite::Issue(id),
+                    issue.body.clone(),
+                    issue.version(),
+                )
+            }
+            Ok(_) if span == SpanOwnership::Unowned => {
+                // A repository-authored file nask does not maintain: repoint
+                // the link in its text and write the whole text back
+                // verbatim. The doc writer would recompute auto fields,
+                // fold the tail and append a managed History entry,
+                // injecting managed blocks into a file nask does not own.
+                let source_doc = read_doc(vault, &source_os.display().to_string())?;
+                let body = source_doc.doc.body.clone();
+                let rewritten_body = rewrite_inbound_links(
+                    &body,
+                    &source_rel,
+                    old_rel,
+                    new_rel,
+                    &graph,
+                    SpanOwnership::Unowned,
+                );
+                if rewritten_body == body {
                     continue;
                 }
-                _ => {
-                    let source_doc = read_doc(vault, &source_os.display().to_string())?;
-                    // The rewrite operates on the BODY: the per-file
-                    // checked writer replaces the body and re-renders the
-                    // file, so handing it the whole document would emit a
-                    // second frontmatter block.
-                    (
-                        InboundRewrite::Doc(source_os.clone()),
-                        source_doc.doc.body.clone(),
-                        source_doc.version(),
-                    )
-                }
-            };
-        // Managed kinds (a nask doc's body, a live issue's tail-excluded
-        // body): a `## Comments` span in the body is verbatim comment
-        // content and is never a rewrite target.
-        let rewritten = rewrite_inbound_links(
-            &body,
-            &source_rel,
-            old_rel,
-            new_rel,
-            &graph,
-            SpanOwnership::Managed,
-        );
+                let mut parsed = source_doc.doc.clone();
+                parsed.body = rewritten_body;
+                plan.push((
+                    InboundRewrite::PlainMarkdown(source_os),
+                    source_doc.version(),
+                    parsed.to_markdown(),
+                ));
+                continue;
+            }
+            _ => {
+                let source_doc = read_doc(vault, &source_os.display().to_string())?;
+                // The rewrite operates on the BODY: the per-file
+                // checked writer replaces the body and re-renders the
+                // file, so handing it the whole document would emit a
+                // second frontmatter block.
+                (
+                    InboundRewrite::Doc(source_os),
+                    source_doc.doc.body.clone(),
+                    source_doc.version(),
+                )
+            }
+        };
+        let rewritten = rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph, span);
         if rewritten == body {
             // No link in this file actually named the moved doc (the
             // graph may report a backlink from a code-fenced block its
@@ -2960,6 +2980,19 @@ fn plan_inbound_rewrites(
         plan.push((address, version, rewritten));
     }
     Ok(plan)
+}
+
+/// The rewrite scope of one inbound source: the target's protection
+/// context, not its kind.
+///
+/// A managed body's `## Comments` span is verbatim comment content and is
+/// never a rewrite target; a repository-authored file — plain Markdown, or
+/// a register entry, which is a doc kind that owns no managed section —
+/// keeps its user `## Comments` links as ordinary content. A register entry
+/// also takes the verbatim writer: the doc writer would fold a managed
+/// tail, append a History entry and rewrite the repository front door.
+fn inbound_rewrite_span(vault: &Vault, target: &Target) -> SpanOwnership {
+    SpanOwnership::for_context(target.protection_context(vault))
 }
 
 /// Commit precomputed inbound-link rewrites through the per-file checked
@@ -4228,7 +4261,60 @@ fn string(value: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::trashed_base_stem;
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+
+    use super::{inbound_rewrite_span, trashed_base_stem};
+
+    /// The inbound-rewrite scope follows the target's protection context:
+    /// a register entry is a doc kind that owns no managed span, so a
+    /// rewrite of its text is verbatim and its authored `## Comments`
+    /// links stay ordinary content. A kind-keyed answer routes the
+    /// repository front door through the doc writer.
+    #[test]
+    fn inbound_rewrite_scope_follows_the_protection_context() {
+        use crate::edit_ops::SpanOwnership;
+        use crate::target::Target;
+
+        let dir =
+            crate::test_support::scratch_path(format!("nask-inbound-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = crate::vault::Vault::init(&dir, "TEST").unwrap();
+        std::fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            format!("{config}managed_paths:\n  README.md: raw\n"),
+        )
+        .unwrap();
+
+        let registered = Target::ImportedDoc {
+            path: vault.root.join("README.md"),
+            id: None,
+        };
+        assert_eq!(
+            inbound_rewrite_span(&vault, &registered),
+            SpanOwnership::Unowned,
+            "a register entry's text is written back verbatim"
+        );
+        let docs_doc = Target::ImportedDoc {
+            path: vault.docs_dir().join("a.md"),
+            id: Some("NASK-aaaaaa".to_string()),
+        };
+        assert_eq!(
+            inbound_rewrite_span(&vault, &docs_doc),
+            SpanOwnership::Managed
+        );
+        let plain = Target::PlainMarkdown {
+            path: vault.root.join("NOTES.md"),
+        };
+        assert_eq!(inbound_rewrite_span(&vault, &plain), SpanOwnership::Unowned);
+        std::fs::remove_dir_all(&vault.root).ok();
+    }
 
     #[test]
     fn trashed_base_stem_strips_stamp_and_counter() {

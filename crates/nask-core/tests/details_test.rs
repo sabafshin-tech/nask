@@ -35,6 +35,7 @@
 )]
 
 use nask_core::details::{DetailsError, details_add, details_blocks, details_edit, details_remove};
+use nask_core::edit_ops::SpanOwnership;
 use nask_core::parse::Document;
 
 /// Two details blocks with a trailing paragraph:
@@ -136,7 +137,7 @@ fn details_blocks_report_unclosed_summaries() {
 
 #[test]
 fn details_add_appends_a_canonical_block() {
-    let out = details_add(DOC, None, "Why?", "Because.\n")
+    let out = details_add(DOC, None, "Why?", "Because.\n", SpanOwnership::Managed)
         .expect("add")
         .text;
     Document::parse(&out).expect("output re-parses");
@@ -154,7 +155,7 @@ fn details_add_appends_before_history_keeping_history_last() {
     // land BEFORE the History section (History-last invariant), so later
     // history entries never split the section.
     let doc = "# Notes\n\n## Details\n\ntext\n\n## History\n\n- 2026-08-01T00:00:00Z created\n";
-    let out = details_add(doc, None, "Why?", "Because.\n")
+    let out = details_add(doc, None, "Why?", "Because.\n", SpanOwnership::Managed)
         .expect("add")
         .text;
     Document::parse(&out).expect("output re-parses");
@@ -178,7 +179,7 @@ fn details_add_appends_before_history_keeping_history_last() {
 
 #[test]
 fn details_add_inserts_before_block_n() {
-    let out = details_add(DOC, Some(2), "Inserted", "Body\n")
+    let out = details_add(DOC, Some(2), "Inserted", "Body\n", SpanOwnership::Managed)
         .expect("add")
         .text;
     Document::parse(&out).expect("output re-parses");
@@ -196,7 +197,7 @@ fn details_add_inserts_before_block_with_blank_separation() {
     // never merges into the next block. The whole doc
     // lints clean under the default rules (MD033 is disabled, so the
     // raw HTML blocks themselves are inert).
-    let out = details_add(DOC, Some(2), "Inserted", "Body\n")
+    let out = details_add(DOC, Some(2), "Inserted", "Body\n", SpanOwnership::Managed)
         .expect("add")
         .text;
     assert!(
@@ -216,12 +217,14 @@ fn details_add_inserts_before_block_with_blank_separation() {
 
 #[test]
 fn details_add_rejects_empty_and_multiline_summaries() {
-    let err = details_add(DOC, None, "", "Body\n").expect_err("empty summary");
+    let err =
+        details_add(DOC, None, "", "Body\n", SpanOwnership::Managed).expect_err("empty summary");
     assert!(
         matches!(err, DetailsError::EmptySummary),
         "empty summary: {err:?}"
     );
-    let err = details_add(DOC, None, "two\nlines", "Body\n").expect_err("multiline summary");
+    let err = details_add(DOC, None, "two\nlines", "Body\n", SpanOwnership::Managed)
+        .expect_err("multiline summary");
     assert!(
         matches!(err, DetailsError::SummaryMultiline),
         "multiline summary: {err:?}"
@@ -230,7 +233,8 @@ fn details_add_rejects_empty_and_multiline_summaries() {
 
 #[test]
 fn details_add_rejects_content_that_would_close_the_block() {
-    let err = details_add(DOC, None, "S", "a\n</details>\nb\n").expect_err("closing tag");
+    let err = details_add(DOC, None, "S", "a\n</details>\nb\n", SpanOwnership::Managed)
+        .expect_err("closing tag");
     assert!(
         matches!(err, DetailsError::ClosingTagInContent { line: 2 }),
         "names the content line: {err:?}"
@@ -241,6 +245,7 @@ fn details_add_rejects_content_that_would_close_the_block() {
         None,
         "S",
         "<details>\n<summary>Inner</summary>\n\ninner\n</details>\n",
+        SpanOwnership::Managed,
     )
     .expect("balanced nesting allowed");
     Document::parse(&ok.text).expect("output re-parses");
@@ -248,7 +253,7 @@ fn details_add_rejects_content_that_would_close_the_block() {
 
 #[test]
 fn details_add_out_of_range_index_is_loud() {
-    let err = details_add(DOC, Some(9), "S", "B\n").expect_err("bad index");
+    let err = details_add(DOC, Some(9), "S", "B\n", SpanOwnership::Managed).expect_err("bad index");
     assert!(
         matches!(err, DetailsError::IndexOutOfRange { index: 9, count: 2 }),
         "{err:?}"

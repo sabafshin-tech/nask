@@ -219,6 +219,10 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
         .and_then(serde_yaml::Value::as_str);
     let is_issue = crate::target::normalize_verbatim(path)
         .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()));
+    let registered = matches!(
+        crate::target::register_membership(vault, path),
+        crate::target::RegisterMembership::Registered
+    );
     let doc_type = if is_issue {
         "issue".to_string()
     } else {
@@ -226,6 +230,20 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
     };
 
     let mut warnings = Vec::new();
+    // A registered file carries no frontmatter and no doc-shaped field or
+    // section contract: its declared type is the register entry's, and a
+    // frontmatter-shaped pass here would report a mandatory `title` the
+    // file cannot carry. Typed validation of a registered file belongs to
+    // the validate surface, not to a pre-write warning pass.
+    if registered {
+        let rules = crate::lint::vault_markdown_rules(vault);
+        for finding in
+            crate::lint::lint_markdown_scoped(text, &rules, crate::edit_ops::SpanOwnership::Unowned)
+        {
+            warnings.push(Warning::from_finding(&finding, display.as_str()));
+        }
+        return warnings;
+    }
     if let Ok(schema) = crate::doc::load_schema(vault) {
         for error in crate::schema::validate_doc_errors(&schema, &doc_type, frontmatter) {
             warnings.push(Warning::new(

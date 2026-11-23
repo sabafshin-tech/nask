@@ -52,7 +52,7 @@ fn temp_vault(name: &str) -> Vault {
 fn imported_target(path: PathBuf) -> Target {
     Target::ImportedDoc {
         path,
-        id: "NASK-aaaaaa".to_string(),
+        id: Some("NASK-aaaaaa".to_string()),
     }
 }
 
@@ -188,8 +188,14 @@ fn details_add_inserts_before_folded_managed_tail() {
     let body = nask_core::fold::fold_managed_tail(
         "# Detailed\n\n## History\n\n- 2026-08-01T00:00:00Z created\n",
     );
-    let change = nask_core::details::details_add(&body, None, "Why?", "Because.")
-        .expect("details add before folded tail");
+    let change = nask_core::details::details_add(
+        &body,
+        None,
+        "Why?",
+        "Because.",
+        nask_core::edit_ops::SpanOwnership::Managed,
+    )
+    .expect("details add before folded tail");
     assert_eq!(change.index, 1);
     assert!(change.text.contains("<summary>Why?</summary>"));
     let scan = nask_core::details::details_blocks(&change.text);
@@ -715,7 +721,7 @@ fn batch_edit_on_folded_doc_keeps_tail_intact() {
     let doc = nask_core::doc::create_doc(&vault, "doc", "Batch folded", None).unwrap();
     let target = Target::ImportedDoc {
         path: doc.path.clone(),
-        id: doc.field_str("id").unwrap(),
+        id: Some(doc.field_str("id").unwrap()),
     };
     let snapshot = Snapshot::read(&vault, &target).unwrap();
     let _ = EditOperation::replace(EditTarget::Lines { start: 10, end: 10 }, "content");

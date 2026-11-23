@@ -315,7 +315,10 @@ fn canonical_section_block(block: &str) -> String {
 /// after the tail. Returns `end`, or the tail heading start when it
 /// comes first — the same policy [`section_add`] and
 /// [`crate::details::details_add`] apply.
-fn tail_clamped_end(body: &str, end: usize) -> usize {
+fn tail_clamped_end(body: &str, end: usize, span: SpanOwnership) -> usize {
+    if span == SpanOwnership::Unowned {
+        return end;
+    }
     parse::flat_headings(body)
         .into_iter()
         .find(|heading| {
@@ -392,17 +395,18 @@ pub enum SpanOwnership {
 }
 
 impl SpanOwnership {
-    /// The span ownership of a resolved target kind: docs, live issues,
-    /// and archived records own the managed `## Comments` span; plain
-    /// Markdown owns no managed content, so its user sections named
-    /// `Comments` stay addressable (the doors have no subject on that
-    /// kind).
+    /// The span ownership of a target's protection context: a context
+    /// that owns managed sections owns the `## Comments` span; a context
+    /// that owns none — plain Markdown and any register entry — has no
+    /// managed span, so its authored sections stay addressable and
+    /// writable. Every span-door and tail-clamp caller derives its answer
+    /// here, so the registration fact cannot be lost between seams.
     #[must_use]
-    pub const fn for_kind(kind: crate::target::TargetKind) -> Self {
-        if matches!(kind, crate::target::TargetKind::PlainMarkdown) {
-            Self::Unowned
-        } else {
+    pub const fn for_context(context: crate::target::ProtectionContext) -> Self {
+        if context.owns_managed_sections() {
             Self::Managed
+        } else {
+            Self::Unowned
         }
     }
 }
@@ -435,8 +439,13 @@ pub(crate) fn span_address_refusal(
 /// apply to managed kinds only, so the door stays armed here. The clamp
 /// [`tail_clamped_end`] is for content sections whose range includes the
 /// tail children, never for a target inside the tail.
-fn reject_span_target(body: &str, path: &[&str], op: &'static str) -> Result<(), ParseError> {
-    if let Some(message) = span_write_refusal(body, path, SpanOwnership::Managed) {
+fn reject_span_target(
+    body: &str,
+    path: &[&str],
+    op: &'static str,
+    span: SpanOwnership,
+) -> Result<(), ParseError> {
+    if let Some(message) = span_write_refusal(body, path, span) {
         return Err(ParseError::EditFailed { op, message });
     }
     Ok(())
@@ -469,8 +478,9 @@ fn tail_clamped_end_checked(
     section: &SectionRange,
     path: &[&str],
     op: &'static str,
+    span: SpanOwnership,
 ) -> Result<usize, ParseError> {
-    let end = tail_clamped_end(body, section.end);
+    let end = tail_clamped_end(body, section.end, span);
     if end < section.start {
         return Err(ParseError::EditFailed {
             op,
@@ -501,10 +511,17 @@ pub(crate) fn insert_block_into_section(
     body: &str,
     section_path: &[&str],
     block: &str,
+    span: SpanOwnership,
 ) -> Result<(String, usize), ParseError> {
-    reject_span_target(body, section_path, "insert_block_into_section")?;
+    reject_span_target(body, section_path, "insert_block_into_section", span)?;
     let section = require_section(body, section_path)?;
-    let at = tail_clamped_end_checked(body, &section, section_path, "insert_block_into_section")?;
+    let at = tail_clamped_end_checked(
+        body,
+        &section,
+        section_path,
+        "insert_block_into_section",
+        span,
+    )?;
     let text = insert_block(body, at, block, true);
     let text = validate_output("insert_block_into_section", text)?;
     Ok((text, at))
@@ -582,6 +599,7 @@ pub fn section_add(
     path: &[&str],
     content: &str,
     position: SectionPosition,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "section_add";
     let (raw_at, level) = match position {
@@ -596,7 +614,9 @@ pub fn section_add(
             let last_level = parse::flat_headings(body)
                 .into_iter()
                 .rfind(|heading| {
-                    heading.level >= 2 && !matches!(heading.title.as_str(), "History" | "Comments")
+                    heading.level >= 2
+                        && (span == SpanOwnership::Unowned
+                            || !matches!(heading.title.as_str(), "History" | "Comments"))
                 })
                 .map_or(2, |heading| heading.level);
             (body.len(), last_level)
@@ -608,7 +628,7 @@ pub fn section_add(
             // refused here, never through the resolver's
             // `section not found` enumeration (which would even advertise
             // span-interior headings as addressable).
-            reject_span_target(body, path, op)?;
+            reject_span_target(body, path, op, span)?;
             let section = require_section(body, path)?;
             // Inserting after the canonical tail section
             // itself (`## History` / `## Comments`) is rejected loudly —
@@ -616,9 +636,8 @@ pub fn section_add(
             // section at a surprising level (the tail child's) under the
             // preceding section. The tail stays last; only inserts
             // BEFORE it are allowed.
-            if section.level >= 2
-                && let Some(title) = path.last().copied()
-                && matches!(title, "History" | "Comments")
+            if span == SpanOwnership::Managed
+                && let Some(title) = managed_tail_title(&section, path)
             {
                 return Err(ParseError::EditFailed {
                     op,
@@ -639,16 +658,20 @@ pub fn section_add(
     // inner heading offset would drop the insert between `<summary>` and
     // the heading and split the block, which the write seam's
     // unfold/re-fold cycle then churns on every write.
-    let at = parse::flat_headings(body)
-        .into_iter()
-        .find(|heading| {
-            heading.level >= 2 && matches!(heading.title.as_str(), "History" | "Comments")
-        })
-        .map_or(raw_at, |tail| {
-            let anchor =
-                crate::fold::enclosing_folded_block_start(body, tail.start).unwrap_or(tail.start);
-            raw_at.min(anchor)
-        });
+    let at = if span == SpanOwnership::Unowned {
+        raw_at
+    } else {
+        parse::flat_headings(body)
+            .into_iter()
+            .find(|heading| {
+                heading.level >= 2 && matches!(heading.title.as_str(), "History" | "Comments")
+            })
+            .map_or(raw_at, |tail| {
+                let anchor = crate::fold::enclosing_folded_block_start(body, tail.start)
+                    .unwrap_or(tail.start);
+                raw_at.min(anchor)
+            })
+    };
     let level = level.min(6);
     let heading =
         parse::headings(content)
@@ -723,14 +746,15 @@ pub fn section_move(
     body: &str,
     from_path: &[&str],
     to_path: &[&str],
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "section_move";
     // The span door fires before resolution (both endpoints): a path
     // naming or continuing into the managed `## Comments` span refuses
     // here, never through the resolver's `section not found`
     // enumeration.
-    reject_span_target(body, from_path, op)?;
-    reject_span_target(body, to_path, op)?;
+    reject_span_target(body, from_path, op, span)?;
+    reject_span_target(body, to_path, op, span)?;
     let from = require_section(body, from_path)?;
     let to = require_section(body, to_path)?;
     if from.start == to.start {
@@ -741,7 +765,9 @@ pub fn section_move(
     // (the same guard), so both the bare/mid-document tail and the folded tail
     // fail loudly here instead of leaving History non-last (HISTORY
     // warning only) or tripping the fold-integrity gate post-hoc.
-    if let Some(title) = managed_tail_title(&from, from_path) {
+    if span == SpanOwnership::Managed
+        && let Some(title) = managed_tail_title(&from, from_path)
+    {
         return Err(ParseError::EditFailed {
             op,
             message: format!(
@@ -750,7 +776,9 @@ pub fn section_move(
             ),
         });
     }
-    if let Some(title) = managed_tail_title(&to, to_path) {
+    if span == SpanOwnership::Managed
+        && let Some(title) = managed_tail_title(&to, to_path)
+    {
         return Err(ParseError::EditFailed {
             op,
             message: format!(
@@ -840,21 +868,26 @@ fn separate_section(out: &mut String) {
 ///
 /// [`ParseError::SectionNotFound`] when `path` matches nothing;
 /// [`ParseError::EditFailed`] when `path` names the canonical tail.
-pub fn section_delete(body: &str, path: &[&str]) -> Result<String, ParseError> {
+pub fn section_delete(
+    body: &str,
+    path: &[&str],
+    span: SpanOwnership,
+) -> Result<String, ParseError> {
     let op = "section_delete";
     // The span door fires before resolution: a path naming or continuing
     // into the managed `## Comments` span — the span heading itself and
     // nonexistent element ids included — refuses here, never through the
     // resolver's `section not found` enumeration.
-    reject_span_target(body, path, op)?;
+    reject_span_target(body, path, op, span)?;
     let section = require_section(body, path)?;
     // Deleting the canonical tail sections silently
     // destroys the history log / comment thread — the writer re-creates
     // an empty section on the next write. Mirror `section_add`'s guard:
-    // History and Comments must stay the last section.
-    if section.level >= 2
-        && let Some(title) = path.last().copied()
-        && matches!(title, "History" | "Comments")
+    // History and Comments must stay the last section. A context that
+    // owns no managed section has no tail, so its authored headings are
+    // ordinary sections the caller may remove.
+    if span == SpanOwnership::Managed
+        && let Some(title) = managed_tail_title(&section, path)
     {
         return Err(ParseError::EditFailed {
             op,
@@ -1213,9 +1246,10 @@ pub fn table_insert_row(
     body: &str,
     section_path: &[&str],
     row: &[&str],
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "table_insert_row";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let table = require_table(body, section_path)?;
     let ncols = table.header.len();
     if row.len() != ncols {
@@ -1259,9 +1293,10 @@ pub fn table_insert_column(
     section_path: &[&str],
     header: &str,
     values: &[&str],
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "table_insert_column";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let table = require_table(body, section_path)?;
     let header = header.trim();
     if table.header.iter().any(|cell| cell == header) {
@@ -1367,9 +1402,10 @@ pub fn list_item_add(
     section_path: &[&str],
     item: &str,
     bullet: &str,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "list_item_add";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let section = require_section(body, section_path)?;
     let item = item.trim();
     if item.is_empty() {
@@ -1398,7 +1434,7 @@ pub fn list_item_add(
     // tail children: clamp it so the last-list scan and the
     // insert never target the tail — the new item lands in the section's
     // own content, before the tail.
-    let section_end = tail_clamped_end_checked(body, &section, section_path, op)?;
+    let section_end = tail_clamped_end_checked(body, &section, section_path, op, span)?;
     let output = match last_list_line_end(body, section.start, section_end) {
         Some(at) => {
             // The item appends to the list run it lands on — UNLESS the
@@ -1439,9 +1475,10 @@ pub fn callout_add(
     section_path: &[&str],
     kind: &str,
     text: &str,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "callout_add";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let section = require_section(body, section_path)?;
     let kind = kind.trim().to_uppercase();
     if !CALLOUT_KINDS.contains(&kind.as_str()) {
@@ -1464,7 +1501,7 @@ pub fn callout_add(
         op,
         insert_block(
             body,
-            tail_clamped_end_checked(body, &section, section_path, op)?,
+            tail_clamped_end_checked(body, &section, section_path, op, span)?,
             &block,
             true,
         ),
@@ -1491,9 +1528,10 @@ pub fn code_block_add(
     section_path: &[&str],
     language: &str,
     code: &str,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "code_block_add";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let section = require_section(body, section_path)?;
     let language = language.trim();
     if language.is_empty() {
@@ -1524,7 +1562,7 @@ pub fn code_block_add(
         op,
         insert_block(
             body,
-            tail_clamped_end_checked(body, &section, section_path, op)?,
+            tail_clamped_end_checked(body, &section, section_path, op, span)?,
             &block,
             true,
         ),
@@ -1612,9 +1650,10 @@ pub fn wikilink_add(
     alias: Option<&str>,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "wikilink_add";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let section = require_section(body, section_path)?;
     let (target, alias) = validate_wikilink_args(op, target, alias)?;
     validate_wikilink_target(op, target, self_target, targets)?;
@@ -1626,7 +1665,7 @@ pub fn wikilink_add(
         op,
         insert_block(
             body,
-            tail_clamped_end_checked(body, &section, section_path, op)?,
+            tail_clamped_end_checked(body, &section, section_path, op, span)?,
             &line,
             true,
         ),
@@ -2099,9 +2138,10 @@ pub fn link_add(
     uri: &str,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "link_add";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let section = require_section(body, section_path)?;
     validate_markdown_link(op, label, uri, self_target, targets)?;
     let uri = crate::link_form::emit(self_target, uri);
@@ -2110,7 +2150,7 @@ pub fn link_add(
         op,
         insert_block(
             body,
-            tail_clamped_end_checked(body, &section, section_path, op)?,
+            tail_clamped_end_checked(body, &section, section_path, op, span)?,
             &line,
             true,
         ),
@@ -2131,6 +2171,10 @@ pub fn link_add(
 /// - [`ParseError::EditFailed`] when `index` is out of range, neither
 ///   field is given, a given field fails validation, or the output would
 ///   not re-parse.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one link-edit verb: the body, its section address, the entry index, the two optional fields, the link context and the target's span ownership"
+)]
 pub fn link_edit(
     body: &str,
     section_path: &[&str],
@@ -2139,9 +2183,10 @@ pub fn link_edit(
     uri: Option<&str>,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "link_edit";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let links = links_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -2189,9 +2234,14 @@ pub fn link_edit(
 /// - [`ParseError::SectionNotFound`] when `section_path` matches nothing.
 /// - [`ParseError::EditFailed`] when `index` is out of range or the
 ///   output would not re-parse.
-pub fn link_remove(body: &str, section_path: &[&str], index: usize) -> Result<String, ParseError> {
+pub fn link_remove(
+    body: &str,
+    section_path: &[&str],
+    index: usize,
+    span: SpanOwnership,
+) -> Result<String, ParseError> {
     let op = "link_remove";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let links = links_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -2224,6 +2274,7 @@ pub fn related_add(
     uri: &str,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "related_add";
     let uri = uri.trim();
@@ -2231,7 +2282,7 @@ pub fn related_add(
     validate_markdown_link(op, label, uri, self_target, targets)?;
     let uri = crate::link_form::emit(self_target, uri);
     let item = format!("- [{label}]({uri})\n");
-    related_insert(body, &item)
+    related_insert(body, &item, span)
 }
 
 /// The kinds of entry a `## Related` section may carry.
@@ -2277,6 +2328,7 @@ pub fn related_add_issue(
     alias: Option<&str>,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "related_add_issue";
     let (target, alias) = validate_wikilink_args(op, target, alias)?;
@@ -2285,7 +2337,7 @@ pub fn related_add_issue(
         Some(alias) => format!("- [[{target}|{alias}]]\n"),
         None => format!("- [[{target}]]\n"),
     };
-    related_insert(body, &line)
+    related_insert(body, &line, span)
 }
 
 /// The `## Related` section, when present: found by title at any depth
@@ -2372,7 +2424,7 @@ fn entry_run_last_line_end(body: &str, section: &parse::Heading) -> Option<usize
 /// (the canonical tail order is `## Related` → `## History` →
 /// `## Comments`; a section after `## History` trips the HISTORY lint
 /// rule).
-fn related_insert(body: &str, item: &str) -> Result<String, ParseError> {
+fn related_insert(body: &str, item: &str, span: SpanOwnership) -> Result<String, ParseError> {
     let op = "related_insert";
     // A retry with the same target must not duplicate
     // the entry — when the exact line is already in the section the
@@ -2391,9 +2443,17 @@ fn related_insert(body: &str, item: &str) -> Result<String, ParseError> {
         }
     } else {
         let block = format!("## Related\n\n{item}");
-        let suffix = parse::flat_headings(body).into_iter().find(|heading| {
-            heading.level >= 2 && matches!(heading.title.as_str(), "History" | "Comments")
-        });
+        // The canonical tail order is `## Related` before `## History` /
+        // `## Comments`. A context that owns no managed section has no
+        // tail: its authored headings are ordinary content, so a fresh
+        // `## Related` lands at the end of the document.
+        let suffix = (span == SpanOwnership::Managed)
+            .then(|| {
+                parse::flat_headings(body).into_iter().find(|heading| {
+                    heading.level >= 2 && matches!(heading.title.as_str(), "History" | "Comments")
+                })
+            })
+            .flatten();
         match suffix {
             // The extra newline keeps a blank line between the new
             // section and the heading it is inserted before.
@@ -2560,6 +2620,10 @@ pub fn wikilink_list(body: &str, section_path: &[&str]) -> Result<Vec<WikilinkIn
 /// - [`ParseError::EditFailed`] when `index` is out of range, neither
 ///   field is given, a given field fails validation, or the output would
 ///   not re-parse.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one wikilink-edit verb: the body, its section address, the entry index, the two optional fields, the link context and the target's span ownership"
+)]
 pub fn wikilink_edit(
     body: &str,
     section_path: &[&str],
@@ -2568,9 +2632,10 @@ pub fn wikilink_edit(
     alias: Option<&str>,
     self_target: &str,
     targets: &LinkTargets,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "wikilink_edit";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let links = wikilinks_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {
@@ -2662,9 +2727,10 @@ pub fn wikilink_remove(
     body: &str,
     section_path: &[&str],
     index: usize,
+    span: SpanOwnership,
 ) -> Result<String, ParseError> {
     let op = "wikilink_remove";
-    reject_span_target(body, section_path, op)?;
+    reject_span_target(body, section_path, op, span)?;
     let links = wikilinks_in_section(body, section_path)?;
     let Some(link) = index.checked_sub(1).and_then(|i| links.get(i)) else {
         return Err(ParseError::EditFailed {

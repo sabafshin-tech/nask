@@ -308,7 +308,11 @@ fn real_main() -> anyhow::Result<()> {
                 target::Target::ImportedDoc { id, .. } => {
                     let destination =
                         doc::delete_doc_checked(&vault, &target_ref, &expect_version)?;
-                    (id.clone(), "doc".to_string(), destination)
+                    (
+                        id.clone().unwrap_or_else(|| target_ref.clone()),
+                        "doc".to_string(),
+                        destination,
+                    )
                 }
                 target::Target::LiveIssue { id, .. } => {
                     let destination =
@@ -3086,7 +3090,11 @@ fn cmd_doc_section(command: DocSectionCommands) -> anyhow::Result<()> {
             let section = edit_ops::section_read(
                 &doc.doc.body,
                 &path_refs,
-                edit_ops::SpanOwnership::Managed,
+                edit_ops::SpanOwnership::for_context(target::context_for_path(
+                    &vault,
+                    target::TargetKind::ImportedDoc,
+                    &doc.path,
+                )),
             )?;
             print!("{section}");
             // Print the SHA-256 token so a human or scraper can pipe it
@@ -3177,8 +3185,15 @@ fn cmd_doc_table(command: DocTableCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &id)?;
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-            let rows =
-                edit_ops::table_rows(&doc.doc.body, &path_refs, edit_ops::SpanOwnership::Managed)?;
+            let rows = edit_ops::table_rows(
+                &doc.doc.body,
+                &path_refs,
+                edit_ops::SpanOwnership::for_context(target::context_for_path(
+                    &vault,
+                    target::TargetKind::ImportedDoc,
+                    &doc.path,
+                )),
+            )?;
             print_table(&rows);
             // Print the SHA-256 token.
             println!("version: {}", doc.version());

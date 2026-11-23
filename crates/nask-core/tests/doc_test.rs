@@ -28,6 +28,7 @@ use std::fs;
 
 use nask_core::conformance;
 use nask_core::doc::{self, DocError};
+use nask_core::edit_ops::SpanOwnership;
 use nask_core::parse;
 use nask_core::schema::{self, SchemaError};
 use nask_core::template::TemplateError;
@@ -743,6 +744,7 @@ fn checked_structural_doc_writes_require_current_version() {
         &["Report"],
         "## New\n\nsection\n",
         nask_core::edit_ops::SectionPosition::After,
+        SpanOwnership::Managed,
     )
     .unwrap();
     let stale = doc::write_doc_body_checked(&vault, &id, &old_version, &section_out)
@@ -754,8 +756,13 @@ fn checked_structural_doc_writes_require_current_version() {
     assert!(!external.contains("## New"));
 
     let current = doc::read_doc(&vault, &id).unwrap();
-    let table_out =
-        nask_core::edit_ops::table_insert_row(&current.doc.body, &["Report"], &["b", "2"]).unwrap();
+    let table_out = nask_core::edit_ops::table_insert_row(
+        &current.doc.body,
+        &["Report"],
+        &["b", "2"],
+        SpanOwnership::Managed,
+    )
+    .unwrap();
     let written = doc::write_doc_body_checked(&vault, &id, &current.version(), &table_out)
         .expect("fresh structural write");
     assert_ne!(written.version(), current.version());
@@ -858,8 +865,14 @@ fn checked_element_wrapper_seam_rejects_stale_before_write() {
     );
 
     // (1) Stale preflight fails before any write.
-    let body_with_item =
-        nask_core::edit_ops::list_item_add(&current.doc.body, &["Notes"], "appended", "-").unwrap();
+    let body_with_item = nask_core::edit_ops::list_item_add(
+        &current.doc.body,
+        &["Notes"],
+        "appended",
+        "-",
+        SpanOwnership::Managed,
+    )
+    .unwrap();
     let stale = doc::write_doc_body_checked(&vault, &id, &pre_version, &body_with_item)
         .expect_err("stale element write");
     let message = stale.to_string();
@@ -878,13 +891,25 @@ fn checked_element_wrapper_seam_rejects_stale_before_write() {
     // (2) Current + invalid target still reports the target error
     // (the version check is preflight, the op is the second gate).
     let bogus_path = ["NoSuchSection"];
-    let bogus = nask_core::edit_ops::list_item_add(&current.doc.body, &bogus_path, "x", "-")
-        .expect_err("missing target");
+    let bogus = nask_core::edit_ops::list_item_add(
+        &current.doc.body,
+        &bogus_path,
+        "x",
+        "-",
+        SpanOwnership::Managed,
+    )
+    .expect_err("missing target");
     assert!(bogus.to_string().contains("section"), "{}", bogus);
 
     // (3) Fresh token advances the version and persists the edit.
-    let out =
-        nask_core::edit_ops::list_item_add(&current.doc.body, &["Notes"], "appended", "-").unwrap();
+    let out = nask_core::edit_ops::list_item_add(
+        &current.doc.body,
+        &["Notes"],
+        "appended",
+        "-",
+        SpanOwnership::Managed,
+    )
+    .unwrap();
     let written = doc::write_doc_body_checked(&vault, &id, &current.version(), &out)
         .expect("fresh element write");
     assert_ne!(written.version(), current.version());

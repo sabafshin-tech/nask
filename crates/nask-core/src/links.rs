@@ -726,6 +726,11 @@ pub fn doc_related_add(
         RelatedKind::Uri => Some(label.map_or_else(|| written_target.clone(), str::to_string)),
     };
     let entry = related_entry_line(kind, &written_target, label.as_deref());
+    let span = edit_ops::SpanOwnership::for_context(crate::target::context_for_path(
+        vault,
+        crate::target::TargetKind::ImportedDoc,
+        &doc.path,
+    ));
     let out = match kind {
         RelatedKind::Issue => {
             assert_issue_target(vault, target)?;
@@ -735,13 +740,14 @@ pub fn doc_related_add(
                 label.as_deref(),
                 &self_target,
                 &targets,
+                span,
             )?
         }
         RelatedKind::Doc | RelatedKind::Uri => {
             // The write validates the caller's input (the issue-path
             // convention check keys on it) and emits the canonical form.
             let label = label.as_deref().unwrap_or(&written_target);
-            edit_ops::related_add(&doc.doc.body, label, target, &self_target, &targets)?
+            edit_ops::related_add(&doc.doc.body, label, target, &self_target, &targets, span)?
         }
     };
     if out != doc.doc.body {
@@ -885,6 +891,11 @@ pub fn issue_related_add(
         RelatedKind::Uri => Some(label.map_or_else(|| written_target.clone(), str::to_string)),
     };
     let entry = related_entry_line(kind, &written_target, label.as_deref());
+    let span = edit_ops::SpanOwnership::for_context(crate::target::context_for_path(
+        vault,
+        crate::target::TargetKind::LiveIssue,
+        std::path::Path::new(&self_target),
+    ));
     let out = match kind {
         RelatedKind::Issue => {
             assert_issue_target(vault, target)?;
@@ -894,13 +905,14 @@ pub fn issue_related_add(
                 label.as_deref(),
                 &self_target,
                 &targets,
+                span,
             )?
         }
         RelatedKind::Doc | RelatedKind::Uri => {
             // The write validates the caller's input (the issue-path
             // convention check keys on it) and emits the canonical form.
             let label = label.as_deref().unwrap_or(&written_target);
-            edit_ops::related_add(&issue.body, label, target, &self_target, &targets)?
+            edit_ops::related_add(&issue.body, label, target, &self_target, &targets, span)?
         }
     };
     if out != issue.body {

@@ -553,14 +553,10 @@ impl UnifiedEditResult {
     /// findings of the resulting text. Exact matches run nothing and
     /// keep `verify` empty.
     #[must_use]
-    pub fn with_verify(mut self, text: &str) -> Self {
+    pub fn with_verify(mut self, text: &str, span: crate::edit_ops::SpanOwnership) -> Self {
         if self.match_kind.is_approximate() {
             let rules = crate::lint::MarkdownRules::default();
-            let findings = crate::lint::lint_markdown_scoped(
-                text,
-                &rules,
-                crate::edit_ops::SpanOwnership::for_kind(self.target),
-            );
+            let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
             self.verify = findings.iter().map(VerifyFinding::from_finding).collect();
         }
         self
@@ -603,6 +599,7 @@ impl UnifiedEditResult {
         vault: &crate::vault::Vault,
         source_path: &str,
         before: &str,
+        span: crate::edit_ops::SpanOwnership,
     ) -> Self {
         let Some(text) = self.text.as_deref() else {
             self.reparse_ok = false;
@@ -610,7 +607,6 @@ impl UnifiedEditResult {
         };
         self.reparse_ok = crate::parse::parse_frontmatter(text).is_ok();
         let rules = crate::lint::MarkdownRules::default();
-        let span = crate::edit_ops::SpanOwnership::for_kind(self.target);
         let baseline = crate::lint::lint_markdown_scoped(before, &rules, span);
         let findings = crate::lint::lint_markdown_scoped(text, &rules, span);
         self.new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
@@ -1093,7 +1089,7 @@ fn slice_view(
         if let Some(message) = crate::edit_ops::span_address_refusal(
             snapshot.text(),
             &refs,
-            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         ) {
             return Err(ReadViewError::Invalid {
                 view: ReadView::Slice,
@@ -2485,7 +2481,7 @@ fn section_view(
     let content = crate::edit_ops::section_read(
         &canonical.text,
         &path,
-        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
     )?;
     Ok(DocSectionResult {
         id: canonical.id,
@@ -2512,7 +2508,7 @@ fn table_view(
     let all = crate::edit_ops::table_rows(
         &canonical.text,
         &path,
-        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+        crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
     )?;
     let mut iterator = all.into_iter();
     let header = iterator.next().unwrap_or_default();
@@ -2917,14 +2913,24 @@ fn edit_with_snapshot(
                 .map_err(UnifiedEditError::Batch)?
                 .into();
         result.dry_run = true;
-        result = result.with_edit_verification(vault, &source_path, snapshot.text());
+        result = result.with_edit_verification(
+            vault,
+            &source_path,
+            snapshot.text(),
+            crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+        );
         result.advisories.extend(advisories);
         return Ok(result.apply_text_policy(request.include_text));
     }
     let mut result = <UnifiedEditResult as From<crate::edit_batch::BatchResult>>::from(
         apply_batch_to_target(vault, snapshot, &batch)?,
     )
-    .with_edit_verification(vault, &source_path, snapshot.text())
+    .with_edit_verification(
+        vault,
+        &source_path,
+        snapshot.text(),
+        crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+    )
     .apply_text_policy(request.include_text);
     // The delta warnings ride the payload from the batch's artifact
     // gates; the separator-shape advisories append after them.
@@ -3346,6 +3352,7 @@ fn edit_elements_pipeline(
         self_target: &self_target,
         self_id: self_id.as_deref(),
         entity: crate::target::TargetKind::ImportedDoc,
+        span: crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         targets: targets.as_ref(),
     };
 
@@ -3638,6 +3645,7 @@ fn edit_elements_pipeline(
             vault,
             &crate::graph::vault_relative_path(vault, &final_path),
             &baseline_for_compare,
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         )
         .apply_text_policy(include_text),
         path: final_path,
@@ -3833,7 +3841,9 @@ fn edit_elements_issue(
                     crate::edit_ops::span_write_refusal(
                         &before_text,
                         &refs,
-                        crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+                        crate::edit_ops::SpanOwnership::for_context(
+                            target.protection_context(vault),
+                        ),
                     )
                 })
                 .map(|message| (index, message))
@@ -3952,6 +3962,7 @@ fn edit_elements_issue(
         self_target: &self_target,
         self_id: Some(&issue_id_for_ctx),
         entity: target.kind(),
+        span: crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         targets: targets.as_ref(),
     };
 
@@ -4381,6 +4392,7 @@ fn edit_elements_issue(
             vault,
             &crate::graph::vault_relative_path(vault, &final_path),
             &before_text,
+            crate::edit_ops::SpanOwnership::for_context(target.protection_context(vault)),
         )
         .apply_text_policy(include_text),
         path: final_path,
@@ -4821,12 +4833,16 @@ fn line_edit_seam(
             result.similarity = resolved.similarity_score();
         }
         let verify_text = result.text.clone().unwrap_or_default();
-        result = result.with_verify(&verify_text);
+        result = result.with_verify(
+            &verify_text,
+            crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+        );
     }
     result = result.with_edit_verification(
         vault,
         &crate::graph::vault_relative_path(vault, snapshot.path()),
         snapshot.text(),
+        crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
     );
     Ok(result.apply_text_policy(include_text))
 }

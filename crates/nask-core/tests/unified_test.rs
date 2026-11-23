@@ -3810,7 +3810,7 @@ fn write_on_pre_damaged_folded_tail_heals_it_without_relocating_damage() {
         "fixture precondition: one pre-existing stray\n{before}"
     );
 
-    // A legitimate `section_add(position: end)` on the damaged doc.
+    // A legitimate `section_add(position: end, SpanOwnership::Managed)` on the damaged doc.
     let version = read_doc_version(&vault, "damaged");
     let outcome = unified::edit_elements(
         &vault,

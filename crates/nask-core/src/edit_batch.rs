@@ -325,7 +325,7 @@ impl Snapshot {
             body_start,
             body_offset,
             text,
-            crate::edit_ops::SpanOwnership::for_kind(target.kind()),
+            crate::edit_ops::SpanOwnership::for_context(context),
         );
         // The ONE line-model splitter.
         let ranges = crate::line_edit::byte_ranges(text);
@@ -1549,33 +1549,31 @@ pub fn apply_batch_to_target(
 
     match current.kind() {
         TargetKind::PlainMarkdown => {
-            // Plain markdown writes end with exactly one
-            // trailing newline — trailing blank lines and whitespace are
-            // normalized on every write.
-            let prepared = crate::doc::ensure_single_trailing_newline(&result.text);
-            // The normalized text is what persists, so the
-            // artifact pass must run on it — the batch pass above ran on
-            // the pre-normalization output and can name a finding the
-            // normalization strips.
-            result.warnings = final_artifact_warnings(
+            persist_plain_bytes(
                 vault,
-                &current.target,
-                current.text(),
-                &prepared,
+                &current,
+                &mut result,
                 &rules,
                 mode,
-                &result.addressed_spans,
                 &display_path,
-            )?;
-            write_checked(
-                current.path(),
-                current.text(),
-                &prepared,
-                &current.version,
                 &recovery_target,
             )?;
-            result.text = prepared;
-            result.version = version_for(&result.text);
+        }
+        // A registered doc is repository-authored: it owns no managed
+        // tail and no frontmatter, so the canonical doc preparation
+        // (unfold/refold, heading renumbering, the auto TOC and the auto
+        // History entry) must not run. It takes the plain byte
+        // discipline: the produced bytes, one trailing newline.
+        TargetKind::ImportedDoc if !current.protection_context().owns_managed_sections() => {
+            persist_plain_bytes(
+                vault,
+                &current,
+                &mut result,
+                &rules,
+                mode,
+                &display_path,
+                &recovery_target,
+            )?;
         }
         TargetKind::ImportedDoc => {
             let written =
@@ -1640,6 +1638,46 @@ pub fn apply_batch_to_target(
         }
     }
     Ok(result)
+}
+
+/// Persist a batch's produced bytes under the plain discipline: exactly
+/// one trailing newline, the artifact gates re-run on the bytes that will
+/// persist, and no managed block written. Plain Markdown and a registered
+/// doc share it — both are repository-authored, so the write changes only
+/// what the caller asked for.
+fn persist_plain_bytes(
+    vault: &Vault,
+    current: &Snapshot,
+    result: &mut BatchResult,
+    rules: &crate::lint::MarkdownRules,
+    mode: crate::conformance::ConformanceWrites,
+    display_path: &str,
+    recovery_target: &str,
+) -> Result<(), EditBatchError> {
+    let prepared = crate::doc::ensure_single_trailing_newline(&result.text);
+    // The normalized text is what persists, so the artifact pass must
+    // run on it — the batch pass above ran on the pre-normalization
+    // output and can name a finding the normalization strips.
+    result.warnings = final_artifact_warnings(
+        vault,
+        &current.target,
+        current.text(),
+        &prepared,
+        rules,
+        mode,
+        &result.addressed_spans,
+        display_path,
+    )?;
+    write_checked(
+        current.path(),
+        current.text(),
+        &prepared,
+        &current.version,
+        recovery_target,
+    )?;
+    result.text = prepared;
+    result.version = version_for(&result.text);
+    Ok(())
 }
 
 /// The result of persisting a batch edit to an archived issue.
@@ -2053,7 +2091,7 @@ fn resolve_target(snapshot: &Snapshot, edit: &EditOperation) -> Result<(usize, u
             if let Some(message) = crate::edit_ops::span_write_refusal(
                 snapshot.text(),
                 &path_refs,
-                crate::edit_ops::SpanOwnership::for_kind(snapshot.kind()),
+                crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
             ) {
                 return Err(OpFailure {
                     reason: message,
@@ -2582,7 +2620,7 @@ pub(crate) fn validate_produced_text(
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
     validate_source(target, text)?;
     refuse_register_frontmatter(context, text).map_err(SnapshotError::Source)?;
-    let span = crate::edit_ops::SpanOwnership::for_kind(target.kind());
+    let span = crate::edit_ops::SpanOwnership::for_context(context);
     lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
 }
 
@@ -2788,7 +2826,13 @@ fn schema_conformance_delta(
         tolerated: Vec::new(),
         newly: Vec::new(),
     };
-    if target.kind() == TargetKind::PlainMarkdown {
+    // A target that owns no managed section has no frontmatter field
+    // inventory and no doc-type section contract to conform to: plain
+    // Markdown, and a register entry whose declared type is the
+    // register's, not a frontmatter `type`. Running the doc-shaped
+    // passes here would report a missing frontmatter or a mandatory
+    // field the file has no way to carry.
+    if !target.protection_context(vault).owns_managed_sections() {
         return Ok(delta);
     }
     let display_path = crate::graph::vault_relative_path(vault, target.path());

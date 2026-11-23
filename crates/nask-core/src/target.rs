@@ -115,12 +115,15 @@ impl TargetKind {
 /// A resolved content target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// An imported doc and its frontmatter id.
+    /// An imported doc, a nask document under `docs/` or declared in the
+    /// `managed_paths:` register. `id` is the frontmatter id when the
+    /// document carries one; a registered file has none — its register
+    /// entry is its address.
     ImportedDoc {
         /// The doc file's path under the vault.
         path: PathBuf,
-        /// The frontmatter `id` of the doc.
-        id: String,
+        /// The frontmatter `id` of the doc, when it carries one.
+        id: Option<String>,
     },
     /// A live issue and its frontmatter id.
     LiveIssue {
@@ -170,12 +173,14 @@ impl Target {
     }
 
     /// Return the stable frontmatter or archive id when this target has one.
+    ///
+    /// A registered document has none: the register entry is its address,
+    /// so its identity is its path.
     #[must_use]
     pub fn identifier(&self) -> Option<&str> {
         match self {
-            Self::ImportedDoc { id, .. }
-            | Self::LiveIssue { id, .. }
-            | Self::ArchivedIssue { id, .. } => Some(id),
+            Self::ImportedDoc { id, .. } => id.as_deref(),
+            Self::LiveIssue { id, .. } | Self::ArchivedIssue { id, .. } => Some(id),
             Self::PlainMarkdown { .. } => None,
         }
     }
@@ -190,8 +195,16 @@ impl Target {
     /// read declares nothing.
     #[must_use]
     pub fn protection_context(&self, vault: &Vault) -> ProtectionContext {
-        ProtectionContext::new(self.kind(), register_membership(vault, self.path()))
+        context_for_path(vault, self.kind(), self.path())
     }
+}
+
+/// The protection context of a file the caller holds by kind and path,
+/// for seams that reach the file system without a [`Target`] (the doc
+/// body writers, the CLI porcelain).
+#[must_use]
+pub fn context_for_path(vault: &Vault, kind: TargetKind, path: &Path) -> ProtectionContext {
+    ProtectionContext::new(kind, register_membership(vault, path))
 }
 
 /// Whether `vault`'s register declares `path`.
@@ -732,6 +745,13 @@ pub fn classify_field_for(
     {
         return Ok(static_class);
     }
+    // A registered document carries no frontmatter fields: its declared
+    // type comes from the register entry and its field inventory is
+    // empty. Refining a name against the doc schema would answer a
+    // question the target does not have.
+    if target.protection_context(vault).is_registered() {
+        return Ok(static_class);
+    }
     let document = Document::parse_file(target.path())
         .map_err(|error| TargetError::Source(error.to_string()))?;
     let doc_type = document
@@ -1037,7 +1057,7 @@ fn resolve_direct_path(
     Ok(None)
 }
 
-fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Target, TargetError> {
+pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Target, TargetError> {
     if path.starts_with(vault.issues_dir())
         && let Ok(text) = fs::read_to_string(path)
         && let Ok(parsed) = issue::parse_issue(&path.display().to_string(), &text)
@@ -1050,7 +1070,7 @@ fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Target, Targe
     match doc_identity_lenient(vault, path)? {
         Some(id) => Ok(Target::ImportedDoc {
             path: path.to_path_buf(),
-            id,
+            id: Some(id),
         }),
         None => Ok(Target::PlainMarkdown {
             path: path.to_path_buf(),
@@ -1403,7 +1423,14 @@ fn candidate_to_target(candidate: TargetCandidate) -> Result<Target, TargetError
     match (candidate.kind, candidate.identifier) {
         (TargetKind::ImportedDoc, Some(id)) => Ok(Target::ImportedDoc {
             path: candidate.path,
-            id,
+            id: Some(id),
+        }),
+        // A doc candidate without a frontmatter id is a registered file:
+        // its register entry is the address, so the path alone is a
+        // complete target.
+        (TargetKind::ImportedDoc, None) => Ok(Target::ImportedDoc {
+            path: candidate.path,
+            id: None,
         }),
         (TargetKind::LiveIssue, Some(id)) => Ok(Target::LiveIssue {
             path: candidate.path,
