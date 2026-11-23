@@ -4324,6 +4324,41 @@ fn a_shared_register_stem_is_ambiguous_and_the_paths_are_the_escapes() {
         assert!(message.contains("README.md"), "{message}");
     }
 
+    // The delete and restore belts answer the same pair with the resolver's
+    // own ambiguity: the candidate list and the two paths that address each
+    // file are the escape, so a register clause here would hide both.
+    for spelling in ["README", "README.md"] {
+        for error in [
+            doc::delete_doc(&vault, spelling).unwrap_err(),
+            doc::delete_doc_checked(&vault, spelling, "sha256:stale").unwrap_err(),
+            doc::restore_doc(&vault, spelling).unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(
+                matches!(error, DocError::Resolve(_)),
+                "`{spelling}` surfaces the resolution error: {message}"
+            );
+            assert!(
+                message.contains("ambiguous"),
+                "`{spelling}` keeps the ambiguity loud: {message}"
+            );
+            assert!(
+                !message.contains("registered file"),
+                "the register clause does not replace the candidates: {message}"
+            );
+            assert!(message.contains("README.md"), "{message}");
+        }
+    }
+
+    // The issue belts ask their own family's resolver, so a doc-only pair is
+    // a family miss there, not an ambiguity: the suffixed spelling still
+    // names the register entry the issue surface refuses.
+    let error = nask_core::issue::delete_issue(&vault, "README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the issue surface refuses the register spelling: {error}"
+    );
+
     // The docs document is named by its path: delete removes it from the
     // docs tree and restore brings it back.
     let destination = doc::delete_doc(&vault, "docs/README.md").unwrap();

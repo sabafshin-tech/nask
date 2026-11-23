@@ -378,7 +378,7 @@ fn toc_view_returns_entries_block_and_present_flag() {
         nask_core::unified::ReadViewResult::Toc(toc) => toc,
         other => panic!("toc view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "NASK-rrrr00");
+    assert_eq!(out.id.as_deref(), Some("NASK-rrrr00"));
     let titles: Vec<&str> = out
         .entries
         .iter()
@@ -449,7 +449,7 @@ fn links_view_returns_the_graph_fields() {
         nask_core::unified::ReadViewResult::Links(links) => links,
         other => panic!("links view payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, "NASK-rrrr00");
+    assert_eq!(out.id.as_deref(), Some("NASK-rrrr00"));
     assert_eq!(out.title, "Views");
     // The wikilink resolves to no node: dangling, not forward.
     assert_eq!(out.forward, Vec::<String>::new());
@@ -634,7 +634,7 @@ fn links_view_serves_a_live_issue_neighborhood() {
         nask_core::unified::ReadViewResult::Links(links) => links,
         other => panic!("links payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, issue.id);
+    assert_eq!(out.id.as_deref(), Some(issue.id.as_str()));
     assert_eq!(out.title, "Tracked");
     // The doc links to the issue: the issue's backlinks carry it, and
     // the issue links nothing — identical values to the graph fns over
@@ -680,7 +680,7 @@ fn links_view_serves_an_archived_record_and_reports_its_real_orphan_status() {
         nask_core::unified::ReadViewResult::Links(links) => links,
         other => panic!("links payload expected, got {other:?}"),
     };
-    assert_eq!(out.id, archived);
+    assert_eq!(out.id.as_deref(), Some(archived.as_str()));
     assert_eq!(out.title, "Tracked");
     let graph = nask_core::graph::build_vault_graph(&vault).expect("graph");
     let node = nask_core::graph::archived_node_path(&vault, &archived);
@@ -3261,4 +3261,58 @@ fn meta_reports_the_register_as_the_metadata_source() {
     };
     assert_eq!(out.source, nask_core::unified::MetaSource::Frontmatter);
     assert_eq!(out.id.as_deref(), Some(id.as_str()));
+}
+
+/// The `toc` and `links` views report the same absent identity the `meta`
+/// view does: a register entry carries no id in its file, and the type the
+/// TOC note names is the entry's declared one, never the `doc` fallback.
+#[test]
+fn toc_and_links_report_no_id_and_the_declared_type_for_a_registered_doc() {
+    let vault = temp_vault("toc-links-register");
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\nAuthored body.\n\n## Details\n\nProse.\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let toc = match read_view(&vault, "README", ReadView::Toc, &ReadViewOptions::default())
+        .expect("toc view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Toc(toc) => toc,
+        other => panic!("toc view payload expected, got {other:?}"),
+    };
+    let payload = serde_json::to_value(&toc).expect("toc serializes");
+    assert!(
+        payload.get("id").is_none(),
+        "a register entry carries no id: {payload}"
+    );
+    assert!(
+        toc.note.contains("doc type `raw`"),
+        "the note names the entry's declared type: {:?}",
+        toc.note
+    );
+
+    let links = match read_view(
+        &vault,
+        "README",
+        ReadView::Links,
+        &ReadViewOptions::default(),
+    )
+    .expect("links view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Links(links) => links,
+        other => panic!("links view payload expected, got {other:?}"),
+    };
+    let payload = serde_json::to_value(&links).expect("links serializes");
+    assert!(
+        payload.get("id").is_none(),
+        "a register entry carries no id: {payload}"
+    );
 }

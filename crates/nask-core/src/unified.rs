@@ -1764,8 +1764,10 @@ pub struct DocTocEntry {
 /// would write it. Read-only — nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTocResult {
-    /// The doc id.
-    pub id: String,
+    /// The doc id; absent for a register entry, whose identity is its
+    /// register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The heading entries in document order.
     pub entries: Vec<DocTocEntry>,
     /// The rendered TOC section block (markdown).
@@ -1787,8 +1789,10 @@ pub struct DocTocResult {
 /// (docs, live and archived issues), over the vault graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocLinksResult {
-    /// The target's id.
-    pub id: String,
+    /// The target's id; absent for a register entry, whose identity is its
+    /// register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The display title of the target (frontmatter → first H1 → stem
     /// for docs; the issue title for live and archived issues).
     pub title: String,
@@ -2223,7 +2227,7 @@ fn read_view_inner(
             ensure_traversal_absent(view, options)?;
             ensure_absent(view, !options.refresh, "`refresh`")?;
             ensure_absent(view, !options.map_free, "`map_free`")?;
-            toc_view(&target).map(ReadViewResult::Toc)
+            toc_view(vault, &target).map(ReadViewResult::Toc)
         }
         ReadView::Links => {
             ensure_absent(view, options.range.is_none(), "`range`")?;
@@ -2588,8 +2592,10 @@ fn table_view(
 }
 
 /// Render the `toc` view over the heading readers (entries, rendered
-/// block, presence — the retired computation, unchanged).
-fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
+/// block, presence — the retired computation, unchanged). The reported
+/// type is the register entry's declared one for a registered doc, so the
+/// note never names a type the file does not carry.
+fn toc_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocTocResult, ReadViewError> {
     let doc = crate::doc::read_doc_at(target.path())?;
     let body = &doc.doc.body;
     let entries = crate::heading::toc_entries(body);
@@ -2600,7 +2606,7 @@ fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
                 .eq_ignore_ascii_case(crate::heading::TOC_HEADING)
     });
     Ok(DocTocResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: doc.field_str("id"),
         entries: entries
             .into_iter()
             .map(|entry| DocTocEntry {
@@ -2618,11 +2624,7 @@ fn toc_view(target: &Target) -> Result<DocTocResult, ReadViewError> {
         note: if present {
             String::new()
         } else {
-            crate::heading::toc_missing_note(
-                doc.field_str("type")
-                    .unwrap_or_else(|| "doc".to_string())
-                    .as_str(),
-            )
+            crate::heading::toc_missing_note(&crate::doc::reported_type(vault, &doc))
         },
         version: doc.version(),
     })
@@ -2648,7 +2650,7 @@ fn links_view(
             let issue = read_target_issue(vault, target)?;
             let path = crate::graph::archived_node_path(vault, &issue.id);
             Ok(DocLinksResult {
-                id: issue.id.clone(),
+                id: Some(issue.id.clone()),
                 title: issue.title.clone(),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),
@@ -2661,7 +2663,7 @@ fn links_view(
             let issue = read_target_issue(vault, target)?;
             let path = path_key(vault, target.path());
             Ok(DocLinksResult {
-                id: issue.id.clone(),
+                id: Some(issue.id.clone()),
                 title: issue.title.clone(),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),
@@ -2674,7 +2676,7 @@ fn links_view(
             let doc = crate::doc::read_doc_at(target.path())?;
             let path = path_key(vault, &doc.path);
             Ok(DocLinksResult {
-                id: doc.field_str("id").unwrap_or_default(),
+                id: doc.field_str("id"),
                 title: crate::doc::display_title(&doc),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),

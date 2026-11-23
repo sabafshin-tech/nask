@@ -574,6 +574,11 @@ pub enum IssueError {
     /// No issue matches the given id or path.
     #[error("issue not found: {0}")]
     NotFound(String),
+    /// The shared resolver could not name one document for a reference the
+    /// issue family was asked to place: more than one candidate shares the
+    /// name. The wrapped error carries every candidate.
+    #[error(transparent)]
+    Resolve(#[from] crate::target::TargetError),
     /// The operation addresses a path the vault's `managed_paths:`
     /// register declares. The register entry owns the repository-authored
     /// file: trash destroys that identity and nothing inside nask can
@@ -2409,6 +2414,11 @@ fn write_issue_inner(
 /// root, so an entry under `issues/` is configuration that never opens —
 /// and a reference the issue family cannot place leaves the operation
 /// nothing to trash.
+///
+/// An ambiguous reference is not a register refusal: the resolver names
+/// every candidate and the paths that address each, and that answer is the
+/// caller's escape. The raw-key fallback answers a miss, never a loud
+/// error.
 fn refuse_registered(
     vault: &crate::vault::Vault,
     operation: &'static str,
@@ -2416,6 +2426,9 @@ fn refuse_registered(
 ) -> Result<(), IssueError> {
     let names_register = match crate::target::resolve_issue(vault, input) {
         Ok(target) => target.protection_context(vault).is_registered(),
+        Err(error @ crate::target::TargetError::Ambiguous { .. }) => {
+            return Err(error.into());
+        }
         Err(_) => crate::target::registered_reference(vault, input),
     };
     if names_register {
@@ -2595,12 +2608,26 @@ pub fn restore_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pa
     match restore_issue_inner(vault, id_or_stem) {
         // A register key has no trash record by construction (the entry
         // cannot be trashed), so a miss on one names the register rather
-        // than the empty trash log.
-        Err(IssueError::NotFound(_)) if crate::target::registered_reference(vault, id_or_stem) => {
-            Err(IssueError::Registered {
-                operation: "restore",
-                path: id_or_stem.to_string(),
-            })
+        // than the empty trash log. The resolution decides, as it does in
+        // the delete belt: an ambiguous reference keeps its candidate
+        // list, and only a reference the resolver cannot place falls back
+        // to the raw key.
+        Err(IssueError::NotFound(message)) => {
+            let names_register = match crate::target::resolve_issue(vault, id_or_stem) {
+                Ok(target) => target.protection_context(vault).is_registered(),
+                Err(error @ crate::target::TargetError::Ambiguous { .. }) => {
+                    return Err(error.into());
+                }
+                Err(_) => crate::target::registered_reference(vault, id_or_stem),
+            };
+            if names_register {
+                Err(IssueError::Registered {
+                    operation: "restore",
+                    path: id_or_stem.to_string(),
+                })
+            } else {
+                Err(IssueError::NotFound(message))
+            }
         }
         other => other,
     }

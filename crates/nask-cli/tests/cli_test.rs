@@ -26809,6 +26809,25 @@ fn register_readme_cli(dir: &std::path::Path) -> Vec<u8> {
     fs::read(dir.join("README.md")).unwrap()
 }
 
+/// Write a root `README.md` carrying an authored `## History`,
+/// `## Comments` and `## Related` — the section titles nask manages on a
+/// document — and declare it in the register. The prose `## Comments` is
+/// the shape the comment reader refuses as malformed.
+fn register_authored_readme_cli(dir: &std::path::Path) -> String {
+    let body = "# Readme\n\nIntro prose.\n\n## History\n\nAuthored history prose.\n\n\
+                ## Comments\n\nAuthored prose, not a thread.\n\n- one\n- two\n\n\
+                ## Related\n\n- [Example](https://example.com)\n";
+    fs::write(dir.join("README.md"), body).unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+    body.to_string()
+}
+
 #[test]
 fn registered_file_is_bounded_across_the_cli_surfaces() {
     let dir = temp_dir("registered-cli-surfaces");
@@ -26956,6 +26975,196 @@ fn registered_file_is_bounded_across_the_cli_surfaces() {
         fs::read(dir.join("README.md")).unwrap(),
         before,
         "every CLI surface left the file byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A registered document is served by `doc show --json` the way `read`
+/// serves it: the authored `## Comments` is ordinary content (never parsed
+/// as a thread), the payload carries no id, and the type is the entry's
+/// declared one. The fixture carries all three authored sections, and its
+/// prose `## Comments` is the shape the comment reader refuses as
+/// malformed.
+#[test]
+fn doc_show_json_serves_a_registered_readme_with_authored_sections() {
+    let dir = temp_dir("registered-doc-show");
+    init_ok(&dir);
+    let _ = register_authored_readme_cli(&dir);
+    let on_disk = fs::read_to_string(dir.join("README.md")).unwrap();
+    let version = nask_core::edit_batch::version_for(&on_disk);
+
+    for spelling in ["README", "README.md"] {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["doc", "show", spelling, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "`{spelling}` is served: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let detail = parse_json(&out);
+        assert!(
+            detail.get("id").is_none(),
+            "a register entry carries no id: {detail}"
+        );
+        assert_eq!(detail["doc_type"], "raw", "{detail}");
+        assert_eq!(detail["title"], "Readme", "{detail}");
+        assert_eq!(
+            detail["comments"],
+            serde_json::json!([]),
+            "the authored heading is not a thread: {detail}"
+        );
+        assert_eq!(detail["version"], version, "{detail}");
+        let served = detail["body"].as_str().expect("body");
+        for authored in [
+            "## History",
+            "## Comments",
+            "## Related",
+            "Authored history prose.",
+            "Authored prose, not a thread.",
+            "- [Example](https://example.com)",
+        ] {
+            assert!(
+                served.contains(authored),
+                "`{authored}` is served as ordinary content: {served}"
+            );
+        }
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The `doc toc` and `doc links` porcelains report a registered document
+/// the same way the unified views do: no id in the payload, and the TOC
+/// note names the entry's declared type rather than the `doc` fallback.
+#[test]
+fn doc_toc_and_links_json_serve_a_registered_doc_without_an_id() {
+    let dir = temp_dir("registered-toc-links");
+    init_ok(&dir);
+    let _ = register_authored_readme_cli(&dir);
+
+    let toc = nask()
+        .current_dir(&dir)
+        .args(["doc", "toc", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        toc.status.success(),
+        "doc toc: {}",
+        String::from_utf8_lossy(&toc.stderr)
+    );
+    let payload = parse_json(&toc);
+    assert!(
+        payload.get("id").is_none(),
+        "a register entry carries no id: {payload}"
+    );
+    assert!(
+        payload["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("doc type `raw`")),
+        "the note names the entry's declared type: {payload}"
+    );
+
+    // The register entry is not a graph node yet: its neighbourhood is
+    // empty, and the payload still says nothing about an id it does not
+    // have.
+    let links = nask()
+        .current_dir(&dir)
+        .args(["doc", "links", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        links.status.success(),
+        "doc links: {}",
+        String::from_utf8_lossy(&links.stderr)
+    );
+    let payload = parse_json(&links);
+    assert!(
+        payload.get("id").is_none(),
+        "a register entry carries no id: {payload}"
+    );
+    assert_eq!(
+        payload["forward"],
+        serde_json::json!([]),
+        "no node, no forward links: {payload}"
+    );
+    assert_eq!(
+        payload["backlinks"],
+        serde_json::json!([]),
+        "no node, no backlinks: {payload}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The unified `delete` and `restore` surfaces answer an ambiguous
+/// reference with the resolver's candidate list, never the register
+/// clause: the two candidates and the paths that address each are the
+/// escape.
+#[test]
+fn delete_and_restore_surface_the_ambiguity_behind_a_register_key() {
+    let dir = temp_dir("registered-ambiguous-unified");
+    init_ok(&dir);
+    let _ = register_authored_readme_cli(&dir);
+    write_doc(
+        &dir,
+        "README.md",
+        "---\nid: NASK-amb000\ntype: doc\ncreated: 2026-08-01T10:00:00Z\n\
+         updated: 2026-08-01T10:00:00Z\n---\n\n# Nested readme\n\nBody.\n",
+    );
+
+    for spelling in ["README", "README.md"] {
+        let delete = nask()
+            .current_dir(&dir)
+            .args(["delete", spelling, "--expect-version", "stale"])
+            .output()
+            .unwrap();
+        assert_eq!(delete.status.code(), Some(2), "`{spelling}` is an error");
+        let stderr = String::from_utf8_lossy(&delete.stderr);
+        assert!(stderr.contains("ambiguous"), "`{spelling}`: {stderr}");
+        assert!(stderr.contains("docs/README.md"), "`{spelling}`: {stderr}");
+        assert!(
+            !stderr.contains("registered file"),
+            "the candidates stay visible: {stderr}"
+        );
+
+        let restore = nask()
+            .current_dir(&dir)
+            .args(["restore", spelling])
+            .output()
+            .unwrap();
+        assert_eq!(
+            restore.status.code(),
+            Some(2),
+            "`{spelling}` restore is an error"
+        );
+        let stderr = String::from_utf8_lossy(&restore.stderr);
+        assert!(
+            stderr.contains("ambiguous"),
+            "`{spelling}` restore: {stderr}"
+        );
+        assert!(
+            stderr.contains("docs/README.md"),
+            "`{spelling}` restore: {stderr}"
+        );
+        assert!(
+            !stderr.contains("registered file"),
+            "the candidates stay visible: {stderr}"
+        );
+    }
+
+    // The path is the escape: `./README.md` names the register entry, and
+    // the delete refuses it by name.
+    let path = nask()
+        .current_dir(&dir)
+        .args(["delete", "./README.md", "--expect-version", "stale"])
+        .output()
+        .unwrap();
+    assert_eq!(path.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&path.stderr).contains("registered file"),
+        "the path names the register entry: {}",
+        String::from_utf8_lossy(&path.stderr)
     );
     fs::remove_dir_all(&dir).ok();
 }

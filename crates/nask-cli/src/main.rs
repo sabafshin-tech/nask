@@ -285,9 +285,14 @@ fn real_main() -> anyhow::Result<()> {
             // cannot carry it: a reference that resolves to a register entry
             // is refused by name, and a reference that resolves to nothing
             // but names a register key is refused the same way. A reference
-            // another resolver serves is never shadowed by the register.
+            // another resolver serves is never shadowed by the register, and
+            // an ambiguous reference is the resolver's own answer — reporting
+            // it as a register refusal would hide both candidates.
             let resolved = match target::resolve(&vault, &target_ref) {
                 Ok(resolved) => resolved,
+                Err(error @ target::TargetError::Ambiguous { .. }) => {
+                    return Err(error.into());
+                }
                 Err(error) => {
                     if target::registered_reference(&vault, &target_ref) {
                         bail!(
@@ -820,7 +825,7 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             let vault = vault_from_cwd()?;
             let doc = doc::read_doc(&vault, &params.id)?;
             if json {
-                print_json(&doc_detail(&doc)?);
+                print_json(&doc_detail(&vault, &doc)?);
             } else {
                 print!("{}", doc.doc.to_markdown());
                 // Print the SHA-256 token.
@@ -2053,7 +2058,7 @@ fn cmd_doc_toc(id: &str, json: bool) -> anyhow::Result<()> {
     });
     if json {
         print_json(&DocTocResult {
-            id: doc.field_str("id").unwrap_or_default(),
+            id: doc.field_str("id"),
             entries: entries
                 .into_iter()
                 .map(|entry| DocTocEntry {
@@ -2071,11 +2076,7 @@ fn cmd_doc_toc(id: &str, json: bool) -> anyhow::Result<()> {
             note: if present {
                 String::new()
             } else {
-                nask_core::heading::toc_missing_note(
-                    doc.field_str("type")
-                        .unwrap_or_else(|| "doc".to_string())
-                        .as_str(),
-                )
+                nask_core::heading::toc_missing_note(&doc::reported_type(&vault, &doc))
             },
             // SHA-256 of the doc's current bytes; thread this into a
             // subsequent mutating call (e.g. the `edit` line ops).
@@ -2332,7 +2333,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
     let dangling = graph.dangling_links(&path);
     let orphans = graph.is_orphan(&path);
     let report = DocLinksResult {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: doc.field_str("id"),
         // frontmatter title → first H1 → file stem, the same fallback
         // the graph nodes use — a title-less doc never renders an empty
         // label.
@@ -2360,7 +2361,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
 /// Render the `doc links` human table: id, title, then the three link
 /// lists (one entry per line, `(none)` when empty) and the orphan flag.
 fn print_doc_links_table(report: &DocLinksResult) {
-    println!("id: {}", report.id);
+    println!("id: {}", report.id.as_deref().unwrap_or("-"));
     println!("title: {}", report.title);
     print_link_list("forward", &report.forward);
     print_link_list("backlinks", &report.backlinks);
@@ -4256,15 +4257,29 @@ fn doc_summary(doc: &doc::Doc) -> DocSummary {
 /// so the caller can thread it into a subsequent mutating call without
 /// re-reading. The threaded comments ride the same `DocComment` shape
 /// the issue side serves.
-fn doc_detail(doc: &doc::Doc) -> anyhow::Result<DocDetail> {
+///
+/// A register entry is served the way `read` serves it: its authored
+/// `## Comments` heading is ordinary content and never a parsed thread,
+/// its id is absent, and the type is the entry's declared one.
+fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
+    let registered =
+        target::context_for_path(vault, target::TargetKind::ImportedDoc, &doc.path).is_registered();
     Ok(DocDetail {
-        id: doc.field_str("id").unwrap_or_default(),
+        id: if registered {
+            None
+        } else {
+            doc.field_str("id")
+        },
         path: doc.path.display().to_string(),
-        doc_type: doc.field_str("type").unwrap_or_else(|| "doc".into()),
+        doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),
         status: doc.field_str("status"),
         body: doc.doc.body.clone(),
-        comments: comment::comments(&doc.doc.body)?,
+        comments: if registered {
+            Vec::new()
+        } else {
+            comment::comments(&doc.doc.body)?
+        },
         version: doc.version(),
     })
 }

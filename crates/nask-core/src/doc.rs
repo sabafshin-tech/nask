@@ -910,9 +910,16 @@ fn ephemeral_id(vault: &Vault, path: &Path) -> String {
 /// refused. A reference the doc family cannot place still falls back to
 /// the raw key spelling — a bare name can address a docs-tree document, so
 /// the register must not shadow a file the resolver serves.
+/// An ambiguous reference is not a register refusal: the resolver names
+/// every candidate and the paths that address each, and that answer is the
+/// caller's escape. The raw-key fallback answers a miss, never a loud
+/// error.
 fn refuse_registered(vault: &Vault, operation: &'static str, input: &str) -> Result<(), DocError> {
     let names_register = match crate::target::resolve_doc(vault, input) {
         Ok(target) => target.protection_context(vault).is_registered(),
+        Err(error @ crate::target::TargetError::Ambiguous { .. }) => {
+            return Err(error.into());
+        }
         Err(_) => crate::target::registered_reference(vault, input),
     };
     if names_register {
@@ -1207,25 +1214,18 @@ pub fn restore_doc(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, DocError>
     match restore_doc_inner(vault, id_or_stem) {
         // A register key has no trash record by construction (the entry
         // cannot be trashed), so a genuine miss on one names the register
-        // rather than the empty trash. The doc family decides: the bare
-        // spelling resolves a registered file once the resolver names it,
-        // and an explicit path spelling still falls back to the raw key. A
-        // trashed docs-tree file with the same stem still restores: the
-        // scan's success wins over the register. An ambiguous scan keeps
-        // its candidate list — the register clause answers a reference the
-        // scan placed nowhere, not one it placed twice.
+        // rather than the empty trash. The delete belt decides — the same
+        // family resolution, the same raw-key fallback, and the same
+        // answer for an ambiguous reference: its candidate list, never the
+        // register clause. A trashed docs-tree file with the same stem
+        // still restores: the scan's success wins over the register. An
+        // ambiguous scan keeps its candidate list — the register clause
+        // answers a reference the scan placed nowhere, not one it placed
+        // twice.
         Err(RestoreMiss::NoMatch(message)) => {
-            let names_register = match crate::target::resolve_doc(vault, id_or_stem) {
-                Ok(target) => target.protection_context(vault).is_registered(),
-                Err(_) => crate::target::registered_reference(vault, id_or_stem),
-            };
-            if names_register {
-                Err(DocError::Registered {
-                    operation: "restore",
-                    path: id_or_stem.to_string(),
-                })
-            } else {
-                Err(DocError::NotFound(message))
+            match refuse_registered(vault, "restore", id_or_stem) {
+                Ok(()) => Err(DocError::NotFound(message)),
+                Err(error) => Err(error),
             }
         }
         Err(RestoreMiss::Ambiguous(message)) => Err(DocError::NotFound(message)),
@@ -3624,6 +3624,18 @@ pub fn display_title(doc: &Doc) -> String {
                 .to_string()
         })
     })
+}
+
+/// The doc type a read surface reports for a document it has read: the
+/// register entry's declared type for a registered file, the frontmatter
+/// `type` otherwise, and `doc` for a frontmatter-less document. A register
+/// entry was authored by the repository, so the entry — not the file —
+/// carries the type.
+#[must_use]
+pub fn reported_type(vault: &Vault, doc: &Doc) -> String {
+    crate::config::registered_declared_type(vault, &doc.path)
+        .or_else(|| doc.field_str("type"))
+        .unwrap_or_else(|| "doc".to_string())
 }
 
 /// Resolve an import target: `input` may be an absolute path under the

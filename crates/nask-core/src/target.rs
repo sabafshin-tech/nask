@@ -668,10 +668,11 @@ fn skip_list(skipped: &[(PathBuf, String)]) -> String {
 }
 
 /// Whether a resolved target belongs to the doc family: a document whose
-/// canonical path is inside the docs tree. Both doc kinds are contained —
-/// a `docs/` entry that canonicalises outside the tree (a symlink into
-/// `issues/` or `notes/`) is not a doc, so no doc surface can address,
-/// rename or trash it.
+/// canonical path is inside the docs tree, or a repository file the
+/// vault's `managed_paths:` register declares and the resolver can place.
+/// Both doc kinds are contained — a `docs/` entry that canonicalises
+/// outside the tree (a symlink into `issues/` or `notes/`) is not a doc,
+/// so no doc surface can address, rename or trash it.
 fn target_in_family(family: Family, vault: &Vault, target: &Target) -> bool {
     match family {
         Family::Any => true,
@@ -1074,12 +1075,12 @@ fn resolve_direct_path(
         let matches = archived_issue_candidates(vault, id, Some(&archive_path))?;
         return finish_candidates(input, matches).map(Some);
     }
-    // A reference can name more than one explicit path (a `./`-qualified
-    // name is vault-root-relative first and docs-relative second). The
-    // first candidate the surface can SERVE wins: a candidate it must
-    // refuse is skipped and the next interpretation of the same reference
-    // is tried, so a root-level file never denies a doc the same spelling
-    // names.
+    // One spelling names one file: the only list here is the docs tree's
+    // advertised suffix-less address — `docs/<name>`, completed once with
+    // `.md` when the exact name is absent. The first existing candidate
+    // the surface can SERVE wins; a candidate it cannot serve is skipped
+    // and the completion is tried, so the omitted suffix never denies a
+    // doc the same spelling names.
     for candidate in path_references(vault, input) {
         validate_lexical_path(vault, &candidate)?;
         if !candidate.exists() {

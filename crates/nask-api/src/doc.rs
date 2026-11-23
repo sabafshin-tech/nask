@@ -62,11 +62,14 @@ impl DocSummary {
 /// so scripts read doc comments the same way on both entities.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocDetail {
-    /// Frontmatter `id`.
-    pub id: String,
+    /// Frontmatter `id`; absent for a register entry, whose identity is
+    /// its register key rather than an id in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Absolute file path.
     pub path: String,
-    /// Frontmatter `type`.
+    /// Frontmatter `type`; the register entry's declared type for a
+    /// registered file.
     pub doc_type: String,
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
