@@ -20994,3 +20994,81 @@ async fn register_identity_and_declared_type_ride_the_read_and_edit_surfaces() -
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// The `elements` tool reports a register entry's identity: on a registered
+/// file that still carries a stale `id:` block, the `map`, `related` and
+/// `codeblock` views report the caller's reference — never the frontmatter
+/// id — while a frontmatter-free register entry reports its reference too
+/// and a managed docs-tree doc reports its own id.
+#[tokio::test]
+async fn element_listings_report_the_register_entry_not_the_stale_block() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("register-elements"), "TEST")?;
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n---\n\n\
+         # Readme\n\n## Code\n\n```rust\nfn main() {}\n```\n\n\
+         ## Related\n\n- [Example](https://example.com)\n",
+    )?;
+    fs::write(
+        vault.root.join("GUIDE.md"),
+        "# Guide\n\n## Code\n\n```rust\nfn guide() {}\n```\n\n\
+         ## Related\n\n- [Guide](https://example.com/guide)\n",
+    )?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n  GUIDE.md: raw\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Managed",
+                "body": "# Managed\n\n## Summary\n\ns\n\n## Context\n\nc\n\n\
+                         ## Details\n\n```rust\nfn managed() {}\n```\n\n\
+                         ## Related\n\n- [Managed](https://example.com/managed)\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let managed_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+
+    for view in ["map", "related", "codeblock"] {
+        for (reference, expected) in [
+            ("README", "README"),
+            ("./README.md", "./README.md"),
+            ("GUIDE", "GUIDE"),
+            (managed_id.as_str(), managed_id.as_str()),
+        ] {
+            let listed = client
+                .call_tool(
+                    CallToolRequestParams::new("elements").with_arguments(args(&json!({
+                        "target": reference, "view": view
+                    }))),
+                )
+                .await?;
+            assert!(
+                !listed.is_error.unwrap_or(false),
+                "{view} on {reference}: {}",
+                first_text(&listed)
+            );
+            let payload = listed.structured_content.expect("payload");
+            assert_eq!(
+                payload["id"], expected,
+                "{view} on {reference:?} reports the entry, not the frontmatter id"
+            );
+        }
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}

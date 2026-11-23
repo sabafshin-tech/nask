@@ -5604,7 +5604,8 @@ pub enum ElementsResult {
 /// [`ElementView::supports`], one source of truth.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct ElementsMapResult {
-    /// The doc/issue id.
+    /// The doc/issue id — the caller's reference for a register entry,
+    /// whose register key is its identity.
     pub id: String,
     /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
     /// `ArchivedIssue` — the `read` tool's convention).
@@ -5635,7 +5636,8 @@ pub struct ElementSupport {
 /// fields.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct ElementsListing {
-    /// The doc/issue id.
+    /// The doc/issue id — the caller's reference for a register entry,
+    /// whose register key is its identity.
     pub id: String,
     /// The resolved target kind (`ImportedDoc` | `LiveIssue` |
     /// `ArchivedIssue` — the `read` tool's convention).
@@ -5778,7 +5780,10 @@ pub fn elements(
     match kind {
         TargetKind::ImportedDoc => {
             let doc = crate::doc::read_doc(vault, reference)?;
-            let id = doc.field_str("id").unwrap_or_else(|| reference.to_string());
+            // A register entry was authored by the repository: its register
+            // entry is its identity, so the listing reports the caller's
+            // reference rather than an id the file's stale block carries.
+            let id = crate::doc::reported_id(vault, &doc).unwrap_or_else(|| reference.to_string());
             let version = doc.version();
             if view == ElementView::Map {
                 return Ok(ElementsResult::Map(catalogue(id, kind, version)));
