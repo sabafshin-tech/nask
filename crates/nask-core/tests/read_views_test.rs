@@ -3316,3 +3316,95 @@ fn toc_and_links_report_no_id_and_the_declared_type_for_a_registered_doc() {
         "a register entry carries no id: {payload}"
     );
 }
+
+/// A register entry is the identity whatever the file's frontmatter says.
+/// A registered file that still carries a stale block — an `id` and a
+/// `type` the entry contradicts — reports no id on the `meta`, `toc` and
+/// `links` views and the entry's declared type on the two views that
+/// name one, exactly as the frontmatter-free entry does. A managed
+/// docs-tree doc keeps its id on all three.
+#[test]
+fn a_register_entry_with_a_stale_frontmatter_block_reports_the_entry_identity() {
+    let vault = temp_vault("register-stale-frontmatter");
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Readme\n\nAuthored body.\n\n## Details\n\nProse.\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let meta = match read_view(
+        &vault,
+        "README",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .expect("meta view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Meta(meta) => meta,
+        other => panic!("meta view payload expected, got {other:?}"),
+    };
+    assert_eq!(
+        meta.source,
+        nask_core::unified::MetaSource::Register,
+        "the metadata lives in the register"
+    );
+    assert_eq!(meta.id, None, "the register entry is the identity");
+    assert_eq!(meta.doc_type, "raw", "the declared type is the document's");
+    assert!(meta.fields.is_empty(), "{:?}", meta.fields);
+
+    let toc = match read_view(&vault, "README", ReadView::Toc, &ReadViewOptions::default())
+        .expect("toc view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Toc(toc) => toc,
+        other => panic!("toc view payload expected, got {other:?}"),
+    };
+    assert_eq!(toc.id, None, "the register entry is the identity");
+    assert!(
+        toc.note.contains("doc type `raw`"),
+        "the note names the declared type: {:?}",
+        toc.note
+    );
+
+    let links = match read_view(
+        &vault,
+        "README",
+        ReadView::Links,
+        &ReadViewOptions::default(),
+    )
+    .expect("links view serves a registered doc")
+    {
+        nask_core::unified::ReadViewResult::Links(links) => links,
+        other => panic!("links view payload expected, got {other:?}"),
+    };
+    assert_eq!(links.id, None, "the register entry is the identity");
+
+    // The register rule is the exception, not the rule: a managed
+    // docs-tree doc still reports its frontmatter id on the same views.
+    let created = nask_core::doc::create_doc(&vault, "doc", "Managed doc", None).unwrap();
+    let id = created.field_str("id").expect("doc id");
+    for view in [ReadView::Meta, ReadView::Toc, ReadView::Links] {
+        let payload = match read_view(&vault, &id, view, &ReadViewOptions::default())
+            .expect("the views serve a managed doc")
+        {
+            nask_core::unified::ReadViewResult::Meta(meta) => serde_json::to_value(&meta),
+            nask_core::unified::ReadViewResult::Toc(toc) => serde_json::to_value(&toc),
+            nask_core::unified::ReadViewResult::Links(links) => serde_json::to_value(&links),
+            other => panic!("doc view payload expected, got {other:?}"),
+        }
+        .expect("payload serializes");
+        assert_eq!(
+            payload["id"],
+            id.as_str(),
+            "a managed doc keeps its id on {view:?}: {payload}"
+        );
+    }
+}

@@ -1269,9 +1269,12 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
 /// relationships arms (`related_add` / `comment_add` on docs): the
 /// section must be enabled for the doc's type or the op is rejected —
 /// the retired seams' rule, enforced once here at the constructor (the
-/// issue side has no `doc_sections` config and skips this gate).
+/// issue side has no `doc_sections` config and skips this gate). The
+/// type is the one the read surfaces attribute: a register entry's
+/// declared type, else the frontmatter `type` of the text being edited.
 fn ensure_doc_section_enabled(
     vault: &Vault,
+    path: &Path,
     text: &str,
     section: crate::doc_sections::Section,
 ) -> Result<(), ElementOpError> {
@@ -1280,14 +1283,11 @@ fn ensure_doc_section_enabled(
             reason: error.to_string(),
             suggestion: "re-read the doc before editing".to_string(),
         })?;
-    let doc_type = frontmatter
-        .as_ref()
-        .and_then(|fm| {
-            fm.get(serde_yaml::Value::String("type".to_string()))
-                .and_then(serde_yaml::Value::as_str)
-        })
-        .unwrap_or("doc")
-        .to_string();
+    let frontmatter_type = frontmatter.as_ref().and_then(|fm| {
+        fm.get(serde_yaml::Value::String("type".to_string()))
+            .and_then(serde_yaml::Value::as_str)
+    });
+    let doc_type = crate::doc::reported_type_at(vault, path, frontmatter_type);
     let sections = vault
         .doc_sections_config()
         .map_err(|error| ElementOpError::Failed {
@@ -2150,7 +2150,12 @@ impl ElementOp {
                 // Docs: the `## Related` section is config-gated
                 // (doc_sections:); issues always carry the section.
                 if ctx.entity == crate::target::TargetKind::ImportedDoc {
-                    ensure_doc_section_enabled(vault, text, crate::doc_sections::Section::Related)?;
+                    ensure_doc_section_enabled(
+                        vault,
+                        Path::new(ctx.self_target),
+                        text,
+                        crate::doc_sections::Section::Related,
+                    )?;
                 }
                 // Label defaulting (the retired seams' canonical rules).
                 let label: Option<String> = match kind {
@@ -2334,7 +2339,12 @@ impl ElementOp {
                 }
                 // The `## Comments` section is config-gated
                 // (doc_sections:).
-                ensure_doc_section_enabled(vault, text, crate::doc_sections::Section::Comments)?;
+                ensure_doc_section_enabled(
+                    vault,
+                    Path::new(ctx.self_target),
+                    text,
+                    crate::doc_sections::Section::Comments,
+                )?;
                 // The author is resolved through the git-identity chain:
                 // NASK_ACTOR env, then the vault `author:` config, then
                 // git user.name — never the OS user.
@@ -2402,7 +2412,12 @@ impl ElementOp {
                 }
                 // The `## Comments` section is config-gated
                 // (doc_sections:).
-                ensure_doc_section_enabled(vault, text, crate::doc_sections::Section::Comments)?;
+                ensure_doc_section_enabled(
+                    vault,
+                    Path::new(ctx.self_target),
+                    text,
+                    crate::doc_sections::Section::Comments,
+                )?;
                 let mut document = crate::parse::Document::parse(text).map_err(|error| {
                     ElementOpError::Failed {
                         reason: error.to_string(),

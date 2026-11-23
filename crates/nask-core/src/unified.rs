@@ -2364,12 +2364,10 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
     }
     if target.protection_context(vault).is_registered() {
         let doc = crate::doc::read_doc_at(target.path())?;
-        let declared_type = crate::config::registered_declared_type(vault, target.path())
-            .unwrap_or_else(|| "raw".to_string());
         return Ok(DocMetaResult {
-            id: None,
+            id: crate::doc::reported_id(vault, &doc),
             path: doc.path.display().to_string(),
-            doc_type: declared_type,
+            doc_type: crate::doc::reported_type(vault, &doc),
             title: crate::doc::display_title(&doc),
             status: None,
             category: None,
@@ -2379,7 +2377,7 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
         });
     }
     let doc = crate::doc::read_doc_at(target.path())?;
-    let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".into());
+    let doc_type = crate::doc::reported_type(vault, &doc);
     let category = if doc_type == "research-note" {
         doc.field_str("category")
             .filter(|value| !value.trim().is_empty())
@@ -2401,7 +2399,7 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
         })
         .unwrap_or_default();
     Ok(DocMetaResult {
-        id: doc.field_str("id"),
+        id: crate::doc::reported_id(vault, &doc),
         path: doc.path.display().to_string(),
         doc_type,
         source: MetaSource::Frontmatter,
@@ -2606,7 +2604,7 @@ fn toc_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocTocResult
                 .eq_ignore_ascii_case(crate::heading::TOC_HEADING)
     });
     Ok(DocTocResult {
-        id: doc.field_str("id"),
+        id: crate::doc::reported_id(vault, &doc),
         entries: entries
             .into_iter()
             .map(|entry| DocTocEntry {
@@ -2676,7 +2674,7 @@ fn links_view(
             let doc = crate::doc::read_doc_at(target.path())?;
             let path = path_key(vault, &doc.path);
             Ok(DocLinksResult {
-                id: doc.field_str("id"),
+                id: crate::doc::reported_id(vault, &doc),
                 title: crate::doc::display_title(&doc),
                 forward: graph.forward_links(&path),
                 backlinks: graph.backlinks(&path),

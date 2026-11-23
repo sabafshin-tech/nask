@@ -1545,3 +1545,101 @@ fn issue_related_add_rejects_configured_issue_path_form() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// The `doc_sections` gate attributes a register entry's DECLARED type.
+/// An entry declaring `raw` is not refused by a `doc` override — the
+/// section stays enabled and the write lands — and is refused by a `raw`
+/// override with the gate's message shape. The gate names the type the
+/// document actually carries.
+#[test]
+fn doc_related_add_gates_a_register_entry_by_its_declared_type() {
+    let vault = temp_vault("register-sections");
+    fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // A `doc` override names a type the entry does not declare.
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  doc:\n    related: false\n"),
+    )
+    .unwrap();
+    let version = vault_doc_version(&vault, "README");
+    links::doc_related_add(
+        &vault,
+        "README",
+        RelatedKind::Uri,
+        "https://example.net",
+        None,
+        &version,
+    )
+    .expect("a `doc` override does not bound a `raw` entry");
+    assert!(
+        doc_body(&vault, "README").contains("https://example.net"),
+        "the entry lands in the register entry's file"
+    );
+
+    // The declared type's own override bounds the write.
+    let config = fs::read_to_string(&config_path).unwrap();
+    let config = config.replace(
+        "doc_sections:\n  doc:\n    related: false\n",
+        "doc_sections:\n  raw:\n    related: false\n",
+    );
+    fs::write(&config_path, config).unwrap();
+    let version = vault_doc_version(&vault, "README");
+    let error = links::doc_related_add(
+        &vault,
+        "README",
+        RelatedKind::Uri,
+        "https://example.org",
+        None,
+        &version,
+    )
+    .expect_err("a `raw` override bounds the raw entry");
+    let message = error.to_string();
+    assert!(
+        message.contains("`related` section is disabled for doc type `raw`"),
+        "the gate names the declared type: {message}"
+    );
+    assert!(
+        !doc_body(&vault, "README").contains("https://example.org"),
+        "a refused write lands nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The related family's identity is the same decision the read surfaces
+/// make: `doc related list` on a register entry reports the entry — the
+/// vault-relative path — never the `id` a stale frontmatter block still
+/// carries.
+#[test]
+fn doc_related_list_reports_the_register_entry_not_its_stale_id() {
+    let vault = temp_vault("register-related-list");
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\n---\n\n\
+         # Readme\n\nAuthored body.\n\n## Related\n\n- [Example](https://example.com)\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let listed = links::doc_related_list(&vault, "./README.md").unwrap();
+    assert_eq!(
+        listed.id, "README.md",
+        "the register key is the identity, not the frontmatter id"
+    );
+    assert_eq!(listed.entries.len(), 1, "{:?}", listed.entries);
+    fs::remove_dir_all(&vault.root).ok();
+}

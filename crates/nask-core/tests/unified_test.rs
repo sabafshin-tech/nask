@@ -7510,3 +7510,70 @@ fn a_registered_readme_serves_its_authored_sections_end_to_end() {
         "the meta view refuses the plain target by name: {error}"
     );
 }
+
+/// The `doc_sections` gate on the element seam attributes a register
+/// entry's DECLARED type. A `doc` override does not bound a `raw` entry —
+/// the write lands — and a `raw` override refuses it with the gate's
+/// message shape. Both directions ride the constructor the CLI porcelain
+/// and the MCP `edit` tool call.
+#[test]
+fn edit_elements_gates_a_register_entry_by_its_declared_type() {
+    use nask_core::element_ops::{ElementOp, RelatedAddOp};
+
+    let vault = temp_vault("registered-doc-sections");
+    let _ = register_readme(&vault, REGISTERED_README_PIN);
+    let config_path = vault.root.join(".nask/nask.yaml");
+
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  doc:\n    related: false\n"),
+    )
+    .unwrap();
+    let version = nask_core::doc::read_doc(&vault, "README")
+        .unwrap()
+        .version();
+    let ops = vec![ElementOp::RelatedAdd(RelatedAddOp {
+        issue: None,
+        doc: None,
+        uri: Some("https://example.net".to_string()),
+        label: None,
+    })];
+    unified::edit_elements(&vault, "README", &version, &ops, false, false)
+        .expect("a `doc` override does not bound a `raw` entry");
+    assert!(
+        fs::read_to_string(vault.root.join("README.md"))
+            .unwrap()
+            .contains("https://example.net"),
+        "the entry lands in the register entry's file"
+    );
+
+    let config = fs::read_to_string(&config_path).unwrap();
+    let config = config.replace(
+        "doc_sections:\n  doc:\n    related: false\n",
+        "doc_sections:\n  raw:\n    related: false\n",
+    );
+    fs::write(&config_path, config).unwrap();
+    let version = nask_core::doc::read_doc(&vault, "README")
+        .unwrap()
+        .version();
+    let ops = vec![ElementOp::RelatedAdd(RelatedAddOp {
+        issue: None,
+        doc: None,
+        uri: Some("https://example.org".to_string()),
+        label: None,
+    })];
+    let error = unified::edit_elements(&vault, "README", &version, &ops, false, false)
+        .expect_err("a `raw` override bounds the raw entry");
+    let message = error.to_string();
+    assert!(
+        message.contains("`related` section is disabled for doc type `raw`"),
+        "the gate names the declared type: {message}"
+    );
+    assert!(
+        !fs::read_to_string(vault.root.join("README.md"))
+            .unwrap()
+            .contains("https://example.org"),
+        "a refused write lands nothing"
+    );
+}

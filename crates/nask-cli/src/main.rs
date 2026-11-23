@@ -2058,7 +2058,7 @@ fn cmd_doc_toc(id: &str, json: bool) -> anyhow::Result<()> {
     });
     if json {
         print_json(&DocTocResult {
-            id: doc.field_str("id"),
+            id: doc::reported_id(&vault, &doc),
             entries: entries
                 .into_iter()
                 .map(|entry| DocTocEntry {
@@ -2333,7 +2333,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
     let dangling = graph.dangling_links(&path);
     let orphans = graph.is_orphan(&path);
     let report = DocLinksResult {
-        id: doc.field_str("id"),
+        id: doc::reported_id(&vault, &doc),
         // frontmatter title → first H1 → file stem, the same fallback
         // the graph nodes use — a title-less doc never renders an empty
         // label.
@@ -4265,11 +4265,7 @@ fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
     let registered =
         target::context_for_path(vault, target::TargetKind::ImportedDoc, &doc.path).is_registered();
     Ok(DocDetail {
-        id: if registered {
-            None
-        } else {
-            doc.field_str("id")
-        },
+        id: doc::reported_id(vault, doc),
         path: doc.path.display().to_string(),
         doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),

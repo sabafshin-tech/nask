@@ -27328,3 +27328,206 @@ fn issue_delete_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// A register entry is the identity whatever its file's frontmatter says:
+/// a registered `README.md` carrying a stale `id:`/`type:` block reports
+/// no id from `doc show`, `doc toc` and `doc links`, and the entry's
+/// declared type wherever the payload names one. A managed docs-tree doc
+/// keeps its id on the same three commands.
+#[test]
+fn doc_show_toc_and_links_serve_the_register_identity_over_a_stale_block() {
+    let dir = temp_dir("registered-stale-frontmatter");
+    init_ok(&dir);
+    fs::write(
+        dir.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Readme\n\nAuthored body.\n\n## Details\n\nProse.\n",
+    )
+    .unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    let show = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "./README.md", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "doc show: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let payload = parse_json(&show);
+    assert!(
+        payload.get("id").is_none(),
+        "the register entry is the identity: {payload}"
+    );
+    assert_eq!(payload["doc_type"], "raw", "{payload}");
+
+    let toc = nask()
+        .current_dir(&dir)
+        .args(["doc", "toc", "./README.md", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        toc.status.success(),
+        "doc toc: {}",
+        String::from_utf8_lossy(&toc.stderr)
+    );
+    let payload = parse_json(&toc);
+    assert!(
+        payload.get("id").is_none(),
+        "the register entry is the identity: {payload}"
+    );
+    assert!(
+        payload["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("doc type `raw`")),
+        "the note names the declared type: {payload}"
+    );
+
+    let links = nask()
+        .current_dir(&dir)
+        .args(["doc", "links", "./README.md", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        links.status.success(),
+        "doc links: {}",
+        String::from_utf8_lossy(&links.stderr)
+    );
+    let payload = parse_json(&links);
+    assert!(
+        payload.get("id").is_none(),
+        "the register entry is the identity: {payload}"
+    );
+
+    // A managed docs-tree doc still reports its frontmatter id.
+    write_doc(
+        &dir,
+        "managed.md",
+        "---\nid: NASK-mng001\ntype: doc\ntitle: Managed\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Managed\n\n## Details\n\nProse.\n",
+    );
+    for args in [
+        vec!["doc", "show", "managed", "--json"],
+        vec!["doc", "toc", "managed", "--json"],
+        vec!["doc", "links", "managed", "--json"],
+    ] {
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        // The links family's clean negative is `1` (an orphan is still a
+        // report); every other command here exits `0`.
+        assert!(
+            out.status.success() || (args[1] == "links" && out.status.code() == Some(1)),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let payload = parse_json(&out);
+        assert_eq!(
+            payload["id"], "NASK-mng001",
+            "a managed doc keeps its id on {args:?}: {payload}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The `doc_sections` gate on the CLI porcelain attributes a register
+/// entry's declared type: `doc.related: false` does not bound a `raw`
+/// entry, so the write lands; `raw.related: false` refuses it and names
+/// the declared type.
+#[test]
+fn doc_related_add_gates_a_register_entry_by_its_declared_type_on_the_cli() {
+    let dir = temp_dir("registered-sections");
+    init_ok(&dir);
+    let _ = register_readme_cli(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  doc:\n    related: false\n"),
+    )
+    .unwrap();
+    let version = nask()
+        .current_dir(&dir)
+        .args(["read", "./README.md", "--mode", "version"])
+        .output()
+        .unwrap();
+    assert!(version.status.success(), "read version");
+    let token = String::from_utf8_lossy(&version.stdout).trim().to_string();
+    let add = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "related",
+            "add",
+            "./README.md",
+            "--uri",
+            "https://example.net",
+            "--expect-version",
+            &token,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "a `doc` override does not bound a `raw` entry: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    assert!(
+        fs::read_to_string(dir.join("README.md"))
+            .unwrap()
+            .contains("https://example.net"),
+        "the entry lands in the register entry's file"
+    );
+
+    let config = fs::read_to_string(&config_path).unwrap();
+    let config = config.replace(
+        "doc_sections:\n  doc:\n    related: false\n",
+        "doc_sections:\n  raw:\n    related: false\n",
+    );
+    fs::write(&config_path, config).unwrap();
+    let version = nask()
+        .current_dir(&dir)
+        .args(["read", "./README.md", "--mode", "version"])
+        .output()
+        .unwrap();
+    let token = String::from_utf8_lossy(&version.stdout).trim().to_string();
+    let refused = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "related",
+            "add",
+            "./README.md",
+            "--uri",
+            "https://example.org",
+            "--expect-version",
+            &token,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "a `raw` override bounds the entry"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("`related` section is disabled for doc type `raw`"),
+        "the gate names the declared type: {stderr}"
+    );
+    assert!(
+        !fs::read_to_string(dir.join("README.md"))
+            .unwrap()
+            .contains("https://example.org"),
+        "a refused write lands nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

@@ -691,8 +691,9 @@ pub fn doc_related_add(
     // The `## Related` section is config-gated (doc_sections config):
     // a doc type with `doc_sections.related: false` cannot receive
     // entries — the section would be created or extended against the
-    // vault's config.
-    let doc_type = doc.field_str("type").unwrap_or_else(|| "doc".to_string());
+    // vault's config. The type is the one the read surfaces attribute:
+    // a register entry's declared type, else the frontmatter type.
+    let doc_type = crate::doc::reported_type(vault, &doc);
     let sections = vault
         .doc_sections_config()
         .map_err(|error| LinksError::Config(error.to_string()))?;
@@ -772,8 +773,7 @@ pub fn doc_related_add(
 /// identity is its path, so the related body family serves it without
 /// inventing an id for the file.
 fn doc_identity(vault: &Vault, doc: &doc::Doc) -> String {
-    doc.field_str("id")
-        .unwrap_or_else(|| vault_relative(vault, &doc.path))
+    crate::doc::reported_id(vault, doc).unwrap_or_else(|| vault_relative(vault, &doc.path))
 }
 
 /// Verify that a `related add` entry is actually present in the doc on

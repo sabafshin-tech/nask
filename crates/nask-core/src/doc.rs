@@ -3633,9 +3633,30 @@ pub fn display_title(doc: &Doc) -> String {
 /// carries the type.
 #[must_use]
 pub fn reported_type(vault: &Vault, doc: &Doc) -> String {
-    crate::config::registered_declared_type(vault, &doc.path)
-        .or_else(|| doc.field_str("type"))
+    reported_type_at(vault, &doc.path, doc.field_str("type").as_deref())
+}
+
+/// The doc type to attribute to the document at `path`: the register
+/// entry's declared type for a registered file, else the frontmatter
+/// `type` the caller read, else `doc`. The path-based twin of
+/// [`reported_type`] serves the write gates, whose handle on the
+/// document is the target path and the text they are about to produce.
+#[must_use]
+pub fn reported_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>) -> String {
+    crate::config::registered_declared_type(vault, path)
+        .or_else(|| frontmatter_type.map(str::to_string))
         .unwrap_or_else(|| "doc".to_string())
+}
+
+/// The identity a read surface reports for a document it has read: none
+/// for a registered file — the register entry is its identity, and the
+/// file's own frontmatter is not — and the frontmatter `id` otherwise.
+#[must_use]
+pub fn reported_id(vault: &Vault, doc: &Doc) -> Option<String> {
+    match crate::target::register_membership(vault, &doc.path) {
+        crate::target::RegisterMembership::Registered => None,
+        crate::target::RegisterMembership::Unregistered => doc.field_str("id"),
+    }
 }
 
 /// Resolve an import target: `input` may be an absolute path under the
