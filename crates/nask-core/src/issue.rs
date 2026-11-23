@@ -2393,18 +2393,28 @@ fn write_issue_inner(
     Ok(target)
 }
 
-/// The register belt the delete surfaces share: refuse a reference that
-/// names a register entry, because the entry owns the file's identity and
-/// the trash cannot carry it. A reference that resolves to another live
-/// target is left to that resolver — a bare name can address an issue or a
-/// docs-tree document, so the register must not shadow a file the resolver
-/// serves. Only a miss falls back to the raw key spelling.
+/// The register belt the issue delete surfaces share: refuse a reference
+/// that names a register entry, because the entry owns the file's identity
+/// and the trash cannot carry it.
+///
+/// Membership is decided on the family the delete acts on: `delete_issue`
+/// normalises the reference to an issue id and acts under `issues/`, so the
+/// belt asks [`crate::target::resolve_issue`]. The kind-agnostic resolution
+/// would answer a vault-root register file first for a `./<id>.md`
+/// spelling and shadow the issue the operation would trash.
+///
+/// The raw-key fallback fires only where the issue resolver errs, so it
+/// cannot deny a delete the operation could complete: a resolved issue is
+/// never a register entry — the register refuses a key inside a content
+/// root, so an entry under `issues/` is configuration that never opens —
+/// and a reference the issue family cannot place leaves the operation
+/// nothing to trash.
 fn refuse_registered(
     vault: &crate::vault::Vault,
     operation: &'static str,
     input: &str,
 ) -> Result<(), IssueError> {
-    let names_register = match crate::target::resolve(vault, input) {
+    let names_register = match crate::target::resolve_issue(vault, input) {
         Ok(target) => target.protection_context(vault).is_registered(),
         Err(_) => crate::target::registered_reference(vault, input),
     };

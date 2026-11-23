@@ -27036,3 +27036,62 @@ fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// The typed issue delete acts on an issue id, so a register key whose
+/// stem is that id does not shadow it: the `./`-qualified spelling reaches
+/// the issue the operation would trash, and the register entry is left
+/// byte-identical.
+#[test]
+fn issue_delete_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
+    let dir = temp_dir("issue-delete-register-collision");
+    init_ok(&dir);
+    let id = create_issue(&dir, "Register collision");
+    let key = format!("{id}.md");
+    fs::write(dir.join(&key), "# Managed\n").unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config = format!("{config}managed_paths:\n  {key}: raw\n");
+    fs::write(&config_path, config).unwrap();
+    let before = fs::read(dir.join(&key)).unwrap();
+
+    let delete = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "delete",
+            &format!("./{key}"),
+            "--expect-version",
+            &cli_issue_version(&dir, &id),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        delete.status.success(),
+        "the issue is the target: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&delete.stdout).contains("trash.jsonl"),
+        "the issue landed in the trash archive: {}",
+        String::from_utf8_lossy(&delete.stdout)
+    );
+    let live = fs::read_dir(dir.join("issues/open"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{id}-"))
+        });
+    assert!(!live, "the live issue file is gone");
+    assert_eq!(
+        fs::read(dir.join(&key)).unwrap(),
+        before,
+        "the register entry is byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
