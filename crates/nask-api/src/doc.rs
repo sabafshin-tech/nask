@@ -12,7 +12,7 @@
 //! shapes ([`DocSummary`], [`UnimportedDocSummary`], [`DocListError`])
 //! are the shared row types.
 
-pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult};
+pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult, MetaSource};
 
 use serde::Serialize;
 
@@ -25,7 +25,9 @@ pub struct DocSummary {
     pub id: String,
     /// Absolute file path.
     pub path: String,
-    /// Frontmatter `type`.
+    /// The reported doc type: the register entry's declared type for a
+    /// registered file, else the frontmatter `type` (falling back to
+    /// `doc`).
     pub doc_type: String,
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
@@ -80,6 +82,9 @@ pub struct DocDetail {
     pub body: String,
     /// The threaded `## Comments` entries.
     pub comments: Vec<nask_core::comment::DocComment>,
+    /// Where the metadata lives: `frontmatter` or `register` — the same
+    /// report the unified `read` tool's `meta` view serves.
+    pub source: MetaSource,
     /// SHA-256 version token of the doc's current bytes
     /// (`edit_batch::version_for(to_markdown())`); the read side of
     /// the versioned edit loop — agents thread this

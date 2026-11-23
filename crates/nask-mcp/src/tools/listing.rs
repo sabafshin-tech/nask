@@ -68,7 +68,7 @@ impl NaskServer {
                             // List failures ride the ONE envelope.
                             .map_err(crate::tools::ToolError::rejection)?
                             .iter()
-                            .map(summarize_doc)
+                            .map(|doc| summarize_doc(&vault, doc))
                             .collect();
                         Ok(ListResult::Doc {
                             docs,

@@ -13,6 +13,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 
 use nask_core::doc::{self, DocError};
@@ -4633,4 +4634,233 @@ fn a_collision_refuses_edit_and_rename_without_touching_either_file() {
     assert_eq!(fs::read_to_string(&nested).unwrap(), nested_before);
     assert!(!vault.docs_dir().join("contributing.md").exists());
     fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The listings serve the register: a registered file is a listing entry
+// classified by its entry, never an unimported doc.
+// ---------------------------------------------------------------------------
+
+/// The `id` a document's frontmatter declares, if any.
+fn frontmatter_id(text: &str) -> Option<String> {
+    let document = parse::Document::parse(text).ok()?;
+    document
+        .frontmatter
+        .as_ref()?
+        .get(Value::String("id".to_string()))?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Declare `keys` as `raw` entries in the vault's `managed_paths:` block.
+fn register_raw_keys(vault: &Vault, keys: &[&str]) {
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n");
+    for key in keys {
+        let _ = writeln!(config, "  {key}: raw");
+    }
+    fs::write(&config_path, config).unwrap();
+}
+
+/// A registered file is served by the doc listing: it lists as a doc with
+/// its own path, never under `unimported`, while a frontmatter-less file
+/// under the docs tree keeps reporting as unimported.
+#[test]
+fn a_registered_file_lists_as_a_doc_and_never_as_unimported() {
+    let vault = init_vault("registered-listing");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nAuthored body.\n").unwrap();
+    let legacy = vault.docs_dir().join("legacy.md");
+    fs::write(&legacy, "# Legacy\n\nOld body.\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+
+    let report = doc::list_docs(&vault, None).unwrap();
+    let listed: Vec<&std::path::Path> = report.docs.iter().map(|doc| doc.path.as_path()).collect();
+    assert_eq!(
+        listed,
+        vec![readme.as_path()],
+        "the register entry is a doc row with its own path"
+    );
+    assert_eq!(
+        report.unimported.len(),
+        1,
+        "the docs-tree file keeps its classification: {:?}",
+        report.unimported
+    );
+    assert_eq!(report.unimported[0].path, legacy);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The `--type` filter reads the reported type: the entry's declared type
+/// serves a registered file, a stale frontmatter block decides neither the
+/// classification nor the filter, and docs-tree rows keep filtering by
+/// their frontmatter type.
+#[test]
+fn the_type_filter_reads_the_reported_type_of_a_registered_entry() {
+    let vault = init_vault("registered-type-filter");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nAuthored body.\n").unwrap();
+    let guide = vault.root.join("GUIDE.md");
+    fs::write(
+        &guide,
+        "---\ntype: adr\ntitle: Guide\n---\n\n# Guide\n\nAuthored body.\n",
+    )
+    .unwrap();
+    register_raw_keys(&vault, &["README.md", "GUIDE.md"]);
+    let docs_doc = doc::create_doc(&vault, "doc", "Docs Doc", None).unwrap();
+
+    let raw = doc::list_docs(&vault, Some("raw")).unwrap();
+    let listed: Vec<&std::path::Path> = raw.docs.iter().map(|doc| doc.path.as_path()).collect();
+    assert_eq!(
+        listed,
+        vec![guide.as_path(), readme.as_path()],
+        "the declared type serves both entries, sorted by path"
+    );
+    assert!(raw.unimported.is_empty(), "{:?}", raw.unimported);
+
+    let adr = doc::list_docs(&vault, Some("adr")).unwrap();
+    assert!(
+        adr.docs.is_empty(),
+        "the stale frontmatter type decides nothing: {:?}",
+        adr.docs
+            .iter()
+            .map(|doc| doc.path.display().to_string())
+            .collect::<Vec<_>>()
+    );
+
+    let docs = doc::list_docs(&vault, Some("doc")).unwrap();
+    assert_eq!(docs.docs.len(), 1, "{:?}", docs.docs);
+    assert_eq!(docs.docs[0].path, docs_doc.path);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The import id check keeps reading the docs-tree namespace: a registered
+/// file's stale frontmatter id claims nothing, while a docs-tree document
+/// still claims one.
+#[test]
+fn the_import_id_check_is_unmoved_by_a_registered_file() {
+    let vault = init_vault("registered-import-id");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(
+        &readme,
+        "---\nid: NASK-rec001\ntype: adr\ntitle: Readme\n\
+         created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+         # Readme\n\nAuthored body.\n",
+    )
+    .unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+
+    // A foreign docs-tree file declaring the same id: the register entry
+    // does not claim it, so the import keeps the id.
+    let foreign = vault.docs_dir().join("note.md");
+    fs::write(
+        &foreign,
+        "---\nid: NASK-rec001\ntype: doc\ntitle: Note\n---\n\n# Note\n",
+    )
+    .unwrap();
+    doc::import_doc(&vault, &foreign, false).unwrap();
+    assert_eq!(
+        frontmatter_id(&fs::read_to_string(&foreign).unwrap()),
+        Some("NASK-rec001".to_string()),
+        "the register's stale id claims nothing: {}",
+        fs::read_to_string(&foreign).unwrap()
+    );
+
+    // The docs tree still does: the next file declaring the same id gets a
+    // fresh one.
+    let second = vault.docs_dir().join("second.md");
+    fs::write(
+        &second,
+        "---\nid: NASK-rec001\ntype: doc\ntitle: Second\n---\n\n# Second\n",
+    )
+    .unwrap();
+    match doc::import_doc(&vault, &second, false).unwrap() {
+        doc::ImportOutcome::Converted { added, .. } => assert!(
+            added.iter().any(|key| key == "id"),
+            "a docs-tree document still claims its id: {added:?}"
+        ),
+        other => panic!("expected a conversion, got {other:?}"),
+    }
+    assert_ne!(
+        frontmatter_id(&fs::read_to_string(&second).unwrap()),
+        Some("NASK-rec001".to_string()),
+        "the claimed id is replaced: {}",
+        fs::read_to_string(&second).unwrap()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// One listing, one spelling: under a symlinked vault root the docs-tree
+/// path and the register path both carry the vault's own spelling, and
+/// `read` addresses the same file the listing reports.
+#[cfg(unix)]
+#[test]
+fn a_mixed_listing_reports_one_path_spelling_under_a_symlinked_root() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("registered-spelling");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nAuthored body.\n").unwrap();
+    let docs_doc = doc::create_doc(&vault, "doc", "Docs Doc", None).unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+
+    let link = vault.root.with_file_name(format!(
+        "{}-link",
+        vault.root.file_name().unwrap().to_string_lossy()
+    ));
+    if symlink(&vault.root, &link).is_err() {
+        fs::remove_dir_all(&vault.root).ok();
+        return;
+    }
+    let linked = Vault::discover(&link).expect("discover through the link");
+    let relative = docs_doc
+        .path
+        .strip_prefix(&vault.root)
+        .expect("the docs doc lives under the vault root")
+        .to_path_buf();
+
+    let report = doc::list_docs(&linked, None).unwrap();
+    let listed: Vec<&std::path::Path> = report.docs.iter().map(|doc| doc.path.as_path()).collect();
+    assert_eq!(
+        listed.len(),
+        2,
+        "the docs doc and the register entry: {listed:?}"
+    );
+    for path in &listed {
+        assert!(
+            path.starts_with(&linked.root),
+            "one spelling — the vault's own: {}",
+            path.display()
+        );
+    }
+    assert!(
+        listed
+            .iter()
+            .any(|path| *path == linked.root.join("README.md")),
+        "the register path carries the vault's spelling: {listed:?}"
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|path| *path == linked.root.join(&relative)),
+        "the docs-tree path carries it too: {listed:?}"
+    );
+
+    let shown = doc::read_doc(&linked, "README").expect("read serves the register entry");
+    assert_eq!(
+        shown.path,
+        linked.root.join("README.md"),
+        "read and the listing agree on the spelling"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+    let _ = fs::remove_file(&link);
 }

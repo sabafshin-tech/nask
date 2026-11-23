@@ -34,8 +34,8 @@ use nask_api::{
     ConfigListResult, ConfigSetResult, ConfigWhereResult, DeleteRestoreResult, DocDetail,
     DocLinksResult, DocListError, DocListResult, DocSummary, DocTocEntry, DocTocResult,
     DoctorResult, FmtResult, IssueArchiveResult, IssueLinksResult, IssueListResult, IssueSummary,
-    QueryHit, QueryResult, ReindexResult, ResourceGetResult, RollupProgress, SubtaskRollup,
-    UnimportedDocSummary, ValidateResult,
+    MetaSource, QueryHit, QueryResult, ReindexResult, ResourceGetResult, RollupProgress,
+    SubtaskRollup, UnimportedDocSummary, ValidateResult,
 };
 use nask_core::archive;
 use nask_core::author;
@@ -4231,14 +4231,16 @@ fn print_json<T: serde::Serialize>(value: &T) {
     println!("{}", serde_json::to_string(value).unwrap_or_default());
 }
 
-/// The MCP `DocSummary` shape: frontmatter id/path/type/title/status —
+/// The MCP `DocSummary` shape: id, path, the reported type and status —
 /// the title is the display title (frontmatter → first H1 → stem), so
-/// a title-less doc never renders an empty title in `doc list --json`.
-fn doc_summary(doc: &doc::Doc) -> DocSummary {
+/// a title-less doc never renders an empty title in `doc list --json`,
+/// and a registered file reports the entry's declared type rather than
+/// the `doc` fallback.
+fn doc_summary(vault: &Vault, doc: &doc::Doc) -> DocSummary {
     DocSummary {
         id: doc.field_str("id").unwrap_or_default(),
         path: doc.path.display().to_string(),
-        doc_type: doc.field_str("type").unwrap_or_else(|| "doc".into()),
+        doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),
         status: doc.field_str("status"),
         // The CLI surfaces artifact findings on stderr after writes
@@ -4260,7 +4262,8 @@ fn doc_summary(doc: &doc::Doc) -> DocSummary {
 ///
 /// A register entry is served the way `read` serves it: its authored
 /// `## Comments` heading is ordinary content and never a parsed thread,
-/// its id is absent, and the type is the entry's declared one.
+/// its id is absent, the type is the entry's declared one, and `source`
+/// reports the register — the same report the `read` `meta` view serves.
 fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
     let registered =
         target::context_for_path(vault, target::TargetKind::ImportedDoc, &doc.path).is_registered();
@@ -4275,6 +4278,11 @@ fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
             Vec::new()
         } else {
             comment::comments(&doc.doc.body)?
+        },
+        source: if registered {
+            MetaSource::Register
+        } else {
+            MetaSource::Frontmatter
         },
         version: doc.version(),
     })
@@ -4356,7 +4364,11 @@ fn issue_detail(
 fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
     let report = doc::list_docs(vault, doc_type)?;
     print_json(&DocListResult {
-        docs: report.docs.iter().map(doc_summary).collect(),
+        docs: report
+            .docs
+            .iter()
+            .map(|doc| doc_summary(vault, doc))
+            .collect(),
         unimported: report
             .unimported
             .iter()
@@ -4962,7 +4974,7 @@ fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
         return Ok(());
     }
     if !report.docs.is_empty() {
-        print_doc_table(&report.docs);
+        print_doc_table(vault, &report.docs);
     }
     // Unimported docs are list entries (stdout); parse errors are
     // problems (stderr) — neither aborts the listing.
@@ -5004,7 +5016,7 @@ fn print_unimported_table(unimported: &[doc::UnimportedDoc]) {
     }
 }
 
-fn print_doc_table(docs: &[Doc]) {
+fn print_doc_table(vault: &Vault, docs: &[Doc]) {
     let headers = ["ID", "TITLE", "TYPE", "STATUS"];
     let rows: Vec<[String; 4]> = docs
         .iter()
@@ -5014,7 +5026,7 @@ fn print_doc_table(docs: &[Doc]) {
                 // The display title (frontmatter → H1 → stem), matching
                 // the graph/index fallback order.
                 doc::display_title(n),
-                n.field_str("type").unwrap_or_default(),
+                doc::reported_type(vault, n),
                 n.field_str("status").unwrap_or_default(),
             ]
         })

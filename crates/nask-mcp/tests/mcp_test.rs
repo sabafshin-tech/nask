@@ -2041,6 +2041,94 @@ async fn list_kind_doc_reports_unimported_and_malformed_without_failing() -> any
     Ok(())
 }
 
+/// `list --kind doc` serves a registered file: it is a doc row with its
+/// own path and the entry's declared type, never an `unimported` entry,
+/// the type filter serves it, and `read`'s `meta` view reports the same
+/// identity for the same name.
+#[tokio::test]
+async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyhow::Result<()> {
+    let root = temp_vault("registered-listing");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    // A docs-tree doc so the listing mixes the two sources.
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create")
+                .with_arguments(args(&json!({"doc_type": "doc", "title": "Docs Doc"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+
+    let list = client
+        .call_tool(CallToolRequestParams::new("list").with_arguments(args(&json!({"kind": "doc"}))))
+        .await?;
+    assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
+    let list_json = list.structured_content.expect("structured content");
+    let docs = list_json["docs"].as_array().expect("docs array");
+    assert_eq!(docs.len(), 2, "both sources listed: {list_json}");
+    let entry = docs
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        })
+        .unwrap_or_else(|| panic!("the register entry carries its path: {list_json}"));
+    assert_eq!(
+        entry["doc_type"], "raw",
+        "the row reports the entry's declared type: {list_json}"
+    );
+    assert!(
+        list_json["unimported"].as_array().is_none_or(Vec::is_empty),
+        "a registered file is never unimported: {list_json}"
+    );
+
+    // The type filter reads the reported type.
+    let filtered = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "doc_type": "raw"}))),
+        )
+        .await?;
+    assert!(
+        !filtered.is_error.unwrap_or(false),
+        "{}",
+        first_text(&filtered)
+    );
+    let filtered_json = filtered.structured_content.expect("structured content");
+    let rows = filtered_json["docs"].as_array().expect("docs array");
+    assert_eq!(rows.len(), 1, "the entry alone: {filtered_json}");
+    assert_eq!(rows[0]["path"], entry["path"], "{filtered_json}");
+
+    // The same name gives the same answer on `read`.
+    let read = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": "README", "view": "meta"}))),
+        )
+        .await?;
+    assert!(!read.is_error.unwrap_or(false), "{}", first_text(&read));
+    let meta = read.structured_content.expect("structured content");
+    assert_eq!(meta["source"], "register", "{meta}");
+    assert_eq!(meta["path"], entry["path"], "{meta}");
+    assert_eq!(meta["doc_type"], "raw", "{meta}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow::Result<()> {
     // The doc listing and meta read (the MCP doc_show mirror) must use

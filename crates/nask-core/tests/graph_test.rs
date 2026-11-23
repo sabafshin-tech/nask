@@ -3765,6 +3765,47 @@ fn vault_overview_counts_types_statuses_and_archives() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// The overview's doc totals stay on the docs-tree namespace: a register
+/// entry joins the listing but changes no count that has no by-source
+/// breakdown yet.
+#[test]
+fn vault_overview_doc_totals_count_the_docs_tree_alone() {
+    let dir = temp_dir("overview-registered");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    doc::create_doc(&vault, "doc", "Alpha", None).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nAuthored body.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    // The listing serves both documents...
+    let listing = doc::list_docs(&vault, None).unwrap();
+    assert!(
+        listing.docs.iter().any(|doc| doc.path == readme),
+        "the register entry is listed"
+    );
+    assert_eq!(listing.docs.len(), 2, "{:?}", listing.docs);
+
+    // ...and the overview counts the docs tree alone.
+    let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
+    assert_eq!(
+        overview.docs.total, 1,
+        "the docs-tree total is unmoved: {overview:?}"
+    );
+    assert_eq!(
+        overview.docs.by_type,
+        vec![("doc".to_string(), 1)],
+        "no count for a source the payload cannot name: {overview:?}"
+    );
+    assert_eq!(overview.docs.unimported, 0, "{overview:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn vault_overview_issue_counts_match_list_issues() {
     // The overview derives issue totals + by_status from the cached graph's

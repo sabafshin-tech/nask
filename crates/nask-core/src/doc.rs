@@ -781,13 +781,15 @@ pub struct UnimportedDoc {
     pub reason: String,
 }
 
-/// The result of a doc listing: every nask doc, every unimported doc,
-/// and per-file errors — one malformed file never aborts the listing.
+/// The result of a doc listing: every nask doc — a conformant docs-tree
+/// document or a registered file — every unimported doc, and per-file
+/// errors; one malformed file never aborts the listing.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[allow(clippy::module_name_repetitions)]
 pub struct DocListReport {
-    /// Nask docs (parse + conformant), sorted by path, filtered by
-    /// `doc_type` when one was requested.
+    /// Nask docs (parse + conformant, or declared in the `managed_paths:`
+    /// register), sorted by path, filtered by the reported type when one
+    /// was requested.
     pub docs: Vec<Doc>,
     /// Parsed docs that are not nask docs, with an ephemeral index-only
     /// id and the reason. Listed whenever no `doc_type` filter is active
@@ -825,12 +827,18 @@ pub fn validate_doc_type(vault: &Vault, doc_type: &str) -> Result<(), DocError> 
     ))
 }
 
-/// List all docs, optionally filtered by frontmatter `type`.
+/// List all docs, optionally filtered by the type a doc reports.
 ///
-/// Trashed docs (under `docs/.trash/`) are excluded. Results are sorted
-/// by path. Listing is per-file resilient: a doc that does not parse is
-/// reported in [`DocListReport::errors`] (path + reason) and the rest of
-/// the vault still lists; a parsed doc that is not a nask doc (missing
+/// The enumeration is the docs tree plus every resolvable register
+/// entry. Trashed docs (under `docs/.trash/`) are
+/// excluded. A registered path is classified by its entry before the
+/// frontmatter check, so it is a doc whatever its frontmatter lacks and
+/// never reports as unimported; the filter runs after classification and
+/// reads [`reported_type`], so a registered file is served by the entry's
+/// declared type. Results are sorted by path. Listing is per-file
+/// resilient: a doc that does not parse is reported in
+/// [`DocListReport::errors`] (path + reason) and the rest of the vault
+/// still lists; a parsed docs-tree doc that is not a nask doc (missing
 /// frontmatter, mandatory fields, or auto fields) is reported in
 /// [`DocListReport::unimported`] with an ephemeral index-only id.
 ///
@@ -839,27 +847,52 @@ pub fn validate_doc_type(vault: &Vault, doc_type: &str) -> Result<(), DocError> 
 /// [`DocError::Io`] when the docs directory walk itself fails; per-file
 /// read and parse failures never abort the listing.
 pub fn list_docs(vault: &Vault, doc_type: Option<&str>) -> Result<DocListReport, DocError> {
+    let paths = doc_listing_paths(vault)?;
+    list_docs_at(vault, &paths, doc_type)
+}
+
+/// The docs-tree listing: the same classification over the docs-tree id
+/// namespace alone.
+///
+/// The vault overview counts the docs tree, so its totals read this
+/// listing; a registered file is served by [`list_docs`] but is not a
+/// docs-tree document, and no total moves without its own breakdown.
+pub(crate) fn list_docs_tree(
+    vault: &Vault,
+    doc_type: Option<&str>,
+) -> Result<DocListReport, DocError> {
+    let paths = doc_paths(vault)?;
+    list_docs_at(vault, &paths, doc_type)
+}
+
+/// Classify one enumeration into a [`DocListReport`].
+fn list_docs_at(
+    vault: &Vault,
+    paths: &[PathBuf],
+    doc_type: Option<&str>,
+) -> Result<DocListReport, DocError> {
     let schema = load_schema(vault)?;
     let mut report = DocListReport::default();
-    for path in doc_paths(vault)? {
-        let doc = match read_doc_file(&path) {
+    for path in paths {
+        let doc = match read_doc_file(path) {
             Ok(doc) => doc,
             // Parse AND read failures are per-file: the listing continues
             // past a bad file and reports it by path.
             Err(error) => {
-                report.errors.push((path, error.to_string()));
+                report.errors.push((path.clone(), error.to_string()));
                 continue;
             }
         };
-        if doc_type.is_some_and(|wanted| doc.field_str("type").as_deref() != Some(wanted)) {
-            continue;
-        }
-        // Classification is filter-independent: a doc with a MATCHING
-        // declared type but missing auto fields is still not a nask doc
-        // and must never surface as a typed doc with a blank id (list
-        // filter P2). Only the rendering hides unimported entries when a
-        // type filter is active.
-        if let Ok(Some(reason)) = nask_doc_problem(&schema, &path) {
+        // Classification is filter-independent: a docs-tree doc with a
+        // MATCHING declared type but missing auto fields is still not a
+        // nask doc and must never surface as a typed doc with a blank id.
+        // Only the rendering hides unimported entries when a type filter
+        // is active.
+        let registered = matches!(
+            crate::target::register_membership(vault, path),
+            crate::target::RegisterMembership::Registered
+        );
+        if !registered && let Ok(Some(reason)) = nask_doc_problem(&schema, path) {
             if doc_type.is_none() {
                 report.unimported.push(UnimportedDoc {
                     title: first_heading(&doc.doc.body).unwrap_or_else(|| {
@@ -868,11 +901,14 @@ pub fn list_docs(vault: &Vault, doc_type: Option<&str>) -> Result<DocListReport,
                             .unwrap_or("doc")
                             .to_string()
                     }),
-                    id: ephemeral_id(vault, &path),
-                    path,
+                    id: ephemeral_id(vault, path),
+                    path: path.clone(),
                     reason,
                 });
             }
+            continue;
+        }
+        if doc_type.is_some_and(|wanted| reported_type(vault, &doc) != wanted) {
             continue;
         }
         report.docs.push(doc);
@@ -4008,11 +4044,37 @@ fn has_ignored_component(path: &Path) -> bool {
     })
 }
 
+/// The docs-tree id namespace: every Markdown file the docs walk yields.
+///
+/// This is the corpus the import id check reads — a frontmatter id belongs
+/// to a docs-tree document, and a registered file can never claim one — so
+/// the listing's wider enumeration never feeds it.
 fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     // The ONE shared recursive walk with the canonical exclusion rule:
     // hidden entries (`.trash`, `.archive`,
     // dot-directories and dot-files) are skipped; `templates/` is content.
     crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
+}
+
+/// The listing enumeration: the docs-tree paths plus every resolvable
+/// register entry.
+///
+/// The register paths come back canonical, so each is re-expressed in the
+/// vault's own spelling before joining the walk's paths: one listing never
+/// carries two spellings of the same vault, and `path` output stays stable
+/// under a symlinked vault root. The union is sorted and de-duplicated, so
+/// the listing — and an unimported or error entry's position in it — is
+/// deterministic and one target never appears twice.
+fn doc_listing_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
+    let mut paths = doc_paths(vault)?;
+    paths.extend(
+        crate::target::resolvable_register_paths(vault)
+            .iter()
+            .map(|path| in_vault_spelling(vault, path)),
+    );
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Whether another document under the docs tree already claims `id`.
@@ -5127,5 +5189,71 @@ mod tokenless_category_recompute_tests {
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod listing_paths_tests {
+    //! The listing enumeration is the docs tree plus the resolvable
+    //! register entries, sorted and de-duplicated; the docs-tree id
+    //! namespace the import check reads is unmoved.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+
+    use super::{doc_listing_paths, doc_paths};
+    use crate::vault::Vault;
+    use std::fs;
+
+    fn registered_vault(name: &str) -> Vault {
+        let root =
+            crate::test_support::scratch_path(format!("nask-doc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let vault = Vault::init(&root, "NASK").unwrap();
+        fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        // The stale key names no file, so it joins neither enumeration.
+        config.push_str("managed_paths:\n  README.md: raw\n  GONE.md: raw\n");
+        fs::write(&config_path, config).unwrap();
+        vault
+    }
+
+    #[test]
+    fn the_listing_enumeration_adds_the_resolvable_register_paths_only() {
+        let vault = registered_vault("listing-paths");
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        let note = vault.docs_dir().join("note.md");
+        fs::write(
+            &note,
+            "---\nid: NASK-lp0001\ntype: doc\ntitle: Note\n\
+             created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+             # Note\n",
+        )
+        .unwrap();
+        let readme = vault.root.join("README.md");
+
+        assert_eq!(
+            doc_paths(&vault).unwrap(),
+            vec![note.clone()],
+            "the docs-tree id namespace holds the docs tree alone"
+        );
+
+        let listing = doc_listing_paths(&vault).unwrap();
+        assert_eq!(
+            listing,
+            vec![readme, note],
+            "the listing adds the register path, sorted"
+        );
+        assert!(
+            !listing.iter().any(|path| path.ends_with("GONE.md")),
+            "a stale key joins no enumeration: {listing:?}"
+        );
+        fs::remove_dir_all(&vault.root).ok();
     }
 }

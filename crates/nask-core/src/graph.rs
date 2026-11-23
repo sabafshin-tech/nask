@@ -1172,8 +1172,11 @@ pub fn vault_overview(vault: &Vault) -> Result<VaultOverview, GraphError> {
     // scan — one stat walk for the whole overview instead of two.
     let version = cached.staleness.version.clone();
 
-    // Doc counts (canonical doc listing).
-    let doc_report = crate::doc::list_docs(vault, None)
+    // Doc counts (canonical docs-tree listing). A registered file is
+    // served by the listings but is not a docs-tree document, so the
+    // totals stay on the docs tree until the payload reports them by
+    // source.
+    let doc_report = crate::doc::list_docs_tree(vault, None)
         .map_err(|error| GraphError::Io(std::io::Error::other(error.to_string())))?;
     let mut type_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
