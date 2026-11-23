@@ -33,7 +33,8 @@ pub struct DocSummary {
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
     pub title: String,
-    /// Frontmatter `status`, when present.
+    /// The doc's status: frontmatter `status`, absent for a register
+    /// entry, whose entry carries none.
     pub status: Option<String>,
     /// The artifact findings of the created doc, as bounded structured
     /// warnings (the cheap set: schema, conformance, and markdown
@@ -77,7 +78,8 @@ pub struct DocDetail {
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
     pub title: String,
-    /// Frontmatter `status`, when present.
+    /// The doc's status: frontmatter `status`, absent for a register
+    /// entry, whose entry carries none.
     pub status: Option<String>,
     /// The markdown body (everything after the frontmatter block).
     pub body: String,

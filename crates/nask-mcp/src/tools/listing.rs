@@ -62,13 +62,18 @@ impl NaskServer {
                                 .map_err(crate::tools::ToolError::rejection)?;
                         }
                         let window = args.window();
-                        let report = doc::list_docs(&vault, args.doc_type.as_deref())
-                            .map_err(crate::tools::ToolError::rejection)?;
+                        let register = doc::DocRegister::load(&vault);
+                        let report = doc::list_docs_with_register(
+                            &vault,
+                            &register,
+                            args.doc_type.as_deref(),
+                        )
+                        .map_err(crate::tools::ToolError::rejection)?;
                         let docs = unified::paginate(report.docs, window.0, window.1)
                             // List failures ride the ONE envelope.
                             .map_err(crate::tools::ToolError::rejection)?
                             .iter()
-                            .map(|doc| summarize_doc(&vault, doc))
+                            .map(|doc| summarize_doc(&register, doc))
                             .collect();
                         Ok(ListResult::Doc {
                             docs,

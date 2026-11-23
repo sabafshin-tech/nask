@@ -847,8 +847,27 @@ pub fn validate_doc_type(vault: &Vault, doc_type: &str) -> Result<(), DocError> 
 /// [`DocError::Io`] when the docs directory walk itself fails; per-file
 /// read and parse failures never abort the listing.
 pub fn list_docs(vault: &Vault, doc_type: Option<&str>) -> Result<DocListReport, DocError> {
-    let paths = doc_listing_paths(vault)?;
-    list_docs_at(vault, &paths, doc_type)
+    let register = DocRegister::load(vault);
+    list_docs_with_register(vault, &register, doc_type)
+}
+
+/// The listing over a register the caller already loaded.
+///
+/// A caller that builds its own rows from the same documents passes the
+/// register here instead of loading a second copy, so one listing surface —
+/// enumeration, classification, type filter and rows — reads and parses
+/// `nask.yaml` once.
+///
+/// # Errors
+///
+/// Same as [`list_docs`].
+pub fn list_docs_with_register(
+    vault: &Vault,
+    register: &DocRegister,
+    doc_type: Option<&str>,
+) -> Result<DocListReport, DocError> {
+    let paths = doc_listing_paths(vault, register)?;
+    list_docs_at(vault, &paths, doc_type, register)
 }
 
 /// The docs-tree listing: the same classification over the docs-tree id
@@ -856,20 +875,24 @@ pub fn list_docs(vault: &Vault, doc_type: Option<&str>) -> Result<DocListReport,
 ///
 /// The vault overview counts the docs tree, so its totals read this
 /// listing; a registered file is served by [`list_docs`] but is not a
-/// docs-tree document, and no total moves without its own breakdown.
+/// docs-tree document, and no total moves without its own breakdown. A
+/// register key cannot sit under the docs root — the loader refuses the
+/// overlap — so this listing consults no register.
 pub(crate) fn list_docs_tree(
     vault: &Vault,
     doc_type: Option<&str>,
 ) -> Result<DocListReport, DocError> {
     let paths = doc_paths(vault)?;
-    list_docs_at(vault, &paths, doc_type)
+    list_docs_at(vault, &paths, doc_type, &DocRegister::default())
 }
 
-/// Classify one enumeration into a [`DocListReport`].
+/// Classify one enumeration into a [`DocListReport`], answering the
+/// register's questions from `register`.
 fn list_docs_at(
     vault: &Vault,
     paths: &[PathBuf],
     doc_type: Option<&str>,
+    register: &DocRegister,
 ) -> Result<DocListReport, DocError> {
     let schema = load_schema(vault)?;
     let mut report = DocListReport::default();
@@ -888,11 +911,10 @@ fn list_docs_at(
         // nask doc and must never surface as a typed doc with a blank id.
         // Only the rendering hides unimported entries when a type filter
         // is active.
-        let registered = matches!(
-            crate::target::register_membership(vault, path),
-            crate::target::RegisterMembership::Registered
-        );
-        if !registered && let Ok(Some(reason)) = nask_doc_problem(&schema, path) {
+        let declared = register.declared_type(path);
+        if declared.is_none()
+            && let Ok(Some(reason)) = nask_doc_problem(&schema, path)
+        {
             if doc_type.is_none() {
                 report.unimported.push(UnimportedDoc {
                     title: first_heading(&doc.doc.body).unwrap_or_else(|| {
@@ -908,7 +930,9 @@ fn list_docs_at(
             }
             continue;
         }
-        if doc_type.is_some_and(|wanted| reported_type(vault, &doc) != wanted) {
+        if doc_type.is_some_and(|wanted| {
+            reported_type_from(declared, doc.field_str("type").as_deref()) != wanted
+        }) {
             continue;
         }
         report.docs.push(doc);
@@ -3679,7 +3703,24 @@ pub fn reported_type(vault: &Vault, doc: &Doc) -> String {
 /// document is the target path and the text they are about to produce.
 #[must_use]
 pub fn reported_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>) -> String {
-    named_type_at(vault, path, frontmatter_type).unwrap_or_else(|| "doc".to_string())
+    reported_type_from(
+        crate::config::registered_declared_type(vault, path).as_deref(),
+        frontmatter_type,
+    )
+}
+
+/// The type a read surface reports for a document whose register answer the
+/// caller already holds: `declared` when the register names a type, else
+/// the frontmatter one, falling back to `doc`.
+#[must_use]
+fn reported_type_from(declared: Option<&str>, frontmatter_type: Option<&str>) -> String {
+    named_type_from(declared, frontmatter_type).unwrap_or_else(|| "doc".to_string())
+}
+
+/// The declared type when either source names one: the register's for a
+/// registered file, else the frontmatter one.
+fn named_type_from(declared: Option<&str>, frontmatter_type: Option<&str>) -> Option<String> {
+    declared.or(frontmatter_type).map(str::to_string)
 }
 
 /// The doc type named for the document at `path`, when the payload
@@ -3689,8 +3730,10 @@ pub fn reported_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&st
 /// the surfaces whose type field is absent rather than `doc`.
 #[must_use]
 pub fn named_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>) -> Option<String> {
-    crate::config::registered_declared_type(vault, path)
-        .or_else(|| frontmatter_type.map(str::to_string))
+    named_type_from(
+        crate::config::registered_declared_type(vault, path).as_deref(),
+        frontmatter_type,
+    )
 }
 
 /// The identity a read surface reports for a document it has read: none
@@ -3698,9 +3741,37 @@ pub fn named_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>)
 /// file's own frontmatter is not — and the frontmatter `id` otherwise.
 #[must_use]
 pub fn reported_id(vault: &Vault, doc: &Doc) -> Option<String> {
-    match crate::target::register_membership(vault, &doc.path) {
-        crate::target::RegisterMembership::Registered => None,
-        crate::target::RegisterMembership::Unregistered => doc.field_str("id"),
+    reported_id_from(
+        matches!(
+            crate::target::register_membership(vault, &doc.path),
+            crate::target::RegisterMembership::Registered
+        ),
+        doc,
+    )
+}
+
+/// The identity a read surface reports for a document whose register
+/// membership the caller already holds: none for a registered file — the
+/// register entry is its identity, and the file's own frontmatter is not —
+/// and the frontmatter `id` otherwise.
+fn reported_id_from(registered: bool, doc: &Doc) -> Option<String> {
+    if registered {
+        None
+    } else {
+        doc.field_str("id")
+    }
+}
+
+/// The status a read surface reports for a document whose register
+/// membership the caller already holds: none for a registered file — the
+/// register entry carries no status — and the frontmatter `status`
+/// otherwise.
+#[must_use]
+pub fn reported_status(registered: bool, doc: &Doc) -> Option<String> {
+    if registered {
+        None
+    } else {
+        doc.field_str("status")
     }
 }
 
@@ -4056,25 +4127,85 @@ fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
 }
 
-/// The listing enumeration: the docs-tree paths plus every resolvable
-/// register entry.
+/// The listing enumeration: the docs-tree paths plus the resolvable
+/// register entries the snapshot holds.
 ///
-/// The register paths come back canonical, so each is re-expressed in the
-/// vault's own spelling before joining the walk's paths: one listing never
-/// carries two spellings of the same vault, and `path` output stays stable
-/// under a symlinked vault root. The union is sorted and de-duplicated, so
-/// the listing — and an unimported or error entry's position in it — is
-/// deterministic and one target never appears twice.
-fn doc_listing_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
+/// The snapshot's paths already carry the vault's own spelling: one
+/// listing never carries two spellings of the same vault, and `path`
+/// output stays stable under a symlinked vault root. The union is sorted
+/// and de-duplicated, so the listing — and an unimported or error entry's
+/// position in it — is deterministic and one target never appears twice.
+fn doc_listing_paths(vault: &Vault, register: &DocRegister) -> Result<Vec<PathBuf>, DocError> {
     let mut paths = doc_paths(vault)?;
-    paths.extend(
-        crate::target::resolvable_register_paths(vault)
-            .iter()
-            .map(|path| in_vault_spelling(vault, path)),
-    );
+    paths.extend(register.paths().map(Path::to_path_buf));
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+/// The register as one listing reads it: the declared type of every
+/// resolvable entry, keyed by the path the vault's listing enumerates.
+///
+/// A listing loads this once and answers membership, the declared type and
+/// the row's id, type and status from it, so `nask.yaml` is read and parsed
+/// once per listing rather than once per document. The per-target helpers
+/// ([`reported_id`], [`reported_type`], [`reported_status`]) answer the same
+/// questions for a caller that holds one target instead of a corpus.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocRegister {
+    declared: std::collections::BTreeMap<PathBuf, String>,
+}
+
+impl DocRegister {
+    /// Read the vault's register once, in the vault's own path spelling.
+    #[must_use]
+    pub fn load(vault: &Vault) -> Self {
+        let declared = crate::target::resolvable_register_entries(vault)
+            .into_iter()
+            .map(|(path, declared)| (in_vault_spelling(vault, &path), declared))
+            .collect();
+        Self { declared }
+    }
+
+    /// The declared type of the entry that names `path`, when the register
+    /// declares the path.
+    #[must_use]
+    pub fn declared_type(&self, path: &Path) -> Option<&str> {
+        self.declared.get(path).map(String::as_str)
+    }
+
+    /// Whether the register declares `path`.
+    #[must_use]
+    pub fn is_registered(&self, path: &Path) -> bool {
+        self.declared.contains_key(path)
+    }
+
+    /// The register's contribution to a listing: its paths in the vault's
+    /// own spelling, ascending.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.declared.keys().map(PathBuf::as_path)
+    }
+
+    /// The identity a listing reports for `doc`.
+    #[must_use]
+    pub fn reported_id(&self, doc: &Doc) -> Option<String> {
+        reported_id_from(self.is_registered(&doc.path), doc)
+    }
+
+    /// The type a listing reports for `doc`.
+    #[must_use]
+    pub fn reported_type(&self, doc: &Doc) -> String {
+        reported_type_from(
+            self.declared_type(&doc.path),
+            doc.field_str("type").as_deref(),
+        )
+    }
+
+    /// The status a listing reports for `doc`.
+    #[must_use]
+    pub fn reported_status(&self, doc: &Doc) -> Option<String> {
+        reported_status(self.is_registered(&doc.path), doc)
+    }
 }
 
 /// Whether another document under the docs tree already claims `id`.
@@ -5201,8 +5332,12 @@ mod listing_paths_tests {
         clippy::unwrap_used,
         reason = "tests exercise failure paths and unwrap freely"
     )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
 
-    use super::{doc_listing_paths, doc_paths};
+    use super::{DocRegister, doc_listing_paths, doc_paths};
     use crate::vault::Vault;
     use std::fs;
 
@@ -5222,6 +5357,142 @@ mod listing_paths_tests {
         config.push_str("managed_paths:\n  README.md: raw\n  GONE.md: raw\n");
         fs::write(&config_path, config).unwrap();
         vault
+    }
+
+    /// The register is a per-corpus input, so one listing reads it once:
+    /// the document count changes how many files the listing parses, never
+    /// how often it consults `nask.yaml`. The docs-tree listing does not
+    /// consult the register at all — a register key cannot sit under the
+    /// docs root.
+    #[test]
+    fn a_listing_reads_the_register_once() {
+        let vault = registered_vault("listing-reads");
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        for index in 0..8 {
+            fs::write(
+                vault.docs_dir().join(format!("note-{index}.md")),
+                format!(
+                    "---\nid: NASK-rd{index:04}\ntype: doc\ntitle: Note {index}\n\
+                     created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+                     # Note {index}\n\nBody.\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let before = crate::config::config_read_count();
+        let report = super::list_docs(&vault, Some("doc")).unwrap();
+        assert_eq!(report.docs.len(), 8, "the fixtures are nask docs");
+        assert_eq!(
+            crate::config::config_read_count() - before,
+            1,
+            "one listing reads the register once, whatever its document count"
+        );
+
+        // Twice the corpus, the same one register read.
+        for index in 8..16 {
+            fs::write(
+                vault.docs_dir().join(format!("note-{index}.md")),
+                format!(
+                    "---\nid: NASK-rd{index:04}\ntype: doc\ntitle: Note {index}\n\
+                     created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+                     # Note {index}\n\nBody.\n"
+                ),
+            )
+            .unwrap();
+        }
+        let before = crate::config::config_read_count();
+        let report = super::list_docs(&vault, Some("doc")).unwrap();
+        assert_eq!(report.docs.len(), 16, "the second batch is listed too");
+        assert_eq!(
+            crate::config::config_read_count() - before,
+            1,
+            "the count does not follow the document count"
+        );
+
+        let before = crate::config::config_read_count();
+        let _ = super::list_docs_tree(&vault, None).unwrap();
+        assert_eq!(
+            crate::config::config_read_count() - before,
+            0,
+            "the docs-tree listing consults no register"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The rows a transport builds answer from the snapshot the listing
+    /// used: the row's id, type and status cost no config read per
+    /// document, and the snapshot agrees with the per-target helpers on
+    /// every row.
+    #[test]
+    fn the_listing_rows_answer_from_the_loaded_snapshot() {
+        let vault = registered_vault("listing-row-reads");
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        for index in 0..6 {
+            fs::write(
+                vault.docs_dir().join(format!("note-{index}.md")),
+                format!(
+                    "---\nid: NASK-rr{index:04}\ntype: doc\ntitle: Note {index}\nstatus: draft\n\
+                     created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+                     # Note {index}\n\nBody.\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let register = super::DocRegister::load(&vault);
+        let report = super::list_docs_with_register(&vault, &register, None).unwrap();
+        assert_eq!(report.docs.len(), 7, "six docs-tree docs and the entry");
+
+        // One answer, whether it comes from the snapshot or a single-target
+        // helper.
+        for doc in &report.docs {
+            assert_eq!(
+                register.reported_type(doc),
+                super::reported_type(&vault, doc),
+                "the snapshot reports the type the per-target helper does"
+            );
+            assert_eq!(
+                register.reported_id(doc),
+                super::reported_id(&vault, doc),
+                "the snapshot reports the identity the per-target helper does"
+            );
+        }
+        let entry = report
+            .docs
+            .iter()
+            .find(|doc| register.is_registered(&doc.path))
+            .expect("the register entry lists");
+        assert_eq!(
+            register.reported_id(entry),
+            None,
+            "the entry is the identity"
+        );
+        assert_eq!(register.reported_type(entry), "raw");
+        assert_eq!(register.reported_status(entry), None, "no entry, no status");
+        let tree = report
+            .docs
+            .iter()
+            .find(|doc| !register.is_registered(&doc.path))
+            .expect("a docs-tree doc lists");
+        assert_eq!(
+            register.reported_status(tree).as_deref(),
+            Some("draft"),
+            "a docs-tree row keeps its status"
+        );
+
+        let before = crate::config::config_read_count();
+        for doc in &report.docs {
+            let _ = register.reported_id(doc);
+            let _ = register.reported_type(doc);
+            let _ = register.reported_status(doc);
+        }
+        assert_eq!(
+            crate::config::config_read_count() - before,
+            0,
+            "the rows answer from the snapshot, not from the config file"
+        );
+        fs::remove_dir_all(&vault.root).ok();
     }
 
     #[test]
@@ -5244,7 +5515,15 @@ mod listing_paths_tests {
             "the docs-tree id namespace holds the docs tree alone"
         );
 
-        let listing = doc_listing_paths(&vault).unwrap();
+        let register = DocRegister::load(&vault);
+        assert!(register.is_registered(&readme), "the entry is a member");
+        assert_eq!(register.declared_type(&readme), Some("raw"));
+        assert!(
+            register.declared_type(&note).is_none(),
+            "a docs-tree doc is not a member"
+        );
+
+        let listing = doc_listing_paths(&vault, &register).unwrap();
         assert_eq!(
             listing,
             vec![readme, note],

@@ -4234,15 +4234,15 @@ fn print_json<T: serde::Serialize>(value: &T) {
 /// The MCP `DocSummary` shape: id, path, the reported type and status —
 /// the title is the display title (frontmatter → first H1 → stem), so
 /// a title-less doc never renders an empty title in `doc list --json`,
-/// and a registered file reports the entry's declared type rather than
-/// the `doc` fallback.
-fn doc_summary(vault: &Vault, doc: &doc::Doc) -> DocSummary {
+/// and a registered file reports the entry's declared type and carries no
+/// id or status of the file's own.
+fn doc_summary(register: &doc::DocRegister, doc: &doc::Doc) -> DocSummary {
     DocSummary {
-        id: doc::reported_id(vault, doc).unwrap_or_default(),
+        id: register.reported_id(doc).unwrap_or_default(),
         path: doc.path.display().to_string(),
-        doc_type: doc::reported_type(vault, doc),
+        doc_type: register.reported_type(doc),
         title: doc::display_title(doc),
-        status: doc.field_str("status"),
+        status: register.reported_status(doc),
         // The CLI surfaces artifact findings on stderr after writes
         // (`warn_lint_findings`); list/show summaries stay
         // lint-free.
@@ -4262,8 +4262,9 @@ fn doc_summary(vault: &Vault, doc: &doc::Doc) -> DocSummary {
 ///
 /// A register entry is served the way `read` serves it: its authored
 /// `## Comments` heading is ordinary content and never a parsed thread,
-/// its id is absent, the type is the entry's declared one, and `source`
-/// reports the register — the same report the `read` `meta` view serves.
+/// its id and status are absent, the type is the entry's declared one, and
+/// `source` reports the register — the same report the `read` `meta` view
+/// serves.
 fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
     let registered =
         target::context_for_path(vault, target::TargetKind::ImportedDoc, &doc.path).is_registered();
@@ -4272,7 +4273,7 @@ fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
         path: doc.path.display().to_string(),
         doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),
-        status: doc.field_str("status"),
+        status: doc::reported_status(registered, doc),
         body: doc.doc.body.clone(),
         comments: if registered {
             Vec::new()
@@ -4362,12 +4363,13 @@ fn issue_detail(
 
 /// The JSON body of `doc list --json`.
 fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
-    let report = doc::list_docs(vault, doc_type)?;
+    let register = doc::DocRegister::load(vault);
+    let report = doc::list_docs_with_register(vault, &register, doc_type)?;
     print_json(&DocListResult {
         docs: report
             .docs
             .iter()
-            .map(|doc| doc_summary(vault, doc))
+            .map(|doc| doc_summary(&register, doc))
             .collect(),
         unimported: report
             .unimported
@@ -4965,7 +4967,8 @@ fn validate_file(vault: &Vault, schema: &DocSchema, path: &Path) -> Result<(), S
 }
 
 fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
-    let report = doc::list_docs(vault, doc_type)?;
+    let register = doc::DocRegister::load(vault);
+    let report = doc::list_docs_with_register(vault, &register, doc_type)?;
     if report.docs.is_empty() && report.unimported.is_empty() {
         match doc_type {
             Some(doc_type) => println!("(no docs of type {doc_type})"),
@@ -4974,7 +4977,7 @@ fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
         return Ok(());
     }
     if !report.docs.is_empty() {
-        print_doc_table(vault, &report.docs);
+        print_doc_table(&register, &report.docs);
     }
     // Unimported docs are list entries (stdout); parse errors are
     // problems (stderr) — neither aborts the listing.
@@ -5016,18 +5019,18 @@ fn print_unimported_table(unimported: &[doc::UnimportedDoc]) {
     }
 }
 
-fn print_doc_table(vault: &Vault, docs: &[Doc]) {
+fn print_doc_table(register: &doc::DocRegister, docs: &[Doc]) {
     let headers = ["ID", "TITLE", "TYPE", "STATUS"];
     let rows: Vec<[String; 4]> = docs
         .iter()
         .map(|n| {
             [
-                n.field_str("id").unwrap_or_default(),
+                register.reported_id(n).unwrap_or_default(),
                 // The display title (frontmatter → H1 → stem), matching
                 // the graph/index fallback order.
                 doc::display_title(n),
-                doc::reported_type(vault, n),
-                n.field_str("status").unwrap_or_default(),
+                register.reported_type(n),
+                register.reported_status(n).unwrap_or_default(),
             ]
         })
         .collect();

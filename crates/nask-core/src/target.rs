@@ -1138,26 +1138,44 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
     }
 }
 
-/// The register's resolvable keys as canonical file paths, in register
-/// order — the enumeration the resolver's stem tier and the doc listings
-/// share.
+/// The register's resolvable entries as canonical file paths paired with
+/// the declared type each names, in register order — the enumeration the
+/// resolver's stem tier and the doc listings share.
 ///
 /// A key is resolvable when its file exists, is a regular file and has no
 /// symlinked component below the canonical vault root; a stale key joins no
 /// candidate set and is reported by the loader instead. Order is the
-/// register's own, so a caller that lists or counts these paths is
+/// register's own, so a caller that lists or counts these entries is
 /// deterministic.
+///
+/// The register is read and parsed once for the whole enumeration: a
+/// caller that classifies or reports many documents takes this snapshot
+/// rather than asking about each path in turn.
 #[must_use]
-pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
+pub fn resolvable_register_entries(vault: &Vault) -> Vec<(PathBuf, String)> {
     let text = crate::config::read_text(vault).unwrap_or_default();
     let register = crate::config::managed_paths_register(&text);
     let root = crate::vault::comparison_form(&vault.root);
     register
-        .keys()
-        .filter(|key| crate::config::key_is_resolvable(vault, key))
-        .filter_map(|key| fs::canonicalize(vault.root.join(key)).ok())
-        .map(|path| normalize_verbatim(&path))
-        .filter(|path| path.starts_with(&root))
+        .entries()
+        .iter()
+        .filter(|entry| crate::config::key_is_resolvable(vault, &entry.key))
+        .filter_map(|entry| {
+            fs::canonicalize(vault.root.join(&entry.key))
+                .ok()
+                .map(|path| (normalize_verbatim(&path), entry.declared_type.clone()))
+        })
+        .filter(|(path, _)| path.starts_with(&root))
+        .collect()
+}
+
+/// The register's resolvable keys as canonical file paths, in register
+/// order — [`resolvable_register_entries`] without the declared types.
+#[must_use]
+pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
+    resolvable_register_entries(vault)
+        .into_iter()
+        .map(|(path, _)| path)
         .collect()
 }
 

@@ -52,7 +52,7 @@ impl NaskServer {
         )
         // ONE envelope on the issue/doc mutation family.
         .map_err(crate::tools::ToolError::rejection)?;
-        let mut summary = summarize_doc(&self.vault, &doc);
+        let mut summary = summarize_doc(&doc::DocRegister::load(&self.vault), &doc);
         // The produced artifact's findings ride the payload as bounded
         // structured warnings — the cheap set (schema, conformance,
         // markdown rules), so the agent sees what still needs filling
@@ -1200,21 +1200,20 @@ pub struct DocImportArgs {
     pub expect_version: Option<String>,
 }
 
-/// Summarize a doc. The warning companions start empty; callers that
-/// write a file populate them from the produced artifact
-/// ([`crate::tools::file_warnings`]). The type is the reported type (the
-/// register entry's declared type for a registered file, else the
-/// frontmatter one) and the title is the display title (frontmatter →
-/// first H1 → stem), so the `list` tool's doc arm renders neither an
-/// empty title for a title-less doc nor a type the listing did not filter
-/// on.
-pub(crate) fn summarize_doc(vault: &nask_core::vault::Vault, doc: &doc::Doc) -> DocSummary {
+/// Summarize a doc from the register snapshot the listing loaded. The
+/// warning companions start empty; callers that write a file populate them
+/// from the produced artifact ([`crate::tools::file_warnings`]). The id,
+/// type and status are the register's answers for the document, and the
+/// title is the display title (frontmatter → first H1 → stem), so the
+/// `list` tool's doc arm renders neither an empty title for a title-less
+/// doc nor an id, type or status the register denies.
+pub(crate) fn summarize_doc(register: &doc::DocRegister, doc: &doc::Doc) -> DocSummary {
     DocSummary {
-        id: doc::reported_id(vault, doc).unwrap_or_default(),
+        id: register.reported_id(doc).unwrap_or_default(),
         path: doc.path.display().to_string(),
-        doc_type: doc::reported_type(vault, doc),
+        doc_type: register.reported_type(doc),
         title: doc::display_title(doc),
-        status: doc.field_str("status"),
+        status: register.reported_status(doc),
         warnings: Vec::new(),
         warnings_count: 0,
         warnings_truncated: false,

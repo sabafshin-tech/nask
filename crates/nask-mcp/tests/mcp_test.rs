@@ -2051,10 +2051,11 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     let vault = Vault::init(&root, "TEST")?;
     fs::write(vault.root.join("README.md"), "# Readme\n\nAuthored body.\n")?;
     // A second entry carrying a stale block: the register owns the file's
-    // identity, so the block's id and type reach no listing row.
+    // identity and metadata, so the block's id, type and status reach no
+    // listing row.
     fs::write(
         vault.root.join("GUIDE.md"),
-        "---\nid: TEST-stale01\ntype: adr\ntitle: Stale Title\n\
+        "---\nid: TEST-stale01\ntype: adr\ntitle: Stale Title\nstatus: published\n\
          created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
          # Guide\n\nAuthored body.\n",
     )?;
@@ -2119,6 +2120,10 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
         "the entry's declared type decides, not the block's: {list_json}"
     );
     assert!(
+        stale["status"].is_null(),
+        "the block's status reaches no listing row: {list_json}"
+    );
+    assert!(
         list_json["unimported"].as_array().is_none_or(Vec::is_empty),
         "a registered file is never unimported: {list_json}"
     );
@@ -2155,6 +2160,34 @@ async fn list_kind_doc_serves_a_registered_file_with_its_declared_type() -> anyh
     assert_eq!(meta["source"], "register", "{meta}");
     assert_eq!(meta["path"], entry["path"], "{meta}");
     assert_eq!(meta["doc_type"], "raw", "{meta}");
+    assert!(
+        meta["status"].is_null(),
+        "the meta view reports no status: {meta}"
+    );
+
+    // The same name on the stale-block entry: the meta view and the
+    // listing row agree on an absent status.
+    let stale_meta = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": "GUIDE", "view": "meta"}))),
+        )
+        .await?;
+    assert!(
+        !stale_meta.is_error.unwrap_or(false),
+        "{}",
+        first_text(&stale_meta)
+    );
+    let stale_meta_json = stale_meta.structured_content.expect("structured content");
+    assert_eq!(stale_meta_json["source"], "register", "{stale_meta_json}");
+    assert!(
+        stale_meta_json["status"].is_null(),
+        "the meta view reports no status: {stale_meta_json}"
+    );
+    assert_eq!(
+        stale["status"], stale_meta_json["status"],
+        "the row and the meta view report the same status: {stale_meta_json}"
+    );
 
     teardown(server_handle, client).await;
     Ok(())
