@@ -976,7 +976,7 @@ fn markdown_view(
             let content = doc.doc.to_markdown();
             let version = crate::edit_batch::version_for(&content);
             Ok(ReadMarkdownResult {
-                id: doc.field_str("id"),
+                id: crate::doc::reported_id(vault, &doc),
                 version,
                 content,
             })
@@ -1551,13 +1551,15 @@ pub enum ReadViewResult {
 pub struct ReadMapResult {
     /// Every structural section, in document order.
     pub map: Vec<SectionMapEntry>,
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Frontmatter `status`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1575,13 +1577,15 @@ pub struct ReadMapResult {
 pub struct ReadSliceResult {
     /// The canonical section map (the slice resolves from it).
     pub map: Vec<SectionMapEntry>,
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Frontmatter `status`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1610,8 +1614,9 @@ pub struct ReadSliceResult {
 /// construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReadMarkdownResult {
-    /// The target's frontmatter/issue id, when it has one; absent for
-    /// plain Markdown.
+    /// The target's identity: the frontmatter/issue id when it has one;
+    /// absent for a register entry, whose register key is its identity,
+    /// and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// SHA-256 version token — the hash of `content` (the version
@@ -1627,8 +1632,9 @@ pub struct ReadMarkdownResult {
 /// canonical version token — the constant-cost bare fetch, no body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReadVersionResult {
-    /// The target's frontmatter/issue id, when it has one; absent for
-    /// plain Markdown.
+    /// The target's identity: the frontmatter/issue id when it has one;
+    /// absent for a register entry, whose register key is its identity,
+    /// and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// SHA-256 version token of the target's current canonical text —
@@ -1722,7 +1728,8 @@ pub struct DocFrontmatterEntry {
 /// Markdown).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocSectionResult {
-    /// The target's id; absent for plain Markdown.
+    /// The target's id; absent for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The section markdown (heading + content, children included).
@@ -1736,7 +1743,8 @@ pub struct DocSectionResult {
 /// read by the shared table scanner over the target's canonical text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct DocTableResult {
-    /// The target's id; absent for plain Markdown.
+    /// The target's id; absent for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Header cells of the first table in the section.
@@ -2461,7 +2469,8 @@ fn issue_frontmatter_fields(text: &str) -> Result<Vec<DocFrontmatterEntry>, Read
 /// resolution shared by `section` and `table` (the three-way match
 /// `markdown_view` already uses), never a per-kind copy.
 struct CanonicalText {
-    /// The target's id; `None` for plain Markdown.
+    /// The target's id; `None` for a register entry, whose register key is
+    /// its identity, and for plain Markdown.
     id: Option<String>,
     /// The canonical text the heading path addresses.
     text: String,
@@ -2480,7 +2489,7 @@ fn canonical_text(
         TargetKind::ImportedDoc => {
             let doc = crate::doc::read_doc_at(target.path())?;
             Ok(CanonicalText {
-                id: doc.field_str("id"),
+                id: crate::doc::reported_id(vault, &doc),
                 text: doc.doc.body.clone(),
                 version: doc.version(),
             })

@@ -76,6 +76,11 @@ pub struct Snapshot {
     sections: Vec<SnapshotSection>,
     protected_ranges: Vec<ProtectedRange>,
     frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
+    /// The doc type the read surface serves for this target: the register
+    /// entry's declared type for a registered file, else the frontmatter
+    /// `type`. Resolved when the snapshot is built, so every read of it
+    /// attributes the same type.
+    named_type: Option<String>,
 }
 
 impl Snapshot {
@@ -84,7 +89,9 @@ impl Snapshot {
     /// This constructor is useful for callers that already hold source bytes
     /// and have no vault to consult. It answers with an unregistered
     /// context because it cannot read the register; use [`Snapshot::read`]
-    /// when the target's register membership is in hand.
+    /// when the target's register membership is in hand. The doc type it
+    /// serves is therefore the text's own frontmatter `type` — without the
+    /// vault a register entry's declared type is unknown.
     /// For an archived issue, `text` is the issue's markdown form (the
     /// record rendered as an issue document); the target's path stays the
     /// archive JSONL path.
@@ -99,7 +106,14 @@ impl Snapshot {
         let protected_ranges = crate::target::protected_ranges(text, context)
             .map_err(|error| SnapshotError::Source(error.to_string()))?;
         let frontmatter_classes = static_frontmatter_classes(text, target.kind())?;
-        Self::build(target, context, text, protected_ranges, frontmatter_classes)
+        Self::build(
+            target,
+            context,
+            text,
+            protected_ranges,
+            frontmatter_classes,
+            frontmatter_str(text, "type"),
+        )
     }
 
     /// Read a target from disk and build its versioned snapshot.
@@ -151,12 +165,18 @@ impl Snapshot {
             crate::target::protected_ranges_in(vault, &safe_target, context, &text)
                 .map_err(|error| SnapshotError::Source(error.to_string()))?;
         let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)?;
+        let named_type = crate::doc::named_type_at(
+            vault,
+            safe_target.path(),
+            frontmatter_str(&text, "type").as_deref(),
+        );
         Self::build(
             safe_target,
             context,
             &text,
             protected_ranges,
             frontmatter_classes,
+            named_type,
         )
     }
 
@@ -316,6 +336,7 @@ impl Snapshot {
         text: &str,
         protected_ranges: Vec<ProtectedRange>,
         frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
+        named_type: Option<String>,
     ) -> Result<Self, SnapshotError> {
         let body_start = parse::parse_frontmatter(text)
             .map_err(|error| SnapshotError::Source(error.to_string()))?
@@ -368,6 +389,7 @@ impl Snapshot {
             sections,
             protected_ranges,
             frontmatter_classes,
+            named_type,
         })
     }
 
@@ -497,7 +519,7 @@ impl Snapshot {
         Ok(NumberedRead {
             id: self.identifier().map(str::to_string),
             path: self.path().to_path_buf(),
-            doc_type: frontmatter_str(&self.text, "type"),
+            doc_type: self.named_type.clone(),
             title: read_title(&self.text, self.path()),
             // The entity's status rides the payload
             // (issues always carry one; docs when present) — inferring
@@ -788,11 +810,13 @@ const fn managed_section_title(section: crate::target::ManagedSection) -> &'stat
 /// The numbered read surface of a [`Snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct NumberedRead {
-    /// The target's frontmatter id, when it has one.
+    /// The target's identity: the frontmatter id when it has one; absent
+    /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
     /// Absolute path of the target file.
     pub path: PathBuf,
-    /// Frontmatter `type`, when present.
+    /// The doc type the target names: the register entry's declared type
+    /// for a registered file, else the frontmatter `type`.
     pub doc_type: Option<String>,
     /// Display title: frontmatter `title`, first body H1, or the file
     /// stem (mirrors `doc::display_title`).
@@ -1524,12 +1548,18 @@ pub fn apply_batch_to_target(
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let frontmatter_classes = frontmatter_classes_for(vault, &safe_target, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
+    let named_type = crate::doc::named_type_at(
+        vault,
+        safe_target.path(),
+        frontmatter_str(&text, "type").as_deref(),
+    );
     let current = Snapshot::build(
         safe_target,
         context,
         &text,
         protected_ranges,
         frontmatter_classes,
+        named_type,
     )
     .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let recovery_target = snapshot.recovery_target();

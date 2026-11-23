@@ -3643,9 +3643,18 @@ pub fn reported_type(vault: &Vault, doc: &Doc) -> String {
 /// document is the target path and the text they are about to produce.
 #[must_use]
 pub fn reported_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>) -> String {
+    named_type_at(vault, path, frontmatter_type).unwrap_or_else(|| "doc".to_string())
+}
+
+/// The doc type named for the document at `path`, when the payload
+/// distinguishes an absent one: the register entry's declared type for a
+/// registered file, else the frontmatter `type` the caller read. `None`
+/// when neither names one. The optional twin of [`reported_type_at`], for
+/// the surfaces whose type field is absent rather than `doc`.
+#[must_use]
+pub fn named_type_at(vault: &Vault, path: &Path, frontmatter_type: Option<&str>) -> Option<String> {
     crate::config::registered_declared_type(vault, path)
         .or_else(|| frontmatter_type.map(str::to_string))
-        .unwrap_or_else(|| "doc".to_string())
 }
 
 /// The identity a read surface reports for a document it has read: none

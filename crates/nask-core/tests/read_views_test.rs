@@ -3408,3 +3408,125 @@ fn a_register_entry_with_a_stale_frontmatter_block_reports_the_entry_identity() 
         );
     }
 }
+
+/// The identity decision holds on every read face, not only the structured
+/// views: a registered file that still carries an `id:` and a differing
+/// `type:` reports no id and the declared type on the cooked (`markdown`,
+/// `version`), section (`section`, `table`) and traversal (`full`, `map`,
+/// `slice`) views. A managed docs-tree doc reports its own id and type on
+/// the same faces.
+#[test]
+fn every_read_view_attributes_the_register_entry_not_the_stale_block() {
+    let vault = temp_vault("register-all-views");
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: \"NASK-fm0001\"\ntype: \"adr\"\ntitle: \"Readme\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Readme\n\nAuthored body.\n\n## Details\n\nProse.\n\n\
+         ## Data\n\n| Name | Qty |\n| --- | --- |\n| alpha | 1 |\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+    let managed_id = "NASK-mng001".to_string();
+    write_doc(
+        &vault,
+        "docs/managed.md",
+        "---\nid: NASK-mng001\ntype: doc\ntitle: Managed\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Managed\n\n## Details\n\nProse.\n\n\
+         ## Data\n\n| Name | Qty |\n| --- | --- |\n| alpha | 1 |\n",
+    );
+
+    let registered = read_face_identities(&vault, "README");
+    assert_eq!(
+        registered.len(),
+        7,
+        "every read face is covered: {registered:?}"
+    );
+    let wrong: Vec<_> = registered
+        .iter()
+        .filter(|(face, id, doc_type)| {
+            id.is_some()
+                || matches!(face.as_str(), "full" | "map" | "slice")
+                    && doc_type.as_deref() != Some("raw")
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "every face attributes the register entry (no id, declared type): {wrong:?}"
+    );
+
+    let managed_faces = read_face_identities(&vault, &managed_id);
+    let wrong: Vec<_> = managed_faces
+        .iter()
+        .filter(|(face, id, doc_type)| {
+            id.as_deref() != Some(managed_id.as_str())
+                || matches!(face.as_str(), "full" | "map" | "slice")
+                    && doc_type.as_deref() != Some("doc")
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "a managed doc keeps its own id and type on every face: {wrong:?}"
+    );
+}
+
+/// One `(face, id, doc_type)` row per read view that carries identity:
+/// `markdown`, `version`, `full`, `map`, `section`, `table` and `slice`.
+/// The managed fixture carries a `## Details` section and a `## Data`
+/// table, so the section-scoped faces resolve.
+fn read_face_identities(
+    vault: &Vault,
+    reference: &str,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    use nask_core::unified::ReadViewResult;
+    let section = |name: &str| ReadViewOptions {
+        section: vec![name.to_string()],
+        ..ReadViewOptions::default()
+    };
+    // `full` and `slice` serve the repeated-read stub once a body has been
+    // read in this process; `refresh` keeps the pin on the payload shape.
+    let fresh = || ReadViewOptions {
+        refresh: true,
+        ..ReadViewOptions::default()
+    };
+    [
+        ("markdown", ReadView::Markdown, ReadViewOptions::default()),
+        ("version", ReadView::Version, ReadViewOptions::default()),
+        ("full", ReadView::Full, fresh()),
+        ("map", ReadView::Map, ReadViewOptions::default()),
+        ("section", ReadView::Section, section("Details")),
+        ("table", ReadView::Table, section("Data")),
+        (
+            "slice",
+            ReadView::Slice,
+            ReadViewOptions {
+                refresh: true,
+                ..section("Details")
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(face, view, options)| {
+        let (id, doc_type) = match read_view(vault, reference, view, &options)
+            .unwrap_or_else(|error| panic!("`{face}` serves the target: {error}"))
+        {
+            ReadViewResult::Markdown(markdown) => (markdown.id, None),
+            ReadViewResult::Version(version) => (version.id, None),
+            ReadViewResult::Full(full) => (full.read.id, full.read.doc_type),
+            ReadViewResult::Map(map) => (map.id, map.doc_type),
+            ReadViewResult::Slice(slice) => (slice.id, slice.doc_type),
+            ReadViewResult::Section(section) => (section.id, None),
+            ReadViewResult::Table(table) => (table.id, None),
+            other => panic!("`{face}` served an unexpected payload: {other:?}"),
+        };
+        (face.to_string(), id, doc_type)
+    })
+    .collect()
+}
