@@ -20661,3 +20661,189 @@ async fn comments_tool_expect_version_description_states_the_op_aware_contract()
     teardown(server_handle, client).await;
     Ok(())
 }
+
+/// A hand-written register entry bounds every MCP surface that would write
+/// nask metadata into the repository-authored file: `delete` and `restore`
+/// refuse by name, `doc_import` reports `already_managed`, `comments` serves
+/// an empty thread for `list` and refuses `add`. The bytes never move.
+#[tokio::test]
+async fn registered_file_is_bounded_across_the_mcp_surfaces() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("registered-surfaces"), "TEST")?;
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n## Comments\n\nAuthored prose, not a thread.\n",
+    )?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    fs::write(&config_path, config)?;
+    let before = fs::read(vault.root.join("README.md"))?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let delete = client
+        .call_tool(
+            CallToolRequestParams::new("delete")
+                .with_arguments(args(&json!({"target": "./README.md"}))),
+        )
+        .await?;
+    assert!(delete.is_error.unwrap_or(false), "delete must refuse");
+    assert!(
+        first_text(&delete).contains("registered file"),
+        "delete names the register: {}",
+        first_text(&delete)
+    );
+
+    let restore = client
+        .call_tool(
+            CallToolRequestParams::new("restore")
+                .with_arguments(args(&json!({"target": "README.md"}))),
+        )
+        .await?;
+    assert!(restore.is_error.unwrap_or(false), "restore must refuse");
+    assert!(
+        first_text(&restore).contains("registered file"),
+        "restore names the register: {}",
+        first_text(&restore)
+    );
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["README.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(
+        files[0]["outcome"], "already_managed",
+        "the import reports the register entry: {files:?}"
+    );
+
+    let list = call_comments(&client, json!({"target": "./README.md", "op": "list"})).await?;
+    assert!(!list.is_error.unwrap_or(false), "{}", first_text(&list));
+    let listed = list.structured_content.expect("structured content");
+    assert!(
+        listed["comments"].as_array().is_some_and(Vec::is_empty),
+        "the authored heading is not a thread: {listed}"
+    );
+    assert_eq!(listed["total"].as_u64(), Some(0));
+
+    let add = call_comments(
+        &client,
+        json!({"target": "./README.md", "op": "add", "body": "hello"}),
+    )
+    .await?;
+    assert!(add.is_error.unwrap_or(false), "comment add must refuse");
+    assert!(
+        first_text(&add).contains("registered file"),
+        "comment add names the register: {}",
+        first_text(&add)
+    );
+
+    assert_eq!(
+        fs::read(vault.root.join("README.md"))?,
+        before,
+        "every MCP surface left the file byte-identical"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A register key has no trash record, so `restore` keeps the issue stage
+/// open for the same raw reference: an issue whose id matches the key's
+/// stem restores through the `.md` spelling, while the register entry
+/// itself stays refused by name.
+#[tokio::test]
+async fn restore_serves_a_trashed_issue_behind_a_register_key_spelling() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("restore-register-issue"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Register restore over the wire",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let version = mcp_issue_version(&client, &issue_id).await;
+    let deleted = client
+        .call_tool(
+            CallToolRequestParams::new("delete").with_arguments(args(&json!({
+                "target": issue_id,
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !deleted.is_error.unwrap_or(false),
+        "{}",
+        first_text(&deleted)
+    );
+
+    let key = format!("{issue_id}.md");
+    fs::write(vault.root.join(&key), "# Managed\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config = format!("{config}managed_paths:\n  {key}: raw\n");
+    fs::write(&config_path, config)?;
+    let before = fs::read(vault.root.join(&key))?;
+
+    // The register key spelling names the trashed issue: the doc stage's
+    // register clause is a miss for the combined restore, not a verdict.
+    let restore = client
+        .call_tool(
+            CallToolRequestParams::new("restore").with_arguments(args(&json!({
+                "target": key,
+            }))),
+        )
+        .await?;
+    assert!(
+        !restore.is_error.unwrap_or(false),
+        "restore: {}",
+        first_text(&restore)
+    );
+    let restored = restore.structured_content.expect("restore");
+    assert_eq!(restored["kind"], "issue");
+    assert_eq!(restored["id"], issue_id.as_str());
+
+    // The register entry is still not restorable for its own sake.
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("restore").with_arguments(args(&json!({
+                "target": format!("./{key}"),
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "the register entry is not restorable"
+    );
+    assert!(
+        first_text(&refused).contains("registered file"),
+        "the register clause stands with no trashed namesake: {}",
+        first_text(&refused)
+    );
+    assert_eq!(fs::read(vault.root.join(&key))?, before);
+
+    teardown(server_handle, client).await;
+    Ok(())
+}

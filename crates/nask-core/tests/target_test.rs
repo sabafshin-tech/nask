@@ -20,7 +20,8 @@ use nask_core::schema::SchemaError;
 use nask_core::target::{
     FieldClass, ManagedSection, ProtectedRangeKind, ProtectionContext, RegisterMembership, Target,
     TargetError, TargetKind, classify_field, classify_field_for, classify_section,
-    protected_ranges, protected_ranges_for, resolve, resolve_doc,
+    protected_ranges, protected_ranges_for, register_membership, registered_reference, resolve,
+    resolve_doc,
 };
 use nask_core::vault::Vault;
 
@@ -1712,5 +1713,60 @@ fn a_broken_sibling_does_not_break_an_unrelated_id_lookup() {
         TargetError::WrongKind { found, .. } => assert_eq!(found, TargetKind::LiveIssue),
         other => panic!("expected WrongKind despite the broken sibling, got {other:?}"),
     }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The register membership predicate is public and speaks every spelling
+/// a caller holds: the absolute path a resolved target carries, the
+/// vault-relative key the register writes, and the `./`-qualified form a
+/// command-line path input uses. The relative branch joins the vault root
+/// before the comparison form, so `./README.md` names the same key as
+/// `README.md` instead of a literal `./` key the register never contains.
+#[test]
+fn register_membership_reads_every_spelling_of_one_key() {
+    let vault = temp_vault("register-membership-spellings");
+    fs::write(vault.root.join("README.md"), "# Readme\n\nBody prose.\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    for spelling in [
+        vault.root.join("README.md"),
+        PathBuf::from("README.md"),
+        PathBuf::from("./README.md"),
+        vault.root.join("./README.md"),
+    ] {
+        assert_eq!(
+            register_membership(&vault, &spelling),
+            RegisterMembership::Registered,
+            "`{}` names the register key",
+            spelling.display()
+        );
+    }
+    for spelling in [PathBuf::from("NOTES.md"), PathBuf::from("./NOTES.md")] {
+        assert_eq!(
+            register_membership(&vault, &spelling),
+            RegisterMembership::Unregistered,
+            "`{}` is outside the register",
+            spelling.display()
+        );
+    }
+
+    // A relative input a command holds is the same question: the
+    // reference helper resolves it against the vault root before the key
+    // lookup.
+    assert!(registered_reference(&vault, "README.md"));
+    assert!(registered_reference(&vault, "./README.md"));
+    assert!(registered_reference(
+        &vault,
+        &vault.root.join("README.md").display().to_string()
+    ));
+    assert!(!registered_reference(&vault, "NOTES.md"));
+    assert!(!registered_reference(&vault, "docs/README.md"));
+
     fs::remove_dir_all(&vault.root).ok();
 }

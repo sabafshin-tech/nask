@@ -7091,3 +7091,258 @@ fn frontmatter_set_still_writes_and_keeps_the_block() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The refusal seam: a register entry bounds the surfaces that would write
+// nask metadata into the repository-authored file.
+// ---------------------------------------------------------------------------
+
+/// Write a root `README.md` and declare it in the register. Returns the
+/// file's bytes as the byte-equality reference every refusal asserts.
+fn register_readme(vault: &Vault, body: &str) -> String {
+    fs::write(vault.root.join("README.md"), body).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+    fs::read_to_string(vault.root.join("README.md")).unwrap()
+}
+
+/// The frontmatter family is refused on a register entry, and the refusal
+/// names the register rather than the resolvable kind. Every spelling of
+/// the family — set, set-json, remove and the two delegated edge pairs —
+/// fails before any write, and each op's message is the register clause
+/// (the file carries no frontmatter and nask will not create one).
+#[test]
+fn registered_target_refuses_every_frontmatter_op_naming_the_register() {
+    use nask_core::element_ops::{
+        DepsAddOp, DepsRemoveOp, ElementOp, FrontmatterRemoveOp, FrontmatterSetJsonOp,
+        FrontmatterSetOp, SupersedesAddOp, SupersedesRemoveOp,
+    };
+
+    let vault = temp_vault("registered-frontmatter-ops");
+    let before = register_readme(&vault, "# Readme\n\nBody prose.\n");
+
+    let ops = vec![
+        ElementOp::FrontmatterSet(FrontmatterSetOp {
+            field: "title".to_string(),
+            value: "Readme".to_string(),
+            string: None,
+        }),
+        ElementOp::FrontmatterSetJson(FrontmatterSetJsonOp {
+            json: "{\"title\": \"Readme\"}".to_string(),
+        }),
+        ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
+            field: "title".to_string(),
+        }),
+        ElementOp::SupersedesAdd(SupersedesAddOp {
+            target: "NASK-aaaaaa".to_string(),
+        }),
+        ElementOp::SupersedesRemove(SupersedesRemoveOp {
+            target: "NASK-aaaaaa".to_string(),
+        }),
+        ElementOp::DepsAdd(DepsAddOp {
+            target: "NASK-aaaaaa".to_string(),
+        }),
+        ElementOp::DepsRemove(DepsRemoveOp {
+            target: "NASK-aaaaaa".to_string(),
+        }),
+    ];
+
+    for op in ops {
+        let tag = op.tag();
+        // The empty token proves the refusal precedes the version gate:
+        // the operation is inadmissible, not stale.
+        let error = unified::edit_elements(
+            &vault,
+            "./README.md",
+            "",
+            std::slice::from_ref(&op),
+            false,
+            false,
+        )
+        .unwrap_err();
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("registered file"),
+            "{tag} names the register: {rendered}"
+        );
+        assert!(
+            rendered.contains("managed_paths"),
+            "{tag} names the register the entry is declared in: {rendered}"
+        );
+        assert!(
+            !rendered.contains("plain Markdown"),
+            "{tag} no longer refuses by kind: {rendered}"
+        );
+        assert_eq!(
+            fs::read_to_string(vault.root.join("README.md")).unwrap(),
+            before,
+            "{tag} left the file byte-identical"
+        );
+    }
+}
+
+/// The frontmatter invariant is a RESULT check: a body operation that
+/// would leave a frontmatter block at byte 0 is refused, naming the
+/// block's first key, and the file stays byte-identical. The delta guard
+/// alone would pass the second half of this test (the block exists before
+/// and after), so the absolute register invariant is what refuses it.
+#[test]
+fn registered_target_refuses_a_frontmatter_block_a_body_op_would_write() {
+    let vault = temp_vault("registered-frontmatter-result");
+    let before = register_readme(&vault, "# Readme\n\nBody prose.\n");
+
+    // A splice insert at line 1 whose content is a `---` block would give
+    // the file the frontmatter it must never carry.
+    let read = unified::read(&vault, "./README.md", UnifiedReadOptions::default()).unwrap();
+    let error = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "./README.md".to_string(),
+            version: read.version.clone(),
+            operations: vec![unified::UnifiedEditOp::insert_at(
+                1,
+                "---\ntitle: Readme\n---\n",
+            )],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("registered file"),
+        "the result check names the register: {error}"
+    );
+    assert!(
+        error.contains("first key `title`"),
+        "the refusal names the block's first key: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("README.md")).unwrap(),
+        before,
+        "the refused insert left the file byte-identical"
+    );
+
+    // A file that already carries a block is not writable either: the
+    // invariant is about the file, not about the verb, so a body edit that
+    // would keep the block is refused. The delta guard passes this shape.
+    fs::write(
+        vault.root.join("README.md"),
+        "---\ntitle: Readme\n---\n\n# Readme\n\nBody prose.\n",
+    )
+    .unwrap();
+    let before = fs::read_to_string(vault.root.join("README.md")).unwrap();
+    let read = unified::read(&vault, "./README.md", UnifiedReadOptions::default()).unwrap();
+    let error = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "./README.md".to_string(),
+            version: read.version.clone(),
+            operations: vec![unified::UnifiedEditOp::update_lines(7, 7, "Changed prose.")],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("registered file"),
+        "the absolute invariant refuses a kept block too: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("README.md")).unwrap(),
+        before,
+        "the refused update left the file byte-identical"
+    );
+}
+
+/// The comment surface on a register entry: the read ops are served and
+/// report an empty thread WITHOUT parsing the file's authored `## Comments`
+/// heading, while `add` and `update` are refused naming the register.
+#[test]
+fn registered_target_serves_an_empty_comment_thread_and_refuses_comment_writes() {
+    let vault = temp_vault("registered-comments");
+    let before = register_readme(
+        &vault,
+        "# Readme\n\n## Comments\n\nThis prose is not a thread.\n\n### comment-c1\n\nStill prose.\n",
+    );
+
+    let read = unified::read(&vault, "./README.md", UnifiedReadOptions::default()).unwrap();
+    let listed = unified::comments(
+        &vault,
+        "./README.md",
+        CommentOp::List,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("a registered target serves the comment listing");
+    assert!(
+        listed.comments.is_empty(),
+        "the authored heading is not a thread: {:?}",
+        listed.comments
+    );
+    assert_eq!(listed.total, Some(0));
+    assert!(!listed.changed);
+    assert_eq!(
+        listed.version, read.version,
+        "the empty thread still carries the file's current version token"
+    );
+
+    let shown = unified::comments(
+        &vault,
+        "./README.md",
+        CommentOp::Show,
+        Some("comment-c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect_err("a registered target has no comment to show");
+    assert!(
+        shown.to_string().contains("comment-c1"),
+        "show reports the id it could not find: {shown}"
+    );
+
+    for (op, comment_id, body) in [
+        (CommentOp::Add, None, Some("a comment")),
+        (
+            CommentOp::Update,
+            Some("comment-c1"),
+            Some("replacement body"),
+        ),
+    ] {
+        let error = unified::comments(
+            &vault,
+            "./README.md",
+            op,
+            comment_id,
+            body,
+            None,
+            None,
+            None,
+            0,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("registered file"),
+            "{op:?} names the register: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(vault.root.join("README.md")).unwrap(),
+            before,
+            "{op:?} left the file byte-identical"
+        );
+    }
+}

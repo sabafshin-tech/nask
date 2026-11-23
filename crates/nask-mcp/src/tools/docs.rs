@@ -399,6 +399,23 @@ impl NaskServer {
         let token = args.expect_version.as_deref().unwrap_or("");
         let mut files = Vec::with_capacity(args.paths.len());
         for input in &args.paths {
+            // A register key is already managed in place: check the raw
+            // input BEFORE `import_target` retargets it under `docs/`, so
+            // the per-file report names the management it found.
+            if nask_core::target::registered_reference(&self.vault, input) {
+                files.push(DocImportFileResult {
+                    path: input.clone(),
+                    outcome: "already_managed".to_string(),
+                    doc_type: String::new(),
+                    added: Vec::new(),
+                    sections_added: Vec::new(),
+                    error: None,
+                    warnings: Vec::new(),
+                    warnings_count: 0,
+                    warnings_truncated: false,
+                });
+                continue;
+            }
             let path = match doc::import_target(&self.vault, input) {
                 Ok(path) => path,
                 Err(error) => {
@@ -441,6 +458,17 @@ impl NaskServer {
                 Ok(doc::ImportOutcome::AlreadyNote) => files.push(DocImportFileResult {
                     path: path.display().to_string(),
                     outcome: "already_doc".to_string(),
+                    doc_type: String::new(),
+                    added: Vec::new(),
+                    sections_added: Vec::new(),
+                    error: None,
+                    warnings: Vec::new(),
+                    warnings_count: 0,
+                    warnings_truncated: false,
+                }),
+                Ok(doc::ImportOutcome::AlreadyManaged) => files.push(DocImportFileResult {
+                    path: path.display().to_string(),
+                    outcome: "already_managed".to_string(),
                     doc_type: String::new(),
                     added: Vec::new(),
                     sections_added: Vec::new(),

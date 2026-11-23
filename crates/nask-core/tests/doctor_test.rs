@@ -36,7 +36,9 @@ use std::path::PathBuf;
 
 use nask_core::archive;
 use nask_core::doc;
-use nask_core::doctor::{DoctorOptions, doctor_run};
+use nask_core::doctor::{
+    DoctorError, DoctorOptions, backfill_doc_sections, doctor_run, normalize_doc_skeleton,
+};
 use nask_core::issue::{self, IssueStatus};
 use nask_core::parse;
 use nask_core::subtask;
@@ -2709,4 +2711,102 @@ fn doctor_is_clean_for_a_registered_file_that_resolves() {
 
     let rows = managed_paths_rows(&vault);
     assert_eq!(rows, vec!["managed paths: ok".to_string()], "{rows:?}");
+}
+
+/// `doctor fix` never writes a register entry — not to backfill sections,
+/// not to normalize a skeleton, and not through the explicit document
+/// scope. The register reports only, so the file is byte-identical after
+/// both runs.
+#[test]
+fn doctor_fix_leaves_a_registered_file_untouched() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-doctor-registered-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\n## Context\n\nAn authored layout with no nask sections.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let options = DoctorOptions {
+        paths: &[],
+        only: &[],
+        fix: true,
+        dry_run: false,
+        skeleton_only: true,
+        annotations: &[],
+    };
+    let run = doctor_run(&vault, &options).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the vault-wide repair leaves the registered file untouched"
+    );
+    // The register entry is live: the report carries its check.
+    assert!(
+        run.events.iter().any(|event| event.id == "managed-paths"),
+        "the managed-path check runs"
+    );
+
+    // The explicit document scope does not reach the file either.
+    let paths = [PathBuf::from("README.md")];
+    let options = DoctorOptions {
+        paths: &paths,
+        only: &[],
+        fix: true,
+        dry_run: false,
+        skeleton_only: true,
+        annotations: &[],
+    };
+    doctor_run(&vault, &options).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the explicit doc scope leaves the registered file untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The repair belt refuses a register entry handed to the repairs
+/// directly. The walk and the explicit document scope never reach one, so
+/// this is the guard a direct caller meets: both repairs refuse by name
+/// and the bytes never move.
+#[test]
+fn doctor_repairs_refuse_a_registered_file_directly() {
+    let vault = init_vault("managed-repair-belt");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\n## Context\n\nAn authored layout with no nask sections.\n";
+    fs::write(&path, before).unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )
+    .unwrap();
+
+    let error = backfill_doc_sections(&vault, &path).unwrap_err();
+    assert!(
+        matches!(&error, DoctorError::Registered(refused) if refused == &path),
+        "the backfill refuses the register entry: {error}"
+    );
+    let error = normalize_doc_skeleton(&vault, &path).unwrap_err();
+    assert!(
+        matches!(&error, DoctorError::Registered(refused) if refused == &path),
+        "the skeleton normalisation refuses the register entry: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "both repairs left the file byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }

@@ -1432,6 +1432,7 @@ pub(crate) fn apply_batch_with_rules(
     // The delta rides the result as structured warnings; the strict mode
     // refuses instead.
     let new_lint = validate_produced_text(
+        snapshot.protection_context(),
         &snapshot.target,
         &snapshot.text,
         &text,
@@ -2477,6 +2478,38 @@ fn first_frontmatter_key(raw: &str) -> Option<&str> {
         .filter(|key| !key.is_empty())
 }
 
+/// The register invariant on a produced text: a registered file carries no
+/// frontmatter, so any write to one refuses a result that opens with a
+/// frontmatter block at byte 0 — whatever operation produced it. Naming
+/// the block's first key tells the caller what the write would have
+/// introduced. The check is absolute: a file that already carries a block
+/// is in a conflicting state (the read surface reports it), and a write
+/// does not add a second identity to it.
+pub(crate) fn refuse_register_frontmatter(
+    context: ProtectionContext,
+    text: &str,
+) -> Result<(), String> {
+    if !context.is_registered() {
+        return Ok(());
+    }
+    let block = leading_frontmatter_block(text).map_err(|error| error.to_string())?;
+    let Some(raw) = block else {
+        return Ok(());
+    };
+    let named = match first_frontmatter_key(raw) {
+        Some(key) => {
+            format!(
+                "the write would give a registered file a frontmatter block (first key `{key}`)"
+            )
+        }
+        None => "the write would give a registered file a frontmatter block".to_string(),
+    };
+    Err(format!(
+        "{named}: a registered file carries no frontmatter and nask will not create one; the \
+         register entry owns the file's identity"
+    ))
+}
+
 /// The frontmatter-shape guard of one body edit: the leading `---` block
 /// is the frontmatter operations' surface — setting a field creates one
 /// on a document that has none, and removing the last field drops it —
@@ -2530,14 +2563,16 @@ pub(crate) struct ProducedTextAddressing<'a> {
 }
 
 /// The produced-text gate of one edit (every target kind, every seam):
-/// the output parses, the managed-tail fold integrity holds, the
-/// conservation guard passes, and the markdown delta is collected. The
+/// the output parses, a registered target's output carries no frontmatter
+/// block at byte 0, the managed-tail fold integrity holds, the conservation
+/// guard passes, and the markdown delta is collected. The
 /// delta returns as findings for the payload; the strict write mode
 /// refuses on a non-empty delta instead. The markdown delta is collected
 /// under the target's span ownership: a kind that owns no managed span
 /// (plain Markdown) lints its user `## Comments` region as ordinary
 /// content, so findings introduced there are seen and reported.
 pub(crate) fn validate_produced_text(
+    context: ProtectionContext,
     target: &Target,
     before: &str,
     text: &str,
@@ -2546,6 +2581,7 @@ pub(crate) fn validate_produced_text(
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
     validate_source(target, text)?;
+    refuse_register_frontmatter(context, text).map_err(SnapshotError::Source)?;
     let span = crate::edit_ops::SpanOwnership::for_kind(target.kind());
     lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
 }
@@ -2652,6 +2688,7 @@ fn final_artifact_warnings(
     display_path: &str,
 ) -> Result<Vec<crate::warning::Warning>, EditBatchError> {
     let new_lint = validate_produced_text(
+        target.protection_context(vault),
         target,
         before,
         after,

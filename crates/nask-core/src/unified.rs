@@ -3071,6 +3071,7 @@ fn element_artifact_warnings(
     })?;
     let display_path = crate::graph::vault_relative_path(vault, target.path());
     let new_lint = crate::edit_batch::validate_produced_text(
+        target.protection_context(vault),
         target,
         before,
         after,
@@ -3205,6 +3206,16 @@ fn edit_elements_pipeline(
     use crate::element_ops::{ElementOpReport, category_details};
 
     let target = crate::target::resolve(vault, reference)?;
+    // A register entry was authored by the repository, so the operations
+    // that would write nask metadata into it — the frontmatter family and
+    // the comment-write pair — are refused by name before the kind is
+    // consulted. Protection follows authorship: the reason is the register
+    // membership, whatever kind the resolver reports for the path.
+    if target.protection_context(vault).is_registered()
+        && let Some(verdicts) = register_refusal(reference, ops)
+    {
+        return Err(UnifiedEditError::Rejected(verdicts.into()));
+    }
     match target.kind() {
         crate::target::TargetKind::ImportedDoc => {}
         crate::target::TargetKind::LiveIssue | crate::target::TargetKind::ArchivedIssue => {
@@ -3631,6 +3642,52 @@ fn edit_elements_pipeline(
         .apply_text_policy(include_text),
         path: final_path,
     })
+}
+
+/// The register refusal of one element batch: a registered file carries
+/// no frontmatter and no managed comment thread, so the operations that
+/// would write either are refused by name. Every input op gets one verdict
+/// in input order — the refused ops carry the register clause, the rest
+/// pass, because the batch is rejected as a whole and nothing is written.
+///
+/// `None` when no op in the batch touches a refused surface, so a body op
+/// keeps its own path (it is bounded by the produced-text frontmatter
+/// invariant, not by its name).
+fn register_refusal(reference: &str, ops: &[ElementOp]) -> Option<Vec<OpVerdict>> {
+    if !ops.iter().any(ElementOp::refused_on_registered) {
+        return None;
+    }
+    let verdicts = ops
+        .iter()
+        .enumerate()
+        .map(|(index, op)| {
+            let kind = op.edit_kind();
+            if !op.refused_on_registered() {
+                return OpVerdict::pass(index, kind);
+            }
+            let reason = if matches!(op, ElementOp::CommentAdd(_) | ElementOp::CommentUpdate(_)) {
+                format!(
+                    "comment writes do not apply to a registered file: {reference} is declared \
+                     in managed_paths in nask.yaml, and a registered file carries no managed \
+                     comment thread"
+                )
+            } else {
+                format!(
+                    "frontmatter edits do not apply to a registered file: {reference} is \
+                     declared in managed_paths in nask.yaml, and a registered file carries no \
+                     frontmatter"
+                )
+            };
+            OpVerdict::fail(
+                index,
+                kind,
+                reason,
+                "edit the file's body as ordinary content instead; its register entry owns the \
+                 file's identity",
+            )
+        })
+        .collect();
+    Some(verdicts)
 }
 
 /// The issue pipeline of the element-op seam: the relationships family
@@ -5871,6 +5928,10 @@ pub enum CommentsError {
     /// The target reference could not be resolved.
     #[error(transparent)]
     Resolve(#[from] TargetError),
+    /// The target's bytes could not be read (the empty thread a register
+    /// entry serves still carries the file's current version token).
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
     /// Plain Markdown carries no comment thread (comments apply to
     /// nask docs and issues only).
     #[error("comments apply to nask docs and issues; {0} is plain Markdown")]
@@ -5933,8 +5994,9 @@ pub enum CommentsError {
 /// # Errors
 ///
 /// [`CommentsError::Resolve`] / [`CommentsError::PlainMarkdown`] for
-/// target rejection; [`CommentsError::CommentNotFound`] for an unknown
-/// selected id; [`CommentsError::Doc`] / [`CommentsError::Issue`] /
+/// target rejection; [`CommentsError::Io`] when a register entry's bytes
+/// cannot be read for its version token; [`CommentsError::CommentNotFound`]
+/// for an unknown selected id; [`CommentsError::Doc`] / [`CommentsError::Issue`] /
 /// [`CommentsError::Comment`] for entity reads and thread parses;
 /// [`CommentsError::Edit`] for a rejected or stale mutation;
 /// [`CommentsError::Paginate`] for `limit: 0`;
@@ -6098,13 +6160,29 @@ struct CommentThread {
 /// Read the resolved target's comment thread.
 ///
 /// One disk read per call: docs scan their body's managed `## Comments`
-/// section, issues (live or archived) carry the materialized thread.
+/// section, issues (live or archived) carry the materialized thread. A
+/// register entry reports an empty thread from one byte read: it owns no
+/// managed `## Comments`, so its authored heading is never parsed as one.
 fn read_comment_thread(
     vault: &crate::vault::Vault,
     reference: &str,
 ) -> Result<CommentThread, CommentsError> {
     let target = crate::target::resolve(vault, reference)?;
     let kind = target.kind();
+    // A register entry was authored by the repository: it owns no managed
+    // `## Comments` section, so the read ops report an empty thread and the
+    // file's authored heading is never parsed as one. The version token
+    // still comes from the current bytes, so a caller's follow-up write
+    // carries the token this read served.
+    if target.protection_context(vault).is_registered() {
+        let text = std::fs::read_to_string(target.path())?;
+        return Ok(CommentThread {
+            id: reference.to_string(),
+            target: kind,
+            version: crate::edit_batch::version_for(&text),
+            comments: Vec::new(),
+        });
+    }
     if kind == TargetKind::PlainMarkdown {
         return Err(CommentsError::PlainMarkdown(reference.to_string()));
     }

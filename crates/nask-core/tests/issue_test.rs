@@ -2715,6 +2715,60 @@ fn delete_issue_moves_to_trash_and_hides_from_list() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The delete belt decides membership on the family the delete acts on:
+/// `delete_issue` normalises the reference to an issue id, so the belt
+/// asks `resolve_issue`. A register key whose stem is a live issue id must
+/// not shadow that issue — the `./` spelling names the issue the
+/// operation would trash, not the register entry. A reference the issue
+/// family cannot place still falls back to the raw register key.
+#[test]
+fn delete_issue_is_not_shadowed_by_a_register_key_with_its_id_as_stem() {
+    let vault = temp_vault("register-collision");
+    let issue = nask_core::issue::create_issue(&vault, "Collision", None).unwrap();
+    let key = format!("{}.md", issue.id);
+    let registered = vault.root.join(&key);
+    let before = "# Managed readme\n";
+    fs::write(&registered, before).unwrap();
+    // A second entry whose stem is no issue id: the raw-key fallback's
+    // subject.
+    let stranger_key = "notes.md";
+    fs::write(vault.root.join(stranger_key), "# Notes\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  {key}: raw\n  {stranger_key}: raw\n"),
+    )
+    .unwrap();
+
+    let target = nask_core::issue::delete_issue(&vault, &format!("./{key}")).unwrap();
+    assert!(
+        target.ends_with("trash.jsonl"),
+        "the issue is the target: {}",
+        target.display()
+    );
+    assert!(
+        nask_core::archive::read_trashed(&vault, &issue.id)
+            .unwrap()
+            .is_some(),
+        "the issue landed in the trash archive"
+    );
+    assert_eq!(
+        fs::read_to_string(&registered).unwrap(),
+        before,
+        "the register entry is byte-identical"
+    );
+
+    // Nothing in the issue family places this reference and the spelling
+    // names a register entry: the raw-key fallback still refuses by name.
+    let error = nask_core::issue::delete_issue(&vault, &format!("./{stranger_key}")).unwrap_err();
+    assert!(
+        matches!(error, IssueError::Registered { .. }),
+        "the raw-key fallback names the register: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn restore_issue_rehydrates_the_trashed_issue_and_prunes_the_log() {
     // Delete → trash; restore brings the full record back (round-trip

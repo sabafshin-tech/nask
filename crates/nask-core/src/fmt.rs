@@ -223,7 +223,18 @@ fn resolve_targets(
     config: &rumdl_lib::config::Config,
 ) -> Result<Vec<PathBuf>, FmtError> {
     let mut targets = if paths.is_empty() {
-        default_walk(vault, config)
+        let mut walked = default_walk(vault, config);
+        // The register is named, not walked: a managed file is formatted
+        // only when the caller passes it explicitly. A legal register key
+        // sits outside both content roots, so the retain states the
+        // walk's contract rather than leaving it incidental.
+        walked.retain(|path| {
+            !matches!(
+                crate::target::register_membership(vault, path),
+                crate::target::RegisterMembership::Registered
+            )
+        });
+        walked
     } else {
         lint::resolve_targets(vault, paths)?
     };
@@ -407,8 +418,11 @@ fn validate_output(
     after: &str,
 ) -> Result<(), String> {
     // 1. The fixed output parses, and docs/issues stay schema-valid
-    //    under the same delta rule the edit seam applies.
+    //    under the same delta rule the edit seam applies. A registered
+    //    target's output additionally carries no frontmatter block at
+    //    byte 0 — the register invariant every write path enforces.
     parse_output(target, after)?;
+    edit_batch::refuse_register_frontmatter(target.protection_context(vault), after)?;
     edit_batch::validate_effective_schema(vault, target, before, after)
         .map_err(|error| format!("schema validation failed: {error}"))?;
 
@@ -590,21 +604,14 @@ mod tests {
         Vault::init(&dir, "TEST").expect("init")
     }
 
-    /// Run the per-file pipeline over one scratch doc with a substituted
-    /// fix pass.
-    fn format_with(
-        name: &str,
-        text: &str,
-        fixer: &Fixer<'_>,
-    ) -> (std::path::PathBuf, Result<FmtFile, FmtConflict>) {
-        let vault = scratch_vault(name);
-        let path = vault.docs_dir().join("page.md");
-        std::fs::write(&path, text).unwrap();
-        let schema = crate::doc::load_schema(&vault).unwrap();
-        let rules = lint::vault_markdown_rules(&vault);
-        let (graph, machine, layout, issues, trashed, links) = lint::lint_context(&vault).unwrap();
+    /// Run the per-file pipeline over the file at `path` in `vault` with a
+    /// substituted fix pass.
+    fn format_path(vault: &Vault, path: &Path, fixer: &Fixer<'_>) -> Result<FmtFile, FmtConflict> {
+        let schema = crate::doc::load_schema(vault).unwrap();
+        let rules = lint::vault_markdown_rules(vault);
+        let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault).unwrap();
         let input = LintInput {
-            vault: &vault,
+            vault,
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config().unwrap(),
@@ -617,7 +624,20 @@ mod tests {
             links: &links,
             blocks_mode: vault.lint_blocks_mode().unwrap(),
         };
-        let result = format_file(&vault, &input, &path, &FmtOptions::default(), fixer);
+        format_file(vault, &input, path, &FmtOptions::default(), fixer)
+    }
+
+    /// Run the per-file pipeline over one scratch doc with a substituted
+    /// fix pass.
+    fn format_with(
+        name: &str,
+        text: &str,
+        fixer: &Fixer<'_>,
+    ) -> (std::path::PathBuf, Result<FmtFile, FmtConflict>) {
+        let vault = scratch_vault(name);
+        let path = vault.docs_dir().join("page.md");
+        std::fs::write(&path, text).unwrap();
+        let result = format_path(&vault, &path, fixer);
         (path, result)
     }
 
@@ -692,6 +712,37 @@ mod tests {
         let conflict = result.expect_err("a non-canonical EOF is refused");
         assert!(conflict.reason.contains("trailing newline"), "{conflict:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    /// The byte-0 result check covers a registered target: a fix pass that
+    /// would open the file with a frontmatter block is refused and nothing
+    /// is written. A registered file carries no frontmatter, and no write
+    /// surface may manufacture one for it.
+    #[test]
+    fn a_pass_that_gives_a_registered_file_a_frontmatter_block_is_refused() {
+        let vault = scratch_vault("registered-frontmatter");
+        let path = vault.root.join("README.md");
+        let text = "# Readme\n\nBody.\n";
+        std::fs::write(&path, text).unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            format!("{config}managed_paths:\n  README.md: raw\n"),
+        )
+        .unwrap();
+
+        let substituted = "---\ntitle: Readme\n---\n\n# Readme\n\nBody.\n";
+        let fixer =
+            |_text: &str, _path: &Path, _native: lint::NativeFixScope| Ok(pass(substituted));
+        let result = format_path(&vault, &path, &fixer);
+        let conflict = result.expect_err("a byte-0 block on a registered file is refused");
+        assert!(conflict.reason.contains("registered file"), "{conflict:?}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "nothing is written"
+        );
     }
 
     /// A valid live issue with one MD032 violation, in its status

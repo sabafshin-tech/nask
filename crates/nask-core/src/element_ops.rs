@@ -777,6 +777,31 @@ impl ElementOp {
         }
     }
 
+    /// Whether a register entry refuses this operation outright.
+    ///
+    /// A registered file was authored by the repository: it carries no
+    /// frontmatter and no managed comment thread, so the frontmatter family
+    /// (which would create or rewrite that block) and the comment-write
+    /// pair (which would create or rewrite the managed `## Comments`
+    /// section) cannot apply to it. The body-content family is not in this
+    /// set — a registered file's body is its own, and the write path bounds
+    /// it with the produced-text frontmatter invariant instead.
+    #[must_use]
+    pub const fn refused_on_registered(&self) -> bool {
+        matches!(
+            self,
+            Self::FrontmatterSet(_)
+                | Self::FrontmatterSetJson(_)
+                | Self::FrontmatterRemove(_)
+                | Self::SupersedesAdd(_)
+                | Self::SupersedesRemove(_)
+                | Self::DepsAdd(_)
+                | Self::DepsRemove(_)
+                | Self::CommentAdd(_)
+                | Self::CommentUpdate(_)
+        )
+    }
+
     /// True when this op executes through its OWN dedicated seam after
     /// (or instead of) the text chain and therefore composes with
     /// nothing — it runs as the sole operation of its batch:

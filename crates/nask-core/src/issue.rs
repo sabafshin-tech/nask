@@ -574,6 +574,20 @@ pub enum IssueError {
     /// No issue matches the given id or path.
     #[error("issue not found: {0}")]
     NotFound(String),
+    /// The operation addresses a path the vault's `managed_paths:`
+    /// register declares. The register entry owns the repository-authored
+    /// file: trash destroys that identity and nothing inside nask can
+    /// bring it back, so the operation is refused by name.
+    #[error(
+        "{operation} does not apply to a registered file: {path} is declared in \
+         managed_paths in nask.yaml"
+    )]
+    Registered {
+        /// The refused operation (`delete` / `restore`).
+        operation: &'static str,
+        /// The caller's path as supplied.
+        path: String,
+    },
     /// The issue is trashed (deleted): a versioned write or an
     /// edit-path materialization refuses a deleted issue outright
     /// (`delete` preserves the fold, so token equality
@@ -2379,6 +2393,40 @@ fn write_issue_inner(
     Ok(target)
 }
 
+/// The register belt the issue delete surfaces share: refuse a reference
+/// that names a register entry, because the entry owns the file's identity
+/// and the trash cannot carry it.
+///
+/// Membership is decided on the family the delete acts on: `delete_issue`
+/// normalises the reference to an issue id and acts under `issues/`, so the
+/// belt asks [`crate::target::resolve_issue`]. The kind-agnostic resolution
+/// would answer a vault-root register file first for a `./<id>.md`
+/// spelling and shadow the issue the operation would trash.
+///
+/// The raw-key fallback fires only where the issue resolver errs, so it
+/// cannot deny a delete the operation could complete: a resolved issue is
+/// never a register entry — the register refuses a key inside a content
+/// root, so an entry under `issues/` is configuration that never opens —
+/// and a reference the issue family cannot place leaves the operation
+/// nothing to trash.
+fn refuse_registered(
+    vault: &crate::vault::Vault,
+    operation: &'static str,
+    input: &str,
+) -> Result<(), IssueError> {
+    let names_register = match crate::target::resolve_issue(vault, input) {
+        Ok(target) => target.protection_context(vault).is_registered(),
+        Err(_) => crate::target::registered_reference(vault, input),
+    };
+    if names_register {
+        return Err(IssueError::Registered {
+            operation,
+            path: input.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Soft-delete an issue: append it to `issues/.archive/trash.jsonl` and
 /// remove the markdown file (trash compacts — it is not git-tracked, so
 /// the archive line is the only record). Archived closed
@@ -2392,9 +2440,11 @@ fn write_issue_inner(
 ///
 /// # Errors
 ///
-/// [`IssueError::NotFound`] when nothing matches; [`IssueError::Io`] on
-/// filesystem errors.
+/// [`IssueError::Registered`] when the reference names a `managed_paths:`
+/// register entry; [`IssueError::NotFound`] when nothing matches;
+/// [`IssueError::Io`] on filesystem errors.
 pub fn delete_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<PathBuf, IssueError> {
+    refuse_registered(vault, "delete", id_or_stem)?;
     let id = normalize_id(id_or_stem);
     let issue = match find_issue_path(vault, id) {
         Ok(path) => {
@@ -2431,6 +2481,8 @@ pub fn delete_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pat
 ///
 /// # Errors
 ///
+/// [`IssueError::Registered`] when the reference names a `managed_paths:`
+/// register entry (decided before the token gate);
 /// [`IssueError::Precondition`] on an absent token (the typed
 /// `precondition_required` class) or when the token does not match the
 /// current state; [`IssueError::NotFound`] when nothing matches;
@@ -2440,6 +2492,7 @@ pub fn delete_issue_checked(
     id_or_stem: &str,
     expected_version: &str,
 ) -> Result<PathBuf, IssueError> {
+    refuse_registered(vault, "delete", id_or_stem)?;
     if expected_version.is_empty() {
         return Err(IssueError::Precondition(
             crate::mutation::PreconditionError::required(id_or_stem),
@@ -2527,12 +2580,36 @@ pub mod test_seams {
 /// canonical writer (`write_issue` re-compacts archive-status issues) —
 /// the rejection is faithful, not a relocation.
 ///
+/// A reference that names a `managed_paths:` register entry is refused
+/// ([`IssueError::Registered`]) rather than reported as an empty trash
+/// log: the entry cannot be trashed, so no trash record can match it.
+///
 /// # Errors
 ///
-/// [`IssueError::NotFound`] when no trash record matches;
-/// [`IssueError::Exists`] when the id is trashed AND a live file already
-/// exists for it; [`IssueError::Io`] on filesystem errors.
+/// [`IssueError::Registered`] when the reference names a register entry
+/// and no trash record matches it; [`IssueError::NotFound`] when no trash
+/// record matches; [`IssueError::Exists`] when the id is trashed AND a
+/// live file already exists for it; [`IssueError::Io`] on filesystem
+/// errors.
 pub fn restore_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<PathBuf, IssueError> {
+    match restore_issue_inner(vault, id_or_stem) {
+        // A register key has no trash record by construction (the entry
+        // cannot be trashed), so a miss on one names the register rather
+        // than the empty trash log.
+        Err(IssueError::NotFound(_)) if crate::target::registered_reference(vault, id_or_stem) => {
+            Err(IssueError::Registered {
+                operation: "restore",
+                path: id_or_stem.to_string(),
+            })
+        }
+        other => other,
+    }
+}
+
+fn restore_issue_inner(
+    vault: &crate::vault::Vault,
+    id_or_stem: &str,
+) -> Result<PathBuf, IssueError> {
     let id = normalize_id(id_or_stem);
     // The whole restore RMW — trash read → Exists guard →
     // resurrection → checked prune — runs under ONE per-issue flock. A

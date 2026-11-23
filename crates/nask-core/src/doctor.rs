@@ -220,6 +220,14 @@ pub enum DoctorError {
     /// A document carries no frontmatter `type` to resolve its manifest.
     #[error("missing `type` in the document frontmatter")]
     MissingType,
+    /// A repair addresses a path the vault's `managed_paths:` register
+    /// declares. The register is repository-authored and the repair is
+    /// confined to the register itself, so the file is never written.
+    #[error(
+        "doctor does not repair a registered file: {0} is declared in managed_paths in \
+         nask.yaml"
+    )]
+    Registered(PathBuf),
     /// The YAML config is not a mapping.
     #[error("nask.yaml must be a YAML mapping")]
     NaskYamlNotMapping,
@@ -378,7 +386,12 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     };
 
     let mut all_docs = doctor_doc_paths(vault)?;
-    let issue_paths = index::markdown_files(&vault.issues_dir())?;
+    // A register entry is named, not walked: the repairs are confined to
+    // the content roots, and the register's own area reports the entry
+    // without ever writing the file.
+    all_docs.retain(|path| !registered_file(vault, path));
+    let mut issue_paths = index::markdown_files(&vault.issues_dir())?;
+    issue_paths.retain(|path| !registered_file(vault, path));
     if full {
         b.push_info(
             "documents",
@@ -1570,6 +1583,7 @@ pub fn normalize_doc_skeleton(
     vault: &Vault,
     path: &Path,
 ) -> Result<Option<SkeletonNormalization>, DoctorError> {
+    refuse_registered_repair(vault, path)?;
     let text = fs::read_to_string(path)?;
     let parsed = Document::parse(&text)?;
     let empty = Mapping::new();
@@ -1632,6 +1646,7 @@ pub fn normalize_doc_skeleton(
 ///
 /// The doc read/parse/write errors.
 pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorError> {
+    refuse_registered_repair(vault, path)?;
     let text = fs::read_to_string(path)?;
     let parsed = Document::parse(&text)?;
     let empty = Mapping::new();
@@ -3154,6 +3169,22 @@ fn check_issue_values(path: &Path) -> Result<(), String> {
     let frontmatter = document.frontmatter.as_ref().unwrap_or(&empty);
     schema::validate_issue_values(frontmatter)
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Whether the register declares a walk path, for the doctor scan's
+/// content-root filter.
+fn registered_file(vault: &Vault, path: &Path) -> bool {
+    crate::target::register_membership(vault, path) == crate::target::RegisterMembership::Registered
+}
+
+/// The repair belt: a file-level repair refuses a register entry by name.
+/// The walk never enumerates one (a legal key sits outside both content
+/// roots), so this guards a direct caller of the repair helpers.
+fn refuse_registered_repair(vault: &Vault, path: &Path) -> Result<(), DoctorError> {
+    if registered_file(vault, path) {
+        return Err(DoctorError::Registered(path.to_path_buf()));
+    }
+    Ok(())
 }
 
 /// Markdown files under the configured docs tree that doctor treats as
