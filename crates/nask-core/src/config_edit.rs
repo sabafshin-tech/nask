@@ -734,6 +734,17 @@ fn patch_set(
     segments: &[&str],
     raw: &str,
 ) -> Result<(String, Option<String>), config::ConfigError> {
+    // A key segment whose YAML rendering needs an escape sequence cannot be
+    // addressed by the removal path, which reads keys literally: an entry
+    // written under such a key could never be removed. Refuse it before
+    // anything is written, and on every key the addition would create, so
+    // the first entry and a later one refuse alike.
+    if let Some(class) = segments
+        .iter()
+        .find_map(|segment| control_character_class(segment))
+    {
+        return Err(config::ConfigError::UnprintableKey(class));
+    }
     let value = parse_scalar(raw).map_err(|message| config::ConfigError::InvalidValue {
         key: segments.join("."),
         message,
@@ -789,6 +800,23 @@ fn rendered_key(key: &str) -> Result<String, config::ConfigError> {
         return Ok(plain.to_string());
     }
     serde_json::to_string(key).map_err(|error| config::ConfigError::Patch(error.to_string()))
+}
+
+/// The control-character class `key` carries, in user terms, when it has
+/// one.
+///
+/// The named classes are the ones a filename or a typed path can plausibly
+/// carry; the rest of the control set shares their property — the YAML
+/// rendering needs an escape sequence, so the removal path cannot address
+/// the key — and is named as one class.
+fn control_character_class(key: &str) -> Option<&'static str> {
+    key.chars().find_map(|character| match character {
+        '\n' => Some("a newline"),
+        '\r' => Some("a carriage return"),
+        '\t' => Some("a tab"),
+        character if character.is_control() => Some("a control character"),
+        _ => None,
+    })
 }
 
 /// `unset`: remove a key; a missing key is a no-op.

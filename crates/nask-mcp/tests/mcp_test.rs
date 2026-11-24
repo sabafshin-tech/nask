@@ -2576,6 +2576,97 @@ async fn doc_import_reports_a_degraded_collision_report_over_the_wire() -> anyho
     Ok(())
 }
 
+/// A register key whose YAML rendering needs an escape sequence is refused
+/// at the entry seam in both positions; the wire states the class and
+/// nothing is written.
+#[tokio::test]
+async fn doc_import_refuses_a_control_character_key_over_the_wire() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("wire-control-key"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let control_keys = [("NEW\nLINE.md", "newline"), ("TAB\tNAME.md", "tab")];
+    for (key, _) in control_keys {
+        fs::write(vault.root.join(key), "# Control\n")?;
+    }
+
+    // The first-entry position: no register exists yet.
+    let before = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    for (key, class) in control_keys {
+        let refused = client
+            .call_tool(
+                CallToolRequestParams::new("doc_import")
+                    .with_arguments(args(&json!({"paths": [key]}))),
+            )
+            .await?;
+        assert!(
+            !refused.is_error.unwrap_or(false),
+            "{}",
+            first_text(&refused)
+        );
+        let files = refused.structured_content.expect("structured content")["files"]
+            .as_array()
+            .expect("files array")
+            .clone();
+        assert_eq!(files[0]["outcome"], "error", "{key}: {files:?}");
+        let error = files[0]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("must be printable") && error.contains(class),
+            "{key}: the wire names the class: {files:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(vault.root.join(".nask/nask.yaml"))?,
+            before,
+            "{key}: nothing was written"
+        );
+    }
+
+    // The later-entry position: the register exists.
+    fs::write(vault.root.join("FIRST.md"), "# First\n")?;
+    let imported = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["FIRST.md"]}))),
+        )
+        .await?;
+    let files = imported.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    let before_later = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    for (key, class) in control_keys {
+        let refused = client
+            .call_tool(
+                CallToolRequestParams::new("doc_import")
+                    .with_arguments(args(&json!({"paths": [key]}))),
+            )
+            .await?;
+        let files = refused.structured_content.expect("structured content")["files"]
+            .as_array()
+            .expect("files array")
+            .clone();
+        assert_eq!(files[0]["outcome"], "error", "{key}: {files:?}");
+        let error = files[0]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("must be printable") && error.contains(class),
+            "{key}: the class is named: {files:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(vault.root.join(".nask/nask.yaml"))?,
+            before_later,
+            "{key}: nothing was written"
+        );
+    }
+    let register = nask_core::config::managed_paths_register(&before_later);
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["FIRST.md"],
+        "only the printable entry is declared"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("import-tool"), "TEST")?;

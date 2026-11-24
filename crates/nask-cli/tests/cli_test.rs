@@ -28120,6 +28120,62 @@ fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A register key whose YAML rendering needs an escape sequence is refused
+/// at the entry seam, in the position that creates the register and in the
+/// one that adds to it: nothing is registered and the configuration is
+/// byte-identical.
+#[test]
+fn doc_import_refuses_a_control_character_key() {
+    let dir = temp_dir("fix-cli-control-key");
+    init_ok(&dir);
+    let control_keys = [("NEW\nLINE.md", "newline"), ("TAB\tNAME.md", "tab")];
+    for (key, _) in control_keys {
+        fs::write(dir.join(key), "# Control\n").unwrap();
+    }
+
+    // The first-entry position: no register exists yet.
+    let before = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    for (key, class) in control_keys {
+        let (ok, _, stderr) = run_in(&dir, &["doc", "import", key]);
+        assert!(!ok, "{key}: a control-character key is refused");
+        assert!(
+            stderr.contains("must be printable") && stderr.contains(class),
+            "{key}: the refusal names the class: {stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
+            before,
+            "{key}: nothing was written"
+        );
+    }
+
+    // The later-entry position: the register exists.
+    fs::write(dir.join("FIRST.md"), "# First\n").unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "FIRST.md"]);
+    assert!(ok, "import: {stderr}");
+    let before_later = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    for (key, class) in control_keys {
+        let (ok, _, stderr) = run_in(&dir, &["doc", "import", key]);
+        assert!(!ok, "{key}: refused beside an existing entry");
+        assert!(
+            stderr.contains("must be printable") && stderr.contains(class),
+            "{key}: the class is named: {stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
+            before_later,
+            "{key}: nothing was written"
+        );
+    }
+    let register = nask_core::config::managed_paths_register(&before_later);
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["FIRST.md"],
+        "only the printable entry is declared"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// An unmanage miss renders the caller's input once: the surface names the
 /// path it was called with, and the register sentence names the key.
 #[test]

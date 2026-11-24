@@ -6026,6 +6026,112 @@ fn a_space_hash_key_registers_beside_an_existing_entry() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A register key whose YAML rendering needs an escape sequence creates an
+/// entry the removal path cannot address, so the entry seam refuses it
+/// before anything is written — in the position that creates the register
+/// and in the one that adds to it.
+#[test]
+fn a_control_character_key_is_refused_in_both_entry_positions() {
+    for (label, key, class) in [
+        ("newline", "NEW\nLINE.md", "newline"),
+        ("carriage return", "CR\rKEY.md", "carriage return"),
+        ("tab", "TAB\tNAME.md", "tab"),
+    ] {
+        for later_entry in [false, true] {
+            let vault = init_vault("fix-control-key");
+            if later_entry {
+                write_tree_file(&vault.root, "FIRST.md", "# First\n");
+                register_entry(&vault, "FIRST.md", None, false).unwrap();
+            }
+            let before_config = config_text(&vault);
+            write_tree_file(&vault.root, key, "# Control\n");
+
+            let error = register_entry(&vault, key, None, false).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("must be printable"),
+                "{label}/later={later_entry}: the refusal names the class: {message}"
+            );
+            assert!(
+                message.contains(class),
+                "{label}/later={later_entry}: the class in user terms: {message}"
+            );
+            assert_eq!(
+                config_text(&vault),
+                before_config,
+                "{label}/later={later_entry}: nothing was written"
+            );
+            assert_eq!(
+                nask_core::target::register_membership(&vault, &vault.root.join(key)),
+                nask_core::target::RegisterMembership::Unregistered,
+                "{label}/later={later_entry}: no entry exists"
+            );
+
+            // The inverse: there is no entry to remove, so the unmanage
+            // reports the miss instead of a configuration the file cannot
+            // express.
+            let miss = doc::unmanage_doc(&vault, key, &gating_annotations()).unwrap_err();
+            assert!(
+                miss.to_string().contains("declares no entry"),
+                "{label}/later={later_entry}: {miss}"
+            );
+            assert_eq!(
+                config_text(&vault),
+                before_config,
+                "{label}/later={later_entry}: the miss writes nothing"
+            );
+            fs::remove_dir_all(&vault.root).ok();
+        }
+    }
+}
+
+/// The printable special-character keys keep their place: each registers
+/// beside an existing entry and unmanages again, so the refusal boundary
+/// cannot widen without this failing.
+#[test]
+fn printable_special_keys_still_register_beside_an_entry() {
+    let vault = init_vault("fix-printable-keys");
+    let long_spaced = format!("{}tail.md", "word ".repeat(24));
+    let long_plain = format!("{}.md", "a".repeat(120));
+    let keys = [
+        "NOTE #2.md",
+        "OTHER #3.md",
+        "*star.md",
+        "-dash.md",
+        "!bang.md",
+        "%pct.md",
+        "@at.md",
+        "`tick.md",
+        "a:b.md",
+        "qu\"ote.md",
+        long_spaced.as_str(),
+        long_plain.as_str(),
+    ];
+    write_tree_file(&vault.root, "FIRST.md", "# First\n");
+    register_entry(&vault, "FIRST.md", None, false).unwrap();
+
+    for key in keys {
+        write_tree_file(&vault.root, key, "# Special\n");
+        let outcome = register_entry(&vault, key, None, false)
+            .unwrap_or_else(|error| panic!("{key}: {error}"));
+        assert!(
+            matches!(outcome, doc::RegisterImportOutcome::Registered { .. }),
+            "{key}: {outcome:?}"
+        );
+        assert_eq!(
+            nask_core::config::managed_paths_register(&config_text(&vault))
+                .get(key)
+                .map(|entry| entry.declared_type.as_str()),
+            Some("raw"),
+            "{key} is declared"
+        );
+        let report = doc::unmanage_doc(&vault, key, &gating_annotations())
+            .unwrap_or_else(|error| panic!("{key}: {error}"));
+        assert_eq!(report.key, key, "{key} unmanages");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// An unmanage miss names the caller's input once: the register sentence
 /// names the key, and the surface names the path it was called with.
 #[test]
