@@ -5611,3 +5611,53 @@ fn an_entry_import_refuses_section_backfill_and_a_content_root_handed_to_it() {
     assert_eq!(config_text(&vault), before_config, "nothing was written");
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// Routing is a property of where the file really is: reached through a
+/// symlinked vault root, an absolute docs-tree path still takes the
+/// frontmatter route and an absolute out-of-root path still takes the
+/// register route, with the key in the vault's own spelling.
+#[cfg(unix)]
+#[test]
+fn an_entry_import_routes_by_canonical_location_under_a_symlinked_root() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("entry-linked-root");
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+    write_tree_file(&vault.root, "docs/guides/guide.md", "# Guide\n");
+    let link = vault.root.with_file_name(format!(
+        "{}-link",
+        vault.root.file_name().unwrap().to_string_lossy()
+    ));
+    if symlink(&vault.root, &link).is_err() {
+        fs::remove_dir_all(&vault.root).ok();
+        return;
+    }
+    let linked = Vault::discover(&link).expect("discover through the link");
+
+    let docs = linked.docs_dir().join("guides/guide.md");
+    let resolved = doc::resolve_import(&linked, &docs.display().to_string()).unwrap();
+    assert_eq!(
+        resolved.route,
+        doc::ImportRoute::Frontmatter,
+        "a docs-tree path stays the frontmatter route: {resolved:?}"
+    );
+
+    let root_file = linked.root.join("README.md");
+    let resolved = doc::resolve_import(&linked, &root_file.display().to_string()).unwrap();
+    assert_eq!(resolved.route, doc::ImportRoute::Register);
+    let outcome = doc::import_register_entry(
+        &linked,
+        &resolved.path,
+        doc::ImportOptions::default(),
+        None,
+        &gating_annotations(),
+    )
+    .unwrap();
+    let doc::RegisterImportOutcome::Registered { key, .. } = outcome else {
+        panic!("the linked vault registers the file: {outcome:?}");
+    };
+    assert_eq!(key, "README.md", "the key carries the vault's spelling");
+
+    let _ = fs::remove_file(&link);
+    fs::remove_dir_all(&vault.root).ok();
+}

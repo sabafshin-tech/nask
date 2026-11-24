@@ -2536,7 +2536,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
                 vault.root.display()
             )));
         }
-        return Ok(canonical);
+        return Ok(in_vault_spelling(vault, &canonical));
     }
     // A `./`-qualified input is the explicit path leg: it is the
     // vault-root-relative path and never also a docs-relative name.
@@ -2631,13 +2631,21 @@ fn import_route_for(vault: &Vault, path: &Path, input: &str) -> Result<ImportRou
     if let Some(component) = rejected_entry_component(vault, &relative) {
         return Err(ImportRouteRefusal::Storage(component).into_error(input));
     }
-    if path.starts_with(vault.docs_dir()) {
+    if under_canonical(path, &vault.docs_dir()) {
         return Ok(ImportRoute::Frontmatter);
     }
-    if path.starts_with(vault.issues_dir()) {
+    if under_canonical(path, &vault.issues_dir()) {
         return Err(ImportRouteRefusal::Issue.into_error(input));
     }
     Ok(ImportRoute::Register)
+}
+
+/// Whether `path` lies under `root`, compared through canonical forms so a
+/// symlinked vault root cannot make a content-root path look external.
+fn under_canonical(path: &Path, root: &Path) -> bool {
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical_path.starts_with(crate::target::normalize_verbatim(&canonical_root))
 }
 
 /// The rejected storage component of a vault-relative path, when it has
@@ -2740,14 +2748,14 @@ fn validate_entry_path(vault: &Vault, path: &Path) -> Result<String, DocError> {
         ));
     }
     walk_entry_path(vault, path, &key)?;
-    if path.starts_with(vault.docs_dir()) {
+    if under_canonical(path, &vault.docs_dir()) {
         return Err(entry_refusal(
             vault,
             path,
             "is inside the docs tree, which takes the frontmatter import".to_string(),
         ));
     }
-    if path.starts_with(vault.issues_dir()) {
+    if under_canonical(path, &vault.issues_dir()) {
         return Err(entry_refusal(
             vault,
             path,
@@ -3158,7 +3166,10 @@ fn unmanage_key(vault: &Vault, input: &str) -> Result<String, DocError> {
         let canonical_root = fs::canonicalize(&vault.root)?;
         let canonical = fs::canonicalize(Path::new(relative)).unwrap_or_else(|_| PathBuf::new());
         if canonical.starts_with(&canonical_root) {
-            return Ok(vault_relative_display(vault, &canonical));
+            return Ok(vault_relative_display(
+                vault,
+                &in_vault_spelling(vault, &canonical),
+            ));
         }
         return Err(refuse(format!(
             "is outside the vault root {}",
