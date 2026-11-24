@@ -636,18 +636,53 @@ pub fn config_path(vault: &Vault) -> PathBuf {
     vault.root.join(".nask").join("nask.yaml")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Config text reads observed on this thread, for [`config_read_count`].
+    static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_config_read() {
+    CONFIG_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+/// The number of config text reads this thread has performed — the
+/// counting seam for tests that pin how often a corpus operation consults
+/// `nask.yaml`.
+///
+/// Only the accessors in this module are counted; a caller that opens the
+/// config file itself, such as the schema loader's `doc_types:` read, is
+/// invisible to it. The count is thread-local, so tests that run in
+/// parallel cannot see each other's reads.
+#[cfg(test)]
+pub(crate) fn config_read_count() -> usize {
+    CONFIG_READS.with(std::cell::Cell::get)
+}
+
 /// Read the config text (missing file = empty config).
 ///
 /// # Errors
 ///
 /// [`ConfigError::Io`] when the file exists but cannot be read.
 pub fn read_text(vault: &Vault) -> Result<String, ConfigError> {
+    #[cfg(test)]
+    record_config_read();
     let path = config_path(vault);
     match fs::read_to_string(&path) {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(ConfigError::Io(error)),
     }
+}
+
+/// The config text as the register readers see it: a missing or unreadable
+/// file is an empty configuration. One read funnels every register
+/// question that does not surface an error.
+fn read_text_lossy(vault: &Vault) -> String {
+    #[cfg(test)]
+    record_config_read();
+    fs::read_to_string(config_path(vault)).unwrap_or_default()
 }
 
 /// Parse config text into a top-level mapping (empty text = empty map).
@@ -2011,7 +2046,7 @@ pub fn managed_path_resolvable(vault: &Vault, key: &str) -> bool {
     if !is_register_key(key) {
         return false;
     }
-    let text = fs::read_to_string(config_path(vault)).unwrap_or_default();
+    let text = read_text_lossy(vault);
     if managed_paths_register(&text).get(key).is_none() {
         return false;
     }
@@ -2055,7 +2090,7 @@ pub fn registered_declared_type(vault: &Vault, path: &Path) -> Option<String> {
     if !managed_path_resolvable(vault, &key) {
         return None;
     }
-    let text = fs::read_to_string(config_path(vault)).unwrap_or_default();
+    let text = read_text_lossy(vault);
     managed_paths_register(&text)
         .get(&key)
         .map(|entry| entry.declared_type.clone())

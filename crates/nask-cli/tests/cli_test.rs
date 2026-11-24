@@ -27035,6 +27035,341 @@ fn doc_show_json_serves_a_registered_readme_with_authored_sections() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// The listing surfaces serve a registered file: `doc list` carries it as
+/// a row with its own path, never under `unimported`, the type filter
+/// serves it by the entry's declared type, and `read` and `doc show` give
+/// the same name the same answer.
+#[test]
+fn doc_list_serves_a_registered_file_and_read_and_show_agree() {
+    let dir = temp_dir("registered-listings");
+    init_ok(&dir);
+    let body = register_readme_cli(&dir);
+    create_doc_with_body(&dir, "doc", "Docs Doc", "docs body");
+    let body_text = String::from_utf8_lossy(&body).into_owned();
+
+    // `doc list --json`: one doc row per source, both with their paths.
+    let list = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "doc list --json: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let payload = parse_json(&list);
+    let docs = payload["docs"].as_array().expect("docs array");
+    assert_eq!(docs.len(), 2, "the register entry is a doc row: {payload}");
+    let entry = docs
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        })
+        .unwrap_or_else(|| panic!("the register entry carries its path: {payload}"));
+    assert_eq!(entry["title"], "Readme", "{payload}");
+    assert_eq!(
+        entry["doc_type"], "raw",
+        "the row reports the entry's declared type: {payload}"
+    );
+    assert!(
+        payload["unimported"].as_array().is_none_or(Vec::is_empty),
+        "a registered file is never unimported: {payload}"
+    );
+
+    // The type filter reads the reported type.
+    let filtered = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--type", "raw", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        filtered.status.success(),
+        "doc list --type raw: {}",
+        String::from_utf8_lossy(&filtered.stderr)
+    );
+    let filtered_payload = parse_json(&filtered);
+    let rows = filtered_payload["docs"].as_array().expect("docs array");
+    assert_eq!(rows.len(), 1, "the entry alone: {filtered_payload}");
+    assert_eq!(rows[0]["path"], entry["path"], "{filtered_payload}");
+
+    // The text listing shows the row and its declared type.
+    let text = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--type", "raw"])
+        .output()
+        .unwrap();
+    assert!(
+        text.status.success(),
+        "doc list --type raw: {}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let table = String::from_utf8_lossy(&text.stdout);
+    assert!(table.contains("Readme"), "the entry is listed: {table}");
+    assert!(table.contains("raw"), "the row reports its type: {table}");
+
+    // `read` and `doc show` agree on the same name.
+    let read = nask()
+        .current_dir(&dir)
+        .args(["read", "README", "--mode", "markdown"])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "read README: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let shown = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        shown.status.success(),
+        "doc show README: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let detail = parse_json(&shown);
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout).trim_end(),
+        body_text.trim_end(),
+        "read serves the file itself"
+    );
+    assert_eq!(
+        detail["body"].as_str().unwrap_or_default().trim_end(),
+        body_text.trim_end(),
+        "doc show serves the same text: {detail}"
+    );
+    assert_eq!(detail["doc_type"], "raw", "{detail}");
+    let version = nask()
+        .current_dir(&dir)
+        .args(["read", "README", "--mode", "version"])
+        .output()
+        .unwrap();
+    assert!(version.status.success(), "read version");
+    assert_eq!(
+        detail["version"],
+        String::from_utf8_lossy(&version.stdout).trim(),
+        "one canonical version for the same name: {detail}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A listing row reports the register identity: a registered file that
+/// still carries a stale frontmatter block lists with no id, the same
+/// identity `doc show` reports — the entry owns the file, the block does
+/// not.
+#[test]
+fn doc_list_reports_no_id_for_a_registered_file_with_a_stale_block() {
+    let dir = temp_dir("registered-stale-id");
+    init_ok(&dir);
+    let _ = register_readme_cli(&dir);
+    fs::write(
+        dir.join("README.md"),
+        "---\nid: NASK-stale01\ntype: adr\ntitle: Stale Title\n\
+         created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+         # Readme\n\nAuthored body.\n",
+    )
+    .unwrap();
+
+    let list = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "doc list --json: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let payload = parse_json(&list);
+    let entry = payload["docs"]
+        .as_array()
+        .expect("docs array")
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        })
+        .unwrap_or_else(|| panic!("the register entry is listed: {payload}"));
+    assert_eq!(
+        entry["id"], "",
+        "the register entry carries no id, whatever the block says: {payload}"
+    );
+    assert_eq!(
+        entry["doc_type"], "raw",
+        "the entry's declared type decides, not the block's: {payload}"
+    );
+
+    let shown = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        shown.status.success(),
+        "doc show README: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let detail = parse_json(&shown);
+    assert!(
+        detail.get("id").is_none(),
+        "doc show reports the same absent id: {detail}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// One listing, one identity on every face: the human table and the JSON
+/// payload report the same id, type and status for a registered file, and
+/// `doc show` agrees with `read view: meta` — a stale frontmatter block
+/// reaches no face.
+#[test]
+fn doc_list_table_and_doc_show_report_the_register_identity() {
+    let dir = temp_dir("registered-human-faces");
+    init_ok(&dir);
+    let _ = register_readme_cli(&dir);
+    fs::write(
+        dir.join("README.md"),
+        "---\nid: NASK-stale01\ntype: adr\ntitle: Stale Title\nstatus: published\n\
+         created: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n\
+         # Readme\n\nAuthored body.\n",
+    )
+    .unwrap();
+    // A docs-tree doc created from its template carries a status, so the
+    // table's STATUS column has a real control row.
+    let _ = create_doc_for_resolution(&dir, "Docs Doc");
+
+    // The human table: no stale id, no stale status, the declared type,
+    // while the docs-tree row keeps its own id and status.
+    let list = nask()
+        .current_dir(&dir)
+        .args(["doc", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "doc list: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let table = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        !table.contains("NASK-stale01"),
+        "the table renders no stale id: {table}"
+    );
+    assert!(
+        !table.contains("published"),
+        "the table renders no stale status: {table}"
+    );
+    assert!(
+        table.contains("raw"),
+        "the type column keeps the declared type: {table}"
+    );
+    assert!(
+        table.contains("draft"),
+        "a docs-tree row keeps its status: {table}"
+    );
+
+    // The JSON face reports the same row.
+    let json = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json.status.success(),
+        "doc list --json: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let payload = parse_json(&json);
+    let entry = payload["docs"]
+        .as_array()
+        .expect("docs array")
+        .iter()
+        .find(|doc| {
+            doc["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        })
+        .unwrap_or_else(|| panic!("the register entry is listed: {payload}"));
+    assert_eq!(entry["id"], "", "{payload}");
+    assert_eq!(entry["doc_type"], "raw", "{payload}");
+    assert!(
+        entry["status"].is_null(),
+        "the JSON row carries no status: {payload}"
+    );
+
+    // `doc show` answers the same way the meta view does.
+    let shown = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        shown.status.success(),
+        "doc show README: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let detail = parse_json(&shown);
+    assert!(
+        detail.get("id").is_none(),
+        "doc show reports no id: {detail}"
+    );
+    assert_eq!(detail["doc_type"], "raw", "{detail}");
+    assert!(
+        detail["status"].is_null(),
+        "doc show reports no status: {detail}"
+    );
+    assert_eq!(detail["source"], "register", "{detail}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// `doc show --json` names where the metadata lives: `register` for a
+/// register entry and `frontmatter` for a docs-tree document, the same
+/// report `read`'s `meta` view serves.
+#[test]
+fn doc_show_json_reports_the_metadata_source() {
+    let dir = temp_dir("registered-show-source");
+    init_ok(&dir);
+    let _ = register_readme_cli(&dir);
+    create_doc_with_body(&dir, "doc", "Docs Doc", "docs body");
+
+    let registered = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "README", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        registered.status.success(),
+        "doc show README: {}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    assert_eq!(
+        parse_json(&registered)["source"],
+        "register",
+        "the register carries the entry's metadata"
+    );
+
+    let tree = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "docs-doc", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        tree.status.success(),
+        "doc show docs-doc: {}",
+        String::from_utf8_lossy(&tree.stderr)
+    );
+    assert_eq!(
+        parse_json(&tree)["source"],
+        "frontmatter",
+        "a docs-tree document carries its own metadata"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// The `doc toc` and `doc links` porcelains report a registered document
 /// the same way the unified views do: no id in the payload, and the TOC
 /// note names the entry's declared type rather than the `doc` fallback.

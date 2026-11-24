@@ -12,7 +12,7 @@
 //! shapes ([`DocSummary`], [`UnimportedDocSummary`], [`DocListError`])
 //! are the shared row types.
 
-pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult};
+pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult, MetaSource};
 
 use serde::Serialize;
 
@@ -21,16 +21,20 @@ pub use nask_core::graph::RenameReport;
 /// A doc's frontmatter summary.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocSummary {
-    /// Frontmatter `id`.
+    /// The doc's id: frontmatter `id`, empty for a register entry, whose
+    /// identity is its register key.
     pub id: String,
     /// Absolute file path.
     pub path: String,
-    /// Frontmatter `type`.
+    /// The reported doc type: the register entry's declared type for a
+    /// registered file, else the frontmatter `type` (falling back to
+    /// `doc`).
     pub doc_type: String,
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
     pub title: String,
-    /// Frontmatter `status`, when present.
+    /// The doc's status: frontmatter `status`, absent for a register
+    /// entry, whose entry carries none.
     pub status: Option<String>,
     /// The artifact findings of the created doc, as bounded structured
     /// warnings (the cheap set: schema, conformance, and markdown
@@ -74,12 +78,16 @@ pub struct DocDetail {
     /// The display title: frontmatter `title`, falling
     /// back to the first body H1, then the file stem.
     pub title: String,
-    /// Frontmatter `status`, when present.
+    /// The doc's status: frontmatter `status`, absent for a register
+    /// entry, whose entry carries none.
     pub status: Option<String>,
     /// The markdown body (everything after the frontmatter block).
     pub body: String,
     /// The threaded `## Comments` entries.
     pub comments: Vec<nask_core::comment::DocComment>,
+    /// Where the metadata lives: `frontmatter` or `register` — the same
+    /// report the unified `read` tool's `meta` view serves.
+    pub source: MetaSource,
     /// SHA-256 version token of the doc's current bytes
     /// (`edit_batch::version_for(to_markdown())`); the read side of
     /// the versioned edit loop — agents thread this
