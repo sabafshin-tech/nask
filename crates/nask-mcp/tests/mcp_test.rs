@@ -2345,6 +2345,49 @@ async fn doc_import_refuses_a_declared_type_on_a_docs_tree_input() -> anyhow::Re
         "nothing was registered: {register}"
     );
 
+    // D9's third id leg over the wire: a file whose stem is another
+    // document's frontmatter id reports that class and the citation.
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create")
+                .with_arguments(args(&json!({"doc_type": "doc", "title": "Identity doc"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let identity = created.structured_content.expect("structured content");
+    let id = identity["id"]
+        .as_str()
+        .expect("the created doc's id")
+        .to_string();
+    fs::write(vault.root.join(format!("{id}.md")), "# Id-named file\n")?;
+    let by_id = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": [format!("{id}.md")]}))),
+        )
+        .await?;
+    let files = by_id.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    assert_eq!(
+        files[0]["collision"]["resolves_citation"], id,
+        "the bare name resolves the document's id: {files:?}"
+    );
+    assert!(
+        files[0]["collision"]["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates
+                .iter()
+                .any(|candidate| { candidate["class"] == "doc_frontmatter_id" })),
+        "the doc-id class rides the wire: {files:?}"
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
