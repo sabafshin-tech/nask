@@ -2576,92 +2576,95 @@ async fn doc_import_reports_a_degraded_collision_report_over_the_wire() -> anyho
     Ok(())
 }
 
-/// A register key whose YAML rendering needs an escape sequence is refused
-/// at the entry seam in both positions; the wire states the class and
-/// nothing is written.
+/// The wire registers a key the writer emits with an escape, and the entry
+/// the tool creates is removable — the inverse exists for what the transport
+/// wrote.
 #[tokio::test]
-async fn doc_import_refuses_a_control_character_key_over_the_wire() -> anyhow::Result<()> {
-    let vault = Vault::init(&temp_vault("wire-control-key"), "TEST")?;
+async fn doc_import_registers_an_escaped_key_the_removal_can_address() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("wire-escaped-key"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
-    let control_keys = [("NEW\nLINE.md", "newline"), ("TAB\tNAME.md", "tab")];
-    for (key, _) in control_keys {
-        fs::write(vault.root.join(key), "# Control\n")?;
-    }
+    let annotations = vec![nask_core::tool_filter::ToolAnnotation {
+        name: "read".to_string(),
+        destructive: false,
+    }];
 
-    // The first-entry position: no register exists yet.
-    let before = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
-    for (key, class) in control_keys {
-        let refused = client
-            .call_tool(
-                CallToolRequestParams::new("doc_import")
-                    .with_arguments(args(&json!({"paths": [key]}))),
-            )
-            .await?;
-        assert!(
-            !refused.is_error.unwrap_or(false),
-            "{}",
-            first_text(&refused)
-        );
-        let files = refused.structured_content.expect("structured content")["files"]
-            .as_array()
-            .expect("files array")
-            .clone();
-        assert_eq!(files[0]["outcome"], "error", "{key}: {files:?}");
-        let error = files[0]["error"].as_str().unwrap_or_default();
-        assert!(
-            error.contains("must be printable") && error.contains(class),
-            "{key}: the wire names the class: {files:?}"
-        );
-        assert_eq!(
-            fs::read_to_string(vault.root.join(".nask/nask.yaml"))?,
-            before,
-            "{key}: nothing was written"
-        );
-    }
+    for (label, key) in [("newline", "NEW\nLINE.md"), ("bom", "BOM\u{feff}B.md")] {
+        for later_entry in [false, true] {
+            // Fresh vault state per position: one printable entry, then the
+            // escaped one, or the escaped one alone.
+            for entry in [
+                "FIRST.md",
+                "SECOND.md",
+                key,
+                "NEW\nLINE.md",
+                "BOM\u{feff}B.md",
+            ] {
+                let _ = std::fs::remove_file(vault.root.join(entry));
+                let _ = nask_core::config_edit::remove_managed_path(&vault, entry, &annotations);
+            }
+            if later_entry {
+                fs::write(vault.root.join("FIRST.md"), "# First\n")?;
+                let imported = client
+                    .call_tool(
+                        CallToolRequestParams::new("doc_import")
+                            .with_arguments(args(&json!({"paths": ["FIRST.md"]}))),
+                    )
+                    .await?;
+                let files = imported.structured_content.expect("structured content")["files"]
+                    .as_array()
+                    .expect("files array")
+                    .clone();
+                assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+            }
+            fs::write(vault.root.join(key), "# Payload\n")?;
+            let imported = client
+                .call_tool(
+                    CallToolRequestParams::new("doc_import")
+                        .with_arguments(args(&json!({"paths": [key]}))),
+                )
+                .await?;
+            assert!(
+                !imported.is_error.unwrap_or(false),
+                "{}",
+                first_text(&imported)
+            );
+            let files = imported.structured_content.expect("structured content")["files"]
+                .as_array()
+                .expect("files array")
+                .clone();
+            assert_eq!(
+                files[0]["outcome"], "registered",
+                "{label}/later={later_entry}: {files:?}"
+            );
+            let config = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_some(),
+                "{label}/later={later_entry}: the entry is declared: {config}"
+            );
 
-    // The later-entry position: the register exists.
-    fs::write(vault.root.join("FIRST.md"), "# First\n")?;
-    let imported = client
-        .call_tool(
-            CallToolRequestParams::new("doc_import")
-                .with_arguments(args(&json!({"paths": ["FIRST.md"]}))),
-        )
-        .await?;
-    let files = imported.structured_content.expect("structured content")["files"]
-        .as_array()
-        .expect("files array")
-        .clone();
-    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
-    let before_later = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
-    for (key, class) in control_keys {
-        let refused = client
-            .call_tool(
-                CallToolRequestParams::new("doc_import")
-                    .with_arguments(args(&json!({"paths": [key]}))),
-            )
-            .await?;
-        let files = refused.structured_content.expect("structured content")["files"]
-            .as_array()
-            .expect("files array")
-            .clone();
-        assert_eq!(files[0]["outcome"], "error", "{key}: {files:?}");
-        let error = files[0]["error"].as_str().unwrap_or_default();
-        assert!(
-            error.contains("must be printable") && error.contains(class),
-            "{key}: the class is named: {files:?}"
-        );
-        assert_eq!(
-            fs::read_to_string(vault.root.join(".nask/nask.yaml"))?,
-            before_later,
-            "{key}: nothing was written"
-        );
+            // The inverse, through the core seam the CLI face calls.
+            nask_core::doc::unmanage_doc(&vault, key, &annotations)
+                .unwrap_or_else(|error| panic!("{label}/later={later_entry}: {error}"));
+            let config = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_none(),
+                "{label}/later={later_entry}: the entry is gone: {config}"
+            );
+            if later_entry {
+                assert_eq!(
+                    nask_core::config::managed_paths_register(&config)
+                        .keys()
+                        .collect::<Vec<&str>>(),
+                    vec!["FIRST.md"],
+                    "{label}/later={later_entry}: the sibling survives"
+                );
+            }
+        }
     }
-    let register = nask_core::config::managed_paths_register(&before_later);
-    assert_eq!(
-        register.keys().collect::<Vec<&str>>(),
-        vec!["FIRST.md"],
-        "only the printable entry is declared"
-    );
 
     teardown(server_handle, client).await;
     Ok(())

@@ -439,14 +439,17 @@ fn nested_value(segments: &[&str], leaf: PatchValue) -> PatchValue {
 /// other byte (comments, ordering, and unrelated keys survive). Returns
 /// the dotted routes actually removed.
 ///
-/// Removal is **node-addressed**: [`Document::removal_span`] — the exact
-/// span `yamlpatch`'s `Remove` op splices — locates each key, so quoting,
-/// block scoping, flow mappings, anchors and nested keys are the parser's
-/// decisions, never a text scan's. The comment policy this repair promises
-/// is applied to the span's edges by [`comment_policy_span`]: a comment
-/// block attached directly above a nested key goes with it, while a comment
-/// that follows the node (or an indent-0 file/section header above a
-/// top-level block) survives.
+/// Removal is **node-addressed**: [`Document::removal_span`] locates each
+/// key's pair in the syntax tree, so quoting, block scoping, flow mappings,
+/// anchors and nested keys are the parser's decisions, never a text scan's.
+/// The writer may spell a key with an escape or as an explicit block
+/// scalar, so the node is matched by each spelling the writer can produce
+/// ([`locate_key_span`]); the parsed result then stays the authority on
+/// what was removed. The comment policy this repair promises is applied to
+/// the span's edges by [`comment_policy_span`]: a comment block attached
+/// directly above a nested key goes with it, while a comment that follows
+/// the node (or an indent-0 file/section header above a top-level block)
+/// survives.
 ///
 /// The patched text is parsed before it is written, and the requested
 /// retired keys are re-checked afterwards: a removal that would leave a
@@ -547,7 +550,7 @@ fn plan_key_removal(
     let doc = Document::new(text).map_err(|error| config::ConfigError::Patch(error.to_string()))?;
     let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(removals.len());
     for route in &removals {
-        let span = doc.removal_span(&route_for(route)).map_err(|_| {
+        let span = locate_key_span(text, &doc, route).ok_or_else(|| {
             config::ConfigError::Patch(format!(
                 "cannot locate `{}` in nask.yaml; remove the key by hand",
                 route.join(".")
@@ -613,6 +616,96 @@ fn plan_key_removal(
         candidate,
         removals.iter().map(|route| route.join(".")).collect(),
     )))
+}
+
+/// The span of the mapping pair `route` names, in whichever spelling the
+/// document carries it.
+///
+/// The parser matches a key against its scalar's source text, so a key the
+/// writer emitted with an escape (`"BOM\uFEFFB.md"`) or as an explicit block
+/// scalar (`? |-`) is not reachable by the key's own value. Every spelling
+/// the writer can produce is tried in turn, and the caller's post-check
+/// re-reads the parsed result, so a spelling that resolves the wrong pair
+/// refuses loudly instead of splicing it.
+fn locate_key_span(text: &str, doc: &Document, route: &[&str]) -> Option<std::ops::Range<usize>> {
+    let leaf = *route.last()?;
+    let indent = parent_indent(text, doc, route);
+    key_spellings(leaf, indent)
+        .into_iter()
+        .find_map(|spelling| {
+            let mut segments: Vec<&str> = route.to_vec();
+            *segments.last_mut()? = spelling.as_str();
+            doc.removal_span(&route_for(&segments)).ok()
+        })
+}
+
+/// The spellings a key can carry in the document, most likely first: the
+/// value itself, the emitter's quoted inner text, and the emitter's
+/// explicit block scalar at the parent's indentation.
+fn key_spellings(key: &str, indent: Option<usize>) -> Vec<String> {
+    let mut spellings = vec![key.to_string()];
+    if let Ok(rendered) = rendered_key(key) {
+        let inner = rendered
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .or_else(|| {
+                rendered
+                    .strip_prefix('\'')
+                    .and_then(|rest| rest.strip_suffix('\''))
+            })
+            .unwrap_or(rendered.as_str());
+        if inner != key {
+            spellings.push(inner.to_string());
+        }
+    }
+    if let Some(block) = indent.and_then(|indent| block_scalar_spelling(key, indent)) {
+        spellings.push(block);
+    }
+    spellings
+}
+
+/// The explicit block scalar the emitter writes for a key its mapping is
+/// created with, re-indented under the parent pair.
+///
+/// Only the key's own text is used; the placeholder value is there because
+/// a mapping is what the emitter renders.
+fn block_scalar_spelling(key: &str, indent: usize) -> Option<String> {
+    let mut mapping = yaml_serde::Mapping::new();
+    mapping.insert(
+        PatchValue::String(key.to_string()),
+        PatchValue::String("raw".to_string()),
+    );
+    let rendered = yaml_serde::to_string(&PatchValue::Mapping(mapping)).ok()?;
+    let scalar = rendered.strip_prefix("? ")?.split_once("\n: ")?.0;
+    // The emitter anchors the pair at column 0; in the document the pair
+    // sits two columns under its parent and the scalar's own content two
+    // further.
+    let pad = " ".repeat(indent + 2);
+    let mut spelling = String::new();
+    for (position, line) in scalar.lines().enumerate() {
+        if position > 0 {
+            spelling.push('\n');
+            spelling.push_str(&pad);
+        }
+        spelling.push_str(line);
+    }
+    Some(spelling)
+}
+
+/// The indentation the document gives the mapping pair that holds `route`'s
+/// last segment; zero for a top-level key, and `None` when the parent pair
+/// cannot be located (the block-scalar spelling is then not derived at all).
+fn parent_indent(text: &str, doc: &Document, route: &[&str]) -> Option<usize> {
+    let (_, parents) = route.split_last()?;
+    if parents.is_empty() {
+        return Some(0);
+    }
+    doc.removal_span(&route_for(parents)).ok().map(|span| {
+        text[span.start..]
+            .chars()
+            .take_while(|character| *character == ' ')
+            .count()
+    })
 }
 
 /// Apply the repair's comment policy to a parser-derived removal span.
@@ -734,17 +827,6 @@ fn patch_set(
     segments: &[&str],
     raw: &str,
 ) -> Result<(String, Option<String>), config::ConfigError> {
-    // A key segment whose YAML rendering needs an escape sequence cannot be
-    // addressed by the removal path, which reads keys literally: an entry
-    // written under such a key could never be removed. Refuse it before
-    // anything is written, and on every key the addition would create, so
-    // the first entry and a later one refuse alike.
-    if let Some(class) = segments
-        .iter()
-        .find_map(|segment| control_character_class(segment))
-    {
-        return Err(config::ConfigError::UnprintableKey(class));
-    }
     let value = parse_scalar(raw).map_err(|message| config::ConfigError::InvalidValue {
         key: segments.join("."),
         message,
@@ -802,42 +884,18 @@ fn rendered_key(key: &str) -> Result<String, config::ConfigError> {
     serde_json::to_string(key).map_err(|error| config::ConfigError::Patch(error.to_string()))
 }
 
-/// The control-character class `key` carries, in user terms, when it has
-/// one.
-///
-/// The named classes are the ones a filename or a typed path can plausibly
-/// carry; the rest of the control set shares their property — the YAML
-/// rendering needs an escape sequence, so the removal path cannot address
-/// the key — and is named as one class.
-fn control_character_class(key: &str) -> Option<&'static str> {
-    key.chars().find_map(|character| match character {
-        '\n' => Some("a newline"),
-        '\r' => Some("a carriage return"),
-        '\t' => Some("a tab"),
-        character if character.is_control() => Some("a control character"),
-        _ => None,
-    })
-}
-
 /// `unset`: remove a key; a missing key is a no-op.
+///
+/// The removal is the shared node-addressed one ([`plan_key_removal`]), so
+/// `config unset` and the register removal run one algorithm. An empty file
+/// and a key the file does not declare are byte-stable no-ops.
 fn patch_unset(text: &str, segments: &[&str]) -> Result<String, config::ConfigError> {
     if text.trim().is_empty() {
         return Ok(text.to_string());
     }
-    let mapping = mapping_of(text)?;
-    if longest_existing_prefix(&mapping, segments) != segments.len() {
-        return Ok(text.to_string());
-    }
-    let doc = Document::new(text).map_err(|error| config::ConfigError::Patch(error.to_string()))?;
-    let patched = apply_yaml_patches(
-        &doc,
-        &[Patch {
-            route: route_for(segments),
-            operation: PatchOp::Remove,
-        }],
-    )
-    .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
-    Ok(patched.source().to_string())
+    let routes: [&[&str]; 1] = [segments];
+    Ok(plan_key_removal(text, &routes)?
+        .map_or_else(|| text.to_string(), |(candidate, _removed)| candidate))
 }
 
 /// The current sequence at `segments`, when the key exists.
@@ -968,19 +1026,84 @@ fn patch_list_remove(
     };
     let mut next = current;
     next.remove(position);
+    if next.is_empty() {
+        // Removing the last item is a key removal, so it takes the shared
+        // node-addressed seam: the key's node goes with the comment policy
+        // the seam applies, and a mapping left with no keys is removed
+        // whole.
+        return Ok((patch_unset(text, segments)?, Some(raw.to_string())));
+    }
     let doc = Document::new(text).map_err(|error| config::ConfigError::Patch(error.to_string()))?;
-    let patch = if next.is_empty() {
-        Patch {
-            route: route_for(segments),
-            operation: PatchOp::Remove,
-        }
-    } else {
-        Patch {
+    let patched = apply_yaml_patches(
+        &doc,
+        &[Patch {
             route: route_for(segments),
             operation: PatchOp::Replace(PatchValue::Sequence(next)),
-        }
-    };
-    let patched = apply_yaml_patches(&doc, &[patch])
-        .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
+        }],
+    )
+    .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
     Ok((patched.source().to_string(), Some(raw.to_string())))
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests exercise failure paths")]
+
+    use super::*;
+
+    /// The one removal algorithm locates a key in every spelling the writer
+    /// can produce: the plain value, the quoted-but-unescaped form, the
+    /// escaped form a later entry takes, and the explicit block scalar the
+    /// first entry takes.
+    #[test]
+    fn unset_locates_a_key_in_every_writer_spelling() {
+        let forms = [
+            (
+                "plain",
+                "managed_paths:\n  PLAIN.md: raw\n  KEEP.md: raw\n",
+                "PLAIN.md",
+            ),
+            (
+                "single-quoted",
+                "managed_paths:\n  'NOTE #2.md': raw\n  KEEP.md: raw\n",
+                "NOTE #2.md",
+            ),
+            (
+                "escaped",
+                "managed_paths:\n  \"BOM\\uFEFFB.md\": raw\n  KEEP.md: raw\n",
+                "BOM\u{feff}B.md",
+            ),
+            (
+                "block scalar",
+                "managed_paths:\n  ? |-\n    NEW\n    LINE.md\n  : raw\n  KEEP.md: raw\n",
+                "NEW\nLINE.md",
+            ),
+        ];
+        for (label, text, key) in forms {
+            let candidate = patch_unset(text, &["managed_paths", key])
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(
+                candidate, "managed_paths:\n  KEEP.md: raw\n",
+                "{label}: only the named key goes"
+            );
+        }
+    }
+
+    /// An empty file and a key the file does not declare are byte-stable
+    /// no-ops, and the last child's removal takes the block whole.
+    #[test]
+    fn unset_is_a_no_op_or_compacts_the_block() {
+        assert_eq!(patch_unset("", &["managed_paths", "GONE.md"]).unwrap(), "");
+        let text = "managed_paths:\n  README.md: raw\n";
+        assert_eq!(
+            patch_unset(text, &["managed_paths", "GONE.md"]).unwrap(),
+            text,
+            "a missing key writes nothing"
+        );
+        assert_eq!(
+            patch_unset(text, &["managed_paths", "README.md"]).unwrap(),
+            "",
+            "the last child takes the block with it"
+        );
+    }
 }

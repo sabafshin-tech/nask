@@ -6026,63 +6026,134 @@ fn a_space_hash_key_registers_beside_an_existing_entry() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// A register key whose YAML rendering needs an escape sequence creates an
-/// entry the removal path cannot address, so the entry seam refuses it
-/// before anything is written — in the position that creates the register
-/// and in the one that adds to it.
+/// Every key the writer can emit is removable again: the register stores an
+/// escaped or explicit form and the removal addresses the parsed node, so
+/// the import's inverse always exists — as the register's first entry and
+/// as a later one.
 #[test]
-fn a_control_character_key_is_refused_in_both_entry_positions() {
-    for (label, key, class) in [
-        ("newline", "NEW\nLINE.md", "newline"),
-        ("carriage return", "CR\rKEY.md", "carriage return"),
-        ("tab", "TAB\tNAME.md", "tab"),
+fn every_writer_emitted_key_unmanages_in_both_entry_positions() {
+    for (label, key) in [
+        ("newline", "NEW\nLINE.md"),
+        ("carriage return", "CR\rKEY.md"),
+        ("tab", "TAB\tNAME.md"),
+        ("bom", "BOM\u{feff}B.md"),
+        ("noncharacter fffe", "NON\u{fffe}C.md"),
+        ("noncharacter ffff", "NON\u{ffff}D.md"),
     ] {
         for later_entry in [false, true] {
-            let vault = init_vault("fix-control-key");
+            let vault = init_vault("fix-unmanage-any-key");
             if later_entry {
                 write_tree_file(&vault.root, "FIRST.md", "# First\n");
                 register_entry(&vault, "FIRST.md", None, false).unwrap();
             }
-            let before_config = config_text(&vault);
-            write_tree_file(&vault.root, key, "# Control\n");
+            let path = write_tree_file(&vault.root, key, "# Payload\n");
+            let before_file = fs::read_to_string(&path).unwrap();
 
-            let error = register_entry(&vault, key, None, false).unwrap_err();
-            let message = error.to_string();
-            assert!(
-                message.contains("must be printable"),
-                "{label}/later={later_entry}: the refusal names the class: {message}"
-            );
-            assert!(
-                message.contains(class),
-                "{label}/later={later_entry}: the class in user terms: {message}"
+            let outcome = register_entry(&vault, key, None, false)
+                .unwrap_or_else(|error| panic!("{label}/later={later_entry}: {error}"));
+            let doc::RegisterImportOutcome::Registered { key: stored, .. } = outcome else {
+                panic!("{label}/later={later_entry}: expected a register entry, got {outcome:?}");
+            };
+            assert_eq!(
+                stored, key,
+                "{label}/later={later_entry}: the key is stored whole"
             );
             assert_eq!(
-                config_text(&vault),
-                before_config,
-                "{label}/later={later_entry}: nothing was written"
+                nask_core::target::register_membership(&vault, &path),
+                nask_core::target::RegisterMembership::Registered,
+                "{label}/later={later_entry}: the entry exists"
+            );
+
+            let report = doc::unmanage_doc(&vault, key, &gating_annotations())
+                .unwrap_or_else(|error| panic!("{label}/later={later_entry}: {error}"));
+            assert_eq!(report.key, key, "{label}/later={later_entry}");
+            assert!(
+                nask_core::config::managed_paths_register(&config_text(&vault))
+                    .get(key)
+                    .is_none(),
+                "{label}/later={later_entry}: the entry is gone"
             );
             assert_eq!(
-                nask_core::target::register_membership(&vault, &vault.root.join(key)),
+                nask_core::target::register_membership(&vault, &path),
                 nask_core::target::RegisterMembership::Unregistered,
-                "{label}/later={later_entry}: no entry exists"
-            );
-
-            // The inverse: there is no entry to remove, so the unmanage
-            // reports the miss instead of a configuration the file cannot
-            // express.
-            let miss = doc::unmanage_doc(&vault, key, &gating_annotations()).unwrap_err();
-            assert!(
-                miss.to_string().contains("declares no entry"),
-                "{label}/later={later_entry}: {miss}"
+                "{label}/later={later_entry}: the file is unmanaged"
             );
             assert_eq!(
-                config_text(&vault),
-                before_config,
-                "{label}/later={later_entry}: the miss writes nothing"
+                fs::read_to_string(&path).unwrap(),
+                before_file,
+                "{label}/later={later_entry}: the file is byte-identical"
             );
+            if later_entry {
+                assert_eq!(
+                    nask_core::config::managed_paths_register(&config_text(&vault))
+                        .keys()
+                        .collect::<Vec<&str>>(),
+                    vec!["FIRST.md"],
+                    "{label}/later={later_entry}: the sibling entry survives"
+                );
+            }
             fs::remove_dir_all(&vault.root).ok();
         }
     }
+}
+
+/// The first entry is written as an explicit block scalar, and it stays
+/// removable after a later entry joins its block — the spelling the writer
+/// chose is no obstacle to the parsed node.
+#[test]
+fn a_block_scalar_key_unmanages_beside_a_later_entry() {
+    let vault = init_vault("fix-block-scalar-sibling");
+    let key = "NEW\nLINE.md";
+    write_tree_file(&vault.root, key, "# Payload\n");
+    register_entry(&vault, key, None, false).unwrap();
+    assert!(
+        config_text(&vault).contains("? |-"),
+        "the first entry is the writer's explicit block scalar"
+    );
+
+    write_tree_file(&vault.root, "SECOND.md", "# Second\n");
+    register_entry(&vault, "SECOND.md", None, false).unwrap();
+
+    doc::unmanage_doc(&vault, key, &gating_annotations())
+        .expect("the block scalar is removable beside a sibling");
+    assert_eq!(
+        nask_core::config::managed_paths_register(&config_text(&vault))
+            .keys()
+            .collect::<Vec<&str>>(),
+        vec!["SECOND.md"],
+        "only the named entry goes"
+    );
+    doc::unmanage_doc(&vault, "SECOND.md", &gating_annotations()).unwrap();
+    assert!(
+        !config_text(&vault).contains("managed_paths"),
+        "the emptied block goes whole: {}",
+        config_text(&vault)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A key the register stores quoted without an escape stays addressable, so
+/// a future spelling list cannot regress the ordinary quoted form.
+#[test]
+fn a_quoted_but_unescaped_key_stays_addressable() {
+    let vault = init_vault("fix-quoted-key");
+    write_tree_file(&vault.root, "FIRST.md", "# First\n");
+    register_entry(&vault, "FIRST.md", None, false).unwrap();
+    write_tree_file(&vault.root, "NOTE #2.md", "# Note\n");
+    register_entry(&vault, "NOTE #2.md", None, false).unwrap();
+    assert!(
+        config_text(&vault).contains("NOTE #2.md'"),
+        "the writer quotes the key: {}",
+        config_text(&vault)
+    );
+    doc::unmanage_doc(&vault, "NOTE #2.md", &gating_annotations())
+        .expect("the quoted form is addressable");
+    assert!(
+        !config_text(&vault).contains("NOTE #2.md"),
+        "the entry is gone: {}",
+        config_text(&vault)
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// The printable special-character keys keep their place: each registers
@@ -6104,6 +6175,7 @@ fn printable_special_keys_still_register_beside_an_entry() {
         "`tick.md",
         "a:b.md",
         "qu\"ote.md",
+        "CHANGELOG.v2.md",
         long_spaced.as_str(),
         long_plain.as_str(),
     ];

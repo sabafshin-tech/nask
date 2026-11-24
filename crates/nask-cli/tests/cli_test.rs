@@ -28120,60 +28120,77 @@ fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// A register key whose YAML rendering needs an escape sequence is refused
-/// at the entry seam, in the position that creates the register and in the
-/// one that adds to it: nothing is registered and the configuration is
-/// byte-identical.
+/// Every key the writer can emit round-trips through the CLI: the import
+/// registers it in either entry position, and the unmanage removes the
+/// entry and leaves the file byte-identical.
 #[test]
-fn doc_import_refuses_a_control_character_key() {
-    let dir = temp_dir("fix-cli-control-key");
-    init_ok(&dir);
-    let control_keys = [("NEW\nLINE.md", "newline"), ("TAB\tNAME.md", "tab")];
-    for (key, _) in control_keys {
-        fs::write(dir.join(key), "# Control\n").unwrap();
-    }
+fn doc_import_and_unmanage_round_trip_an_escaped_key() {
+    for (label, key) in [("newline", "NEW\nLINE.md"), ("bom", "BOM\u{feff}B.md")] {
+        for later_entry in [false, true] {
+            let dir = temp_dir("fix-cli-any-key");
+            init_ok(&dir);
+            if later_entry {
+                fs::write(dir.join("FIRST.md"), "# First\n").unwrap();
+                let (ok, _, stderr) = run_in(&dir, &["doc", "import", "FIRST.md"]);
+                assert!(ok, "import: {stderr}");
+            }
+            let before_file = "# Payload\n";
+            fs::write(dir.join(key), before_file).unwrap();
 
-    // The first-entry position: no register exists yet.
-    let before = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
-    for (key, class) in control_keys {
-        let (ok, _, stderr) = run_in(&dir, &["doc", "import", key]);
-        assert!(!ok, "{key}: a control-character key is refused");
-        assert!(
-            stderr.contains("must be printable") && stderr.contains(class),
-            "{key}: the refusal names the class: {stderr}"
-        );
-        assert_eq!(
-            fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
-            before,
-            "{key}: nothing was written"
-        );
-    }
+            let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", key]);
+            assert!(
+                ok,
+                "{label}/later={later_entry}: the import registers: {stderr}"
+            );
+            assert!(
+                stdout.contains("route: register"),
+                "{label}/later={later_entry}: {stdout}"
+            );
+            assert!(
+                fs::read_to_string(dir.join(".nask/nask.yaml"))
+                    .unwrap()
+                    .contains("managed_paths"),
+                "{label}/later={later_entry}: the register exists"
+            );
 
-    // The later-entry position: the register exists.
-    fs::write(dir.join("FIRST.md"), "# First\n").unwrap();
-    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "FIRST.md"]);
-    assert!(ok, "import: {stderr}");
-    let before_later = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
-    for (key, class) in control_keys {
-        let (ok, _, stderr) = run_in(&dir, &["doc", "import", key]);
-        assert!(!ok, "{key}: refused beside an existing entry");
-        assert!(
-            stderr.contains("must be printable") && stderr.contains(class),
-            "{key}: the class is named: {stderr}"
-        );
-        assert_eq!(
-            fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
-            before_later,
-            "{key}: nothing was written"
-        );
+            let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", key]);
+            assert!(
+                ok,
+                "{label}/later={later_entry}: the unmanage removes it: {stderr}"
+            );
+            assert!(
+                stdout.contains("no file was written"),
+                "{label}/later={later_entry}: {stdout}"
+            );
+            let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_none(),
+                "{label}/later={later_entry}: the entry is gone: {config}"
+            );
+            if later_entry {
+                assert_eq!(
+                    nask_core::config::managed_paths_register(&config)
+                        .keys()
+                        .collect::<Vec<&str>>(),
+                    vec!["FIRST.md"],
+                    "{label}/later={later_entry}: the sibling survives"
+                );
+            } else {
+                assert!(
+                    !config.contains("managed_paths"),
+                    "{label}/later={later_entry}: the emptied block goes whole: {config}"
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(dir.join(key)).unwrap(),
+                before_file,
+                "{label}/later={later_entry}: the file is byte-identical"
+            );
+            fs::remove_dir_all(&dir).ok();
+        }
     }
-    let register = nask_core::config::managed_paths_register(&before_later);
-    assert_eq!(
-        register.keys().collect::<Vec<&str>>(),
-        vec!["FIRST.md"],
-        "only the printable entry is declared"
-    );
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// An unmanage miss renders the caller's input once: the surface names the

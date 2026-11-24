@@ -93,14 +93,6 @@ pub enum ConfigError {
     /// The lossless YAML patcher could not express the edit.
     #[error("cannot patch nask.yaml: {0}")]
     Patch(String),
-    /// A key the addition would create carries a control character, so its
-    /// YAML rendering needs an escape sequence. The removal path reads keys
-    /// literally and cannot address such a key, so an entry written under
-    /// one could never be removed; the addition refuses it before anything
-    /// is written. The class is named in user terms and the caller's input
-    /// is left to the surface that already echoes it.
-    #[error("a register key must be printable: it carries {0}")]
-    UnprintableKey(&'static str),
 }
 
 /// The `Display` of [`ConfigError::UnknownKey`]: names the offending key
