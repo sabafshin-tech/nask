@@ -6003,6 +6003,45 @@ fn a_failed_collision_report_does_not_fail_the_completed_entry() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// Two concurrent register patches both land: the config lock is the reason
+/// the patch needs no caller version token.
+#[test]
+fn concurrent_register_patches_keep_every_entry() {
+    use std::sync::{Arc, Barrier};
+
+    let vault = init_vault("fix-patch-lock");
+    let barrier = Arc::new(Barrier::new(5));
+    let keys = ["A.md", "B.md", "C.md", "D.md"];
+    let handles: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            let vault = vault.clone();
+            let barrier = barrier.clone();
+            let key = (*key).to_string();
+            std::thread::spawn(move || {
+                barrier.wait();
+                nask_core::config_edit::set_managed_path(&vault, &key, "raw", &gating_annotations())
+            })
+        })
+        .collect();
+    barrier.wait();
+    for handle in handles {
+        handle
+            .join()
+            .expect("the racer completes")
+            .expect("the patch lands");
+    }
+    let register = nask_core::config::managed_paths_register(&config_text(&vault));
+    let mut landed: Vec<&str> = register.keys().collect();
+    landed.sort_unstable();
+    assert_eq!(
+        landed,
+        vec!["A.md", "B.md", "C.md", "D.md"],
+        "every concurrent patch survives"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The vault-relative spelling a report names, for assertions.
 fn vault_relative(vault: &Vault, path: &std::path::Path) -> String {
     path.strip_prefix(&vault.root)
