@@ -2034,11 +2034,11 @@ pub fn managed_paths_register(text: &str) -> ManagedPaths {
 /// exists, is a regular file, and no component between it and the vault
 /// root is a symlink.
 ///
-/// This is D9's membership rule, the one question a name resolution may
-/// ask about a register key. A stale key — a file that was deleted or
-/// moved — is the loader's finding to report and joins no candidate set:
-/// it cannot be the answer to a name, and it must not make a name
-/// ambiguous against a file nobody can open. The component walk is the
+/// This is the register's membership rule, the one question a name
+/// resolution may ask about a register key. A stale key — a file that was
+/// deleted or moved — is the loader's finding to report and joins no
+/// candidate set: it cannot be the answer to a name, and it must not make a
+/// name ambiguous against a file nobody can open. The component walk is the
 /// same one the loader's symlink finding performs, so the loader and the
 /// resolver cannot disagree about which key names a file.
 #[must_use]

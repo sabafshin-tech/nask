@@ -760,7 +760,7 @@ fn patch_set(
         Patch {
             route: route_for(&segments[..existing]),
             operation: PatchOp::Add {
-                key: missing[0].to_string(),
+                key: rendered_key(missing[0])?,
                 value: leaf,
             },
         }
@@ -768,6 +768,27 @@ fn patch_set(
     let patched = apply_yaml_patches(&doc, &[patch])
         .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
     Ok((patched.source().to_string(), Some(raw.to_string())))
+}
+
+/// The key as the block-mapping addition writes it.
+///
+/// The patcher writes an added key verbatim, so a key that is not a plain
+/// YAML scalar is rendered as a quoted scalar first: `NOTE #2.md: raw` would
+/// otherwise read as the key `NOTE` plus a comment. A key the YAML emitter
+/// renders as itself needs no quoting and keeps its bytes; a quoted scalar
+/// the emitter folds across lines falls back to the JSON spelling, which is
+/// one line and a valid YAML scalar.
+fn rendered_key(key: &str) -> Result<String, config::ConfigError> {
+    let plain = yaml_serde::to_string(&PatchValue::String(key.to_string()))
+        .map_err(|error| config::ConfigError::Patch(error.to_string()))?;
+    let plain = plain.trim_end();
+    if plain == key {
+        return Ok(key.to_string());
+    }
+    if !plain.contains('\n') {
+        return Ok(plain.to_string());
+    }
+    serde_json::to_string(key).map_err(|error| config::ConfigError::Patch(error.to_string()))
 }
 
 /// `unset`: remove a key; a missing key is a no-op.

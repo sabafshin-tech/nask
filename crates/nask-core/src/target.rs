@@ -1192,7 +1192,9 @@ pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
 /// names no file — and a directory is never a candidate. The id legs match
 /// an exact id spelling only, and they answer from the vault's own ledgers,
 /// so a broken document elsewhere in the tree is not this question's
-/// subject and does not fail it.
+/// subject and does not fail it. The id legs rank live before archived: a
+/// live record shadows the archive record of the same id, so an archived
+/// leg is reported only when no live record carries it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StemTier {
     /// Docs-tree documents at any depth whose file stem is the name.
@@ -1201,7 +1203,8 @@ pub struct StemTier {
     pub register: Vec<PathBuf>,
     /// The live issue id equal to the name, when one exists.
     pub live_issue: Option<String>,
-    /// The archived issue id equal to the name, when one exists.
+    /// The archived issue id equal to the name, when one exists and no
+    /// live record carries that id.
     pub archived_issue: Option<String>,
     /// Docs-tree documents whose frontmatter id equals the name.
     pub doc_id: Vec<PathBuf>,
@@ -1246,16 +1249,22 @@ pub fn stem_tier(vault: &Vault, stem: &str) -> Result<StemTier, TargetError> {
                 .map(|issue| issue.id)
         })
         .flatten();
-    let archived_issue = id_shaped
-        .then(|| {
-            crate::archive::read_archived(vault, stem)
-                .ok()
-                .flatten()
-                .map(|issue| issue.id)
-        })
-        .flatten();
-    // D9 rule 2's third leg: a docs-tree document whose own frontmatter id
-    // is the name. Only an id-shaped name walks the documents, because only
+    let archived_issue = if live_issue.is_some() {
+        // The live record shadows the archive record of the same id, so
+        // the archived leg is not a second candidate.
+        None
+    } else {
+        id_shaped
+            .then(|| {
+                crate::archive::read_archived(vault, stem)
+                    .ok()
+                    .flatten()
+                    .map(|issue| issue.id)
+            })
+            .flatten()
+    };
+    // The third id leg: a docs-tree document whose own frontmatter id is
+    // the name. Only an id-shaped name walks the documents, because only
     // then can one carry this id.
     let doc_id = if id_shaped {
         match crate::doc::load_schema(vault) {

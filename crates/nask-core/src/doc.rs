@@ -148,11 +148,14 @@ pub enum DocError {
     /// A declared type was supplied for a file the docs-tree route imports.
     /// That route takes the type from the file's own frontmatter (or the
     /// `raw` caliber), so the argument would be accepted and ignored. The
-    /// `path` field carries it for structured consumers; the message states
-    /// the clause, because every surface already names the input.
+    /// `path` field carries it for structured consumers; the message keeps
+    /// to the route rule, the release's in-place boundary, and the choices
+    /// a caller has, because every surface already names the input.
     #[error(
-        "is in the docs tree, so its type comes from the file's own frontmatter \
-         (`raw` selects the shape-free caliber); a declared type applies to an in-place entry only"
+        "is in the docs tree, so its type comes from the file's own frontmatter; this release \
+         manages in-place files as `raw` only — drop `--type` and let the file's own frontmatter \
+         declare the type, or pass `--raw` for the shape-free caliber; a declared type applies to \
+         a registered file, so register the file in place to declare one"
     )]
     ImportTypeRoute {
         /// The path, vault-root-relative.
@@ -2572,7 +2575,12 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
     if candidate.is_absolute() {
         let root = fs::canonicalize(&vault.root)?;
         if !candidate.exists() {
-            return Err(DocError::NotFound(input.to_string()));
+            // One spelling was tried and the surface already names it, so
+            // the miss states what was checked rather than repeating the
+            // input.
+            return Err(DocError::NotFound(
+                "no file at the absolute path".to_string(),
+            ));
         }
         let canonical = fs::canonicalize(candidate)?;
         if !canonical.starts_with(&root) {
@@ -3048,8 +3056,11 @@ pub enum BareSpelling {
 pub struct StemCollision {
     /// The shared file stem.
     pub stem: String,
-    /// Every candidate, in class order: docs-tree documents, resolvable
-    /// register keys, the live issue id, the archived issue id.
+    /// Every candidate, in the order the report emits the classes:
+    /// docs-tree documents, register keys, the live issue id, the archived
+    /// issue id, then docs-tree documents whose frontmatter id is the stem.
+    /// An archived issue is reported only when no live issue carries that
+    /// id — the live record shadows it.
     pub candidates: Vec<StemCandidate>,
     /// What the bare spelling resolves now that the entry exists.
     pub bare_spelling: BareSpelling,
@@ -3270,23 +3281,29 @@ fn stem_collision(
             escape: format!("./{reference}"),
         });
     }
-    for id in [&tier.live_issue, &tier.archived_issue]
-        .into_iter()
-        .flatten()
+    // The id legs, each carrying the source it was read from. The tier
+    // ranks live before archived and has already dropped an archived record
+    // a live one shadows, so this loop never infers a class from the id
+    // value.
+    for (class, id) in [
+        (StemCandidateClass::LiveIssue, tier.live_issue.as_deref()),
+        (
+            StemCandidateClass::ArchivedIssue,
+            tier.archived_issue.as_deref(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(class, id)| id.map(|id| (class, id)))
     {
         candidates.push(StemCandidate {
-            class: if tier.live_issue.as_ref() == Some(id) {
-                StemCandidateClass::LiveIssue
-            } else {
-                StemCandidateClass::ArchivedIssue
-            },
-            reference: id.clone(),
-            escape: id.clone(),
+            class,
+            reference: id.to_string(),
+            escape: id.to_string(),
         });
     }
-    // D9 rule 2's third leg: a docs-tree document whose frontmatter id is
-    // this name. The document is named by its path — the id is the
-    // ambiguous spelling — so the escape is the path.
+    // The third id leg: a docs-tree document whose frontmatter id is this
+    // name. The document is named by its path — the id is the ambiguous
+    // spelling — so the escape is the path.
     for path in &tier.doc_id {
         let reference = spelling(path);
         candidates.push(StemCandidate {
@@ -3298,10 +3315,14 @@ fn stem_collision(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    let bare_spelling = match (&tier.live_issue, &tier.archived_issue) {
-        (Some(id), _) | (None, Some(id)) => BareSpelling::ResolvesCitation(id.clone()),
-        (None, None) if !tier.doc_id.is_empty() => BareSpelling::ResolvesCitation(stem.to_string()),
-        _ => BareSpelling::Ambiguous,
+    // The consequence follows the ranked leg that owns the bare spelling —
+    // live issue, then archived issue, then the documents carrying the id —
+    // and the doc-id leg resolves only when exactly one document carries
+    // it.
+    let bare_spelling = match tier.live_issue.or(tier.archived_issue) {
+        Some(id) => BareSpelling::ResolvesCitation(id),
+        None if tier.doc_id.len() == 1 => BareSpelling::ResolvesCitation(stem.to_string()),
+        None => BareSpelling::Ambiguous,
     };
     Ok(Some(StemCollision {
         stem: stem.to_string(),
@@ -3345,7 +3366,7 @@ pub fn unmanage_doc(
     let register = crate::config::managed_paths_register(&text);
     let Some(entry) = register.get(&key) else {
         return Err(DocError::NotFound(format!(
-            "{input}: the managed_paths register in nask.yaml declares no entry for `{key}`"
+            "the managed_paths register in nask.yaml declares no entry for `{key}`"
         )));
     };
     let declared_type = entry.declared_type.clone();

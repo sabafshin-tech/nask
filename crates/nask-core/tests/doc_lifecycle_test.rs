@@ -5746,8 +5746,8 @@ fn a_bracketed_file_name_is_a_path_not_a_pattern() {
 }
 
 // ---------------------------------------------------------------------------
-// Review fix round: the declaration belongs to the route, the key to the
-// disk, and a completed write is never a failure.
+// The import and unmanage seams: each route's refusal ownership, a stale
+// entry as the remedy, and a completed write that never reports failure.
 // ---------------------------------------------------------------------------
 
 /// A declared type names an in-place entry's type. A docs-tree file takes
@@ -5899,8 +5899,156 @@ fn an_import_whose_stem_is_a_doc_frontmatter_id_reports_the_class() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A hydrated issue leaves its archive record in place; the live file
+/// shadows that record, so the report carries one live candidate and no
+/// archived one rather than two rows of the same id.
+#[test]
+fn a_hydrated_issue_is_one_live_candidate_not_two() {
+    let vault = init_vault("fix-hydrated-id");
+    let mut issue = nask_core::issue::create_issue(&vault, "Reopened issue", None).unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    nask_core::archive::hydrate_issues(
+        &vault,
+        std::slice::from_ref(&issue.id),
+        &nask_core::archive::HydrateOptions::default(),
+        false,
+    )
+    .unwrap();
+
+    let key = format!("{}.md", issue.id);
+    write_tree_file(&vault.root, &key, "# Named for the issue\n");
+    let outcome = register_entry(&vault, &key, None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("the issue id is a candidate");
+    let live: Vec<_> = collision
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.class == doc::StemCandidateClass::LiveIssue)
+        .collect();
+    let archived: Vec<_> = collision
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.class == doc::StemCandidateClass::ArchivedIssue)
+        .collect();
+    assert_eq!(live.len(), 1, "one live row: {collision:?}");
+    assert!(
+        archived.is_empty(),
+        "the live file shadows the archive record: {collision:?}"
+    );
+    assert_eq!(
+        live[0].reference, issue.id,
+        "the live row names the id: {collision:?}"
+    );
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(issue.id.clone()),
+        "the live id owns the bare spelling"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Two documents carrying one frontmatter id make the citation ambiguous on
+/// every surface, so the report states the ambiguity rather than promising a
+/// resolution.
+#[test]
+fn a_duplicate_doc_id_is_reported_as_ambiguous() {
+    let vault = init_vault("fix-duplicate-doc-id");
+    let first = doc::create_doc(&vault, "doc", "Dup One", None).unwrap();
+    let second = doc::create_doc(&vault, "doc", "Dup Two", None).unwrap();
+    let first_doc = doc::read_doc(&vault, &first.path.display().to_string()).unwrap();
+    let id = first_doc.field_str("id").expect("the doc carries an id");
+    let second_doc = doc::read_doc(&vault, &second.path.display().to_string()).unwrap();
+    let second_id = second_doc.field_str("id").expect("the doc carries an id");
+    let text = fs::read_to_string(&second.path).unwrap();
+    fs::write(
+        &second.path,
+        text.replacen(&format!("id: \"{second_id}\""), &format!("id: \"{id}\""), 1),
+    )
+    .unwrap();
+
+    let key = format!("{id}.md");
+    write_tree_file(&vault.root, &key, "# Named for the shared id\n");
+    let outcome = register_entry(&vault, &key, None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("the duplicated id is a candidate");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::Ambiguous,
+        "two documents carry the id, so the citation resolves nothing: {collision:?}"
+    );
+    let doc_ids: Vec<_> = collision
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.class == doc::StemCandidateClass::DocFrontmatterId)
+        .collect();
+    assert_eq!(doc_ids.len(), 2, "both documents are named: {collision:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A key containing a space-hash registers beside an existing entry: the
+/// added key is rendered as a quoted YAML scalar, never as a bare word that
+/// the parser reads as a value plus a comment.
+#[test]
+fn a_space_hash_key_registers_beside_an_existing_entry() {
+    let vault = init_vault("fix-space-hash-key");
+    write_tree_file(&vault.root, "NOTE #2.md", "# Note two\n");
+    write_tree_file(&vault.root, "OTHER #3.md", "# Other three\n");
+
+    // The first entry creates the `managed_paths:` mapping; the second one
+    // reaches the single-key addition path.
+    register_entry(&vault, "NOTE #2.md", None, false).unwrap();
+    let outcome = register_entry(&vault, "OTHER #3.md", None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { key, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    assert_eq!(key, "OTHER #3.md", "the key keeps its characters");
+    let register = nask_core::config::managed_paths_register(&config_text(&vault));
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["NOTE #2.md", "OTHER #3.md"],
+        "both entries are declared: {register:?}"
+    );
+    assert_eq!(
+        register
+            .get("OTHER #3.md")
+            .map(|entry| entry.declared_type.as_str()),
+        Some("raw")
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &vault.root.join("OTHER #3.md")),
+        nask_core::target::RegisterMembership::Registered
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An unmanage miss names the caller's input once: the register sentence
+/// names the key, and the surface names the path it was called with.
+#[test]
+fn an_unmanage_miss_names_the_input_once() {
+    let vault = init_vault("fix-unmanage-miss");
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+
+    let error = doc::unmanage_doc(&vault, "./README.md", &gating_annotations()).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("declares no entry for `README.md`"),
+        "the miss names the key: {message}"
+    );
+    assert!(
+        !message.contains("./README.md"),
+        "the caller's input is the surface's to name: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The stale-key answer is deliberate: the import reports the miss, and the
-/// loader still reports the stale entry. Both spellings give the same answer.
+/// loader still reports the stale entry. Every spelling gives the same
+/// answer and names the input once.
 #[test]
 fn importing_a_stale_register_key_reports_the_missing_file() {
     let vault = init_vault("fix-stale-import");
@@ -5908,7 +6056,8 @@ fn importing_a_stale_register_key_reports_the_missing_file() {
     register_entry(&vault, "README.md", None, false).unwrap();
     fs::remove_file(vault.root.join("README.md")).unwrap();
 
-    for spelling in ["README.md", "./README.md"] {
+    let absolute = vault.root.join("README.md").display().to_string();
+    for spelling in ["README.md", "./README.md", absolute.as_str()] {
         let error = doc::resolve_import(&vault, spelling).unwrap_err();
         let message = error.to_string();
         assert!(

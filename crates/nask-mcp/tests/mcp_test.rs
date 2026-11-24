@@ -2292,7 +2292,8 @@ async fn doc_import_refuses_a_declared_type_on_a_docs_tree_input() -> anyhow::Re
         "the file is byte-identical: no frontmatter was written"
     );
 
-    // A stale register key reports the miss, not a stale success.
+    // A stale register key reports the miss, not a stale success — under
+    // every spelling, and with the input named once.
     fs::write(vault.root.join("STALE.md"), "# Stale\n")?;
     let imported = client
         .call_tool(
@@ -2306,18 +2307,29 @@ async fn doc_import_refuses_a_declared_type_on_a_docs_tree_input() -> anyhow::Re
         .clone();
     assert_eq!(files[0]["outcome"], "registered", "{files:?}");
     fs::remove_file(vault.root.join("STALE.md"))?;
-    let stale = client
-        .call_tool(
-            CallToolRequestParams::new("doc_import")
-                .with_arguments(args(&json!({"paths": ["STALE.md"]}))),
-        )
-        .await?;
-    let files = stale.structured_content.expect("structured content")["files"]
-        .as_array()
-        .expect("files array")
-        .clone();
-    let error = files[0]["error"].as_str().unwrap_or_default();
-    assert!(error.contains("no file at"), "{files:?}");
+    let absolute = vault.root.join("STALE.md").display().to_string();
+    for spelling in ["STALE.md", "./STALE.md", absolute.as_str()] {
+        let stale = client
+            .call_tool(
+                CallToolRequestParams::new("doc_import")
+                    .with_arguments(args(&json!({"paths": [spelling]}))),
+            )
+            .await?;
+        let files = stale.structured_content.expect("structured content")["files"]
+            .as_array()
+            .expect("files array")
+            .clone();
+        assert_eq!(
+            files[0]["path"], spelling,
+            "the wire names the input it was called with: {files:?}"
+        );
+        let error = files[0]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("no file at"), "{spelling}: {files:?}");
+        assert!(
+            !error.contains(&format!("doc not found: {spelling}")),
+            "{spelling} names the input once: {files:?}"
+        );
+    }
 
     // An unterminated frontmatter opener never becomes an entry.
     fs::write(
@@ -2511,6 +2523,53 @@ async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> any
     assert!(
         error.contains("declare `raw`") && error.contains("keep the document in the docs tree"),
         "both remedies are named: {error}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A docs tree that cannot be walked degrades the collision report and
+/// nothing else: the entry is registered, and the degradation rides the
+/// per-file result as `collision_error`.
+#[tokio::test]
+async fn doc_import_reports_a_degraded_collision_report_over_the_wire() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("wire-degraded-report"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    // A docs tree that is a regular file cannot be walked (ENOTDIR).
+    fs::create_dir_all(vault.docs_dir())?;
+    fs::remove_dir_all(vault.docs_dir())?;
+    fs::write(vault.docs_dir(), "not a directory\n")?;
+    fs::write(vault.root.join("README.md"), "# Readme\n")?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["README.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    assert_eq!(files[0]["route"], "register", "{files:?}");
+    assert!(
+        files[0]["collision"].is_null(),
+        "the report degrades, not the entry: {files:?}"
+    );
+    let collision_error = files[0]["collision_error"]
+        .as_str()
+        .expect("the degradation is stated");
+    assert!(
+        collision_error.contains("Not a directory"),
+        "the reason rides the wire: {files:?}"
+    );
+    let register = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    assert!(
+        register.contains("managed_paths:") && register.contains("README.md: raw"),
+        "the entry is in the register: {register}"
     );
 
     teardown(server_handle, client).await;

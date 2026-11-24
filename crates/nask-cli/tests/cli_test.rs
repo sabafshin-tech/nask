@@ -28010,8 +28010,9 @@ fn an_import_that_collides_reports_the_candidates_and_the_escapes() {
 }
 
 // ---------------------------------------------------------------------------
-// Fix round: the declaration belongs to the route, a stale entry is the
-// remedy, an unreadable candidate never becomes an entry.
+// The import and unmanage seams: each route's refusal ownership, a stale
+// entry as the remedy, and an unreadable candidate that never becomes an
+// entry.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -28103,7 +28104,8 @@ fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
     assert!(ok, "import: {stderr}");
     fs::remove_file(dir.join("README.md")).unwrap();
 
-    for spelling in ["README.md", "./README.md"] {
+    let absolute = dir.join("README.md").display().to_string();
+    for spelling in ["README.md", "./README.md", absolute.as_str()] {
         let (ok, _, stderr) = run_in(&dir, &["doc", "import", spelling]);
         assert!(!ok, "a stale entry's file is gone: {stderr}");
         assert!(
@@ -28115,5 +28117,58 @@ fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
             "{spelling} names the input once: {stderr}"
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// An unmanage miss renders the caller's input once: the surface names the
+/// path it was called with, and the register sentence names the key.
+#[test]
+fn doc_unmanage_names_the_input_once_on_a_miss() {
+    let dir = temp_dir("fix-cli-unmanage-miss");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+
+    let (ok, _, stderr) = run_in(&dir, &["doc", "unmanage", "./README.md"]);
+    assert!(!ok, "the register declares no entry");
+    assert!(
+        stderr.contains("declares no entry for `README.md`"),
+        "the miss names the key: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("./README.md").count(),
+        1,
+        "the input is named once: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A docs tree that cannot be walked degrades the collision report and
+/// nothing else: the entry is registered, the run exits 0, and the
+/// degradation is stated on its own line.
+#[test]
+fn a_degraded_collision_report_still_registers_the_entry() {
+    let dir = temp_dir("fix-cli-degraded-report");
+    init_ok(&dir);
+    // A docs tree that is a regular file cannot be walked (ENOTDIR).
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::remove_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("docs"), "not a directory\n").unwrap();
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "a degraded report does not fail the import: {stderr}");
+    assert!(
+        stdout.contains("registered ./README.md (route: register, type: raw)"),
+        "the entry is reported as registered: {stdout}"
+    );
+    assert!(
+        stdout.contains("collision report unavailable: io error: Not a directory"),
+        "the degradation is stated: {stdout}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("managed_paths:") && config.contains("README.md: raw"),
+        "the entry is in the register: {config}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
