@@ -571,8 +571,8 @@ pub enum VaultCommands {
     /// hygiene debt in excluded subtrees stays visible. Other per-rule
     /// options and `respect-gitignore` are not honored in v1.
     Lint {
-        /// Files to lint (paths under docs/ or issues/, relative to the
-        /// vault root). Default: every doc and issue.
+        /// Files to lint (a docs-tree, issues-tree or registered path,
+        /// relative to the vault root). Default: every doc and issue.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (per-file reports; field names match the MCP
@@ -605,9 +605,9 @@ pub enum VaultCommands {
     /// (`validated` / `violations` / `findings`) under the same sizing
     /// rule.
     Validate {
-        /// Files to validate and lint (paths under docs/ or issues/,
-        /// relative to the vault root; a directory recurses). Default:
-        /// every doc and issue.
+        /// Files to validate and lint (a docs-tree, issues-tree or
+        /// registered path, relative to the vault root; a directory
+        /// recurses). Default: every doc and issue.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (the same envelope as the MCP `validate` tool)

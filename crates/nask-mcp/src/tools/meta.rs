@@ -286,8 +286,8 @@ impl NaskServer {
 /// payload pruning over the shared core validate + lint run.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ValidateArgs {
-    /// Files to validate and lint (paths under `docs/` or `issues/`,
-    /// relative to the vault root; a directory recurses through its
+    /// Files to validate and lint (a docs-tree, issues-tree or registered
+    /// path, relative to the vault root; a directory recurses through its
     /// markdown files). Default: every doc and issue.
     #[serde(default)]
     paths: Option<Vec<String>>,

@@ -24,7 +24,7 @@
       },
       "paths": {
         "default": null,
-        "description": "Files to validate and lint (paths under `docs/` or `issues/`,\nrelative to the vault root; a directory recurses through its\nmarkdown files). Default: every doc and issue.",
+        "description": "Files to validate and lint (a docs-tree, issues-tree or registered\npath, relative to the vault root; a directory recurses through its\nmarkdown files). Default: every doc and issue.",
         "items": {
           "type": "string"
         },
