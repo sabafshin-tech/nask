@@ -1193,7 +1193,10 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // errors carrying the corrected source-relative path (report-only, never
     // an autofix). A destination naming a deleted issue keeps the distinct
     // trash-archive wording.
-    let roots = crate::link_form::ContentRoots::new(&docs_root, &issues_root);
+    // The graph's own content roots — the configured trees plus the
+    // register's resolvable keys — so the lint and the graph classify every
+    // markdown destination through ONE reading.
+    let roots = graph.content_roots();
     let resolve_exact =
         |_source: &str, candidate: &str| graph.resolve_exact_path(candidate).map(str::to_string);
     let resolve_stem = |stem: &str| graph.resolve_unique_stem(stem).map(str::to_string);
@@ -1326,8 +1329,6 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         text,
         &parsed.body,
         graph,
-        &docs_root,
-        &issues_root,
         &display,
         input.conformance,
         input.doc_sections,
@@ -1707,14 +1708,12 @@ pub fn ambiguous_wikilink_findings(
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "one walker emitting the section rules; the configured content roots and the source path are plain &str slices threaded from the lint caller"
+    reason = "one walker emitting the section rules; the source path and the reported type are plain &str slices threaded from the lint caller"
 )]
 fn doc_section_findings(
     text: &str,
     body: &str,
     graph: &Graph,
-    docs_root: &str,
-    issues_root: &str,
     source_path: &str,
     conformance: &ConformanceConfig,
     doc_sections: &DocSectionsConfig,
@@ -1791,8 +1790,9 @@ fn doc_section_findings(
         // form fails like a dead source-relative target (carrying the
         // corrected source-relative destination), and any other form is the
         // class error.
+        let issues_root = graph.issue_root();
         let issue_prefix = format!("{issues_root}/");
-        let roots = crate::link_form::ContentRoots::new(docs_root, issues_root);
+        let roots = graph.content_roots();
         let resolve_exact = |_source: &str, candidate: &str| {
             graph.resolve_exact_path(candidate).map(str::to_string)
         };

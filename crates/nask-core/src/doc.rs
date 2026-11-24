@@ -5104,8 +5104,8 @@ fn has_ignored_component(path: &Path) -> bool {
 /// the listing's wider enumeration never feeds it.
 fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     // The ONE shared recursive walk with the canonical exclusion rule:
-    // hidden entries (`.trash`, `.archive`,
-    // dot-directories and dot-files) are skipped; `templates/` is content.
+    // hidden entries (`.trash`, `.archive`, dot-directories and
+    // dot-files) and `templates` components are skipped.
     crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
 }
 

@@ -3188,22 +3188,9 @@ fn refuse_registered_repair(vault: &Vault, path: &Path) -> Result<(), DoctorErro
 }
 
 /// Markdown files under the configured docs tree that doctor treats as
-/// user docs — the canonical content walk (`index::markdown_files`) with
-/// `templates/` entries excluded from doctor's own docs scan / fix scope.
+/// user docs — the canonical content walk (`index::markdown_files`), which
+/// already excludes a `templates` component, so doctor's docs scan and fix
+/// scope derive from the same rule every other surface uses.
 fn doctor_doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DoctorError> {
-    let docs_dir = vault.docs_dir();
-    Ok(index::markdown_files(&docs_dir)?
-        .into_iter()
-        .filter(|path| {
-            let Ok(relative) = path.strip_prefix(&docs_dir) else {
-                return false;
-            };
-            !relative.components().any(|component| {
-                component
-                    .as_os_str()
-                    .to_str()
-                    .is_some_and(|name| name == "templates")
-            })
-        })
-        .collect())
+    Ok(index::markdown_files(&vault.docs_dir())?)
 }

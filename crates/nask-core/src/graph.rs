@@ -64,9 +64,10 @@
 //! [`build_vault_graph_cached`] wraps the full build in a process-global,
 //! version-keyed cache. The version is a SHA-256 token over a
 //! stat-only fingerprint of the graph's inputs (the `SourceSnapshot`
-//! discipline: per-file size + mtime, per-directory mtime, per-archive-log
-//! size + mtime — never a bare max-mtime, which re-opens the
-//! rewound-mtime hole that `git checkout` / `tar -x` restores create). An
+//! discipline: per-file size + mtime — one stat per tree file and one per
+//! registered file — per-directory mtime, per-archive-log size + mtime —
+//! never a bare max-mtime, which re-opens the rewound-mtime hole that
+//! `git checkout` / `tar -x` restores create). An
 //! unchanged vault serves the cached [`Graph`] (an `Arc`, no re-scan, no
 //! re-parse); invalidation needs no mutation hooks because every read
 //! re-verifies the fingerprint.
@@ -150,10 +151,12 @@ pub use crate::parse::extract_markdown_links;
 /// [`crate::parse::extract_markdown_links`].
 pub use crate::parse::MarkdownLink;
 
-/// One node of the vault graph: a markdown file under `docs/` or `issues/`.
+/// One node of the vault graph: a markdown file under `docs/`, a markdown
+/// file under `issues/`, or a file the `managed_paths:` register declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphNode {
-    /// Vault-relative path, `/`-separated, e.g. `docs/sub/foo.md`.
+    /// Vault-relative path, `/`-separated, e.g. `docs/sub/foo.md` — the
+    /// register key for a registered file.
     pub path: String,
     /// Frontmatter `id` (`PREFIX-xxxxxx`), when present. A doc id
     /// resolves to its node for both link forms, mirroring issue-ID
@@ -161,6 +164,11 @@ pub struct GraphNode {
     pub id: Option<String>,
     /// `title` from the frontmatter, when present.
     pub title: Option<String>,
+    /// The doc type the node carries: the register entry's declared type
+    /// for a registered file, else the frontmatter `type` of a file under
+    /// the docs root. `None` for an issue node — its frontmatter `type` is
+    /// the issue type, not a doc type — and for a file naming neither.
+    pub doc_type: Option<String>,
     /// All wikilinks found in the file.
     pub links: Vec<Wikilink>,
     /// All standard markdown links (`[label](uri)`) found in the file.
@@ -255,8 +263,8 @@ pub fn archived_node_path(vault: &Vault, id: &str) -> String {
 /// The whole vault as a graph. Nodes are sorted by path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Graph {
-    /// All vault nodes (one per markdown file under `docs/` or
-    /// `issues/`), sorted by path. PRIVATE: construction is
+    /// All vault nodes (one per markdown file under `docs/` or `issues/`,
+    /// plus one per registered file), sorted by path. PRIVATE: construction is
     /// the single derivation point [`assemble`]; read-only access goes
     /// through [`Self::nodes`]. In-place field mutation would silently
     /// desync the derived `backlinks`/`index` mirrors.
@@ -311,11 +319,18 @@ pub struct Graph {
     /// `paths.issues` layout classifies its issue nodes as `issue`, never
     /// `doc`.
     issue_root: String,
+    /// The `managed_paths:` register's resolvable keys, vault-relative and
+    /// `/`-separated, in register order — the third scan source's identity
+    /// set. Link classification reads it with the content roots
+    /// ([`crate::link_form::ContentRoots`]), so a markdown destination to a
+    /// registered file is a vault link rather than a non-vault one.
+    registered: Vec<String>,
 }
 
 impl Graph {
     /// The vault's live nodes (one per markdown file under `docs/` or
-    /// `issues/`), path-sorted — read-only access to the graph's nodes.
+    /// `issues/`, plus one per file the register declares), path-sorted —
+    /// read-only access to the graph's nodes.
     /// The fields are private so construction stays at the
     /// single derivation point `assemble`: a consumer mutating
     /// `nodes` in place would silently desync the derived `backlinks`/
@@ -324,6 +339,27 @@ impl Graph {
     #[must_use]
     pub fn nodes(&self) -> &[GraphNode] {
         &self.nodes
+    }
+
+    /// The content roots this graph classifies links and nodes against:
+    /// the configured docs and issues trees plus the register's resolvable
+    /// keys. The lint and the graph both read this ONE value, so the two
+    /// integrity surfaces cannot disagree about whether a destination is a
+    /// vault link.
+    #[must_use]
+    pub fn content_roots(&self) -> crate::link_form::ContentRoots<'_> {
+        crate::link_form::ContentRoots::with_registered(
+            &self.docs_root,
+            &self.issue_root,
+            &self.registered,
+        )
+    }
+
+    /// The configured issues-tree prefix this graph classifies issue nodes
+    /// against.
+    #[must_use]
+    pub fn issue_root(&self) -> &str {
+        &self.issue_root
     }
 
     /// The vault's closed-archived issue nodes (hydrated from
@@ -395,10 +431,14 @@ impl Graph {
 
     /// The targets of `path`'s links that resolve to no node, as written
     /// in the source, sorted and deduplicated. Both wikilinks and
-    /// standard markdown links are considered (markdown destinations
-    /// resolve strictly relative to their containing file, so a
-    /// vault-root or bare-stem form is reported here). External URLs
-    /// (http/https) are never dangling.
+    /// standard markdown links are considered; a markdown destination is
+    /// classified exactly as the lint classifies it
+    /// ([`crate::link_form::classify_with_roots`] under
+    /// [`Self::content_roots`]), so a destination naming a registered file
+    /// resolves, an in-tree dead or wrong-form destination is reported, and
+    /// a destination outside the content roots and the register is
+    /// non-vault — never dangling. External URLs (http/https) are never
+    /// dangling.
     ///
     /// O(N + L): the stored indexed resolver (built once in the graph's
     /// `assemble` construction pass) resolves the node's own
@@ -428,10 +468,7 @@ impl Graph {
             if is_external_url(uri) || uri.starts_with('#') {
                 return None;
             }
-            self.index
-                .resolve_md_uri(&self.nodes, path, uri)
-                .is_none()
-                .then(|| uri.clone())
+            self.md_link_is_reportable(path, uri).then(|| uri.clone())
         });
         let mut result: Vec<String> = wikilinks.chain(md_links).collect();
         result.sort();
@@ -521,7 +558,10 @@ impl Graph {
 
     /// `(source path, unresolved target)` pairs for every link that
     /// resolves to no node. The target is reported as written in the
-    /// source. Both wikilinks and standard markdown links are considered.
+    /// source. Both wikilinks and standard markdown links are considered,
+    /// and a markdown destination is classified exactly as the lint
+    /// classifies it — a registered destination resolves and a non-vault
+    /// destination is never dangling (see [`Self::dangling_links`]).
     /// External URLs (http/https) and fragment-only destinations
     /// (`#section` — in-document anchors, MD051's surface) are never
     /// dangling. Entries are sorted by (source, target) and
@@ -557,10 +597,7 @@ impl Graph {
                             .filter(|link| {
                                 !is_external_url(&link.uri)
                                     && !link.uri.starts_with('#')
-                                    && self
-                                        .index
-                                        .resolve_md_uri(&self.nodes, &node.path, &link.uri)
-                                        .is_none()
+                                    && self.md_link_is_reportable(&node.path, &link.uri)
                             })
                             .map(move |link| (node.path.clone(), link.uri.clone())),
                     )
@@ -581,10 +618,7 @@ impl Graph {
                         .filter(|link| {
                             !is_external_url(&link.uri)
                                 && !link.uri.starts_with('#')
-                                && self
-                                    .index
-                                    .resolve_md_uri(&self.nodes, &node.path, &link.uri)
-                                    .is_none()
+                                && self.md_link_is_reportable(&node.path, &link.uri)
                         })
                         .map(move |link| (node.path.clone(), link.uri.clone())),
                 )
@@ -664,7 +698,7 @@ impl Graph {
         match crate::link_form::classify_with_roots(
             uri,
             source,
-            crate::link_form::ContentRoots::new(&self.docs_root, &self.issue_root),
+            self.content_roots(),
             |_source, candidate| self.resolve_exact_path(candidate).map(str::to_string),
             |stem| self.resolve_unique_stem(stem).map(str::to_string),
         ) {
@@ -676,6 +710,50 @@ impl Graph {
             crate::link_form::LinkClassification::Dead
             | crate::link_form::LinkClassification::NonVault => false,
         }
+    }
+
+    /// Whether the markdown destination `uri`, written in the file at
+    /// `source`, is an unresolved vault link — the graph's dangling
+    /// relation for the markdown half.
+    ///
+    /// The classification is [`crate::link_form::classify_with_roots`]'s
+    /// under [`Self::content_roots`] — the SAME reading the lint reports, so
+    /// the two integrity surfaces agree on every destination: a link naming
+    /// a registered file resolves, an in-tree dead or wrong-form link is
+    /// reported, and a destination outside both content roots and the
+    /// register is non-vault (neither resolved nor dangling) on both. The
+    /// former strict-only reading called a correct repository link dangling
+    /// while lint stayed silent.
+    fn md_link_is_reportable(&self, source: &str, uri: &str) -> bool {
+        !matches!(
+            self.classify_md_link(source, uri),
+            crate::link_form::LinkClassification::Canonical
+                | crate::link_form::LinkClassification::NonVault
+        )
+    }
+
+    /// Whether the markdown destination `uri`, written in the file at
+    /// `source`, is a vault link at all — inside the content roots or
+    /// naming a register key. A destination that is not one is skipped by
+    /// every integrity surface (the lint stays silent, the dangling
+    /// relation omits it, and the integrity report does not classify it).
+    fn md_link_is_vault_link(&self, source: &str, uri: &str) -> bool {
+        !matches!(
+            self.classify_md_link(source, uri),
+            crate::link_form::LinkClassification::NonVault
+        )
+    }
+
+    /// One markdown destination's classification under [`Self::content_roots`]
+    /// — the reading the graph and the lint share.
+    fn classify_md_link(&self, source: &str, uri: &str) -> crate::link_form::LinkClassification {
+        crate::link_form::classify_with_roots(
+            uri,
+            source,
+            self.content_roots(),
+            |_source, candidate| self.resolve_exact_path(candidate).map(str::to_string),
+            |stem| self.resolve_unique_stem(stem).map(str::to_string),
+        )
     }
 
     /// The vault-relative paths of the files whose links name `path` — the
@@ -929,9 +1007,9 @@ pub fn link_integrity(
     vault: &Vault,
     scope: Option<&str>,
 ) -> Result<LinkIntegrityReport, GraphError> {
-    let files = scan_vault(vault)?;
+    let (files, registered) = scan_vault_with_register(vault)?;
     let (docs_root, issue_root) = content_roots(vault)?;
-    let graph = build_graph_with_roots(&files, docs_root, issue_root).with_archived(
+    let graph = build_graph_with_roots(&files, docs_root, issue_root, &registered).with_archived(
         crate::archive::closed_effective_records(vault)?
             .iter()
             .map(|record| ArchivedNode::from_issue(vault, record))
@@ -999,8 +1077,15 @@ fn link_integrity_with(
                 node.markdown_links
                     .iter()
                     // External URLs and in-document anchors are not vault
-                    // refs; anchors are MD051's surface.
-                    .filter(|link| !is_external_url(&link.uri) && !link.uri.starts_with('#'))
+                    // refs; anchors are MD051's surface. A destination
+                    // outside the content roots and the register is not a
+                    // vault link either, so the report skips it — the same
+                    // reading the lint and the dangling relation apply.
+                    .filter(|link| {
+                        !is_external_url(&link.uri)
+                            && !link.uri.starts_with('#')
+                            && graph.md_link_is_vault_link(path, &link.uri)
+                    })
                     .map(|link| (link.start, link.uri.as_str(), "markdown_link")),
             )
             .collect();
@@ -1241,7 +1326,7 @@ pub fn vault_overview(vault: &Vault) -> Result<VaultOverview, GraphError> {
     // the cached graph — the overview avoids link_integrity's second
     // scan+parse+build and per-link
     // linear resolution.
-    let files = scan_vault(vault)?;
+    let files = scan_vault_with_register(vault)?.0;
     let trashed: std::collections::BTreeSet<String> =
         crate::archive::trash_effective_records(vault)?
             .into_iter()
@@ -1727,22 +1812,44 @@ pub fn build_graph(files: &[(String, String)]) -> Graph {
         files,
         DEFAULT_DOCS_ROOT.to_string(),
         DEFAULT_ISSUE_ROOT.to_string(),
+        &[],
     )
 }
 
 /// [`build_graph`] with explicit configured content-root prefixes — the
-/// vault-aware link-classification and node-kind keys.
+/// vault-aware link-classification and node-kind keys — and the register's
+/// resolvable `(key, declared type)` entries, which give a registered node
+/// its declared type and join the content roots for link classification.
 fn build_graph_with_roots(
     files: &[(String, String)],
     docs_root: String,
     issue_root: String,
+    registered: &[(String, String)],
 ) -> Graph {
+    let declared: HashMap<&str, &str> = registered
+        .iter()
+        .map(|(key, declared_type)| (key.as_str(), declared_type.as_str()))
+        .collect();
     let mut nodes: Vec<GraphNode> = files
         .iter()
-        .map(|(path, text)| graph_node(path, text, &docs_root, &issue_root))
+        .map(|(path, text)| {
+            graph_node(
+                path,
+                text,
+                &docs_root,
+                &issue_root,
+                declared.get(path.as_str()).copied(),
+            )
+        })
         .collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
-    assemble(nodes, Vec::new(), docs_root, issue_root)
+    assemble(
+        nodes,
+        Vec::new(),
+        docs_root,
+        issue_root,
+        registered.iter().map(|(key, _)| key.clone()).collect(),
+    )
 }
 
 /// Assemble a [`Graph`] from its parts, deriving the precomputed backlink
@@ -1758,6 +1865,7 @@ fn assemble(
     archived: Vec<ArchivedNode>,
     docs_root: String,
     issue_root: String,
+    registered: Vec<String>,
 ) -> Graph {
     let index = GraphIndex::new(&nodes, &archived);
     let backlinks = derive_backlinks(&index, &nodes, &archived);
@@ -1768,6 +1876,7 @@ fn assemble(
         index,
         docs_root,
         issue_root,
+        registered,
     }
 }
 
@@ -1835,20 +1944,52 @@ fn derive_backlinks(
 /// positions the extraction reports for every other link stay valid in
 /// the original text.
 #[must_use]
-fn graph_node(path: &str, text: &str, docs_root: &str, issue_root: &str) -> GraphNode {
+fn graph_node(
+    path: &str,
+    text: &str,
+    docs_root: &str,
+    issue_root: &str,
+    declared_type: Option<&str>,
+) -> GraphNode {
     let masked = mask_managed_comments_span(path, text, docs_root, issue_root);
     let body = masked.as_deref().unwrap_or(text);
+    // A registered file's identity is its register entry: the entry carries
+    // the type, and the file's own frontmatter is not the identity — a
+    // stale block (a loader finding) contributes no id, status or traversal
+    // edge. A docs-tree file keeps its frontmatter fields; an issue node
+    // names no doc type.
+    let registered = declared_type.is_some();
     GraphNode {
         path: path.to_string(),
-        id: extract_id(text),
+        id: if registered { None } else { extract_id(text) },
         title: extract_title(path, text),
+        doc_type: declared_type.map(str::to_string).or_else(|| {
+            under_root(path, docs_root)
+                .then(|| extract_frontmatter_str(text, "type"))
+                .flatten()
+        }),
         links: extract_wikilinks(body),
         markdown_links: extract_markdown_links(body),
-        related_issues: extract_frontmatter_list(text, "related_issues"),
-        supersedes: extract_frontmatter_list(text, "supersedes"),
-        blocked_by: extract_frontmatter_list(text, "blocked_by"),
-        blocks: extract_frontmatter_list(text, "blocks"),
-        status: extract_frontmatter_str(text, "status"),
+        related_issues: frontmatter_edges(registered, text, "related_issues"),
+        supersedes: frontmatter_edges(registered, text, "supersedes"),
+        blocked_by: frontmatter_edges(registered, text, "blocked_by"),
+        blocks: frontmatter_edges(registered, text, "blocks"),
+        status: if registered {
+            None
+        } else {
+            extract_frontmatter_str(text, "status")
+        },
+    }
+}
+
+/// A node's frontmatter traversal-edge list: empty for a registered file,
+/// whose register entry is its identity and whose frontmatter (a loader
+/// finding when present) contributes no edge.
+fn frontmatter_edges(registered: bool, text: &str, key: &str) -> Vec<String> {
+    if registered {
+        Vec::new()
+    } else {
+        extract_frontmatter_list(text, key)
     }
 }
 
@@ -2047,7 +2188,8 @@ fn extract_frontmatter_str(text: &str, key: &str) -> Option<String> {
         })
 }
 
-/// Build the full vault graph: live markdown nodes plus closed-archived
+/// Build the full vault graph: live markdown nodes — the docs and issues
+/// trees plus the register's resolved file list — and closed-archived
 /// issue nodes hydrated from `closed.jsonl` (deleted records are not
 /// nodes — refs to them lint as dangling). Use everywhere the graph
 /// backs a vault-level report (lint, `doc links`, MCP) so issue refs
@@ -2058,13 +2200,13 @@ fn extract_frontmatter_str(text: &str, key: &str) -> Option<String> {
 /// [`GraphError::Io`] when the vault scan fails; [`GraphError::Archive`]
 /// when the closed archive cannot be read.
 pub fn build_vault_graph(vault: &Vault) -> Result<Graph, GraphError> {
-    let files = scan_vault(vault)?;
+    let (files, registered) = scan_vault_with_register(vault)?;
     let archived = crate::archive::closed_effective_records(vault)?
         .into_iter()
         .map(|record| ArchivedNode::from_issue(vault, &record))
         .collect();
     let (docs_root, issue_root) = content_roots(vault)?;
-    Ok(build_graph_with_roots(&files, docs_root, issue_root).with_archived(archived))
+    Ok(build_graph_with_roots(&files, docs_root, issue_root, &registered).with_archived(archived))
 }
 
 impl Graph {
@@ -2079,9 +2221,10 @@ impl Graph {
             nodes,
             docs_root,
             issue_root,
+            registered,
             ..
         } = self;
-        assemble(nodes, archived, docs_root, issue_root)
+        assemble(nodes, archived, docs_root, issue_root, registered)
     }
 
     /// Lowercased file stem → every node path sharing that (case-
@@ -2386,6 +2529,9 @@ struct VaultState {
 /// when the closed-archive log paths cannot be resolved.
 fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
     let mut files = Vec::new();
+    // The fingerprint covers exactly the three scan sources: the two tree
+    // walks below and the register's resolved file list (added after the
+    // tree stats, one stat per registered file).
     let mut dirs = Vec::new();
     let mut absent_dirs: Vec<String> = Vec::new();
     let mut max_mtime_ns: u128 = 0;
@@ -2396,6 +2542,26 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
             // A missing tree is part of the version: creating it later
             // must invalidate.
             absent_dirs.push(rel);
+        }
+    }
+    // The third scan source: one stat per registered file. Its key is its
+    // vault-relative path, so a changed, added or removed registered file
+    // moves the version exactly as a tree change does — and an entry that
+    // joins or leaves the register moves the line set even when no file
+    // changed, because the set of stat'ed files is the resolved register.
+    for (key, _) in crate::target::resolvable_register_keys(vault) {
+        let path = vault.root.join(&key);
+        // A key that vanished between the resolvability check and the
+        // stat contributes nothing; the next version check re-resolves the
+        // register.
+        if let Ok(meta) = fs::metadata(&path) {
+            let mtime = mtime_ns_of(&path).unwrap_or(0);
+            max_mtime_ns = max_mtime_ns.max(mtime);
+            files.push(FileStat {
+                rel: key,
+                size: meta.len(),
+                mtime_ns: mtime,
+            });
         }
     }
     let mut logs = Vec::new();
@@ -2453,9 +2619,9 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
 }
 
 /// Recursively stat `dir` (relative path `rel`) into `files` + `dirs`.
-/// Hidden entries are skipped — the same rule [`scan_vault`] applies —
-/// so the stat set covers exactly what a rebuild would read. Entries
-/// that vanish mid-walk are skipped.
+/// Hidden entries and `templates` components are skipped — the same rule
+/// [`scan_vault`] applies — so the stat set covers exactly what a rebuild
+/// would read. Entries that vanish mid-walk are skipped.
 fn stat_tree(
     dir: &Path,
     rel: &str,
@@ -2647,13 +2813,14 @@ impl VaultState {
 /// file, build every node, and derive the per-file cells from the
 /// stat state so the entry is path-consistent with its graph nodes.
 fn build_vault_graph_full(state: &VaultState, vault: &Vault) -> Result<BuiltGraph, GraphError> {
-    let files = scan_vault(vault)?;
+    let (files, registered) = scan_vault_with_register(vault)?;
     let archived = crate::archive::closed_effective_records(vault)?
         .into_iter()
         .map(|record| ArchivedNode::from_issue(vault, &record))
         .collect();
     let (docs_root, issue_root) = content_roots(vault)?;
-    let graph = build_graph_with_roots(&files, docs_root, issue_root).with_archived(archived);
+    let graph =
+        build_graph_with_roots(&files, docs_root, issue_root, &registered).with_archived(archived);
     let file_stats: HashMap<&str, &FileStat> = state
         .files
         .iter()
@@ -2755,37 +2922,25 @@ fn align_vault_graph(
         );
     }
 
-    // The content roots are re-validated and read ONCE per alignment:
-    // both the re-parsed cells' span ownership and the assembled graph
-    // key on them.
+    // The content roots and the register are re-validated and read ONCE
+    // per alignment: the re-parsed cells' span ownership, their declared
+    // types and the assembled graph all key on them.
     let (docs_root, issue_root) = content_roots(vault)?;
+    let registered = crate::target::resolvable_register_keys(vault);
+    let declared_types: HashMap<&str, &str> = registered
+        .iter()
+        .map(|(key, declared_type)| (key.as_str(), declared_type.as_str()))
+        .collect();
     // Re-parse the set (deduplicated by path).
     let mut cells = prior.cells.clone();
-    for (path, stat) in reparse {
-        // Cell keys are vault-relative for in-vault trees; for a tree
-        // configured outside the root the key IS the absolute path and
-        // `join` yields it unchanged (external stores).
-        let text = match fs::read_to_string(vault.root.join(path)) {
-            Ok(text) => text,
-            // Deleted between stat and read — treat as a removal (the
-            // next version check re-versions the vault).
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(GraphError::NotUtf8 { path: path.clone() });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        graph_read_probe_bump();
-        let node = graph_node(&path.to_string_lossy(), &text, &docs_root, &issue_root);
-        cells.insert(
-            path.clone(),
-            FileCell {
-                size: stat.size,
-                mtime_ns: stat.mtime_ns,
-                node,
-            },
-        );
-    }
+    reparse_cells(
+        vault,
+        &reparse,
+        &docs_root,
+        &issue_root,
+        &declared_types,
+        &mut cells,
+    )?;
     // Drop cells whose files are gone.
     cells.retain(|path, _| current.contains_key(path));
 
@@ -2800,7 +2955,13 @@ fn align_vault_graph(
             .map(|record| ArchivedNode::from_issue(vault, &record))
             .collect()
     };
-    let graph = Arc::new(assemble(nodes, archived, docs_root, issue_root));
+    let graph = Arc::new(assemble(
+        nodes,
+        archived,
+        docs_root,
+        issue_root,
+        registered.into_iter().map(|(key, _)| key).collect(),
+    ));
 
     let dir_mtimes = state
         .dirs
@@ -2813,6 +2974,58 @@ fn align_vault_graph(
         dir_mtimes,
         logs: state.logs.clone(),
     })
+}
+
+/// Re-parse one alignment's changed cells into `cells`: each file is read
+/// once, its node built with the roots and the register's declared type, and
+/// its stat identity recorded. A file deleted between the stat and the read
+/// counts as a removal — the next version check re-versions the vault.
+///
+/// # Errors
+///
+/// [`GraphError::Io`] on a read failure and [`GraphError::NotUtf8`],
+/// naming the file, when a `.md` file is not valid UTF-8.
+fn reparse_cells(
+    vault: &Vault,
+    reparse: &[(&PathBuf, &FileStat)],
+    docs_root: &str,
+    issue_root: &str,
+    declared_types: &HashMap<&str, &str>,
+    cells: &mut HashMap<PathBuf, FileCell>,
+) -> Result<(), GraphError> {
+    for (path, stat) in reparse {
+        // Cell keys are vault-relative for in-vault trees; for a tree
+        // configured outside the root the key IS the absolute path and
+        // `join` yields it unchanged (external stores).
+        let text = match fs::read_to_string(vault.root.join(path)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(GraphError::NotUtf8 {
+                    path: (*path).clone(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        graph_read_probe_bump();
+        let path_key = path.to_string_lossy();
+        let node = graph_node(
+            &path_key,
+            &text,
+            docs_root,
+            issue_root,
+            declared_types.get(path_key.as_ref()).copied(),
+        );
+        cells.insert(
+            (*path).clone(),
+            FileCell {
+                size: stat.size,
+                mtime_ns: stat.mtime_ns,
+                node,
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Rebuild the vault graph unconditionally and refresh the cache (the
@@ -2852,10 +3065,12 @@ pub fn refresh_vault_graph(vault: &Vault) -> Result<CachedGraph, GraphError> {
 /// The graph scan roots: `(absolute directory, vault-relative key)` for
 /// docs then issues, resolved through [`Vault`]'s config-aware accessors
 /// (`NASK_DOCS_DIR`/`NASK_ISSUES_DIR` env > `nask.yaml` `paths:` >
-/// default) — the ONE seam the content walk ([`scan_vault`]), the stat
+/// default) — the ONE seam the directory walks ([`scan_vault`]), the stat
 /// fingerprint ([`scan_vault_state`]), and the link/node classification
 /// ([`content_roots`]) all resolve paths through, so a custom-layout
-/// vault can never be scanned by one and missed by the other.
+/// vault can never be scanned by one and missed by the other. The third
+/// source, the register's explicit file list, resolves through
+/// [`crate::target::resolvable_register_keys`].
 ///
 /// The key is `strip_prefix(vault.root)` with the index's absolute-path
 /// fallback for dirs configured outside the vault root (the external
@@ -2896,16 +3111,19 @@ fn content_roots(vault: &Vault) -> Result<(String, String), GraphError> {
     Ok((roots[0].1.clone(), roots[1].1.clone()))
 }
 
-/// Walk the vault's configured docs + issues trees and return
-/// `(relative path, full text)` for every `.md` file, sorted by path.
+/// Walk the vault's three scan sources — the configured docs and issues
+/// trees, plus the explicit file list the `managed_paths:` register
+/// resolves — and return `(relative path, full text)` for every `.md` file,
+/// sorted by path.
 ///
 /// The trees come from [`Vault::docs_dir`] / [`Vault::issues_dir`], so a
 /// vault configured with custom `paths:` (or env overrides) scans its
 /// real content — never a hardcoded `docs/` + `issues/` pair.
-/// Missing trees and hidden entries (dotfiles and
-/// dot-directories) are skipped. Paths are vault-relative
-/// (`strip_prefix(vault.root)`, the absolute path for a tree configured
-/// outside the root) and use `/` separators regardless of platform.
+/// Missing trees, hidden entries (dotfiles and dot-directories) and
+/// `templates` components are skipped. A register key is its file's
+/// path, the same vault-relative form the trees produce (`strip_prefix`
+/// with the absolute-path fallback for a tree configured outside the
+/// root), `/`-separated regardless of platform.
 ///
 /// # Errors
 ///
@@ -2913,11 +3131,27 @@ fn content_roots(vault: &Vault) -> Result<(String, String), GraphError> {
 /// [`GraphError::NotUtf8`] — naming the offending file — when a `.md`
 /// file cannot be read as UTF-8.
 pub fn scan_vault(vault: &Vault) -> Result<Vec<(String, String)>, GraphError> {
+    Ok(scan_vault_with_register(vault)?.0)
+}
+
+/// The graph scan and the register answer that produced its third source:
+/// the scanned `(path, text)` files, and the register's resolvable
+/// `(key, declared type)` entries in register order.
+type VaultScan = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// [`scan_vault`] with the register answer that produced its third source.
+/// One register read serves both, so the scan and the declared types can
+/// never come from two different configurations.
+///
+/// # Errors
+///
+/// The errors of [`scan_vault`].
+fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
     let mut files = Vec::new();
     for (dir, rel) in scan_roots(vault)? {
         // The ONE shared recursive walk, carrying the
-        // canonical exclusion rule: hidden entries are
-        // skipped, `templates/` is content. `suffix` is the `/`-normalized
+        // canonical exclusion rule: hidden entries and `templates`
+        // components are skipped. `suffix` is the `/`-normalized
         // key below the root — the same child-key convention the stat
         // walker uses, so the content walk and the fingerprint always
         // agree on a file's identity.
@@ -2952,8 +3186,26 @@ pub fn scan_vault(vault: &Vault) -> Result<Vec<(String, String)>, GraphError> {
             }
         }
     }
+    let registered = crate::target::resolvable_register_keys(vault);
+    for (key, _) in &registered {
+        // The register key IS the path, so a registered file reads and
+        // sorts exactly as a tree file does. A key that vanished between
+        // the resolvability check and the read is skipped for the same
+        // reason a tree file is.
+        match fs::read_to_string(vault.root.join(key)) {
+            Ok(text) => {
+                graph_read_probe_bump();
+                files.push((key.clone(), text));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(GraphError::NotUtf8 { path: key.into() });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
+    Ok((files, registered))
 }
 
 /// Normalize a link target for resolution: strip `#section` / `^anchor`
@@ -3000,10 +3252,15 @@ pub struct LinkTargetLists {
 pub fn vault_link_targets(vault: &Vault) -> Result<LinkTargetLists, GraphError> {
     #[cfg(test)]
     scan_probe::bump();
-    let files = scan_vault(vault)?;
+    let (files, registered) = scan_vault_with_register(vault)?;
+    // A registered file's identity is its register entry, so a stray
+    // frontmatter id is not an address a link target list may offer.
+    let registered_keys: std::collections::HashSet<&str> =
+        registered.iter().map(|(key, _)| key.as_str()).collect();
     let paths = files.iter().map(|(path, _)| path.clone()).collect();
     let doc_ids = files
         .iter()
+        .filter(|(path, _)| !registered_keys.contains(path.as_str()))
         .filter_map(|(path, text)| extract_id(text).map(|id| (id, path.clone())))
         .collect();
     let archived = crate::archive::closed_effective_records(vault)?

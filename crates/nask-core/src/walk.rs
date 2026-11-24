@@ -10,10 +10,13 @@
 //! never be a graph node, an indexed document, and a listed doc in
 //! disagreeing combinations.
 //!
-//! The rule: a hidden entry (a name beginning with `.`) is never content.
-//! `.trash/` and `.archive/` are covered as dot-directories, along with
-//! any other hidden subtree; a visible `templates/` directory IS content,
-//! walked like any other content directory.
+//! The rule: a hidden entry (a name beginning with `.`) and a `templates`
+//! path component are never content. `.trash/` and `.archive/` are covered
+//! as dot-directories, along with any other hidden subtree; `templates/`
+//! is the resolver's storage tree ([`crate::target`]'s storage-path guard
+//! and its doc/issue registry walks treat it as non-content), so the walk
+//! excludes it at any depth below a content root. A file the walk excludes
+//! is a file `read` and `edit` refuse — one rule, every surface.
 
 use std::path::{Path, PathBuf};
 
@@ -21,13 +24,17 @@ use thiserror::Error;
 
 /// Whether a directory entry (file or directory) is excluded from
 /// nask's markdown content walks: hidden entries — names beginning with
-/// `.` — are excluded, everything else (including `templates/`) is
-/// content.
+/// `.` — and a `templates` component are excluded, everything else is
+/// content. The resolver's storage denylist
+/// ([`crate::target`]'s `rejected_storage_path`, [`crate::doc`]'s
+/// ignored-component set) is the authority; this predicate is how the
+/// walks derive from it.
 #[must_use]
 pub(crate) fn excludes_markdown_entry(entry: &Path) -> bool {
-    entry
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+    entry.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with('.') || name == "templates"
+    })
 }
 
 /// Errors from the shared markdown content walk.
@@ -51,8 +58,8 @@ impl WalkError {
 }
 
 /// THE recursive markdown walk: collect every `.md` file
-/// under `dir` into `out`, skipping hidden entries via
-/// [`excludes_markdown_entry`]. The recursion lives here ONCE — the
+/// under `dir` into `out`, skipping hidden entries and `templates`
+/// trees via [`excludes_markdown_entry`]. The recursion lives here ONCE — the
 /// graph scan, the index walk, and the doc listing all call it and map
 /// [`WalkError`] into their own error type, so a new walk policy
 /// (exclusion, extension, root guard) lands in one place.
