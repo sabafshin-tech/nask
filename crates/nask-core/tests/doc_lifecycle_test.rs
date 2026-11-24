@@ -5661,3 +5661,58 @@ fn an_entry_import_routes_by_canonical_location_under_a_symlinked_root() {
     let _ = fs::remove_file(&link);
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// A file that already carries its own frontmatter block at byte 0 has a
+/// second identity: the import refuses it, names the block's first key and
+/// both remedies, and writes nothing. The check is position-aware, so a
+/// fenced example containing `---` further down is body content.
+#[test]
+fn entry_import_refuses_a_file_carrying_a_frontmatter_block_at_byte_zero() {
+    let vault = init_vault("entry-frontmatter-block");
+    let before_config = config_text(&vault);
+    let path = write_tree_file(
+        &vault.root,
+        "FOREIGN.md",
+        "---\ntype: doc\ntitle: Foreign\n---\n\n# Body\n",
+    );
+
+    let error = doc::import_register_entry(
+        &vault,
+        &path,
+        doc::ImportOptions::default(),
+        None,
+        &gating_annotations(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("frontmatter block at byte 0"),
+        "the refusal names the block: {message}"
+    );
+    assert!(message.contains("type"), "and its first key: {message}");
+    assert!(
+        message.contains("remove the block") && message.contains("docs tree"),
+        "both remedies are named: {message}"
+    );
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+
+    // A fenced example is body content, not a frontmatter block.
+    let fenced = write_tree_file(
+        &vault.root,
+        "FENCED.md",
+        "# Readme\n\n```yaml\n---\ntype: doc\n---\n```\n",
+    );
+    let outcome = doc::import_register_entry(
+        &vault,
+        &fenced,
+        doc::ImportOptions::default(),
+        None,
+        &gating_annotations(),
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, doc::RegisterImportOutcome::Registered { .. }),
+        "a fenced example imports: {outcome:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

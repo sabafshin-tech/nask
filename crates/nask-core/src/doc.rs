@@ -2985,6 +2985,21 @@ pub fn import_register_entry(
             &key, requested, None,
         )));
     }
+    // A file that already carries its own frontmatter block at byte 0 has
+    // a second identity: nask would own a metadata block it did not write.
+    // The check is position-aware — a `---` block anywhere else (a fenced
+    // example) is body content.
+    if let Some(first_key) = frontmatter_block_key(path)? {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "carries a frontmatter block at byte 0 (`{first_key}`): two identities in one \
+                 file — remove the block and import in place, or keep the document in the docs \
+                 tree"
+            ),
+        ));
+    }
     if let Some(existing) = register
         .keys()
         .find(|existing| existing.eq_ignore_ascii_case(&key))
@@ -3020,6 +3035,27 @@ pub fn import_register_entry(
         declared_type: requested.to_string(),
         collision,
     })
+}
+
+/// The first key of the file's own frontmatter block, when it has one at
+/// byte 0. A block that opens and never closes is left to the parse
+/// surfaces: it is not a block nask would read as frontmatter.
+fn frontmatter_block_key(path: &Path) -> Result<Option<String>, DocError> {
+    let text = fs::read_to_string(path)?;
+    let Ok((raw, _)) = crate::parse::split_frontmatter_raw(&text) else {
+        return Ok(None);
+    };
+    Ok(raw.map(|block| {
+        block
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .and_then(|line| line.split(':').next())
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .unwrap_or("frontmatter")
+            .to_string()
+    }))
 }
 
 /// The ignore rule that hides `key`, when git reports one.
