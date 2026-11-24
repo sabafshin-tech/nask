@@ -79,6 +79,37 @@ Each path is independent: a failing file reports `outcome: error` in
 its own result while the other paths still convert, and re-importing a
 conformant doc is a no-op (`outcome: already_doc`).
 
+### Files that stay where they are
+
+A path outside the docs tree and outside the issues tree is not copied
+and not rewritten: `doc_import` records it in `managed_paths:` in
+`.nask/nask.yaml` and leaves every byte of the file as it is. The
+result reports the route the file took — `frontmatter` inside the docs
+tree, `register` outside it, with the declared type. A hidden path
+such as `.github/SECURITY.md` is allowed: it is named, never walked, so
+no default walk starts managing it.
+
+This release manages in-place files as `raw` only. Asking for another
+type is refused, naming both remedies: declare `raw`, or keep the
+document in the docs tree. Re-importing the same path as `raw` is a
+no-op (`already_managed`).
+
+An in-place file is a document like any other afterwards: `read`,
+`list`, `validate`, search and body edits serve it. The writes that
+would give it nask metadata are refused, because the register entry is
+its identity: frontmatter edits, delete and restore, comment writes,
+rename and category moves. Its `## History`, `## Comments` and
+`## Related` headings are ordinary authored prose.
+
+An entry whose file name (without `.md`) matches a docs-tree document
+at any depth, another register entry, or an issue id is admitted, and
+the result names the consequence: the bare name is ambiguous, or it
+resolves the issue citation. Every candidate is listed with the path
+spelling that names it alone — `./README.md` for the in-place file,
+`docs/guides/README.md` for the docs-tree document, the id for an
+issue. `nask doc unmanage <path>` removes the entry and leaves the file
+as it is.
+
 ## See also
 
 - [Overview: the vault, docs, and issues](nask://guide/overview) — where docs sit.

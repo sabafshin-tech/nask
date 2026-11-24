@@ -5,11 +5,18 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Import foreign markdown under docs/ as nask docs: auto fields added, body preserved; `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+  "description": "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place and left byte-identical. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+      "doc_type": {
+        "description": "Declare the document's type (defaults to `raw` for an in-place\nfile, which is the only type this release manages in place).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "dry_run": {
         "default": false,
         "description": "Print what would change without writing (nothing is written).",

@@ -86,10 +86,13 @@ nask\-doc\-category(1)
 Research\-note category operations: get, or set (which moves the file into `docs/research/<category>/`)
 .TP
 nask\-doc\-import(1)
-Convert foreign markdown files under docs/ into nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
+Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
 .TP
 nask\-doc\-rename(1)
 Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` in the vault atomically
+.TP
+nask\-doc\-unmanage(1)
+Stop managing a file in place: remove its register entry and leave the file exactly as it is
 .TP
 nask\-doc\-help(1)
 Print this message or the help of the given subcommand(s)

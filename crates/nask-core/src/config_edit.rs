@@ -238,6 +238,121 @@ fn apply_inner(
     })
 }
 
+/// The one register-patch op: replace a literal key's value, or remove the
+/// key.
+enum RegisterPatch<'a> {
+    /// Declare `key` as `declared_type`.
+    Set(&'a str),
+    /// Remove `key`.
+    Remove,
+}
+
+/// Declare one path in the `managed_paths:` register.
+///
+/// The register record patch is its own write class. It takes the config
+/// file's cross-process lock, re-reads the file under the lock, and replaces
+/// the value of one **literal** key inside the `managed_paths` mapping
+/// through the block patcher, so comments, ordering and unrelated keys
+/// survive; the result is validated and written atomically. The key is never
+/// routed through the dotted-path splitter: every register key ends in
+/// `.md`, so splitting on `.` would turn one key into several segments.
+///
+/// No caller version token is required — the patch cannot clobber a record
+/// it did not address, and a concurrent writer serialises on the lock rather
+/// than being overwritten.
+///
+/// # Errors
+///
+/// [`config::ConfigError::ValidationFailed`] when the edited candidate fails
+/// a loader, [`config::ConfigError::Patch`] when the lossless patcher cannot
+/// express the edit, [`config::ConfigError::InvalidValue`] for a non-scalar
+/// value, and [`config::ConfigError::Io`] on lock or write failure.
+pub fn set_managed_path(
+    vault: &Vault,
+    key: &str,
+    declared_type: &str,
+    annotations: &[ToolAnnotation],
+) -> Result<ConfigWriteResult, config::ConfigError> {
+    apply_register_patch(vault, &RegisterPatch::Set(declared_type), key, annotations)
+}
+
+/// Remove one path from the `managed_paths:` register.
+///
+/// The inverse of [`set_managed_path`], with the same lock, patch, validate
+/// and atomic-write discipline. A key the register does not declare is a
+/// no-op that reports `changed: false`; the file the entry named is never
+/// touched.
+///
+/// # Errors
+///
+/// Same as [`set_managed_path`].
+pub fn remove_managed_path(
+    vault: &Vault,
+    key: &str,
+    annotations: &[ToolAnnotation],
+) -> Result<ConfigWriteResult, config::ConfigError> {
+    apply_register_patch(vault, &RegisterPatch::Remove, key, annotations)
+}
+
+/// The lock-held register patch both register ops share.
+fn apply_register_patch(
+    vault: &Vault,
+    patch: &RegisterPatch<'_>,
+    key: &str,
+    annotations: &[ToolAnnotation],
+) -> Result<ConfigWriteResult, config::ConfigError> {
+    let config_path = config::config_path(vault);
+    let _lock = edit_batch::lock_target_path(vault, &config_path)?;
+    let text = config::read_text(vault)?;
+    let current = config::version_token(&text);
+    // One literal key: the segments are `managed_paths` and the whole key,
+    // never a dotted split of the key.
+    let segments = ["managed_paths", key];
+    let (candidate, new_value, old) = match patch {
+        RegisterPatch::Set(declared_type) => {
+            let (candidate, new) = patch_set(&text, &segments, declared_type)?;
+            (candidate, new, config::value_at_rendered(&text, &segments))
+        }
+        RegisterPatch::Remove => (
+            patch_unset(&text, &segments)?,
+            None,
+            config::value_at_rendered(&text, &segments),
+        ),
+    };
+    let changed = candidate != text;
+    let op = match patch {
+        RegisterPatch::Set(_) => ConfigOp::Set,
+        RegisterPatch::Remove => ConfigOp::Unset,
+    };
+    if !changed {
+        return Ok(ConfigWriteResult {
+            key: key.to_string(),
+            op: op.as_str().to_string(),
+            changed: false,
+            dry_run: false,
+            old,
+            new: new_value,
+            version: current,
+            path: config_path.display().to_string(),
+        });
+    }
+    let findings = config::validate_text(vault, &candidate, annotations);
+    if !findings.is_empty() {
+        return Err(config::ConfigError::ValidationFailed { findings });
+    }
+    edit_batch::write_atomic(&config_path, &candidate)?;
+    Ok(ConfigWriteResult {
+        key: key.to_string(),
+        op: op.as_str().to_string(),
+        changed: true,
+        dry_run: false,
+        old,
+        new: new_value,
+        version: config::version_token(&candidate),
+        path: config_path.display().to_string(),
+    })
+}
+
 /// Refuse ops the row's set-ability verdict does not allow, with the
 /// actionable reason (CFG-4/CFG-7 guidance).
 fn refuse_unless_settable(

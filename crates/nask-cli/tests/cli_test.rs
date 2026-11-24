@@ -27866,3 +27866,145 @@ fn doc_related_add_gates_a_register_entry_by_its_declared_type_on_the_cli() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Entry creation on the CLI: the register route of `doc import`, the route
+// report, the ambiguity report, and `doc unmanage`.
+// ---------------------------------------------------------------------------
+
+/// Run `nask` in `dir` and return `(success, stdout, stderr)`.
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (bool, String, String) {
+    let output = nask().current_dir(dir).args(args).output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+#[test]
+fn doc_import_registers_an_out_of_root_file_and_reports_the_route() {
+    let dir = temp_dir("entry-import-route");
+    init_ok(&dir);
+    let before = "# Readme\n\nBody prose.\n".to_string();
+    fs::write(dir.join("README.md"), &before).unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "import: {stderr}");
+    assert!(
+        stdout.contains("route: register"),
+        "the route is reported: {stdout}"
+    );
+    assert!(
+        stdout.contains("type: raw"),
+        "the declared type is reported: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        before,
+        "the imported file is byte-identical"
+    );
+
+    // The entry is a doc on every reading surface.
+    let (ok, shown, stderr) = run_in(&dir, &["doc", "show", "README.md", "--json"]);
+    assert!(ok, "doc show: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(parsed["path"], dir.join("README.md").display().to_string());
+    assert_eq!(parsed["doc_type"], "raw");
+    assert_eq!(parsed["source"], "register");
+    let (ok, listed, stderr) = run_in(&dir, &["doc", "list", "--json"]);
+    assert!(ok, "list: {stderr}");
+    assert!(
+        listed.contains("README.md"),
+        "the listing serves the entry: {listed}"
+    );
+    let (ok, read, stderr) = run_in(&dir, &["read", "./README.md"]);
+    assert!(ok, "read: {stderr}");
+    assert!(read.contains("Body prose."), "{read}");
+
+    // A re-import is the idempotent no-op.
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "re-import: {stderr}");
+    assert!(
+        stdout.contains("already managed"),
+        "the no-op is reported: {stdout}"
+    );
+
+    // A different type is refused into the release boundary's message.
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--type", "readme"]);
+    assert!(!ok, "a different type is refused");
+    assert!(
+        stderr.contains("manages in-place files as `raw` only"),
+        "the boundary is stated: {stderr}"
+    );
+    assert!(
+        stderr.contains("declare `raw`") && stderr.contains("keep the document in the docs tree"),
+        "both remedies are named: {stderr}"
+    );
+    assert!(!stderr.contains("NASK-"), "no tracker id: {stderr}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_unmanage_removes_the_entry_and_leaves_the_file() {
+    let dir = temp_dir("entry-unmanage-cli");
+    init_ok(&dir);
+    let before = "# Readme\n\nBody prose.\n".to_string();
+    fs::write(dir.join("README.md"), &before).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", "README.md"]);
+    assert!(ok, "unmanage: {stderr}");
+    assert!(
+        stdout.contains("README.md"),
+        "the report names the file: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+
+    // The path is a plain Markdown file again: the doc family refuses it.
+    let (ok, _, stderr) = run_in(&dir, &["doc", "show", "README.md"]);
+    assert!(!ok, "an unmanaged file is no longer a doc: {stderr}");
+    let (ok, _, stderr) = run_in(&dir, &["doc", "list", "--json"]);
+    assert!(ok, "list: {stderr}");
+    assert!(
+        !stderr.contains("README.md"),
+        "the listing no longer serves it: {stderr}"
+    );
+    let (ok, _, stderr) = run_in(&dir, &["doc", "unmanage", "README.md"]);
+    assert!(!ok, "a second unmanage has no entry to remove: {stderr}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_import_that_collides_reports_the_candidates_and_the_escapes() {
+    let dir = temp_dir("entry-collision-cli");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Root readme\n").unwrap();
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    fs::write(dir.join("docs/guides/README.md"), "# Nested readme\n").unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "./README.md"]);
+    assert!(ok, "the colliding import succeeds: {stderr}");
+    assert!(
+        stdout.contains("ambiguous"),
+        "the consequence is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("docs/guides/README.md"),
+        "the docs-tree candidate is listed: {stdout}"
+    );
+    assert!(
+        stdout.contains("./README.md"),
+        "the path escape is given: {stdout}"
+    );
+    assert!(
+        stdout.contains("route: register"),
+        "the route rides the collision report: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

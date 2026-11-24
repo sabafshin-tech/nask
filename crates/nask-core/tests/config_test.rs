@@ -1489,3 +1489,136 @@ fn config_check_reports_a_fatal_register_by_key() {
     );
     fs::remove_dir_all(&root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The register record patch: one literal key, through the block patcher,
+// under the config lock. `config set` never grows a structured editor for
+// the block, so this is the one write path that adds or removes an entry.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_managed_path_writes_one_literal_key_and_preserves_every_comment() {
+    let root = temp_vault("managed-patch-set");
+    append_config(
+        &root,
+        "# Register policy: comment line one\n# and comment line two.\nmanaged_paths:\n  README.md: raw\n",
+    );
+    append_config(
+        &root,
+        "# Trailing comment for the index block.\nindex:\n  auto: true\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    let result =
+        nask_core::config_edit::set_managed_path(&vault, "AGENTS.md", "raw", &annotations())
+            .unwrap();
+    assert!(result.changed);
+    assert_eq!(result.key, "AGENTS.md");
+    assert_eq!(result.old, None);
+    assert_eq!(result.new.as_deref(), Some("raw"));
+
+    let after = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    for comment in [
+        "# Register policy: comment line one",
+        "# and comment line two.",
+        "# Trailing comment for the index block.",
+    ] {
+        assert!(after.contains(comment), "the comment survives: {comment}");
+    }
+    assert!(
+        after.contains("index:\n  auto: true"),
+        "unrelated keys survive"
+    );
+    assert!(
+        after.contains("README.md: raw"),
+        "the existing entry survives"
+    );
+    let register = config::managed_paths_register(&after);
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["README.md", "AGENTS.md"],
+        "the new key is appended in declaration order"
+    );
+    assert_ne!(after, before);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn set_managed_path_stores_a_dotted_stem_as_one_literal_key() {
+    let root = temp_vault("managed-patch-dotted");
+    append_config(&root, "managed_paths:\n  README.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+
+    nask_core::config_edit::set_managed_path(&vault, "notes/README.v2.md", "raw", &annotations())
+        .unwrap();
+
+    let after = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    // The dotted-path splitter would have produced three segments and a
+    // nested mapping; the literal key is one line.
+    assert!(
+        after.contains("notes/README.v2.md: raw"),
+        "the key is stored whole: {after}"
+    );
+    let register = config::managed_paths_register(&after);
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["README.md", "notes/README.v2.md"]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn remove_managed_path_removes_one_literal_key_and_keeps_the_rest() {
+    let root = temp_vault("managed-patch-remove");
+    append_config(
+        &root,
+        "# Register policy survives the removal.\nmanaged_paths:\n  README.md: raw\n  notes/README.v2.md: raw\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+
+    let result =
+        nask_core::config_edit::remove_managed_path(&vault, "notes/README.v2.md", &annotations())
+            .unwrap();
+    assert!(result.changed);
+    assert_eq!(result.old.as_deref(), Some("raw"));
+
+    let after = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        after.contains("# Register policy survives the removal."),
+        "{after}"
+    );
+    let register = config::managed_paths_register(&after);
+    assert_eq!(register.keys().collect::<Vec<&str>>(), vec!["README.md"]);
+
+    // A key the register does not declare is a byte-stable no-op.
+    let stable =
+        nask_core::config_edit::remove_managed_path(&vault, "GONE.md", &annotations()).unwrap();
+    assert!(!stable.changed);
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        after,
+        "a no-op removal writes nothing"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_register_patch_the_loader_would_reject_writes_nothing() {
+    let root = temp_vault("managed-patch-rejected");
+    append_config(&root, "managed_paths:\n  README.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    // An entry inside the docs root is a fatal register overlap: the patch
+    // validates its candidate and refuses, so the file keeps its bytes.
+    let refused =
+        nask_core::config_edit::set_managed_path(&vault, "docs/inside.md", "raw", &annotations());
+    assert!(refused.is_err(), "the candidate is rejected");
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        before,
+        "a rejected patch writes nothing"
+    );
+    fs::remove_dir_all(&root).ok();
+}

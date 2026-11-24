@@ -243,6 +243,10 @@
         {
           "name": "--skeleton-only",
           "required": false
+        },
+        {
+          "name": "--type",
+          "required": false
         }
       ],
       "positionals": [
@@ -262,6 +266,7 @@
         "dry_run",
         "skeleton_only",
         "raw",
+        "doc_type",
         "expect_version",
         "full_payload"
       ],

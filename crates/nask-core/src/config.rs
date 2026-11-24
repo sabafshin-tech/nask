@@ -1763,7 +1763,7 @@ pub fn deps_key_findings(text: &str) -> Vec<String> {
 /// The only doc type this release admits in a register entry. Per-file
 /// typing widens later; the refusal states the release boundary and both
 /// remedies in user terms.
-const REGISTER_RELEASE_TYPE: &str = "raw";
+pub(crate) const REGISTER_RELEASE_TYPE: &str = "raw";
 
 /// One declared register entry: the path key and its declared doc type.
 #[derive(Debug, Clone, PartialEq, Eq)]

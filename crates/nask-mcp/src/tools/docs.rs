@@ -10,7 +10,10 @@
 
 use std::sync::Arc;
 
-use nask_api::{DocImportFileResult, DocImportResult, DocRenameResult, DocSummary};
+use nask_api::{
+    DocImportFileResult, DocImportResult, DocRenameResult, DocStemCandidate, DocStemCollision,
+    DocSummary,
+};
 use nask_core::{doc, params, unified::UnifiedEditResult, vault::Vault};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
@@ -368,10 +371,16 @@ impl NaskServer {
         }
     }
 
-    /// Convert foreign markdown files under docs/ into nask docs, in
-    /// place.
+    /// Make foreign markdown files nask docs, in place.
+    ///
+    /// A path inside the docs tree takes the frontmatter route (the auto
+    /// fields are added and the body is preserved). A path outside both
+    /// content roots takes the register route: the file becomes a managed
+    /// document where it is, and no byte of it is written. Each result
+    /// reports the route it took; a register entry that shares its stem
+    /// lists every candidate and the spelling that names each one.
     #[tool(
-        description = "Import foreign markdown under docs/ as nask docs: auto fields added, body preserved; `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place and left byte-identical. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -392,6 +401,7 @@ impl NaskServer {
             skeleton_only: args.skeleton_only,
             raw: args.raw,
         };
+        let annotations = crate::tool_annotations_from_router(&self.tool_router);
         // Thread the caller version into the checked seam: an empty or
         // omitted token is allowed on a fully fresh batch (no overwrite
         // path); a stale token on any per-file overwrite path is
@@ -399,40 +409,53 @@ impl NaskServer {
         let token = args.expect_version.as_deref().unwrap_or("");
         let mut files = Vec::with_capacity(args.paths.len());
         for input in &args.paths {
-            // A register key is already managed in place: check the raw
-            // input BEFORE `import_target` retargets it under `docs/`, so
-            // the per-file report names the management it found.
-            if nask_core::target::registered_reference(&self.vault, input) {
-                files.push(DocImportFileResult {
-                    path: input.clone(),
-                    outcome: "already_managed".to_string(),
-                    doc_type: String::new(),
-                    added: Vec::new(),
-                    sections_added: Vec::new(),
-                    error: None,
-                    warnings: Vec::new(),
-                    warnings_count: 0,
-                    warnings_truncated: false,
-                });
-                continue;
-            }
-            let path = match doc::import_target(&self.vault, input) {
-                Ok(path) => path,
+            let target = match doc::resolve_import(&self.vault, input) {
+                Ok(target) => target,
                 Err(error) => {
-                    files.push(DocImportFileResult {
-                        path: input.clone(),
-                        outcome: "error".to_string(),
-                        doc_type: String::new(),
-                        added: Vec::new(),
-                        sections_added: Vec::new(),
-                        error: Some(error.to_string()),
-                        warnings: Vec::new(),
-                        warnings_count: 0,
-                        warnings_truncated: false,
-                    });
+                    files.push(import_error(input, &error.to_string()));
                     continue;
                 }
             };
+            if target.route == doc::ImportRoute::Register {
+                match doc::import_register_entry(
+                    &self.vault,
+                    &target.path,
+                    opts,
+                    args.doc_type.as_deref(),
+                    &annotations,
+                ) {
+                    Ok(doc::RegisterImportOutcome::Registered {
+                        key: _,
+                        declared_type,
+                        collision,
+                    }) => {
+                        files.push(DocImportFileResult {
+                            path: target.path.display().to_string(),
+                            outcome: "registered".to_string(),
+                            route: "register".to_string(),
+                            doc_type: declared_type,
+                            added: Vec::new(),
+                            sections_added: Vec::new(),
+                            error: None,
+                            collision: collision.map(stem_collision),
+                            warnings: Vec::new(),
+                            warnings_count: 0,
+                            warnings_truncated: false,
+                        });
+                    }
+                    Ok(doc::RegisterImportOutcome::AlreadyManaged) => {
+                        files.push(DocImportFileResult {
+                            path: target.path.display().to_string(),
+                            outcome: "already_managed".to_string(),
+                            route: "register".to_string(),
+                            ..DocImportFileResult::empty()
+                        });
+                    }
+                    Err(error) => files.push(import_error(input, &error.to_string())),
+                }
+                continue;
+            }
+            let path = target.path;
             match doc::import_doc_opts_with_schema_checked(&self.vault, &path, opts, token) {
                 Ok(doc::ImportOutcome::Converted {
                     added,
@@ -444,10 +467,12 @@ impl NaskServer {
                     let mut result = DocImportFileResult {
                         path: path.display().to_string(),
                         outcome: "converted".to_string(),
+                        route: "frontmatter".to_string(),
                         doc_type,
                         added,
                         sections_added,
                         error: None,
+                        collision: None,
                         warnings: Vec::new(),
                         warnings_count: 0,
                         warnings_truncated: false,
@@ -458,36 +483,19 @@ impl NaskServer {
                 Ok(doc::ImportOutcome::AlreadyNote) => files.push(DocImportFileResult {
                     path: path.display().to_string(),
                     outcome: "already_doc".to_string(),
-                    doc_type: String::new(),
-                    added: Vec::new(),
-                    sections_added: Vec::new(),
-                    error: None,
-                    warnings: Vec::new(),
-                    warnings_count: 0,
-                    warnings_truncated: false,
+                    route: "frontmatter".to_string(),
+                    ..DocImportFileResult::empty()
                 }),
                 Ok(doc::ImportOutcome::AlreadyManaged) => files.push(DocImportFileResult {
                     path: path.display().to_string(),
                     outcome: "already_managed".to_string(),
-                    doc_type: String::new(),
-                    added: Vec::new(),
-                    sections_added: Vec::new(),
-                    error: None,
-                    warnings: Vec::new(),
-                    warnings_count: 0,
-                    warnings_truncated: false,
+                    route: "register".to_string(),
+                    ..DocImportFileResult::empty()
                 }),
-                Err(error) => files.push(DocImportFileResult {
-                    path: path.display().to_string(),
-                    outcome: "error".to_string(),
-                    doc_type: String::new(),
-                    added: Vec::new(),
-                    sections_added: Vec::new(),
-                    error: Some(error.to_string()),
-                    warnings: Vec::new(),
-                    warnings_count: 0,
-                    warnings_truncated: false,
-                }),
+                Err(error) => files.push(import_error(
+                    &path.display().to_string(),
+                    &error.to_string(),
+                )),
             }
         }
         Ok(Json(DocImportResult { files }))
@@ -1189,6 +1197,10 @@ pub struct DocImportArgs {
     /// preserved verbatim as `original_type`).
     #[serde(default)]
     pub raw: bool,
+    /// Declare the document's type (defaults to `raw` for an in-place
+    /// file, which is the only type this release manages in place).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_type: Option<String>,
     /// Caller-supplied expect-version token for the doc's current
     /// bytes — required for the overwrite path (re-import that
     /// rewrites an existing nask doc's frontmatter). The fresh-
@@ -1380,5 +1392,36 @@ mod edit_operations_tests {
                 && error.contains("send a JSON array of operations"),
             "the decode failure must be named: {error}"
         );
+    }
+}
+
+/// One per-file error row, with the reason the import refused the path.
+fn import_error(input: &str, message: &str) -> DocImportFileResult {
+    DocImportFileResult {
+        path: input.to_string(),
+        outcome: "error".to_string(),
+        error: Some(message.to_string()),
+        ..DocImportFileResult::empty()
+    }
+}
+
+/// The wire shape of the ambiguity an imported entry's stem created.
+fn stem_collision(collision: nask_core::doc::StemCollision) -> DocStemCollision {
+    let resolves_citation = match collision.bare_spelling {
+        nask_core::doc::BareSpelling::Ambiguous => None,
+        nask_core::doc::BareSpelling::ResolvesCitation(id) => Some(id),
+    };
+    DocStemCollision {
+        stem: collision.stem,
+        candidates: collision
+            .candidates
+            .into_iter()
+            .map(|candidate| DocStemCandidate {
+                class: candidate.class.as_str().to_string(),
+                reference: candidate.reference,
+                escape: candidate.escape,
+            })
+            .collect(),
+        resolves_citation,
     }
 }

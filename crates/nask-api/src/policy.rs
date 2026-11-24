@@ -72,8 +72,8 @@ pub enum PolicyClass {
     AnchoredReplace,
     /// A named exemption: create paths (a fresh artifact IS the version),
     /// `restore` (reversal of an already-tokened delete over immutable
-    /// snapshots), `doc import`'s fresh-conversion path, or the
-    /// token-free bulk class.
+    /// snapshots), `doc import`'s fresh-conversion path, the register
+    /// record patch, or the token-free bulk class.
     Exempt(Exemption),
     /// A local interactive surface (`$EDITOR`): the editor owns the
     /// write, so no transport-level token applies.
@@ -99,6 +99,11 @@ pub enum Exemption {
     Import,
     /// The token-free bulk class: idempotent, per-file CAS.
     Bulk,
+    /// The register record patch: one independent record in the vault's
+    /// own configuration, added or removed by literal key. There is no
+    /// prior version to bind — the patch cannot clobber a record it did
+    /// not address — so neither half exposes an expect-version field.
+    Register,
 }
 
 /// Which registry family a policy row was written for — the guard reports
@@ -348,6 +353,9 @@ pub const CLI_POLICY: &[PolicyRow] = &[
     // ── Exempt leaves ────────────────────────────────────────────────
     row("doc/create", PolicyClass::Exempt(Exemption::Create)),
     row("doc/import", PolicyClass::Exempt(Exemption::Import)),
+    // The register record patch's removal half: one independent record in
+    // the vault's own configuration, removed by literal key.
+    row("doc/unmanage", PolicyClass::Exempt(Exemption::Register)),
     row("init", PolicyClass::Exempt(Exemption::Create)),
     row("issue/archive", PolicyClass::Exempt(Exemption::Bulk)),
     row("issue/create", PolicyClass::Exempt(Exemption::Create)),

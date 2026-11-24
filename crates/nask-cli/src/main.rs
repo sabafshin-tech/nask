@@ -918,8 +918,17 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             dry_run,
             skeleton_only,
             raw,
+            doc_type,
             expect_version,
-        } => cmd_doc_import(&paths, dry_run, skeleton_only, raw, &expect_version),
+        } => cmd_doc_import(
+            &paths,
+            dry_run,
+            skeleton_only,
+            raw,
+            doc_type.as_deref(),
+            &expect_version,
+        ),
+        DocCommands::Unmanage { path } => cmd_doc_unmanage(&path),
         DocCommands::Rename { params } => cmd_doc_rename(
             &params.id,
             &params.new_stem,
@@ -2635,24 +2644,29 @@ fn print_comment_thread(comments: &[comment::DocComment]) {
     walk(comments, 0);
 }
 
-/// `doc import`: convert foreign markdown files under `docs/` into nask
-/// docs — add the auto fields (`id`, `type`, `title`, `created`,
-/// `updated`), preserve every existing
-/// frontmatter key and the body byte-for-byte (no section backfill by
-/// default; `--skeleton-only` opts into the headings-only backfill, and
-/// `--raw` imports as the shape-free `raw` caliber). Conversion is an
-/// explicit opt-in: `doctor --fix` reports non-conformant docs but never
-/// rewrites them. `--dry-run` prints what would change without writing.
+/// `doc import`: make foreign markdown files nask docs. A file inside the
+/// docs tree takes the frontmatter route — the auto fields (`id`, `type`,
+/// `title`, `created`, `updated`) are added, every existing frontmatter key
+/// and the body are preserved byte-for-byte (no section backfill by default;
+/// `--skeleton-only` opts into the headings-only backfill, and `--raw`
+/// imports as the shape-free `raw` caliber). A file outside both content
+/// roots takes the register route: nask records the file in place and writes
+/// no byte of it. Conversion is an explicit opt-in: `doctor --fix` reports
+/// non-conformant docs but never rewrites them. `--dry-run` prints what
+/// would change without writing.
 ///
 /// Each path is processed independently: a bad file is reported by name
 /// and the remaining paths still run; the command exits 2 when any path
-/// failed. The per-file report is verbose: path, resolved type, the
-/// frontmatter keys added, and the sections added (or "unchanged").
+/// failed. The per-file report is verbose: path, route, resolved type, the
+/// frontmatter keys added, and the sections added (or "unchanged"); a
+/// register entry that shares its stem reports every candidate and the
+/// spelling that names it.
 fn cmd_doc_import(
     paths: &[PathBuf],
     dry_run: bool,
     skeleton_only: bool,
     raw: bool,
+    doc_type: Option<&str>,
     expect_version: &[String],
 ) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
@@ -2668,6 +2682,12 @@ fn cmd_doc_import(
         }
     };
     let _ = schema; // the checked seam reloads per call; the load here is for fail-fast.
+    let annotations = tool_annotations_for_cli();
+    let opts = doc::ImportOptions {
+        dry_run,
+        skeleton_only,
+        raw,
+    };
     let mut failed = 0usize;
     let mut converted = 0usize;
     // The expect_version tokens are matched positionally to `paths`: a file
@@ -2677,61 +2697,18 @@ fn cmd_doc_import(
     // token.
     for (index, input) in paths.iter().enumerate() {
         let token = expect_version.get(index).map_or("", String::as_str);
-        let input = input.to_string_lossy();
-        // A register key is already managed in place: check the raw input
-        // BEFORE `import_target` retargets it under `docs/`, so the report
-        // names the management the file already has.
-        if nask_core::target::registered_reference(&vault, &input) {
-            println!("already managed: {input}");
-            continue;
-        }
-        let path = match doc::import_target(&vault, &input) {
-            Ok(path) => path,
-            Err(error) => {
-                eprintln!("import: {input}: {error}");
-                failed += 1;
-                continue;
-            }
-        };
-        let opts = doc::ImportOptions {
-            dry_run,
-            skeleton_only,
-            raw,
-        };
-        match doc::import_doc_opts_with_schema_checked(&vault, &path, opts, token) {
-            Ok(doc::ImportOutcome::Converted {
-                added,
-                sections_added,
-                doc_type,
-            }) => {
-                converted += 1;
-                let verb = if dry_run {
-                    "dry-run: would import"
-                } else {
-                    "imported"
-                };
-                let detail = if added.is_empty() && sections_added.is_empty() {
-                    "unchanged".to_string()
-                } else {
-                    let mut parts = Vec::new();
-                    if !added.is_empty() {
-                        parts.push(format!("frontmatter added: {}", added.join(", ")));
-                    }
-                    if !sections_added.is_empty() {
-                        parts.push(format!("sections added: {}", sections_added.join(", ")));
-                    }
-                    parts.join("; ")
-                };
-                println!("{verb} {} (type: {doc_type}, {detail})", path.display());
-            }
-            Ok(doc::ImportOutcome::AlreadyNote) => {
-                println!("already a doc: {}", path.display());
-            }
-            Ok(doc::ImportOutcome::AlreadyManaged) => {
-                println!("already managed: {}", path.display());
-            }
-            Err(error) => {
-                eprintln!("import: {input}: {error}");
+        match import_one(
+            &vault,
+            &input.to_string_lossy(),
+            token,
+            opts,
+            doc_type,
+            &annotations,
+        ) {
+            Ok(ImportReport::Converted) => converted += 1,
+            Ok(ImportReport::NoOp) => {}
+            Err(message) => {
+                eprintln!("import: {}: {message}", input.display());
                 failed += 1;
             }
         }
@@ -2740,6 +2717,154 @@ fn cmd_doc_import(
     if failed > 0 {
         std::process::exit(2);
     }
+    Ok(())
+}
+
+/// What one import input did: a conversion or registration that counts, or
+/// a no-op that reports the state it found.
+enum ImportReport {
+    /// The file was converted or registered.
+    Converted,
+    /// The file was already a doc, or already managed.
+    NoOp,
+}
+
+/// Resolve one import input, take its route, and print its per-file
+/// report. The error is the message for that file; the caller keeps the
+/// remaining paths running.
+fn import_one(
+    vault: &Vault,
+    input: &str,
+    token: &str,
+    opts: doc::ImportOptions,
+    doc_type: Option<&str>,
+    annotations: &[ToolAnnotation],
+) -> Result<ImportReport, String> {
+    let target = doc::resolve_import(vault, input).map_err(|error| error.to_string())?;
+    if target.route == doc::ImportRoute::Register {
+        return import_register_file(vault, &target.path, input, opts, doc_type, annotations);
+    }
+    let path = target.path;
+    match doc::import_doc_opts_with_schema_checked(vault, &path, opts, token) {
+        Ok(doc::ImportOutcome::Converted {
+            added,
+            sections_added,
+            doc_type,
+        }) => {
+            println!(
+                "{} {} (route: frontmatter, type: {doc_type}{})",
+                if opts.dry_run {
+                    "dry-run: would import"
+                } else {
+                    "imported"
+                },
+                path.display(),
+                import_detail(&added, &sections_added)
+            );
+            Ok(ImportReport::Converted)
+        }
+        Ok(doc::ImportOutcome::AlreadyNote) => {
+            println!("already a doc: {} (route: frontmatter)", path.display());
+            Ok(ImportReport::NoOp)
+        }
+        Ok(doc::ImportOutcome::AlreadyManaged) => {
+            println!("already managed: {} (route: register)", path.display());
+            Ok(ImportReport::NoOp)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Import one out-of-root file through the register route.
+fn import_register_file(
+    vault: &Vault,
+    path: &std::path::Path,
+    input: &str,
+    opts: doc::ImportOptions,
+    doc_type: Option<&str>,
+    annotations: &[ToolAnnotation],
+) -> Result<ImportReport, String> {
+    let _ = input;
+    match doc::import_register_entry(vault, path, opts, doc_type, annotations) {
+        Ok(doc::RegisterImportOutcome::Registered {
+            key,
+            declared_type,
+            collision,
+        }) => {
+            println!(
+                "{} ./{key} (route: register, type: {declared_type})",
+                if opts.dry_run {
+                    "dry-run: would register"
+                } else {
+                    "registered"
+                }
+            );
+            if let Some(collision) = collision {
+                print_stem_collision(&collision);
+            }
+            Ok(ImportReport::Converted)
+        }
+        Ok(doc::RegisterImportOutcome::AlreadyManaged) => {
+            println!("already managed: {input} (route: register)");
+            Ok(ImportReport::NoOp)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The trailing detail of a frontmatter import line.
+fn import_detail(added: &[String], sections_added: &[String]) -> String {
+    if added.is_empty() && sections_added.is_empty() {
+        return ", unchanged".to_string();
+    }
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("frontmatter added: {}", added.join(", ")));
+    }
+    if !sections_added.is_empty() {
+        parts.push(format!("sections added: {}", sections_added.join(", ")));
+    }
+    format!(", {}", parts.join("; "))
+}
+
+/// Print the ambiguity an entry's shared stem created: the consequence
+/// first, then every candidate with the spelling that names it alone.
+fn print_stem_collision(collision: &doc::StemCollision) {
+    match &collision.bare_spelling {
+        doc::BareSpelling::Ambiguous => println!(
+            "  stem `{}` is now ambiguous: the bare name resolves nothing",
+            collision.stem
+        ),
+        doc::BareSpelling::ResolvesCitation(id) => println!(
+            "  stem `{}` is shared: the bare name resolves the citation `{id}`",
+            collision.stem
+        ),
+    }
+    for candidate in &collision.candidates {
+        println!(
+            "  - {} `{}` — spell it `{}`",
+            match candidate.class {
+                doc::StemCandidateClass::DocsTreeDoc => "docs-tree document",
+                doc::StemCandidateClass::RegisterKey => "register entry",
+                doc::StemCandidateClass::LiveIssue => "live issue",
+                doc::StemCandidateClass::ArchivedIssue => "archived issue",
+            },
+            candidate.reference,
+            candidate.escape
+        );
+    }
+}
+
+/// `doc unmanage`: remove one register entry and leave the file exactly as
+/// it is. The inverse of importing an out-of-root file.
+fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
+    let vault = vault_from_cwd()?;
+    let annotations = tool_annotations_for_cli();
+    let report = doc::unmanage_doc(&vault, path, &annotations)?;
+    println!(
+        "unmanaged ./{} (type: {}); the file is unchanged",
+        report.key, report.declared_type
+    );
     Ok(())
 }
 

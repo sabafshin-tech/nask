@@ -4864,3 +4864,750 @@ fn a_mixed_listing_reports_one_path_spelling_under_a_symlinked_root() {
     fs::remove_dir_all(&vault.root).ok();
     let _ = fs::remove_file(&link);
 }
+
+// ---------------------------------------------------------------------------
+// Entry creation: the register route of `doc import`, D6's clauses, the
+// ambiguity report, and `doc unmanage`.
+// ---------------------------------------------------------------------------
+
+/// Write `relative` under the vault root (creating parents) and return the
+/// path.
+fn write_tree_file(root: &std::path::Path, relative: &str, body: &str) -> std::path::PathBuf {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&path, body).unwrap();
+    path
+}
+
+fn config_text(vault: &Vault) -> String {
+    fs::read_to_string(vault.root.join(".nask/nask.yaml")).unwrap()
+}
+
+/// Whether git is installed — the ignore clause needs a repository to
+/// answer from.
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// `git init` in the fixture root.
+fn git_init(root: &std::path::Path) {
+    let status = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init must succeed");
+}
+
+/// The known-surface table the config seam validates a candidate against.
+fn gating_annotations() -> Vec<nask_core::tool_filter::ToolAnnotation> {
+    [("read", false), ("edit", true), ("config_set", false)]
+        .into_iter()
+        .map(
+            |(name, destructive)| nask_core::tool_filter::ToolAnnotation {
+                name: name.to_string(),
+                destructive,
+            },
+        )
+        .collect()
+}
+
+fn register_entry(
+    vault: &Vault,
+    input: &str,
+    requested_type: Option<&str>,
+    dry_run: bool,
+) -> Result<doc::RegisterImportOutcome, DocError> {
+    let target = doc::resolve_import(vault, input).unwrap();
+    assert_eq!(
+        target.route,
+        doc::ImportRoute::Register,
+        "{input:?} takes the register route"
+    );
+    doc::import_register_entry(
+        vault,
+        &target.path,
+        doc::ImportOptions {
+            dry_run,
+            ..doc::ImportOptions::default()
+        },
+        requested_type,
+        &gating_annotations(),
+    )
+}
+
+fn declared_type_of(vault: &Vault, key: &str) -> Option<String> {
+    nask_core::config::managed_paths_register(&config_text(vault))
+        .get(key)
+        .map(|entry| entry.declared_type.clone())
+}
+
+#[test]
+fn importing_a_root_readme_registers_it_as_raw_and_reports_the_route() {
+    let vault = init_vault("entry-import-readme");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+
+    // The docs tree is the frontmatter route; the repository root is not
+    // under it, so the same op takes the register route and says so.
+    assert_eq!(
+        doc::resolve_import(&vault, "README.md").unwrap().route,
+        doc::ImportRoute::Register
+    );
+
+    let outcome = register_entry(&vault, "README.md", None, false).unwrap();
+    match outcome {
+        doc::RegisterImportOutcome::Registered {
+            key,
+            declared_type,
+            collision,
+        } => {
+            assert_eq!(key, "README.md");
+            assert_eq!(declared_type, "raw");
+            assert!(collision.is_none(), "a unique stem collides with nothing");
+        }
+        other @ doc::RegisterImportOutcome::AlreadyManaged => {
+            panic!("expected a register entry, got {other:?}")
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the imported file is byte-identical"
+    );
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &path),
+        nask_core::target::RegisterMembership::Registered
+    );
+    assert_eq!(
+        doc::resolve_import(&vault, "README.md").unwrap().route,
+        doc::ImportRoute::Register
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn reimporting_the_same_entry_is_a_no_op_reporting_already_managed() {
+    let vault = init_vault("entry-reimport");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    register_entry(&vault, "README.md", None, false).unwrap();
+    let after_first = config_text(&vault);
+
+    for requested in [None, Some("raw")] {
+        let outcome = register_entry(&vault, "README.md", requested, false).unwrap();
+        assert_eq!(
+            outcome,
+            doc::RegisterImportOutcome::AlreadyManaged,
+            "the same path with the same type is the idempotent no-op"
+        );
+    }
+    assert_eq!(
+        config_text(&vault),
+        after_first,
+        "a no-op re-import writes nothing"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_different_type_is_refused_into_the_raw_boundary_message() {
+    let vault = init_vault("entry-type-refusal");
+    let path = vault.root.join("README.md");
+    fs::write(&path, "# Readme\n").unwrap();
+    let before_config = config_text(&vault);
+
+    let check_message = |message: &str| {
+        assert!(
+            message.contains("manages in-place files as `raw` only"),
+            "the release boundary is stated: {message}"
+        );
+        assert!(
+            message.contains("declare `raw`"),
+            "the first remedy is named: {message}"
+        );
+        assert!(
+            message.contains("keep the document in the docs tree"),
+            "the second remedy is named: {message}"
+        );
+        for forbidden in ["A2", "NASK-", "ADR-", "band"] {
+            assert!(
+                !message.contains(forbidden),
+                "no development vocabulary ({forbidden}) in a user-facing message: {message}"
+            );
+        }
+    };
+
+    // A fresh path asked for a type outside the release boundary.
+    let error = register_entry(&vault, "README.md", Some("readme"), false).unwrap_err();
+    check_message(&error.to_string());
+    assert_eq!(
+        config_text(&vault),
+        before_config,
+        "the refusal wrote no entry"
+    );
+
+    // The same refusal answers an existing entry asked for another type.
+    register_entry(&vault, "README.md", None, false).unwrap();
+    let error = register_entry(&vault, "README.md", Some("readme"), false).unwrap_err();
+    check_message(&error.to_string());
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw"),
+        "the existing entry keeps its declared type"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_import_that_shares_a_stem_reports_every_candidate_class_and_the_escapes() {
+    let vault = init_vault("entry-stem-collision");
+    fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
+    // A docs-tree document at another depth sharing the stem.
+    write_tree_file(&vault.root, "docs/guides/README.md", "# Nested readme\n");
+    // Another register key at another depth sharing the stem.
+    write_tree_file(&vault.root, "notes/README.md", "# Notes readme\n");
+    register_entry(&vault, "notes/README.md", None, false).unwrap();
+
+    let outcome = register_entry(&vault, "README.md", None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("a shared stem is reported, not refused");
+    assert_eq!(collision.stem, "README");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::Ambiguous,
+        "no issue id owns the bare spelling"
+    );
+    let classes: Vec<doc::StemCandidateClass> =
+        collision.candidates.iter().map(|c| c.class).collect();
+    assert!(
+        classes.contains(&doc::StemCandidateClass::DocsTreeDoc),
+        "the docs-tree class is listed: {collision:?}"
+    );
+    assert!(
+        classes.contains(&doc::StemCandidateClass::RegisterKey),
+        "the register class is listed: {collision:?}"
+    );
+    let escapes: Vec<&str> = collision
+        .candidates
+        .iter()
+        .map(|candidate| candidate.escape.as_str())
+        .collect();
+    assert!(escapes.contains(&"docs/guides/README.md"), "{escapes:?}");
+    assert!(escapes.contains(&"./notes/README.md"), "{escapes:?}");
+    assert!(
+        escapes.contains(&"./README.md"),
+        "the importing file is in its own candidate set: {escapes:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_import_whose_stem_is_an_issue_id_reports_the_id_classes_and_the_citation() {
+    let vault = init_vault("entry-id-collision");
+
+    // A live issue id.
+    let live = nask_core::issue::create_issue(&vault, "Live collision", None).unwrap();
+    let live_key = format!("{}.md", live.id);
+    fs::write(vault.root.join(&live_key), "# Live id file\n").unwrap();
+    let outcome = register_entry(&vault, &live_key, None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("the live id is a candidate");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(live.id.clone()),
+        "an id leg owns the bare spelling"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::LiveIssue
+            && candidate.reference == live.id),
+        "the live id is listed: {collision:?}"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::RegisterKey
+            && candidate.escape == format!("./{live_key}")),
+        "the file's own escape is listed: {collision:?}"
+    );
+
+    // An archived issue id: close the issue, compact it into the closed
+    // archive, and import a file whose stem is the archived id.
+    let archived = nask_core::issue::create_issue(&vault, "Archived collision", None).unwrap();
+    let mut record = nask_core::issue::read_issue(&vault, &archived.id).unwrap();
+    record.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &record).unwrap();
+    nask_core::archive::archive_closed_issues(&vault, &[], false).unwrap();
+    assert!(
+        nask_core::archive::read_closed_archived(&vault, &archived.id)
+            .unwrap()
+            .is_some(),
+        "the record lives in the closed archive"
+    );
+    let archived_key = format!("{}.md", archived.id);
+    fs::write(vault.root.join(&archived_key), "# Archived id file\n").unwrap();
+    let outcome = register_entry(&vault, &archived_key, None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("the archived id is a candidate");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(archived.id.clone()),
+        "the archived id leg owns the bare spelling"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::ArchivedIssue
+            && candidate.reference == archived.id),
+        "the archived id is listed: {collision:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unmanage_removes_the_entry_and_leaves_the_file_byte_identical() {
+    let vault = init_vault("entry-unmanage");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    register_entry(&vault, "README.md", None, false).unwrap();
+
+    let report = doc::unmanage_doc(&vault, "README.md", &gating_annotations()).unwrap();
+    assert_eq!(report.key, "README.md");
+    assert_eq!(report.declared_type, "raw");
+    assert_eq!(report.path, path, "the report names the file it left alone");
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &path),
+        nask_core::target::RegisterMembership::Unregistered,
+        "the entry is gone"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    assert!(path.is_file(), "the file is still in place");
+
+    // A second unmanage has no entry to remove.
+    let error = doc::unmanage_doc(&vault, "README.md", &gating_annotations()).unwrap_err();
+    assert!(
+        error.to_string().contains("managed_paths"),
+        "the miss names the register: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_imported_entry_is_bounded_by_the_refusal_seam_it_was_created_under() {
+    use nask_core::element_ops::{ElementOp, FrontmatterSetOp};
+
+    let vault = init_vault("entry-bounded");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    register_entry(&vault, "README.md", None, false).unwrap();
+
+    // The gates the register shipped bound the entry the command created:
+    // it reads as a doc, lists as a doc, and every write that would give
+    // it nask metadata is refused.
+    let read = doc::read_doc(&vault, "./README.md").unwrap();
+    assert_eq!(read.path, path);
+    let listed = doc::list_docs(&vault, None).unwrap();
+    assert!(
+        listed.docs.iter().any(|row| row.path == path),
+        "the listing serves the imported entry"
+    );
+
+    let op = ElementOp::FrontmatterSet(FrontmatterSetOp {
+        field: "title".to_string(),
+        value: "Readme".to_string(),
+        string: None,
+    });
+    let error = nask_core::unified::edit_elements(
+        &vault,
+        "./README.md",
+        "",
+        std::slice::from_ref(&op),
+        false,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "the frontmatter op is refused: {error}"
+    );
+    let error = doc::delete_doc(&vault, "./README.md").unwrap_err();
+    assert!(
+        error.to_string().contains("registered file"),
+        "delete is refused: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "every refusal left the file byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_register_patch_pins_a_key_whose_stem_contains_a_dot() {
+    let vault = init_vault("entry-dotted-stem");
+    let path = write_tree_file(&vault.root, "notes/README.v2.md", "# Readme v2\n");
+
+    let outcome = register_entry(&vault, "notes/README.v2.md", None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { key, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    assert_eq!(key, "notes/README.v2.md");
+
+    // One literal key: the dotted-path splitter would have produced three
+    // segments and a nested mapping instead.
+    let register = nask_core::config::managed_paths_register(&config_text(&vault));
+    assert_eq!(
+        register.keys().collect::<Vec<&str>>(),
+        vec!["notes/README.v2.md"],
+        "the key is stored whole"
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &path),
+        nask_core::target::RegisterMembership::Registered
+    );
+    let read = doc::read_doc(&vault, "./notes/README.v2.md").unwrap();
+    assert_eq!(read.path, path);
+
+    doc::unmanage_doc(&vault, "./notes/README.v2.md", &gating_annotations()).unwrap();
+    assert!(
+        nask_core::config::managed_paths_register(&config_text(&vault))
+            .keys()
+            .next()
+            .is_none(),
+        "the literal key is removed whole"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_refused_entry_import_leaves_no_entry_and_no_half_state() {
+    let vault = init_vault("entry-no-half-state");
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+    write_tree_file(&vault.root, "notes/README.md", "# Notes readme\n");
+    register_entry(&vault, "notes/README.md", None, false).unwrap();
+    let before_config = config_text(&vault);
+
+    // A gitignored path: refused at creation, and the register the command
+    // already wrote is untouched.
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "ignored.md\n").unwrap();
+    write_tree_file(&vault.root, "ignored.md", "# Ignored\n");
+    let error = register_entry(&vault, "ignored.md", None, false).unwrap_err();
+    assert!(
+        error.to_string().contains("gitignore"),
+        "the refusal names the ignore rule: {error}"
+    );
+    assert_eq!(
+        config_text(&vault),
+        before_config,
+        "a refused import writes no entry and leaves the existing register intact"
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &vault.root.join("ignored.md")),
+        nask_core::target::RegisterMembership::Unregistered
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn entry_import_refuses_a_path_that_is_not_a_markdown_regular_file() {
+    let vault = init_vault("entry-shape");
+    let before_config = config_text(&vault);
+
+    // A glob is not a path: one import names one file.
+    let error = doc::resolve_import(&vault, "*.md").unwrap_err();
+    assert!(
+        error.to_string().contains("glob"),
+        "the glob refusal names the pattern: {error}"
+    );
+
+    // Not a `.md` file.
+    write_tree_file(&vault.root, "NOTES.txt", "text\n");
+    let error = register_entry(&vault, "NOTES.txt", None, false).unwrap_err();
+    assert!(error.to_string().contains(".md"), "{error}");
+
+    // A missing path.
+    let target = doc::resolve_import(&vault, "MISSING.md").unwrap_err();
+    assert!(target.to_string().contains("MISSING.md"), "{target}");
+
+    // A directory named like a markdown file.
+    fs::create_dir_all(vault.root.join("folder.md")).unwrap();
+    let error = register_entry(&vault, "folder.md", None, false).unwrap_err();
+    assert!(
+        error.to_string().contains("directory"),
+        "the refusal names the directory: {error}"
+    );
+
+    // A file whose ancestor is not a directory.
+    write_tree_file(&vault.root, "ancestor", "not a directory\n");
+    let error = register_entry(&vault, "ancestor/child.md", None, false).unwrap_err();
+    assert!(
+        error.to_string().contains("ancestor"),
+        "the refusal names the ancestor: {error}"
+    );
+
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn entry_import_refuses_a_symlinked_component_below_the_root() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("entry-symlink");
+    let before_config = config_text(&vault);
+
+    // A symlinked file.
+    write_tree_file(&vault.root, "real.md", "# Real\n");
+    symlink(vault.root.join("real.md"), vault.root.join("link.md")).unwrap();
+    let error = register_entry(&vault, "link.md", None, false).unwrap_err();
+    assert!(
+        error.to_string().contains("symlink"),
+        "the file-level refusal names the symlink: {error}"
+    );
+
+    // A file under a symlinked directory.
+    write_tree_file(&vault.root, "elsewhere/README.md", "# Elsewhere\n");
+    symlink(vault.root.join("elsewhere"), vault.root.join("linked")).unwrap();
+    let error = register_entry(&vault, "linked/README.md", None, false).unwrap_err();
+    assert!(
+        error.to_string().contains("symlink"),
+        "the component-level refusal names the symlink: {error}"
+    );
+
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn entry_import_refuses_a_parent_component_and_a_path_outside_the_root() {
+    let vault = init_vault("entry-traversal");
+    let before_config = config_text(&vault);
+    write_tree_file(&vault.root, "notes/README.md", "# Notes\n");
+
+    let error = doc::resolve_import(&vault, "notes/../README.md").unwrap_err();
+    assert!(
+        error.to_string().contains(".."),
+        "the `..` component is refused by name: {error}"
+    );
+
+    let outside = nask_core::test_support::scratch_path(format!(
+        "nask-entry-outside-{}-outside.md",
+        std::process::id()
+    ));
+    fs::write(&outside, "# Outside\n").unwrap();
+    let error = doc::resolve_import(&vault, &outside.display().to_string()).unwrap_err();
+    assert!(
+        error.to_string().contains("outside the vault root"),
+        "an outside path is refused by name: {error}"
+    );
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+    fs::remove_dir_all(&vault.root).ok();
+    let _ = fs::remove_file(&outside);
+}
+
+#[test]
+fn entry_import_refuses_the_storage_set_and_routes_the_content_roots() {
+    let vault = init_vault("entry-storage");
+    let before_config = config_text(&vault);
+    write_tree_file(&vault.root, "docs/templates/tpl.md", "# Template\n");
+    write_tree_file(&vault.root, "docs/.trash/gone.md", "# Gone\n");
+    write_tree_file(&vault.root, "issues/.archive/record.md", "# Record\n");
+    write_tree_file(&vault.root, ".nask/managed.md", "# Internal\n");
+
+    for (input, expected) in [
+        ("docs/templates/tpl.md", "templates"),
+        ("docs/.trash/gone.md", "trash"),
+        ("issues/.archive/record.md", "archive"),
+        (".nask/managed.md", ".nask"),
+    ] {
+        let error = doc::resolve_import(&vault, input).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(expected),
+            "the storage refusal for {input:?} names {expected:?}: {message}"
+        );
+    }
+
+    // The issues tree is an issue, never an import.
+    let issue = nask_core::issue::create_issue(&vault, "Seed", None).unwrap();
+    let issue_path = format!("issues/{}/{}-{}.md", issue.status, issue.id, issue.slug);
+    let error = doc::resolve_import(&vault, &issue_path).unwrap_err();
+    assert!(
+        error.to_string().contains("issue"),
+        "the issues tree is refused as an issue: {error}"
+    );
+
+    // The docs tree stays the frontmatter route.
+    write_tree_file(&vault.root, "docs/guides/guide.md", "# Guide\n");
+    assert_eq!(
+        doc::resolve_import(&vault, "docs/guides/guide.md")
+            .unwrap()
+            .route,
+        doc::ImportRoute::Frontmatter
+    );
+    assert_eq!(
+        doc::resolve_import(&vault, "guides/guide.md")
+            .unwrap()
+            .route,
+        doc::ImportRoute::Frontmatter,
+        "the legacy docs-relative spelling keeps its meaning"
+    );
+
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn entry_import_refuses_a_case_only_twin_of_an_existing_key() {
+    let vault = init_vault("entry-case-twin");
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+    register_entry(&vault, "README.md", None, false).unwrap();
+    let before_config = config_text(&vault);
+
+    write_tree_file(&vault.root, "readme.md", "# Lowercase readme\n");
+    let error = register_entry(&vault, "readme.md", None, false).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("ASCII case"),
+        "the refusal names the case rule: {message}"
+    );
+    assert!(message.contains("README.md"), "{message}");
+    assert_eq!(
+        config_text(&vault),
+        before_config,
+        "the twin was not registered"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_two_spellings_of_one_stem_are_an_ambiguity_and_the_paths_are_the_legs() {
+    let vault = init_vault("entry-two-spellings");
+    fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
+    write_tree_file(&vault.root, "docs/README.md", "# Docs readme\n");
+
+    // A bare name that names two different files is refused, naming both
+    // spellings rather than picking one.
+    let error = doc::resolve_import(&vault, "README.md").unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("two files"), "{message}");
+    assert!(message.contains("docs/README.md"), "{message}");
+
+    // The explicit path legs name each file.
+    let root = doc::resolve_import(&vault, "./README.md").unwrap();
+    assert_eq!(root.path, vault.root.join("README.md"));
+    assert_eq!(root.route, doc::ImportRoute::Register);
+    let docs = doc::resolve_import(&vault, "docs/README.md").unwrap();
+    assert_eq!(docs.path, vault.docs_dir().join("README.md"));
+    assert_eq!(docs.route, doc::ImportRoute::Frontmatter);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_dry_run_entry_import_writes_nothing_and_reports_the_state_it_would_create() {
+    let vault = init_vault("entry-dry-run");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    write_tree_file(&vault.root, "docs/guides/README.md", "# Nested\n");
+    let before_config = config_text(&vault);
+
+    let outcome = register_entry(&vault, "./README.md", None, true).unwrap();
+    let doc::RegisterImportOutcome::Registered { key, collision, .. } = outcome else {
+        panic!("a dry run still reports the registration it would write: {outcome:?}");
+    };
+    assert_eq!(key, "README.md");
+    assert_eq!(
+        config_text(&vault),
+        before_config,
+        "a dry run writes no entry"
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &vault.root.join("README.md")),
+        nask_core::target::RegisterMembership::Unregistered
+    );
+    // The collision is computed against the state the write would create,
+    // so the importing file is in its own candidate set.
+    let collision = collision.expect("the preview names the collision it would create");
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::RegisterKey
+            && candidate.escape == "./README.md"),
+        "{collision:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_entry_import_refuses_section_backfill_and_a_content_root_handed_to_it() {
+    let vault = init_vault("entry-guards");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    write_tree_file(&vault.root, "docs/guide.md", "# Guide\n");
+    let before_config = config_text(&vault);
+
+    // The body of an in-place file is never written, so a section backfill
+    // has nothing to act on.
+    let error = doc::import_register_entry(
+        &vault,
+        &vault.root.join("README.md"),
+        doc::ImportOptions {
+            skeleton_only: true,
+            ..doc::ImportOptions::default()
+        },
+        None,
+        &gating_annotations(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("never written"),
+        "the refusal states the reason: {error}"
+    );
+
+    // A direct caller cannot register a docs-tree file: that route is the
+    // frontmatter import.
+    let error = doc::import_register_entry(
+        &vault,
+        &vault.docs_dir().join("guide.md"),
+        doc::ImportOptions::default(),
+        None,
+        &gating_annotations(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("frontmatter import"),
+        "the refusal names the route the path takes: {error}"
+    );
+    assert_eq!(config_text(&vault), before_config, "nothing was written");
+    fs::remove_dir_all(&vault.root).ok();
+}
