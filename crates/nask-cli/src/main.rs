@@ -2745,7 +2745,7 @@ fn import_one(
         return import_register_file(vault, &target.path, input, opts, doc_type, annotations);
     }
     let path = target.path;
-    match doc::import_doc_opts_with_schema_checked(vault, &path, opts, token) {
+    match doc::import_frontmatter_entry(vault, &path, opts, doc_type, token) {
         Ok(doc::ImportOutcome::Converted {
             added,
             sections_added,
@@ -2790,6 +2790,7 @@ fn import_register_file(
             key,
             declared_type,
             collision,
+            collision_error,
         }) => {
             println!(
                 "{} ./{key} (route: register, type: {declared_type})",
@@ -2801,6 +2802,9 @@ fn import_register_file(
             );
             if let Some(collision) = collision {
                 print_stem_collision(&collision);
+            }
+            if let Some(reason) = collision_error {
+                println!("  collision report unavailable: {reason}");
             }
             Ok(ImportReport::Converted)
         }
@@ -2848,6 +2852,7 @@ fn print_stem_collision(collision: &doc::StemCollision) {
                 doc::StemCandidateClass::RegisterKey => "register entry",
                 doc::StemCandidateClass::LiveIssue => "live issue",
                 doc::StemCandidateClass::ArchivedIssue => "archived issue",
+                doc::StemCandidateClass::DocFrontmatterId => "document carrying the id",
             },
             candidate.reference,
             candidate.escape
@@ -2863,7 +2868,7 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     let report = doc::unmanage_doc(&vault, path, &annotations)
         .map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
     println!(
-        "unmanaged ./{} (type: {}); the file is unchanged",
+        "unmanaged ./{} (type: {}); no file was written",
         report.key, report.declared_type
     );
     Ok(())

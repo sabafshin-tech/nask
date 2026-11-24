@@ -28008,3 +28008,112 @@ fn an_import_that_collides_reports_the_candidates_and_the_escapes() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Fix round: the declaration belongs to the route, a stale entry is the
+// remedy, an unreadable candidate never becomes an entry.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_declared_type_on_a_docs_tree_input_is_refused() {
+    let dir = temp_dir("fix-cli-frontmatter-type");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    let path = dir.join("docs/guides/guide.md");
+    fs::write(&path, "# Guide\n\nBody.\n").unwrap();
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &["doc", "import", "docs/guides/guide.md", "--type", "adr"],
+    );
+    assert!(!ok, "a declared type on a docs-tree input is refused");
+    assert!(
+        stderr.contains("in the docs tree") && stderr.contains("frontmatter"),
+        "the refusal names the route and where the type comes from: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Guide\n\nBody.\n",
+        "the file is byte-identical: no frontmatter was written"
+    );
+
+    // Without the flag the same input converts.
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "docs/guides/guide.md"]);
+    assert!(ok, "import: {stderr}");
+    assert!(stdout.contains("route: frontmatter"), "{stdout}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_unmanage_removes_a_stale_entry_named_absolutely() {
+    let dir = temp_dir("fix-cli-unmanage-stale");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::write(dir.join("notes/README.md"), "# Notes readme\n").unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "notes/README.md"]);
+    assert!(ok, "import: {stderr}");
+    fs::remove_file(dir.join("notes/README.md")).unwrap();
+
+    let absolute = dir.join("notes/README.md").display().to_string();
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", &absolute]);
+    assert!(ok, "unmanage of a stale entry: {stderr}");
+    assert!(
+        stdout.contains("no file was written"),
+        "the report states the write it did not make: {stdout}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        !config.contains("README.md"),
+        "the stale entry is gone: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_import_refuses_an_unterminated_frontmatter_opener() {
+    let dir = temp_dir("fix-cli-unterminated");
+    init_ok(&dir);
+    fs::write(
+        dir.join("UNTERM.md"),
+        "---\ntitle: Unterminated\n\n# Body\n",
+    )
+    .unwrap();
+    let config_before = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "UNTERM.md"]);
+    assert!(!ok, "an unterminated opener is refused");
+    assert!(
+        stderr.contains("---"),
+        "the refusal names the missing delimiter: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
+        config_before,
+        "nothing was registered"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
+    let dir = temp_dir("fix-cli-stale-import");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "import: {stderr}");
+    fs::remove_file(dir.join("README.md")).unwrap();
+
+    for spelling in ["README.md", "./README.md"] {
+        let (ok, _, stderr) = run_in(&dir, &["doc", "import", spelling]);
+        assert!(!ok, "a stale entry's file is gone: {stderr}");
+        assert!(
+            stderr.contains("no file at"),
+            "{spelling} reports the miss: {stderr}"
+        );
+        assert!(
+            !stderr.contains(&format!("doc not found: {spelling}")),
+            "{spelling} names the input once: {stderr}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}

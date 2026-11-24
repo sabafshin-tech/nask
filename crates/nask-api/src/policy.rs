@@ -99,10 +99,13 @@ pub enum Exemption {
     Import,
     /// The token-free bulk class: idempotent, per-file CAS.
     Bulk,
-    /// The register record patch: one independent record in the vault's
-    /// own configuration, added or removed by literal key. There is no
-    /// prior version to bind — the patch cannot clobber a record it did
-    /// not address — so neither half exposes an expect-version field.
+    /// The register record patch's removal half (`doc unmanage`): one
+    /// independent record in the vault's own configuration, removed by
+    /// literal key. There is no prior version to bind — the patch cannot
+    /// clobber a record it did not address — so the surface exposes no
+    /// expect-version field. The add half is the register route of
+    /// `doc import`, which rides [`Exemption::Import`] because its
+    /// docs-tree sibling exposes the field for the overwrite path.
     Register,
 }
 

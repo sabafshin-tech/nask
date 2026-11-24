@@ -2262,6 +2262,94 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
 }
 
 #[tokio::test]
+async fn doc_import_refuses_a_declared_type_on_a_docs_tree_input() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("fix-import-type-route"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    fs::create_dir_all(vault.docs_dir().join("guides"))?;
+    let path = vault.docs_dir().join("guides/guide.md");
+    fs::write(&path, "# Guide\n\nBody.\n")?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
+                "paths": ["docs/guides/guide.md"],
+                "doc_type": "adr",
+            }))),
+        )
+        .await?;
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("in the docs tree") && error.contains("frontmatter"),
+        "the refusal names the route and where the type comes from: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        "# Guide\n\nBody.\n",
+        "the file is byte-identical: no frontmatter was written"
+    );
+
+    // A stale register key reports the miss, not a stale success.
+    fs::write(vault.root.join("STALE.md"), "# Stale\n")?;
+    let imported = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["STALE.md"]}))),
+        )
+        .await?;
+    let files = imported.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    fs::remove_file(vault.root.join("STALE.md"))?;
+    let stale = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["STALE.md"]}))),
+        )
+        .await?;
+    let files = stale.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("no file at"), "{files:?}");
+
+    // An unterminated frontmatter opener never becomes an entry.
+    fs::write(
+        vault.root.join("UNTERM.md"),
+        "---\ntitle: Unterminated\n\n# Body\n",
+    )?;
+    let unreadable = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["UNTERM.md"]}))),
+        )
+        .await?;
+    let files = unreadable.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("---"),
+        "the unreadable candidate is refused: {files:?}"
+    );
+    let register = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    assert!(
+        !register.contains("UNTERM.md"),
+        "nothing was registered: {register}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("import-register-tool"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;

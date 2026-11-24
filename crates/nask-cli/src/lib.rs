@@ -1309,8 +1309,8 @@ pub enum DocCommands {
     /// with no `type` frontmatter — needs no caller version because the
     /// freshly generated artifact IS the version.
     Import {
-        /// Files to convert (paths under docs/, relative to the vault
-        /// root)
+        /// Files to make nask docs: a docs-tree path, or a vault-root-relative
+        /// path outside it (which is registered in place)
         #[arg(value_name = "PATH", required = true, num_args = 1..)]
         paths: Vec<PathBuf>,
         /// Print what would change without writing

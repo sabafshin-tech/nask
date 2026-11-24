@@ -36,7 +36,7 @@
         "type": "boolean"
       },
       "paths": {
-        "description": "Files to convert: paths under docs/, relative to the vault root.",
+        "description": "Files to make nask docs: a docs-tree path, or a vault-root-relative\npath outside it (which is registered in place).",
         "items": {
           "type": "string"
         },

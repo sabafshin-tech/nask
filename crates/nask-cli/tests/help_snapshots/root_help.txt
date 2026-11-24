@@ -719,7 +719,8 @@ Usage: nask doc import [OPTIONS] <PATH>...
 
 Arguments:
   <PATH>...
-          Files to convert (paths under docs/, relative to the vault root)
+          Files to make nask docs: a docs-tree path, or a vault-root-relative path outside it (which
+          is registered in place)
 
 Options:
       --dry-run

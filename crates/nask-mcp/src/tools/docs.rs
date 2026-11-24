@@ -428,6 +428,7 @@ impl NaskServer {
                         key: _,
                         declared_type,
                         collision,
+                        collision_error,
                     }) => {
                         files.push(DocImportFileResult {
                             path: target.path.display().to_string(),
@@ -438,6 +439,7 @@ impl NaskServer {
                             sections_added: Vec::new(),
                             error: None,
                             collision: collision.map(stem_collision),
+                            collision_error,
                             warnings: Vec::new(),
                             warnings_count: 0,
                             warnings_truncated: false,
@@ -456,7 +458,13 @@ impl NaskServer {
                 continue;
             }
             let path = target.path;
-            match doc::import_doc_opts_with_schema_checked(&self.vault, &path, opts, token) {
+            match doc::import_frontmatter_entry(
+                &self.vault,
+                &path,
+                opts,
+                args.doc_type.as_deref(),
+                token,
+            ) {
                 Ok(doc::ImportOutcome::Converted {
                     added,
                     sections_added,
@@ -473,6 +481,7 @@ impl NaskServer {
                         sections_added,
                         error: None,
                         collision: None,
+                        collision_error: None,
                         warnings: Vec::new(),
                         warnings_count: 0,
                         warnings_truncated: false,
@@ -1182,7 +1191,8 @@ fn mixed_batch_rejection(count: usize) -> nask_core::unified::UnifiedEditRejecti
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocImportArgs {
-    /// Files to convert: paths under docs/, relative to the vault root.
+    /// Files to make nask docs: a docs-tree path, or a vault-root-relative
+    /// path outside it (which is registered in place).
     pub paths: Vec<String>,
     /// Print what would change without writing (nothing is written).
     #[serde(default)]

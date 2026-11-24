@@ -174,6 +174,11 @@ pub struct DocImportFileResult {
     /// that names each one. Omitted when the stem is unique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision: Option<DocStemCollision>,
+    /// Why the collision report could not be computed, when it could not.
+    /// The entry is complete either way; the report is an adjunct to a
+    /// write that has already happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_error: Option<String>,
     /// The per-file artifact findings, as bounded structured warnings
     /// (the cheap set: schema, conformance, and markdown rules).
     /// Omitted when empty.
@@ -203,6 +208,7 @@ impl DocImportFileResult {
             sections_added: Vec::new(),
             error: None,
             collision: None,
+            collision_error: None,
             warnings: Vec::new(),
             warnings_count: 0,
             warnings_truncated: false,
@@ -220,8 +226,8 @@ impl DocImportFileResult {
 /// One document a bare spelling can reach.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocStemCandidate {
-    /// The candidate class: `docs_tree`, `register_key`, `live_issue`, or
-    /// `archived_issue`.
+    /// The candidate class: `docs_tree`, `register_key`, `live_issue`,
+    /// `archived_issue`, or `doc_frontmatter_id`.
     pub class: String,
     /// The candidate as the vault addresses it: its path for a document,
     /// its id for an issue.

@@ -4967,6 +4967,7 @@ fn importing_a_root_readme_registers_it_as_raw_and_reports_the_route() {
             key,
             declared_type,
             collision,
+            ..
         } => {
             assert_eq!(key, "README.md");
             assert_eq!(declared_type, "raw");
@@ -5742,4 +5743,270 @@ fn a_bracketed_file_name_is_a_path_not_a_pattern() {
         nask_core::target::RegisterMembership::Registered
     );
     fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Review fix round: the declaration belongs to the route, the key to the
+// disk, and a completed write is never a failure.
+// ---------------------------------------------------------------------------
+
+/// A declared type names an in-place entry's type. A docs-tree file takes
+/// its type from its own frontmatter (or the `raw` caliber), so the
+/// argument is refused rather than accepted and ignored — and no byte of
+/// the file changes.
+#[test]
+fn a_declared_type_on_the_frontmatter_route_is_refused_not_ignored() {
+    let vault = init_vault("fix-frontmatter-type");
+    let path = write_tree_file(&vault.root, "docs/guides/guide.md", "# Guide\n\nBody.\n");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let error = doc::import_frontmatter_entry(
+        &vault,
+        &path,
+        doc::ImportOptions::default(),
+        Some("adr"),
+        "",
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("in the docs tree"),
+        "the refusal names the route the file takes: {message}"
+    );
+    assert!(
+        message.contains("frontmatter"),
+        "and where the type comes from: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the file is byte-identical: no frontmatter was written"
+    );
+
+    // Without the argument the route converts as it always did.
+    let outcome =
+        doc::import_frontmatter_entry(&vault, &path, doc::ImportOptions::default(), None, "")
+            .unwrap();
+    assert!(matches!(outcome, doc::ImportOutcome::Converted { .. }));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `doc unmanage` removes a stale entry in either spelling: the entry is the
+/// remedy, so an absent file must not fail containment.
+#[test]
+fn unmanage_removes_a_stale_entry_in_both_spellings() {
+    let vault = init_vault("fix-unmanage-stale");
+    write_tree_file(&vault.root, "notes/README.md", "# Notes readme\n");
+    register_entry(&vault, "notes/README.md", None, false).unwrap();
+    fs::remove_file(vault.root.join("notes/README.md")).unwrap();
+
+    // The absolute spelling of the entry's path, whose file is gone.
+    let report = doc::unmanage_doc(
+        &vault,
+        &vault.root.join("notes/README.md").display().to_string(),
+        &gating_annotations(),
+    )
+    .unwrap();
+    assert_eq!(report.key, "notes/README.md");
+    assert_eq!(
+        nask_core::config::managed_paths_register(&config_text(&vault))
+            .keys()
+            .next(),
+        None,
+        "the stale entry is gone"
+    );
+
+    // The relative spelling, on a second entry.
+    write_tree_file(&vault.root, "GONE.md", "# Gone\n");
+    register_entry(&vault, "GONE.md", None, false).unwrap();
+    fs::remove_file(vault.root.join("GONE.md")).unwrap();
+    let report = doc::unmanage_doc(&vault, "./GONE.md", &gating_annotations()).unwrap();
+    assert_eq!(report.key, "GONE.md");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The register route refuses a file whose frontmatter opener never closes:
+/// the entry would be unreadable on every surface, so it is refused before
+/// the write, matching the docs-tree route, and nothing is registered.
+#[test]
+fn entry_import_refuses_an_unterminated_frontmatter_opener() {
+    let vault = init_vault("fix-unterminated");
+    let before_config = config_text(&vault);
+    let path = write_tree_file(
+        &vault.root,
+        "UNTERM.md",
+        "---\ntitle: Unterminated\n\n# Body\n",
+    );
+
+    let error = doc::import_register_entry(
+        &vault,
+        &path,
+        doc::ImportOptions::default(),
+        None,
+        &gating_annotations(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("---"),
+        "the refusal names the opener it never closes: {message}"
+    );
+    assert_eq!(config_text(&vault), before_config, "nothing was registered");
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &path),
+        nask_core::target::RegisterMembership::Unregistered
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A register key whose stem is a docs-tree document's frontmatter id is the
+/// third id leg: the bare spelling resolves that citation, and the report
+/// names the document and its path escape.
+#[test]
+fn an_import_whose_stem_is_a_doc_frontmatter_id_reports_the_class() {
+    let vault = init_vault("fix-doc-id-leg");
+    let created = doc::create_doc(&vault, "doc", "Identity doc", None).unwrap();
+    let id = doc::read_doc(&vault, &created.path.display().to_string())
+        .unwrap()
+        .field_str("id")
+        .expect("the created doc carries an id");
+    let key = format!("{id}.md");
+    fs::write(vault.root.join(&key), "# File named like a doc id\n").unwrap();
+
+    let outcome = register_entry(&vault, &key, None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { collision, .. } = outcome else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    let collision = collision.expect("the doc id is a candidate");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(id),
+        "the id leg owns the bare spelling"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| {
+            candidate.class == doc::StemCandidateClass::DocFrontmatterId
+                && candidate.reference == vault_relative(&vault, &created.path)
+        }),
+        "the doc-id class names the document's path: {collision:?}"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::RegisterKey
+            && candidate.escape == format!("./{key}")),
+        "{collision:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The stale-key answer is deliberate: the import reports the miss, and the
+/// loader still reports the stale entry. Both spellings give the same answer.
+#[test]
+fn importing_a_stale_register_key_reports_the_missing_file() {
+    let vault = init_vault("fix-stale-import");
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+    register_entry(&vault, "README.md", None, false).unwrap();
+    fs::remove_file(vault.root.join("README.md")).unwrap();
+
+    for spelling in ["README.md", "./README.md"] {
+        let error = doc::resolve_import(&vault, spelling).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("no file at"),
+            "{spelling} reports the miss: {message}"
+        );
+        assert!(
+            !message.contains(&format!("doc not found: {spelling}")),
+            "{spelling} names the input once: {message}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The key is derived from the path the filesystem reports, with redundant
+/// components dropped: the caller's spelling never reaches the configuration.
+#[test]
+fn the_register_key_is_derived_canonically_from_the_path() {
+    let vault = init_vault("fix-key-derivation");
+    write_tree_file(&vault.root, "notes/README.md", "# Notes readme\n");
+
+    for spelling in [
+        "notes/README.md",
+        "./notes/README.md",
+        "notes//README.md",
+        "notes/./README.md",
+    ] {
+        let target = doc::resolve_import(&vault, spelling).unwrap();
+        assert_eq!(
+            target.route,
+            doc::ImportRoute::Register,
+            "{spelling} is the register route"
+        );
+        let outcome = doc::import_register_entry(
+            &vault,
+            &target.path,
+            doc::ImportOptions::default(),
+            None,
+            &gating_annotations(),
+        )
+        .unwrap_or_else(|error| panic!("{spelling}: {error}"));
+        match outcome {
+            doc::RegisterImportOutcome::Registered { key, .. } => {
+                assert_eq!(key, "notes/README.md", "{spelling} derives one key");
+            }
+            doc::RegisterImportOutcome::AlreadyManaged => {}
+        }
+        assert_eq!(
+            nask_core::config::managed_paths_register(&config_text(&vault))
+                .keys()
+                .collect::<Vec<&str>>(),
+            vec!["notes/README.md"],
+            "{spelling} never adds a second spelling"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The collision report is computed after the write, so it cannot be the
+/// reason a completed entry reports failure: a docs tree that cannot be
+/// walked degrades the report and leaves the entry in place.
+#[test]
+fn a_failed_collision_report_does_not_fail_the_completed_entry() {
+    let vault = init_vault("fix-best-effort-report");
+    // A docs tree that is a regular file cannot be walked (ENOTDIR).
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::remove_dir_all(vault.docs_dir()).unwrap();
+    fs::write(vault.docs_dir(), "not a directory\n").unwrap();
+    write_tree_file(&vault.root, "README.md", "# Readme\n");
+
+    let outcome = register_entry(&vault, "README.md", None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered {
+        key,
+        collision,
+        collision_error,
+        ..
+    } = outcome
+    else {
+        panic!("expected a register entry, got {outcome:?}");
+    };
+    assert_eq!(key, "README.md");
+    assert!(collision.is_none(), "the report degrades, not the entry");
+    assert!(
+        collision_error.is_some(),
+        "the degradation is stated rather than silent"
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &vault.root.join("README.md")),
+        nask_core::target::RegisterMembership::Registered,
+        "the entry is complete"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The vault-relative spelling a report names, for assertions.
+fn vault_relative(vault: &Vault, path: &std::path::Path) -> String {
+    path.strip_prefix(&vault.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }

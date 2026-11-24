@@ -1179,18 +1179,20 @@ pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every candidate the bare spelling of `stem` can reach, one class per
-/// source: docs-tree documents at any depth, resolvable register keys at
-/// any depth, the live issue id and the archived issue id.
+/// The candidates the bare spelling of a stem can reach: the docs-tree
+/// documents at any depth, the resolvable register keys at any depth, and
+/// the three id legs a name lookup consults — the live issue id, the
+/// archived issue id, and a docs-tree document's own frontmatter id.
 ///
-/// This is the candidate set a name lookup consults and the set an import
-/// reports on, so the reporter and the resolver answer from one place. A
-/// stale register key joins no class — it names no file — and a directory
-/// is never a candidate. The issue legs match an exact id spelling only.
-///
-/// The issue legs answer from the vault's own ledgers; a broken issue file
-/// elsewhere in the tree is not this question's subject and does not fail
-/// it.
+/// This is the report's set, computed for a caller that has to tell a user
+/// what an entry's stem now reaches. It is not the resolver's data
+/// structure: the resolver keeps its own lookup, with a family filter and
+/// per-candidate identity, so the two agree on the classes they share and
+/// are computed independently. A stale register key joins no class — it
+/// names no file — and a directory is never a candidate. The id legs match
+/// an exact id spelling only, and they answer from the vault's own ledgers,
+/// so a broken document elsewhere in the tree is not this question's
+/// subject and does not fail it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StemTier {
     /// Docs-tree documents at any depth whose file stem is the name.
@@ -1201,6 +1203,8 @@ pub struct StemTier {
     pub live_issue: Option<String>,
     /// The archived issue id equal to the name, when one exists.
     pub archived_issue: Option<String>,
+    /// Docs-tree documents whose frontmatter id equals the name.
+    pub doc_id: Vec<PathBuf>,
 }
 
 impl StemTier {
@@ -1209,6 +1213,7 @@ impl StemTier {
     pub fn len(&self) -> usize {
         self.docs_tree.len()
             + self.register.len()
+            + self.doc_id.len()
             + usize::from(self.live_issue.is_some())
             + usize::from(self.archived_issue.is_some())
     }
@@ -1249,11 +1254,30 @@ pub fn stem_tier(vault: &Vault, stem: &str) -> Result<StemTier, TargetError> {
                 .map(|issue| issue.id)
         })
         .flatten();
+    // D9 rule 2's third leg: a docs-tree document whose own frontmatter id
+    // is the name. Only an id-shaped name walks the documents, because only
+    // then can one carry this id.
+    let doc_id = if id_shaped {
+        match crate::doc::load_schema(vault) {
+            Ok(schema) => walk
+                .paths
+                .iter()
+                .filter(
+                    |path| matches!(doc_identity_strict(&schema, path), Ok(Some(id)) if id == stem),
+                )
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     Ok(StemTier {
         docs_tree: walk.by_stem.get(stem).cloned().unwrap_or_default(),
         register,
         live_issue,
         archived_issue,
+        doc_id,
     })
 }
 

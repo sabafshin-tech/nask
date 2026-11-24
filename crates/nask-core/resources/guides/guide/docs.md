@@ -95,10 +95,12 @@ document in the docs tree. Re-importing the same path as `raw` is a
 no-op (`already_managed`).
 
 An in-place file is a document like any other afterwards: `read`,
-`list`, `validate`, search and body edits serve it. The writes that
-would give it nask metadata are refused, because the register entry is
-its identity: frontmatter edits, delete and restore, comment writes,
-rename and category moves. Its `## History`, `## Comments` and
+`list`, body edits, and validating or linting it by explicit path serve
+it. A search, and a `validate` or `lint` run over the whole vault, read
+the docs tree only — name the file explicitly for those. The writes
+that would give it nask metadata are refused, because the register
+entry is its identity: frontmatter edits, delete and restore, comment
+writes, rename and category moves. Its `## History`, `## Comments` and
 `## Related` headings are ordinary authored prose.
 
 An entry whose file name (without `.md`) matches a docs-tree document
