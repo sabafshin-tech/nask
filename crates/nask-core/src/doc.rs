@@ -2499,9 +2499,13 @@ pub fn resolve_import(vault: &Vault, input: &str) -> Result<ImportTarget, DocErr
     if trimmed.is_empty() {
         return Err(refuse("an empty input names no file".to_string()));
     }
+    // A pattern is not a path. The test is grounded in the tree rather than
+    // in the characters: a file whose own name carries a bracket is a file,
+    // and only an input that names no file can be the pattern form.
     if trimmed
         .chars()
         .any(|character| matches!(character, '*' | '?' | '[' | ']' | '{' | '}'))
+        && !names_a_file(vault, trimmed)
     {
         return Err(refuse(
             "is a glob: one import names one path, never a pattern".to_string(),
@@ -2582,6 +2586,18 @@ fn ancestor_is_not_directory(root: &Path, relative: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether the input names a file at either spelling it can take, with the
+/// literal characters read as a name rather than as a pattern.
+fn names_a_file(vault: &Vault, input: &str) -> bool {
+    let candidate = Path::new(input);
+    if candidate.is_absolute() {
+        return candidate.exists();
+    }
+    let relative = input.strip_prefix("./").unwrap_or(input);
+    fs::symlink_metadata(vault.root.join(relative)).is_ok()
+        || fs::symlink_metadata(vault.docs_dir().join(strip_docs_prefix(vault, relative))).is_ok()
 }
 
 /// Whether two existing entries are one file — the same path spelled

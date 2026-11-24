@@ -5716,3 +5716,30 @@ fn entry_import_refuses_a_file_carrying_a_frontmatter_block_at_byte_zero() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// A file whose own name carries a bracket is a file, not a pattern: the
+/// path resolves, registers, and round-trips through the config patch with
+/// its characters intact.
+#[test]
+fn a_bracketed_file_name_is_a_path_not_a_pattern() {
+    let vault = init_vault("entry-bracketed-name");
+    write_tree_file(&vault.root, "NOTE [draft].md", "# Draft note\n");
+
+    let outcome = register_entry(&vault, "NOTE [draft].md", None, false).unwrap();
+    let doc::RegisterImportOutcome::Registered { key, .. } = outcome else {
+        panic!("a bracketed file name imports: {outcome:?}");
+    };
+    assert_eq!(
+        key, "NOTE [draft].md",
+        "the key round-trips through the patch with its characters intact"
+    );
+    assert_eq!(
+        declared_type_of(&vault, "NOTE [draft].md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        nask_core::target::register_membership(&vault, &vault.root.join("NOTE [draft].md")),
+        nask_core::target::RegisterMembership::Registered
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
