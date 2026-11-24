@@ -2860,7 +2860,8 @@ fn print_stem_collision(collision: &doc::StemCollision) {
 fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     let annotations = tool_annotations_for_cli();
-    let report = doc::unmanage_doc(&vault, path, &annotations)?;
+    let report = doc::unmanage_doc(&vault, path, &annotations)
+        .map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
     println!(
         "unmanaged ./{} (type: {}); the file is unchanged",
         report.key, report.declared_type

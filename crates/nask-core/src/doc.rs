@@ -129,10 +129,11 @@ pub enum DocError {
     /// computes a destination has no meaning on it.
     #[error("{0}")]
     RegisteredRelocation(String),
-    /// An entry-creation path failed one of the boundary clauses: the
-    /// path and the clause it broke are both named, because the caller's
-    /// next step depends on which one.
-    #[error("{path}: {reason}")]
+    /// An entry-creation path failed one of the boundary clauses. The
+    /// `path` field carries it for structured consumers; the message states
+    /// the clause, because every surface that shows the error already names
+    /// the input it was called with.
+    #[error("{reason}")]
     EntryPath {
         /// The path, vault-root-relative where it lies inside the vault.
         path: String,
