@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-UNMANAGE 1  "nask 0.0.0" "Nask Manual"
+.SH NAME
+nask\-doc\-unmanage \- Stop managing a file in place: remove its register entry and leave the file exactly as it is
+.SH SYNOPSIS
+\fBnask doc unmanage\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIPATH\fR>
+.SH DESCRIPTION
+Stop managing a file in place: remove its register entry and leave the file exactly as it is.
+.PP
+This is the inverse of importing an out\-of\-root file. The file stays where it is, byte\-identical; only nask\*(Aqs record of it goes away. A path outside the docs tree that nask does not manage has no entry to remove.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIPATH\fR>
+The path of the managed file (vault\-root\-relative, as imported)
+.SH VERSION
+v0.0.0

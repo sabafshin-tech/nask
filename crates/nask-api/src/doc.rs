@@ -144,11 +144,17 @@ pub struct DocListResult {
 /// convert.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocImportFileResult {
-    /// The file path, as resolved under docs/ (the input as given when
-    /// resolution failed).
+    /// The file path the import resolved the input to (the input as given
+    /// when resolution failed).
     pub path: String,
-    /// `converted`, `already_doc` (a conformant no-op), or `error`.
+    /// `converted`, `already_doc` (a conformant no-op), `registered` (an
+    /// in-place register entry was written), `already_managed` (the
+    /// register already declares the path), or `error`.
     pub outcome: String,
+    /// How the document is stored: `frontmatter` inside the docs tree,
+    /// `register` outside the content roots.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub route: String,
     /// The doc type the file was imported as (declared, or the schema
     /// fallback); empty for `already_doc`/`error`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -163,6 +169,16 @@ pub struct DocImportFileResult {
     /// The per-file error when `outcome` is `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The ambiguity a `registered` entry's stem created: every candidate
+    /// the bare spelling now reaches, the consequence, and the spelling
+    /// that names each one. Omitted when the stem is unique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<DocStemCollision>,
+    /// Why the collision report could not be computed, when it could not.
+    /// The entry is complete either way; the report is an adjunct to a
+    /// write that has already happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_error: Option<String>,
     /// The per-file artifact findings, as bounded structured warnings
     /// (the cheap set: schema, conformance, and markdown rules).
     /// Omitted when empty.
@@ -178,12 +194,61 @@ pub struct DocImportFileResult {
 }
 
 impl DocImportFileResult {
+    /// An empty per-file row: the caller fills the fields its outcome
+    /// populates (`path`, `outcome`, `route`, and any of `doc_type`,
+    /// `added`, `sections_added`, `error`, `collision`).
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            path: String::new(),
+            outcome: String::new(),
+            route: String::new(),
+            doc_type: String::new(),
+            added: Vec::new(),
+            sections_added: Vec::new(),
+            error: None,
+            collision: None,
+            collision_error: None,
+            warnings: Vec::new(),
+            warnings_count: 0,
+            warnings_truncated: false,
+        }
+    }
+
     /// Assign a bounded warning set onto the payload companions.
     pub fn set_warnings(&mut self, bounded: nask_core::warning::BoundedWarnings) {
         self.warnings = bounded.warnings;
         self.warnings_count = bounded.count;
         self.warnings_truncated = bounded.truncated;
     }
+}
+
+/// One document a bare spelling can reach.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocStemCandidate {
+    /// The candidate class: `docs_tree`, `register_key`, `live_issue`,
+    /// `archived_issue`, or `doc_frontmatter_id`.
+    pub class: String,
+    /// The candidate as the vault addresses it: its path for a document,
+    /// its id for an issue.
+    pub reference: String,
+    /// The spelling that names this candidate and no other.
+    pub escape: String,
+}
+
+/// The candidates an imported entry's stem shares, with the consequence
+/// for the bare spelling.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocStemCollision {
+    /// The shared file stem.
+    pub stem: String,
+    /// Every candidate, in class order: docs-tree documents, register
+    /// entries, the live issue id, the archived issue id.
+    pub candidates: Vec<DocStemCandidate>,
+    /// The issue id the bare spelling resolves, when one does; absent when
+    /// the bare spelling is ambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolves_citation: Option<String>,
 }
 
 /// Result of `doc_import`: one entry per input path.

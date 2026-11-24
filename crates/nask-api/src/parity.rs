@@ -118,6 +118,10 @@ pub const CLI_ONLY: &[&[&str]] = &[
     // Soft-delete is local filesystem hygiene; the MCP faces are the
     // unified `delete`/`restore` tools.
     &["doc", "delete"],
+    // Removing an in-place register entry is repository hygiene over the
+    // vault's own configuration: it takes no document position in the
+    // graph, so it has no wire face while the per-action surface lasts.
+    &["doc", "unmanage"],
     // External-editor editing is an interactive terminal operation.
     &["doc", "edit"],
     /* The diagnose parent `vault doctor` is NOT a parity leaf: it is a

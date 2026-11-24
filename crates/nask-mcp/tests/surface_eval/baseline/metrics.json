@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 76826.0,
+      "measured": 77734.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19207.0,
+      "measured": 19434.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -44,7 +44,7 @@
       "expected_note": "conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
     },
     "mean_c": {
-      "measured": 0.4907719640921223,
+      "measured": 0.49067785530236135,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
@@ -665,7 +665,7 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 345825,
+    "served_total_bytes": 351538,
     "entries": [
       {
         "uri": "nask://schema",
@@ -677,7 +677,7 @@
         "uri": "nask://guide",
         "name": "Nask vault guide",
         "description_bytes": 63,
-        "served_bytes": 6935
+        "served_bytes": 6961
       },
       {
         "uri": "nask://guide/overview",
@@ -701,19 +701,19 @@
         "uri": "nask://guide/docs",
         "name": "Docs: types, templates, and conformance",
         "description_bytes": 106,
-        "served_bytes": 4270
+        "served_bytes": 6536
       },
       {
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 8555
+        "served_bytes": 8510
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4368
+        "served_bytes": 4517
       },
       {
         "uri": "nask://guide/search",
@@ -755,19 +755,19 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 16980
+        "served_bytes": 16390
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 90,
-        "served_bytes": 6907
+        "served_bytes": 7858
       },
       {
         "uri": "nask://reference/query-dsl",
         "name": "Query DSL reference",
         "description_bytes": 107,
-        "served_bytes": 6653
+        "served_bytes": 7103
       },
       {
         "uri": "nask://reference/doc-types",
@@ -785,19 +785,19 @@
         "uri": "nask://reference/lint",
         "name": "Lint rules: nask policy and the rumdl catalogue",
         "description_bytes": 138,
-        "served_bytes": 21277
+        "served_bytes": 21836
       },
       {
         "uri": "nask://config/reference",
         "name": "Configuration reference",
         "description_bytes": 163,
-        "served_bytes": 11140
+        "served_bytes": 11148
       },
       {
         "uri": "nask://config/overview",
         "name": "Configuration overview",
         "description_bytes": 74,
-        "served_bytes": 6141
+        "served_bytes": 6180
       },
       {
         "uri": "nask://config/doc-types",
@@ -815,7 +815,7 @@
         "uri": "nask://config/workflows",
         "name": "Configuring workflows",
         "description_bytes": 79,
-        "served_bytes": 4554
+        "served_bytes": 4504
       },
       {
         "uri": "nask://config/templates",
@@ -833,7 +833,7 @@
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
         "description_bytes": 81,
-        "served_bytes": 2724
+        "served_bytes": 4674
       },
       {
         "uri": "nask://config/gating",

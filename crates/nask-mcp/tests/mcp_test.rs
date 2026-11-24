@@ -2262,6 +2262,415 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
 }
 
 #[tokio::test]
+async fn doc_import_refuses_a_declared_type_on_a_docs_tree_input() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("fix-import-type-route"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    fs::create_dir_all(vault.docs_dir().join("guides"))?;
+    let path = vault.docs_dir().join("guides/guide.md");
+    fs::write(&path, "# Guide\n\nBody.\n")?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
+                "paths": ["docs/guides/guide.md"],
+                "doc_type": "adr",
+            }))),
+        )
+        .await?;
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("in the docs tree") && error.contains("frontmatter"),
+        "the refusal names the route and where the type comes from: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        "# Guide\n\nBody.\n",
+        "the file is byte-identical: no frontmatter was written"
+    );
+
+    // A stale register key reports the miss, not a stale success — under
+    // every spelling, and with the input named once.
+    fs::write(vault.root.join("STALE.md"), "# Stale\n")?;
+    let imported = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["STALE.md"]}))),
+        )
+        .await?;
+    let files = imported.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    fs::remove_file(vault.root.join("STALE.md"))?;
+    let absolute = vault.root.join("STALE.md").display().to_string();
+    for spelling in ["STALE.md", "./STALE.md", absolute.as_str()] {
+        let stale = client
+            .call_tool(
+                CallToolRequestParams::new("doc_import")
+                    .with_arguments(args(&json!({"paths": [spelling]}))),
+            )
+            .await?;
+        let files = stale.structured_content.expect("structured content")["files"]
+            .as_array()
+            .expect("files array")
+            .clone();
+        assert_eq!(
+            files[0]["path"], spelling,
+            "the wire names the input it was called with: {files:?}"
+        );
+        let error = files[0]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("no file at"), "{spelling}: {files:?}");
+        assert!(
+            !error.contains(&format!("doc not found: {spelling}")),
+            "{spelling} names the input once: {files:?}"
+        );
+    }
+
+    // An unterminated frontmatter opener never becomes an entry.
+    fs::write(
+        vault.root.join("UNTERM.md"),
+        "---\ntitle: Unterminated\n\n# Body\n",
+    )?;
+    let unreadable = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["UNTERM.md"]}))),
+        )
+        .await?;
+    let files = unreadable.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("---"),
+        "the unreadable candidate is refused: {files:?}"
+    );
+    let register = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    assert!(
+        !register.contains("UNTERM.md"),
+        "nothing was registered: {register}"
+    );
+
+    // D9's third id leg over the wire: a file whose stem is another
+    // document's frontmatter id reports that class and the citation.
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create")
+                .with_arguments(args(&json!({"doc_type": "doc", "title": "Identity doc"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let identity = created.structured_content.expect("structured content");
+    let id = identity["id"]
+        .as_str()
+        .expect("the created doc's id")
+        .to_string();
+    fs::write(vault.root.join(format!("{id}.md")), "# Id-named file\n")?;
+    let by_id = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": [format!("{id}.md")]}))),
+        )
+        .await?;
+    let files = by_id.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    assert_eq!(
+        files[0]["collision"]["resolves_citation"], id,
+        "the bare name resolves the document's id: {files:?}"
+    );
+    assert!(
+        files[0]["collision"]["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates
+                .iter()
+                .any(|candidate| { candidate["class"] == "doc_frontmatter_id" })),
+        "the doc-id class rides the wire: {files:?}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("import-register-tool"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(vault.root.join("README.md"), before)?;
+    fs::create_dir_all(vault.docs_dir().join("guides"))?;
+    fs::write(
+        vault.docs_dir().join("guides/README.md"),
+        "# Nested readme\n",
+    )?;
+
+    // The explicit `./` spelling names the repository root file; the
+    // colliding docs-tree document is a candidate, not a refusal.
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["./README.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    assert_eq!(files[0]["route"], "register", "{files:?}");
+    assert_eq!(files[0]["doc_type"], "raw", "{files:?}");
+    let collision = &files[0]["collision"];
+    assert_eq!(collision["stem"], "README", "{collision}");
+    assert!(
+        collision["resolves_citation"].is_null(),
+        "no issue id owns the bare spelling: {collision}"
+    );
+    let candidates = collision["candidates"].as_array().expect("candidates");
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "docs_tree" && candidate["escape"] == "docs/guides/README.md"
+        }),
+        "the docs-tree class and its escape: {candidates:?}"
+    );
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "register_key" && candidate["escape"] == "./README.md"
+        }),
+        "the register class and its escape: {candidates:?}"
+    );
+    assert_eq!(fs::read_to_string(vault.root.join("README.md"))?, before);
+
+    // The three listing surfaces serve it.
+    let read = client
+        .call_tool(
+            CallToolRequestParams::new("read")
+                .with_arguments(args(&json!({"target": "./README.md"}))),
+        )
+        .await?;
+    assert!(!read.is_error.unwrap_or(false), "{}", first_text(&read));
+    assert!(
+        first_text(&read).contains("Body prose."),
+        "read serves the imported entry: {}",
+        first_text(&read)
+    );
+    let listed = client
+        .call_tool(CallToolRequestParams::new("list").with_arguments(args(&json!({"kind": "doc"}))))
+        .await?;
+    assert!(!listed.is_error.unwrap_or(false), "{}", first_text(&listed));
+    let listed_json = listed.structured_content.expect("structured content");
+    let rows = listed_json["docs"].as_array().expect("docs array");
+    assert!(
+        rows.iter().any(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("README.md"))
+        }),
+        "the listing serves the entry: {listed_json}"
+    );
+    let search = client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(args(&json!({"query": "Body", "scope": "docs"}))),
+        )
+        .await?;
+    assert!(!search.is_error.unwrap_or(false), "{}", first_text(&search));
+
+    // A re-import is the idempotent no-op; a different type is refused
+    // into the release boundary's user-term message.
+    let again = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["README.md"]}))),
+        )
+        .await?;
+    let files = again.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "already_managed", "{files:?}");
+
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
+                "paths": ["README.md"],
+                "doc_type": "readme",
+            }))),
+        )
+        .await?;
+    let files = refused.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    let error = files[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("manages in-place files as `raw` only"),
+        "the boundary is stated: {error}"
+    );
+    assert!(
+        error.contains("declare `raw`") && error.contains("keep the document in the docs tree"),
+        "both remedies are named: {error}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A docs tree that cannot be walked degrades the collision report and
+/// nothing else: the entry is registered, and the degradation rides the
+/// per-file result as `collision_error`.
+#[tokio::test]
+async fn doc_import_reports_a_degraded_collision_report_over_the_wire() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("wire-degraded-report"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    // A docs tree that is a regular file cannot be walked (ENOTDIR).
+    fs::create_dir_all(vault.docs_dir())?;
+    fs::remove_dir_all(vault.docs_dir())?;
+    fs::write(vault.docs_dir(), "not a directory\n")?;
+    fs::write(vault.root.join("README.md"), "# Readme\n")?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["README.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+    assert_eq!(files[0]["route"], "register", "{files:?}");
+    assert!(
+        files[0]["collision"].is_null(),
+        "the report degrades, not the entry: {files:?}"
+    );
+    let collision_error = files[0]["collision_error"]
+        .as_str()
+        .expect("the degradation is stated");
+    assert!(
+        collision_error.contains("Not a directory"),
+        "the reason rides the wire: {files:?}"
+    );
+    let register = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+    assert!(
+        register.contains("managed_paths:") && register.contains("README.md: raw"),
+        "the entry is in the register: {register}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// The wire registers a key the writer emits with an escape, and the entry
+/// the tool creates is removable — the inverse exists for what the transport
+/// wrote.
+#[tokio::test]
+async fn doc_import_registers_an_escaped_key_the_removal_can_address() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("wire-escaped-key"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let annotations = vec![nask_core::tool_filter::ToolAnnotation {
+        name: "read".to_string(),
+        destructive: false,
+    }];
+
+    for (label, key) in [("newline", "NEW\nLINE.md"), ("bom", "BOM\u{feff}B.md")] {
+        for later_entry in [false, true] {
+            // Fresh vault state per position: one printable entry, then the
+            // escaped one, or the escaped one alone.
+            for entry in [
+                "FIRST.md",
+                "SECOND.md",
+                key,
+                "NEW\nLINE.md",
+                "BOM\u{feff}B.md",
+            ] {
+                let _ = std::fs::remove_file(vault.root.join(entry));
+                let _ = nask_core::config_edit::remove_managed_path(&vault, entry, &annotations);
+            }
+            if later_entry {
+                fs::write(vault.root.join("FIRST.md"), "# First\n")?;
+                let imported = client
+                    .call_tool(
+                        CallToolRequestParams::new("doc_import")
+                            .with_arguments(args(&json!({"paths": ["FIRST.md"]}))),
+                    )
+                    .await?;
+                let files = imported.structured_content.expect("structured content")["files"]
+                    .as_array()
+                    .expect("files array")
+                    .clone();
+                assert_eq!(files[0]["outcome"], "registered", "{files:?}");
+            }
+            fs::write(vault.root.join(key), "# Payload\n")?;
+            let imported = client
+                .call_tool(
+                    CallToolRequestParams::new("doc_import")
+                        .with_arguments(args(&json!({"paths": [key]}))),
+                )
+                .await?;
+            assert!(
+                !imported.is_error.unwrap_or(false),
+                "{}",
+                first_text(&imported)
+            );
+            let files = imported.structured_content.expect("structured content")["files"]
+                .as_array()
+                .expect("files array")
+                .clone();
+            assert_eq!(
+                files[0]["outcome"], "registered",
+                "{label}/later={later_entry}: {files:?}"
+            );
+            let config = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_some(),
+                "{label}/later={later_entry}: the entry is declared: {config}"
+            );
+
+            // The inverse, through the core seam the CLI face calls.
+            nask_core::doc::unmanage_doc(&vault, key, &annotations)
+                .unwrap_or_else(|error| panic!("{label}/later={later_entry}: {error}"));
+            let config = fs::read_to_string(vault.root.join(".nask/nask.yaml"))?;
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_none(),
+                "{label}/later={later_entry}: the entry is gone: {config}"
+            );
+            if later_entry {
+                assert_eq!(
+                    nask_core::config::managed_paths_register(&config)
+                        .keys()
+                        .collect::<Vec<&str>>(),
+                    vec!["FIRST.md"],
+                    "{label}/later={later_entry}: the sibling survives"
+                );
+            }
+        }
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("import-tool"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;

@@ -571,8 +571,8 @@ pub enum VaultCommands {
     /// hygiene debt in excluded subtrees stays visible. Other per-rule
     /// options and `respect-gitignore` are not honored in v1.
     Lint {
-        /// Files to lint (paths under docs/ or issues/, relative to the
-        /// vault root). Default: every doc and issue.
+        /// Files to lint (a docs-tree, issues-tree or registered path,
+        /// relative to the vault root). Default: every doc and issue.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (per-file reports; field names match the MCP
@@ -605,9 +605,9 @@ pub enum VaultCommands {
     /// (`validated` / `violations` / `findings`) under the same sizing
     /// rule.
     Validate {
-        /// Files to validate and lint (paths under docs/ or issues/,
-        /// relative to the vault root; a directory recurses). Default:
-        /// every doc and issue.
+        /// Files to validate and lint (a docs-tree, issues-tree or
+        /// registered path, relative to the vault root; a directory
+        /// recurses). Default: every doc and issue.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (the same envelope as the MCP `validate` tool)
@@ -1287,10 +1287,15 @@ pub enum DocCommands {
         #[command(subcommand)]
         command: DocCategoryCommands,
     },
-    /// Convert foreign markdown files under docs/ into nask docs: adds
-    /// the auto fields, preserves existing frontmatter keys and the body
-    /// byte-for-byte (no section backfill by default). Explicit opt-in —
-    /// `doctor --fix` never converts.
+    /// Make foreign markdown files nask docs: adds the auto fields,
+    /// preserves existing frontmatter keys and the body byte-for-byte (no
+    /// section backfill by default). Explicit opt-in — `doctor --fix`
+    /// never converts.
+    ///
+    /// A path inside the docs tree takes the frontmatter route. A path
+    /// outside both content roots is registered in place instead: nask
+    /// records it as a managed document and leaves every byte of the file
+    /// as it is. The result reports the route it took.
     ///
     /// `--skeleton-only` backfills the doc type's missing required
     /// sections as bare headings — never the template's placeholder
@@ -1304,8 +1309,8 @@ pub enum DocCommands {
     /// with no `type` frontmatter — needs no caller version because the
     /// freshly generated artifact IS the version.
     Import {
-        /// Files to convert (paths under docs/, relative to the vault
-        /// root)
+        /// Files to make nask docs: a docs-tree path, or a vault-root-relative
+        /// path outside it (which is registered in place)
         #[arg(value_name = "PATH", required = true, num_args = 1..)]
         paths: Vec<PathBuf>,
         /// Print what would change without writing
@@ -1321,6 +1326,10 @@ pub enum DocCommands {
         /// `original_type`)
         #[arg(long)]
         raw: bool,
+        /// Declare the document's type (defaults to `raw` for an in-place
+        /// file, which is the only type this release manages in place)
+        #[arg(long = "type", value_name = "TYPE")]
+        doc_type: Option<String>,
         /// Version tokens for existing nask docs' current bytes
         /// (mandatory for the overwrite path — re-importing a foreign
         /// file or a no-op re-import needs no version because the
@@ -1347,6 +1356,18 @@ pub enum DocCommands {
         /// The op parameters (id, `new_stem`, version).
         #[command(flatten)]
         params: nask_core::params::DocRenameParams,
+    },
+    /// Stop managing a file in place: remove its register entry and leave
+    /// the file exactly as it is.
+    ///
+    /// This is the inverse of importing an out-of-root file. The file
+    /// stays where it is, byte-identical; only nask's record of it goes
+    /// away. A path outside the docs tree that nask does not manage has no
+    /// entry to remove.
+    Unmanage {
+        /// The path of the managed file (vault-root-relative, as imported)
+        #[arg(value_name = "PATH")]
+        path: String,
     },
 }
 

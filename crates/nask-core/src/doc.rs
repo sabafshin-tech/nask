@@ -129,6 +129,38 @@ pub enum DocError {
     /// computes a destination has no meaning on it.
     #[error("{0}")]
     RegisteredRelocation(String),
+    /// An entry-creation path failed one of the boundary clauses. The
+    /// `path` field carries it for structured consumers; the message states
+    /// the clause, because every surface that shows the error already names
+    /// the input it was called with.
+    #[error("{reason}")]
+    EntryPath {
+        /// The path, vault-root-relative where it lies inside the vault.
+        path: String,
+        /// The clause the path broke, in user terms.
+        reason: String,
+    },
+    /// The requested declared type is outside the release's in-place
+    /// typing boundary. The message states the boundary and both
+    /// remedies; it carries no development vocabulary.
+    #[error("{0}")]
+    RegisterType(String),
+    /// A declared type was supplied for a file the docs-tree route imports.
+    /// That route takes the type from the file's own frontmatter (or the
+    /// `raw` caliber), so the argument would be accepted and ignored. The
+    /// `path` field carries it for structured consumers; the message keeps
+    /// to the route rule, the release's in-place boundary, and the choices
+    /// a caller has, because every surface already names the input.
+    #[error(
+        "is in the docs tree, so its type comes from the file's own frontmatter; this release \
+         manages in-place files as `raw` only — drop `--type` and let the file's own frontmatter \
+         declare the type, or pass `--raw` for the shape-free caliber; a declared type applies to \
+         a registered file, so register the file in place to declare one"
+    )]
+    ImportTypeRoute {
+        /// The path, vault-root-relative.
+        path: String,
+    },
     /// The shared resolver could not name one document: the reference is
     /// ambiguous (two documents share a stem or an id) or it resolves to
     /// a target that is not a doc. The wrapped error carries every
@@ -2413,6 +2445,980 @@ pub fn import_doc_opts_with_schema_checked(
     import_doc_opts_with_schema(vault, path, opts, &schema)
 }
 
+/// Import one docs-tree file, refusing a declared type the route cannot
+/// honour.
+///
+/// A docs-tree document's type lives in the file's own frontmatter — the
+/// route adds it when it is missing — and `raw` selects the shape-free
+/// caliber. A declared type therefore has no meaning here, and accepting it
+/// would report a type the file does not carry.
+///
+/// # Errors
+///
+/// [`DocError::ImportTypeRoute`] when `requested_type` is present, plus every
+/// error of [`import_doc_opts_with_schema_checked`].
+pub fn import_frontmatter_entry(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    requested_type: Option<&str>,
+    expected_version: &str,
+) -> Result<ImportOutcome, DocError> {
+    if requested_type.is_some() {
+        return Err(DocError::ImportTypeRoute {
+            path: vault_relative_display(vault, path),
+        });
+    }
+    import_doc_opts_with_schema_checked(vault, path, opts, expected_version)
+}
+
+// ── Entry creation: the register route ──────────────────────────────────
+//
+// Import means "make this file a nask doc"; where the file sits decides how
+// that is stored. A file inside the docs tree takes the frontmatter route
+// above. A file outside both content roots takes the register route: one
+// literal key in `managed_paths:`, written through the config patch class,
+// with the file left byte-identical. The route is a property of the path,
+// and every result reports it, so a caller never has to know which storage
+// applies before naming the operation.
+
+/// Which storage route one import takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportRoute {
+    /// A docs-tree file: the frontmatter import.
+    Frontmatter,
+    /// A file outside the content roots: a `managed_paths:` register entry.
+    Register,
+}
+
+impl ImportRoute {
+    /// The stable wire label (`frontmatter` or `register`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Frontmatter => "frontmatter",
+            Self::Register => "register",
+        }
+    }
+}
+
+/// The resolved target of one import input: the file and the route its
+/// location selects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportTarget {
+    /// The file the input names.
+    pub path: PathBuf,
+    /// The storage route the file's location selects.
+    pub route: ImportRoute,
+}
+
+/// Resolve one import input to the file it names and the route that file
+/// takes.
+///
+/// The input is one path — no globs, no directories, no recursion — and it
+/// may be spelled vault-root-relative (`README.md`,
+/// `.github/CONTRIBUTING.md`), `./`-qualified (the explicit path leg) or
+/// absolutely. A bare docs-relative spelling keeps its historic meaning:
+/// when the vault-root-relative file does not exist, the input is completed
+/// against the docs tree. When both spellings name a file and they are two
+/// different files, the input is refused rather than silently picking one.
+///
+/// The route follows the file's location: inside the docs tree it is the
+/// frontmatter import; outside both content roots it is a register entry;
+/// inside the issues tree, nask's own storage or the documents' derived
+/// trees it is refused, because none of those is an importable document.
+///
+/// # Errors
+///
+/// [`DocError::EntryPath`] for a glob, an empty input, a `..` component, a
+/// storage path, an issue, or a path outside the vault root;
+/// [`DocError::NotFound`] when the input names no file.
+pub fn resolve_import(vault: &Vault, input: &str) -> Result<ImportTarget, DocError> {
+    let trimmed = input.trim();
+    let refuse = |reason: String| DocError::EntryPath {
+        path: trimmed.to_string(),
+        reason,
+    };
+    if trimmed.is_empty() {
+        return Err(refuse("an empty input names no file".to_string()));
+    }
+    // A pattern is not a path. The test is grounded in the tree rather than
+    // in the characters: a file whose own name carries a bracket is a file,
+    // and only an input that names no file can be the pattern form.
+    if trimmed
+        .chars()
+        .any(|character| matches!(character, '*' | '?' | '[' | ']' | '{' | '}'))
+        && !names_a_file(vault, trimmed)
+    {
+        return Err(refuse(
+            "is a glob: one import names one path, never a pattern".to_string(),
+        ));
+    }
+    if has_parent_component(Path::new(trimmed)) {
+        return Err(refuse(
+            "names a `..` component: an import path is one vault-root-relative path".to_string(),
+        ));
+    }
+    let path = resolve_import_file(vault, trimmed)?;
+    let route = import_route_for(vault, &path, trimmed)?;
+    Ok(ImportTarget { path, route })
+}
+
+/// Resolve the file one import input names, refusing a two-file spelling
+/// rather than picking one.
+fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> {
+    let refuse = |reason: String| DocError::EntryPath {
+        path: input.to_string(),
+        reason,
+    };
+    let candidate = Path::new(input);
+    if candidate.is_absolute() {
+        let root = fs::canonicalize(&vault.root)?;
+        if !candidate.exists() {
+            // One spelling was tried and the surface already names it, so
+            // the miss states what was checked rather than repeating the
+            // input.
+            return Err(DocError::NotFound(
+                "no file at the absolute path".to_string(),
+            ));
+        }
+        let canonical = fs::canonicalize(candidate)?;
+        if !canonical.starts_with(&root) {
+            return Err(refuse(format!(
+                "is outside the vault root {}",
+                vault.root.display()
+            )));
+        }
+        return Ok(in_vault_spelling(vault, &canonical));
+    }
+    // A `./`-qualified input is the explicit path leg: it is the
+    // vault-root-relative path and never also a docs-relative name. It
+    // answers a missing file the same way the bare spelling does.
+    if let Some(relative) = input.strip_prefix("./") {
+        let path = vault.root.join(relative);
+        if fs::symlink_metadata(&path).is_err() && !ancestor_is_not_directory(&vault.root, relative)
+        {
+            return Err(DocError::NotFound(format!("no file at `{relative}`")));
+        }
+        return Ok(path);
+    }
+    let relative = input;
+    let root_candidate = vault.root.join(relative);
+    let docs_candidate = vault.docs_dir().join(strip_docs_prefix(vault, relative));
+    let root_exists = fs::symlink_metadata(&root_candidate).is_ok();
+    let docs_exists = fs::symlink_metadata(&docs_candidate).is_ok();
+    match (root_exists, docs_exists) {
+        (true, true) if !same_entry(&root_candidate, &docs_candidate) => Err(refuse(format!(
+            "names two files: `{relative}` and `{}` — name one by its path",
+            vault_relative_display(vault, &docs_candidate)
+        ))),
+        (true, _) => Ok(root_candidate),
+        (false, true) => Ok(docs_candidate),
+        // No file at either spelling. When a component on the way to the
+        // root candidate exists and is not a directory, the entry walk is
+        // the surface that can name it, so the candidate is returned and
+        // the entry validation refuses it.
+        (false, false) if ancestor_is_not_directory(&vault.root, relative) => Ok(root_candidate),
+        // The surface already names the input it was called with, so the
+        // miss names the spellings that were tried and nothing else.
+        (false, false) => Err(DocError::NotFound(format!(
+            "no file at `{relative}` or `{}`",
+            vault_relative_display(vault, &docs_candidate)
+        ))),
+    }
+}
+
+/// Whether a non-final component of `relative` exists under `root` and is
+/// not a directory — the `ENOTDIR` shape an entry walk reports by name.
+fn ancestor_is_not_directory(root: &Path, relative: &str) -> bool {
+    let components: Vec<&str> = relative.split('/').collect();
+    let mut current = root.to_path_buf();
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        current = current.join(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if !metadata.file_type().is_dir() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Whether the input names a file at either spelling it can take, with the
+/// literal characters read as a name rather than as a pattern.
+fn names_a_file(vault: &Vault, input: &str) -> bool {
+    let candidate = Path::new(input);
+    if candidate.is_absolute() {
+        return candidate.exists();
+    }
+    let relative = input.strip_prefix("./").unwrap_or(input);
+    fs::symlink_metadata(vault.root.join(relative)).is_ok()
+        || fs::symlink_metadata(vault.docs_dir().join(strip_docs_prefix(vault, relative))).is_ok()
+}
+
+/// Whether two existing entries are one file — the same path spelled
+/// twice, or a hard link.
+fn same_entry(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (fs::canonicalize(left), fs::canonicalize(right)),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+/// The vault-relative, `/`-separated spelling of `path`, for messages.
+fn vault_relative_display(vault: &Vault, path: &Path) -> String {
+    path.strip_prefix(&vault.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// The register key a path inside the vault derives: the canonical,
+/// vault-relative spelling with redundant components dropped.
+///
+/// The key is the name the file really has on disk, never the caller's
+/// spelling of it. A file that exists canonicalises to its on-disk name; a
+/// path whose file is gone — a stale entry — is derived from the deepest
+/// existing ancestor's canonical form joined with the remaining literal
+/// components, so the removal side can name it in either spelling. `None`
+/// when the path is not inside the vault root.
+fn entry_key_from_path(vault: &Vault, path: &Path) -> Option<String> {
+    let resolved = resolve_existing_prefix(path)?;
+    let canonical_root = fs::canonicalize(&vault.root).ok()?;
+    let relative = resolved.strip_prefix(&canonical_root).ok()?;
+    let components: Vec<&str> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    if components.is_empty() {
+        return None;
+    }
+    Some(components.join("/"))
+}
+
+/// `path` with every directory that exists canonicalised and the components
+/// that do not exist appended literally. The one spelling rule both key
+/// derivation and containment read.
+fn resolve_existing_prefix(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return Some(canonical);
+    }
+    let mut ancestor = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !ancestor.exists() {
+        tail.push(ancestor.file_name()?.to_os_string());
+        ancestor = ancestor.parent()?.to_path_buf();
+    }
+    let mut rebuilt = fs::canonicalize(&ancestor).ok()?;
+    for name in tail.iter().rev() {
+        rebuilt.push(name);
+    }
+    Some(rebuilt)
+}
+
+/// The lexical key of a path below the vault root, with `.` and empty
+/// components dropped. Used for the entry walk, which must see the caller's
+/// path before anything is canonicalised — that is how a symlinked component
+/// is caught rather than resolved away.
+fn lexical_entry_key(vault: &Vault, path: &Path) -> Result<String, DocError> {
+    let relative = path.strip_prefix(&vault.root).map_err(|_| {
+        entry_refusal(
+            vault,
+            path,
+            format!("is outside the vault root {}", vault.root.display()),
+        )
+    })?;
+    let components: Vec<&str> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    if components.is_empty() {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "names the vault root, not a file".to_string(),
+        ));
+    }
+    Ok(components.join("/"))
+}
+
+/// A route refusal: why a path is none of the import's business.
+enum ImportRouteRefusal {
+    Storage(&'static str),
+    Issue,
+}
+
+impl ImportRouteRefusal {
+    fn into_error(self, input: &str) -> DocError {
+        let reason = match self {
+            Self::Storage(component) => format!(
+                "is inside nask's own storage (`{component}`): a storage path is never a document"
+            ),
+            Self::Issue => {
+                "is inside the issues tree: an issue is an issue record, not an imported document"
+                    .to_string()
+            }
+        };
+        DocError::EntryPath {
+            path: input.to_string(),
+            reason,
+        }
+    }
+}
+
+/// The route `path` takes, or the refusal that says why it takes none.
+fn import_route_for(vault: &Vault, path: &Path, input: &str) -> Result<ImportRoute, DocError> {
+    let relative = vault_relative_display(vault, path);
+    if let Some(component) = rejected_entry_component(vault, &relative) {
+        return Err(ImportRouteRefusal::Storage(component).into_error(input));
+    }
+    if under_canonical(path, &vault.docs_dir()) {
+        return Ok(ImportRoute::Frontmatter);
+    }
+    if under_canonical(path, &vault.issues_dir()) {
+        return Err(ImportRouteRefusal::Issue.into_error(input));
+    }
+    Ok(ImportRoute::Register)
+}
+
+/// Whether `path` lies under `root`, compared through canonical forms so a
+/// symlinked vault root cannot make a content-root path look external.
+fn under_canonical(path: &Path, root: &Path) -> bool {
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical_path.starts_with(crate::target::normalize_verbatim(&canonical_root))
+}
+
+/// The rejected storage component of a vault-relative path, when it has
+/// one: `.nask/` and `.git/` anywhere, a `templates` component under the
+/// docs root, `docs/.trash` and `issues/.archive`.
+fn rejected_entry_component(vault: &Vault, relative: &str) -> Option<&'static str> {
+    let components: Vec<&str> = relative.split('/').collect();
+    if components.contains(&".nask") {
+        return Some(".nask");
+    }
+    if components.contains(&".git") {
+        return Some(".git");
+    }
+    let docs_prefix = docs_root_prefix(vault);
+    let docs_components: Vec<&str> = docs_prefix
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect();
+    let issues_prefix = issues_root_prefix(vault);
+    let issues_components: Vec<&str> = issues_prefix
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect();
+    let under = |prefix: &[&str]| components.len() > prefix.len() && components.starts_with(prefix);
+    if under(&docs_components) && components[docs_components.len()..].contains(&"templates") {
+        return Some("templates");
+    }
+    if under(&docs_components) && components[..=docs_components.len()].contains(&".trash") {
+        return Some(".trash");
+    }
+    if under(&issues_components) && components.contains(&".archive") {
+        return Some(".archive");
+    }
+    None
+}
+
+/// The vault-relative, `/`-separated prefix of the configured issues tree,
+/// trailing `/` included.
+fn issues_root_prefix(vault: &Vault) -> String {
+    let root = vault.issues_dir();
+    let relative = root.strip_prefix(&vault.root).unwrap_or(root.as_path());
+    let trimmed = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let trimmed = trimmed.trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("{trimmed}/")
+}
+
+/// Why an entry-creation path failed one of the boundary clauses.
+fn entry_refusal(vault: &Vault, path: &Path, reason: String) -> DocError {
+    DocError::EntryPath {
+        path: vault_relative_display(vault, path),
+        reason,
+    }
+}
+
+/// The register key of a path inside the vault, after the clauses that
+/// need no register context: `.md`, a regular file by `symlink_metadata`,
+/// every component below the root real and a directory, no `..`, canonical
+/// containment, outside both content roots, and outside the storage set.
+fn validate_entry_path(vault: &Vault, path: &Path) -> Result<String, DocError> {
+    if has_parent_component(path) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "names a `..` component: an entry path is one vault-root-relative path".to_string(),
+        ));
+    }
+    let lexical = lexical_entry_key(vault, path)?;
+    if path.extension().is_none_or(|extension| extension != "md") {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "is not a Markdown file: an entry names one `.md` file".to_string(),
+        ));
+    }
+    walk_entry_path(vault, path, &lexical)?;
+    if under_canonical(path, &vault.docs_dir()) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "is inside the docs tree, which takes the frontmatter import".to_string(),
+        ));
+    }
+    if under_canonical(path, &vault.issues_dir()) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "is inside the issues tree: an issue is an issue record, not an imported document"
+                .to_string(),
+        ));
+    }
+    if let Some(component) = rejected_entry_component(vault, &lexical) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "is inside nask's own storage (`{component}`): a storage path is never a document"
+            ),
+        ));
+    }
+    let canonical_root = fs::canonicalize(&vault.root)?;
+    let canonical = fs::canonicalize(path)?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "does not resolve inside the vault root {}",
+                vault.root.display()
+            ),
+        ));
+    }
+    // The key is what the filesystem reports, not what the caller typed: a
+    // redundant component or a case variant never reaches the register.
+    entry_key_from_path(vault, path).ok_or_else(|| {
+        entry_refusal(
+            vault,
+            path,
+            format!(
+                "does not resolve inside the vault root {}",
+                vault.root.display()
+            ),
+        )
+    })
+}
+
+/// Walk every component of an entry path below the vault root: each one
+/// must exist, be real (`symlink_metadata`), and be a directory except the
+/// last, which must be a regular file.
+fn walk_entry_path(vault: &Vault, path: &Path, key: &str) -> Result<(), DocError> {
+    let components: Vec<&str> = key.split('/').collect();
+    let mut current = vault.root.clone();
+    for (index, component) in components.iter().enumerate() {
+        let last = index + 1 == components.len();
+        let exact = current.join(component);
+        let metadata = fs::symlink_metadata(&exact)
+            .map_err(|_| entry_refusal(vault, path, format!("does not exist: `{component}`")))?;
+        if metadata.file_type().is_symlink() {
+            let reason = if last {
+                format!("is a symlink: an entry is a regular file, never a link (`{component}`)")
+            } else {
+                format!(
+                    "has a symlinked component below the vault root (`{component}`): every \
+                     directory between the file and the root must be real"
+                )
+            };
+            return Err(entry_refusal(vault, path, reason));
+        }
+        if last {
+            if metadata.file_type().is_dir() {
+                return Err(entry_refusal(
+                    vault,
+                    path,
+                    format!("names a directory (`{component}`), not a document"),
+                ));
+            }
+            if !metadata.file_type().is_file() {
+                return Err(entry_refusal(
+                    vault,
+                    path,
+                    format!("is not a regular file (`{component}`)"),
+                ));
+            }
+            return Ok(());
+        }
+        if !metadata.file_type().is_dir() {
+            return Err(entry_refusal(
+                vault,
+                path,
+                format!("has an ancestor that is not a directory (`{component}`)"),
+            ));
+        }
+        current = exact;
+    }
+    Ok(())
+}
+
+/// The message that states the release's in-place typing boundary and both
+/// remedies, in user terms. `declared` is the type the entry already
+/// carries, when there is one.
+fn raw_only_message(key: &str, requested: &str, declared: Option<&str>) -> String {
+    let boundary = "this release manages in-place files as `raw` only — declare `raw`, or keep \
+                    the document in the docs tree";
+    match declared {
+        Some(current) => {
+            format!("cannot change `{key}` from type `{current}` to `{requested}`: {boundary}")
+        }
+        None => format!("cannot register `{key}` as type `{requested}`: {boundary}"),
+    }
+}
+
+/// One document a bare spelling can reach, with the spelling that names it
+/// unambiguously.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StemCandidate {
+    /// The candidate class.
+    pub class: StemCandidateClass,
+    /// The candidate as the vault addresses it: its path for a document,
+    /// its id for an issue.
+    pub reference: String,
+    /// The spelling that names this candidate and no other.
+    pub escape: String,
+}
+
+/// The classes a bare spelling can reach.
+///
+/// The first two are the document classes a stem collision is usually about;
+/// the last three are the id legs a name lookup consults, in its own order.
+/// The id legs answer the same question the resolver asks, so the report
+/// names every document the bare spelling now cites, not only the files that
+/// share the stem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StemCandidateClass {
+    /// A docs-tree document at any depth.
+    DocsTreeDoc,
+    /// A resolvable register key at any depth.
+    RegisterKey,
+    /// A live issue id.
+    LiveIssue,
+    /// An archived issue id.
+    ArchivedIssue,
+    /// A docs-tree document whose frontmatter id equals the stem.
+    DocFrontmatterId,
+}
+
+impl StemCandidateClass {
+    /// The stable wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DocsTreeDoc => "docs_tree",
+            Self::RegisterKey => "register_key",
+            Self::LiveIssue => "live_issue",
+            Self::ArchivedIssue => "archived_issue",
+            Self::DocFrontmatterId => "doc_frontmatter_id",
+        }
+    }
+}
+
+/// What the bare spelling of a collided stem resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BareSpelling {
+    /// Two or more documents, no id among them: the bare spelling is a
+    /// loud ambiguity and a path names one document.
+    Ambiguous,
+    /// An issue id owns the bare spelling: the citation resolves, and the
+    /// document is named by its path.
+    ResolvesCitation(String),
+}
+
+/// The candidates an entry's stem collides with: everything the bare
+/// spelling of that stem can reach, in the classes a name lookup consults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StemCollision {
+    /// The shared file stem.
+    pub stem: String,
+    /// Every candidate, in the order the report emits the classes:
+    /// docs-tree documents, register keys, the live issue id, the archived
+    /// issue id, then docs-tree documents whose frontmatter id is the stem.
+    /// An archived issue is reported only when no live issue carries that
+    /// id — the live record shadows it.
+    pub candidates: Vec<StemCandidate>,
+    /// What the bare spelling resolves now that the entry exists.
+    pub bare_spelling: BareSpelling,
+}
+
+/// The outcome of one register-route import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegisterImportOutcome {
+    /// The entry was written (or, under a dry run, would be written).
+    Registered {
+        /// The register key the entry declares.
+        key: String,
+        /// The declared type.
+        declared_type: String,
+        /// The candidates the new entry's stem collides with, when it has
+        /// any. Computed after the entry was written, so the importing file
+        /// is in its own candidate set.
+        collision: Option<StemCollision>,
+        /// Why the collision report could not be computed, when it could
+        /// not. The entry is complete either way: the report is an adjunct
+        /// to a write that has already happened, so its failure is stated
+        /// rather than rendered as a failed import.
+        collision_error: Option<String>,
+    },
+    /// The register already declares the path with the same declared type;
+    /// nothing was written.
+    AlreadyManaged,
+}
+
+/// Make one out-of-root file a managed document: validate the entry path,
+/// write the register record, and report the ambiguity the entry creates.
+///
+/// The file is never opened for writing: its bytes, its frontmatter and its
+/// mode are untouched. The register record is the document's identity, and
+/// the config patch that writes it takes the config file's lock, re-reads
+/// under it and replaces one literal key, so a concurrent writer serialises
+/// rather than being overwritten.
+///
+/// # Errors
+///
+/// [`DocError::EntryPath`] for a path that fails a boundary clause,
+/// [`DocError::RegisterType`] for a declared type outside the release
+/// boundary, [`DocError::Config`] when the register patch is rejected, and
+/// [`DocError::Io`] when the file or the config cannot be read.
+pub fn import_register_entry(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    requested_type: Option<&str>,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<RegisterImportOutcome, DocError> {
+    let key = validate_entry_path(vault, path)?;
+    if opts.skeleton_only {
+        return Err(entry_refusal(
+            vault,
+            path,
+            "the body of an in-place file is never written, so section backfill does not apply"
+                .to_string(),
+        ));
+    }
+    let requested = requested_type.unwrap_or(crate::config::REGISTER_RELEASE_TYPE);
+    let text =
+        crate::config::read_text(vault).map_err(|error| DocError::Config(error.to_string()))?;
+    let register = crate::config::managed_paths_register(&text);
+    if let Some(entry) = register.get(&key) {
+        return if entry.declared_type == requested {
+            Ok(RegisterImportOutcome::AlreadyManaged)
+        } else {
+            Err(DocError::RegisterType(raw_only_message(
+                &key,
+                requested,
+                Some(&entry.declared_type),
+            )))
+        };
+    }
+    if requested != crate::config::REGISTER_RELEASE_TYPE {
+        return Err(DocError::RegisterType(raw_only_message(
+            &key, requested, None,
+        )));
+    }
+    // The registered file must read as a document on every surface, so the
+    // candidate is parsed before the entry exists — the same precondition
+    // the docs-tree route applies.
+    let text = fs::read_to_string(path)?;
+    if let Err(error) = crate::parse::Document::parse(&text) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!("would not read as a document ({error})"),
+        ));
+    }
+    // A file that already carries its own frontmatter block at byte 0 has
+    // a second identity: nask would own a metadata block it did not write.
+    // The check is position-aware — a `---` block anywhere else (a fenced
+    // example) is body content.
+    if let Some(first_key) = frontmatter_block_key(path)? {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "carries a frontmatter block at byte 0 (`{first_key}`): two identities in one \
+                 file — remove the block and import in place, or keep the document in the docs \
+                 tree"
+            ),
+        ));
+    }
+    if let Some(existing) = register
+        .keys()
+        .find(|existing| existing.eq_ignore_ascii_case(&key))
+    {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "differs only by ASCII case from the registered key `{existing}`: two keys that \
+                 differ only by ASCII case cannot both be registered"
+            ),
+        ));
+    }
+    if let Some(reason) = entry_gitignored_reason(vault, &key) {
+        return Err(entry_refusal(
+            vault,
+            path,
+            format!(
+                "is gitignored ({reason}); the register is committed and the file is not — track \
+                 the file, or leave it unmanaged"
+            ),
+        ));
+    }
+    if !opts.dry_run {
+        crate::config_edit::set_managed_path(vault, &key, requested, annotations)
+            .map_err(|error| DocError::Config(error.to_string()))?;
+    }
+    // Computed after the entry exists, so the importing file is in its own
+    // candidate set and the report describes the state the user now has.
+    // The write has happened by this point, so a report failure is stated
+    // as a degraded report, never as a failed import.
+    let (collision, collision_error) = match stem_collision(vault, &key, opts.dry_run) {
+        Ok(collision) => (collision, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    Ok(RegisterImportOutcome::Registered {
+        key,
+        declared_type: requested.to_string(),
+        collision,
+        collision_error,
+    })
+}
+
+/// The first key of the file's own frontmatter block, when it has one at
+/// byte 0. An opener that never closes is the unterminated class: the file
+/// would not read as a document anywhere, and the caller refuses it.
+fn frontmatter_block_key(path: &Path) -> Result<Option<String>, DocError> {
+    let text = fs::read_to_string(path)?;
+    let (raw, _) = match crate::parse::split_frontmatter_raw(&text) {
+        Ok(split) => split,
+        Err(error) => return Err(DocError::Parse(error)),
+    };
+    Ok(raw.map(|block| {
+        block
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .and_then(|line| line.split(':').next())
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .unwrap_or("frontmatter")
+            .to_string()
+    }))
+}
+
+/// The ignore rule that hides `key`, when git reports one.
+fn entry_gitignored_reason(vault: &Vault, key: &str) -> Option<String> {
+    crate::hygiene::git_ignore_source(&vault.root, key).or_else(|| {
+        (crate::hygiene::git_ignored(&vault.root, key) == Some(true))
+            .then(|| "an ignore rule".to_string())
+    })
+}
+
+/// Everything the bare spelling of `key`'s stem reaches once `key` is
+/// registered. `None` when nothing else shares the stem.
+///
+/// Under a dry run the entry is not yet on disk, so the importing file is
+/// added to the register class by hand: the report then describes the state
+/// the write would create.
+fn stem_collision(
+    vault: &Vault,
+    key: &str,
+    prospective: bool,
+) -> Result<Option<StemCollision>, DocError> {
+    let Some(stem) = Path::new(key).file_stem().and_then(OsStr::to_str) else {
+        return Ok(None);
+    };
+    let tier = crate::target::stem_tier(vault, stem).map_err(DocError::Resolve)?;
+    // One spelling for every path the report names: the register key the
+    // path derives, which is what a reader can type on any platform.
+    let spelling = |path: &Path| {
+        entry_key_from_path(vault, path).unwrap_or_else(|| vault_relative_display(vault, path))
+    };
+    let mut register: Vec<String> = tier.register.iter().map(|path| spelling(path)).collect();
+    if prospective && !register.iter().any(|existing| existing == key) {
+        register.push(key.to_string());
+        register.sort();
+    }
+    let mut candidates = Vec::new();
+    for path in &tier.docs_tree {
+        let reference = spelling(path);
+        candidates.push(StemCandidate {
+            class: StemCandidateClass::DocsTreeDoc,
+            reference: reference.clone(),
+            escape: reference,
+        });
+    }
+    for reference in &register {
+        candidates.push(StemCandidate {
+            class: StemCandidateClass::RegisterKey,
+            reference: reference.clone(),
+            escape: format!("./{reference}"),
+        });
+    }
+    // The id legs, each carrying the source it was read from. The tier
+    // ranks live before archived and has already dropped an archived record
+    // a live one shadows, so this loop never infers a class from the id
+    // value.
+    for (class, id) in [
+        (StemCandidateClass::LiveIssue, tier.live_issue.as_deref()),
+        (
+            StemCandidateClass::ArchivedIssue,
+            tier.archived_issue.as_deref(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(class, id)| id.map(|id| (class, id)))
+    {
+        candidates.push(StemCandidate {
+            class,
+            reference: id.to_string(),
+            escape: id.to_string(),
+        });
+    }
+    // The third id leg: a docs-tree document whose frontmatter id is this
+    // name. The document is named by its path — the id is the ambiguous
+    // spelling — so the escape is the path.
+    for path in &tier.doc_id {
+        let reference = spelling(path);
+        candidates.push(StemCandidate {
+            class: StemCandidateClass::DocFrontmatterId,
+            reference: reference.clone(),
+            escape: reference,
+        });
+    }
+    if candidates.len() < 2 {
+        return Ok(None);
+    }
+    // The consequence follows the ranked leg that owns the bare spelling —
+    // live issue, then archived issue, then the documents carrying the id —
+    // and the doc-id leg resolves only when exactly one document carries
+    // it.
+    let bare_spelling = match tier.live_issue.or(tier.archived_issue) {
+        Some(id) => BareSpelling::ResolvesCitation(id),
+        None if tier.doc_id.len() == 1 => BareSpelling::ResolvesCitation(stem.to_string()),
+        None => BareSpelling::Ambiguous,
+    };
+    Ok(Some(StemCollision {
+        stem: stem.to_string(),
+        candidates,
+        bare_spelling,
+    }))
+}
+
+/// The entry `doc unmanage` removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmanageReport {
+    /// The register key that was removed.
+    pub key: String,
+    /// The declared type the entry carried.
+    pub declared_type: String,
+    /// The file the entry named; it is left byte-identical.
+    pub path: PathBuf,
+}
+
+/// Remove one path from the register, leaving the file byte-identical.
+///
+/// This is the inverse of the register-route import. The input is the same
+/// path grammar the import takes, plus the explicit `./` form; a stale entry
+/// — one whose file is gone — is removable too, because removing it is the
+/// whole remedy. The register is the only thing written.
+///
+/// # Errors
+///
+/// [`DocError::EntryPath`] for an input that names no register key,
+/// [`DocError::NotFound`] when the register declares no entry for it,
+/// [`DocError::Config`] when the patch is rejected, and [`DocError::Io`]
+/// when the config cannot be read.
+pub fn unmanage_doc(
+    vault: &Vault,
+    input: &str,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<UnmanageReport, DocError> {
+    let key = unmanage_key(vault, input)?;
+    let text =
+        crate::config::read_text(vault).map_err(|error| DocError::Config(error.to_string()))?;
+    let register = crate::config::managed_paths_register(&text);
+    let Some(entry) = register.get(&key) else {
+        return Err(DocError::NotFound(format!(
+            "the managed_paths register in nask.yaml declares no entry for `{key}`"
+        )));
+    };
+    let declared_type = entry.declared_type.clone();
+    crate::config_edit::remove_managed_path(vault, &key, annotations)
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    Ok(UnmanageReport {
+        path: vault.root.join(&key),
+        key,
+        declared_type,
+    })
+}
+
+/// The register key one unmanage input names: the same path grammar the
+/// import takes, without requiring the file to exist.
+fn unmanage_key(vault: &Vault, input: &str) -> Result<String, DocError> {
+    let refuse = |reason: String| DocError::EntryPath {
+        path: input.to_string(),
+        reason,
+    };
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(refuse("an empty input names no entry".to_string()));
+    }
+    if has_parent_component(Path::new(trimmed)) {
+        return Err(refuse(
+            "names a `..` component: an entry path is one vault-root-relative path".to_string(),
+        ));
+    }
+    let relative = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let candidate = Path::new(relative);
+    // An absolute input is decided on the path the filesystem reports, and a
+    // file that is gone is resolved under its deepest existing ancestor — a
+    // stale entry is exactly the case this op exists for, so a missing file
+    // must not be mistaken for an outside path.
+    let absolute = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        vault.root.join(candidate)
+    };
+    let canonical_root = fs::canonicalize(&vault.root)?;
+    let inside = resolve_existing_prefix(&absolute)
+        .is_some_and(|resolved| resolved.starts_with(&canonical_root));
+    if !inside {
+        return Err(refuse(format!(
+            "is outside the vault root {}",
+            vault.root.display()
+        )));
+    }
+    entry_key_from_path(vault, &absolute)
+        .ok_or_else(|| refuse("names the vault root, not a file".to_string()))
+}
+
 /// The result of a category change: the file's path before and after the
 /// move. `from == to` when the doc already lived in the requested
 /// category (a no-op).
@@ -3773,30 +4779,6 @@ pub fn reported_status(registered: bool, doc: &Doc) -> Option<String> {
     } else {
         doc.field_str("status")
     }
-}
-
-/// Resolve an import target: `input` may be an absolute path under the
-/// docs root, or a relative path with or without the configured
-/// docs-root prefix (same convention as doc lookup). Parent traversal is
-/// rejected.
-///
-/// # Errors
-///
-/// [`DocError::NotFound`] when the resolved path escapes the docs dir.
-pub fn import_target(vault: &Vault, input: &str) -> Result<PathBuf, DocError> {
-    let normalized = strip_docs_prefix(vault, input);
-    let candidate = Path::new(normalized);
-    let path = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        vault.docs_dir().join(candidate)
-    };
-    if !path.starts_with(vault.docs_dir()) || has_parent_component(&path) {
-        return Err(DocError::NotFound(format!(
-            "path outside docs dir: {input}"
-        )));
-    }
-    Ok(path)
 }
 
 fn set_key(text: &str, key: &str, value: Value, fallback: &str) -> String {

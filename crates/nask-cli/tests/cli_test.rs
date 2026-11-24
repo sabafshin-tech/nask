@@ -27866,3 +27866,382 @@ fn doc_related_add_gates_a_register_entry_by_its_declared_type_on_the_cli() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Entry creation on the CLI: the register route of `doc import`, the route
+// report, the ambiguity report, and `doc unmanage`.
+// ---------------------------------------------------------------------------
+
+/// Run `nask` in `dir` and return `(success, stdout, stderr)`.
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (bool, String, String) {
+    let output = nask().current_dir(dir).args(args).output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+#[test]
+fn doc_import_registers_an_out_of_root_file_and_reports_the_route() {
+    let dir = temp_dir("entry-import-route");
+    init_ok(&dir);
+    let before = "# Readme\n\nBody prose.\n".to_string();
+    fs::write(dir.join("README.md"), &before).unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "import: {stderr}");
+    assert!(
+        stdout.contains("route: register"),
+        "the route is reported: {stdout}"
+    );
+    assert!(
+        stdout.contains("type: raw"),
+        "the declared type is reported: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        before,
+        "the imported file is byte-identical"
+    );
+
+    // The entry is a doc on every reading surface.
+    let (ok, shown, stderr) = run_in(&dir, &["doc", "show", "README.md", "--json"]);
+    assert!(ok, "doc show: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(parsed["path"], dir.join("README.md").display().to_string());
+    assert_eq!(parsed["doc_type"], "raw");
+    assert_eq!(parsed["source"], "register");
+    let (ok, listed, stderr) = run_in(&dir, &["doc", "list", "--json"]);
+    assert!(ok, "list: {stderr}");
+    assert!(
+        listed.contains("README.md"),
+        "the listing serves the entry: {listed}"
+    );
+    let (ok, read, stderr) = run_in(&dir, &["read", "./README.md"]);
+    assert!(ok, "read: {stderr}");
+    assert!(read.contains("Body prose."), "{read}");
+
+    // A re-import is the idempotent no-op.
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "re-import: {stderr}");
+    assert!(
+        stdout.contains("already managed"),
+        "the no-op is reported: {stdout}"
+    );
+
+    // A different type is refused into the release boundary's message.
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--type", "readme"]);
+    assert!(!ok, "a different type is refused");
+    assert!(
+        stderr.contains("manages in-place files as `raw` only"),
+        "the boundary is stated: {stderr}"
+    );
+    assert!(
+        stderr.contains("declare `raw`") && stderr.contains("keep the document in the docs tree"),
+        "both remedies are named: {stderr}"
+    );
+    assert!(!stderr.contains("NASK-"), "no tracker id: {stderr}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_unmanage_removes_the_entry_and_leaves_the_file() {
+    let dir = temp_dir("entry-unmanage-cli");
+    init_ok(&dir);
+    let before = "# Readme\n\nBody prose.\n".to_string();
+    fs::write(dir.join("README.md"), &before).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", "README.md"]);
+    assert!(ok, "unmanage: {stderr}");
+    assert!(
+        stdout.contains("README.md"),
+        "the report names the file: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+
+    // The path is a plain Markdown file again: the doc family refuses it.
+    let (ok, _, stderr) = run_in(&dir, &["doc", "show", "README.md"]);
+    assert!(!ok, "an unmanaged file is no longer a doc: {stderr}");
+    let (ok, _, stderr) = run_in(&dir, &["doc", "list", "--json"]);
+    assert!(ok, "list: {stderr}");
+    assert!(
+        !stderr.contains("README.md"),
+        "the listing no longer serves it: {stderr}"
+    );
+    let (ok, _, stderr) = run_in(&dir, &["doc", "unmanage", "README.md"]);
+    assert!(!ok, "a second unmanage has no entry to remove: {stderr}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_import_that_collides_reports_the_candidates_and_the_escapes() {
+    let dir = temp_dir("entry-collision-cli");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Root readme\n").unwrap();
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    fs::write(dir.join("docs/guides/README.md"), "# Nested readme\n").unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "./README.md"]);
+    assert!(ok, "the colliding import succeeds: {stderr}");
+    assert!(
+        stdout.contains("ambiguous"),
+        "the consequence is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("docs/guides/README.md"),
+        "the docs-tree candidate is listed: {stdout}"
+    );
+    assert!(
+        stdout.contains("./README.md"),
+        "the path escape is given: {stdout}"
+    );
+    assert!(
+        stdout.contains("route: register"),
+        "the route rides the collision report: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The import and unmanage seams: each route's refusal ownership, a stale
+// entry as the remedy, and an unreadable candidate that never becomes an
+// entry.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_declared_type_on_a_docs_tree_input_is_refused() {
+    let dir = temp_dir("fix-cli-frontmatter-type");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    let path = dir.join("docs/guides/guide.md");
+    fs::write(&path, "# Guide\n\nBody.\n").unwrap();
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &["doc", "import", "docs/guides/guide.md", "--type", "adr"],
+    );
+    assert!(!ok, "a declared type on a docs-tree input is refused");
+    assert!(
+        stderr.contains("in the docs tree") && stderr.contains("frontmatter"),
+        "the refusal names the route and where the type comes from: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Guide\n\nBody.\n",
+        "the file is byte-identical: no frontmatter was written"
+    );
+
+    // Without the flag the same input converts.
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "docs/guides/guide.md"]);
+    assert!(ok, "import: {stderr}");
+    assert!(stdout.contains("route: frontmatter"), "{stdout}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_unmanage_removes_a_stale_entry_named_absolutely() {
+    let dir = temp_dir("fix-cli-unmanage-stale");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("notes")).unwrap();
+    fs::write(dir.join("notes/README.md"), "# Notes readme\n").unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "notes/README.md"]);
+    assert!(ok, "import: {stderr}");
+    fs::remove_file(dir.join("notes/README.md")).unwrap();
+
+    let absolute = dir.join("notes/README.md").display().to_string();
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", &absolute]);
+    assert!(ok, "unmanage of a stale entry: {stderr}");
+    assert!(
+        stdout.contains("no file was written"),
+        "the report states the write it did not make: {stdout}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        !config.contains("README.md"),
+        "the stale entry is gone: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_import_refuses_an_unterminated_frontmatter_opener() {
+    let dir = temp_dir("fix-cli-unterminated");
+    init_ok(&dir);
+    fs::write(
+        dir.join("UNTERM.md"),
+        "---\ntitle: Unterminated\n\n# Body\n",
+    )
+    .unwrap();
+    let config_before = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "UNTERM.md"]);
+    assert!(!ok, "an unterminated opener is refused");
+    assert!(
+        stderr.contains("---"),
+        "the refusal names the missing delimiter: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
+        config_before,
+        "nothing was registered"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_import_on_a_stale_register_key_reports_the_missing_file() {
+    let dir = temp_dir("fix-cli-stale-import");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "import: {stderr}");
+    fs::remove_file(dir.join("README.md")).unwrap();
+
+    let absolute = dir.join("README.md").display().to_string();
+    for spelling in ["README.md", "./README.md", absolute.as_str()] {
+        let (ok, _, stderr) = run_in(&dir, &["doc", "import", spelling]);
+        assert!(!ok, "a stale entry's file is gone: {stderr}");
+        assert!(
+            stderr.contains("no file at"),
+            "{spelling} reports the miss: {stderr}"
+        );
+        assert!(
+            !stderr.contains(&format!("doc not found: {spelling}")),
+            "{spelling} names the input once: {stderr}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Every key the writer can emit round-trips through the CLI: the import
+/// registers it in either entry position, and the unmanage removes the
+/// entry and leaves the file byte-identical.
+#[test]
+fn doc_import_and_unmanage_round_trip_an_escaped_key() {
+    for (label, key) in [("newline", "NEW\nLINE.md"), ("bom", "BOM\u{feff}B.md")] {
+        for later_entry in [false, true] {
+            let dir = temp_dir("fix-cli-any-key");
+            init_ok(&dir);
+            if later_entry {
+                fs::write(dir.join("FIRST.md"), "# First\n").unwrap();
+                let (ok, _, stderr) = run_in(&dir, &["doc", "import", "FIRST.md"]);
+                assert!(ok, "import: {stderr}");
+            }
+            let before_file = "# Payload\n";
+            fs::write(dir.join(key), before_file).unwrap();
+
+            let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", key]);
+            assert!(
+                ok,
+                "{label}/later={later_entry}: the import registers: {stderr}"
+            );
+            assert!(
+                stdout.contains("route: register"),
+                "{label}/later={later_entry}: {stdout}"
+            );
+            assert!(
+                fs::read_to_string(dir.join(".nask/nask.yaml"))
+                    .unwrap()
+                    .contains("managed_paths"),
+                "{label}/later={later_entry}: the register exists"
+            );
+
+            let (ok, stdout, stderr) = run_in(&dir, &["doc", "unmanage", key]);
+            assert!(
+                ok,
+                "{label}/later={later_entry}: the unmanage removes it: {stderr}"
+            );
+            assert!(
+                stdout.contains("no file was written"),
+                "{label}/later={later_entry}: {stdout}"
+            );
+            let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+            assert!(
+                nask_core::config::managed_paths_register(&config)
+                    .get(key)
+                    .is_none(),
+                "{label}/later={later_entry}: the entry is gone: {config}"
+            );
+            if later_entry {
+                assert_eq!(
+                    nask_core::config::managed_paths_register(&config)
+                        .keys()
+                        .collect::<Vec<&str>>(),
+                    vec!["FIRST.md"],
+                    "{label}/later={later_entry}: the sibling survives"
+                );
+            } else {
+                assert!(
+                    !config.contains("managed_paths"),
+                    "{label}/later={later_entry}: the emptied block goes whole: {config}"
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(dir.join(key)).unwrap(),
+                before_file,
+                "{label}/later={later_entry}: the file is byte-identical"
+            );
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
+/// An unmanage miss renders the caller's input once: the surface names the
+/// path it was called with, and the register sentence names the key.
+#[test]
+fn doc_unmanage_names_the_input_once_on_a_miss() {
+    let dir = temp_dir("fix-cli-unmanage-miss");
+    init_ok(&dir);
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+
+    let (ok, _, stderr) = run_in(&dir, &["doc", "unmanage", "./README.md"]);
+    assert!(!ok, "the register declares no entry");
+    assert!(
+        stderr.contains("declares no entry for `README.md`"),
+        "the miss names the key: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("./README.md").count(),
+        1,
+        "the input is named once: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A docs tree that cannot be walked degrades the collision report and
+/// nothing else: the entry is registered, the run exits 0, and the
+/// degradation is stated on its own line.
+#[test]
+fn a_degraded_collision_report_still_registers_the_entry() {
+    let dir = temp_dir("fix-cli-degraded-report");
+    init_ok(&dir);
+    // A docs tree that is a regular file cannot be walked (ENOTDIR).
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::remove_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("docs"), "not a directory\n").unwrap();
+    fs::write(dir.join("README.md"), "# Readme\n").unwrap();
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md"]);
+    assert!(ok, "a degraded report does not fail the import: {stderr}");
+    assert!(
+        stdout.contains("registered ./README.md (route: register, type: raw)"),
+        "the entry is reported as registered: {stdout}"
+    );
+    assert!(
+        stdout.contains("collision report unavailable: io error: Not a directory"),
+        "the degradation is stated: {stdout}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("managed_paths:") && config.contains("README.md: raw"),
+        "the entry is in the register: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

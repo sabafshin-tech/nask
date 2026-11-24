@@ -1179,6 +1179,117 @@ pub fn resolvable_register_paths(vault: &Vault) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The candidates the bare spelling of a stem can reach: the docs-tree
+/// documents at any depth, the resolvable register keys at any depth, and
+/// the three id legs a name lookup consults — the live issue id, the
+/// archived issue id, and a docs-tree document's own frontmatter id.
+///
+/// This is the report's set, computed for a caller that has to tell a user
+/// what an entry's stem now reaches. It is not the resolver's data
+/// structure: the resolver keeps its own lookup, with a family filter and
+/// per-candidate identity, so the two agree on the classes they share and
+/// are computed independently. A stale register key joins no class — it
+/// names no file — and a directory is never a candidate. The id legs match
+/// an exact id spelling only, and they answer from the vault's own ledgers,
+/// so a broken document elsewhere in the tree is not this question's
+/// subject and does not fail it. The id legs rank live before archived: a
+/// live record shadows the archive record of the same id, so an archived
+/// leg is reported only when no live record carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StemTier {
+    /// Docs-tree documents at any depth whose file stem is the name.
+    pub docs_tree: Vec<PathBuf>,
+    /// Resolvable register keys at any depth whose file stem is the name.
+    pub register: Vec<PathBuf>,
+    /// The live issue id equal to the name, when one exists.
+    pub live_issue: Option<String>,
+    /// The archived issue id equal to the name, when one exists and no
+    /// live record carries that id.
+    pub archived_issue: Option<String>,
+    /// Docs-tree documents whose frontmatter id equals the name.
+    pub doc_id: Vec<PathBuf>,
+}
+
+impl StemTier {
+    /// The number of documents the bare spelling reaches.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.docs_tree.len()
+            + self.register.len()
+            + self.doc_id.len()
+            + usize::from(self.live_issue.is_some())
+            + usize::from(self.archived_issue.is_some())
+    }
+
+    /// Whether the bare spelling reaches nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The candidate set [`StemTier`] describes, for `stem`.
+///
+/// # Errors
+///
+/// [`TargetError::Io`] when the docs tree cannot be walked.
+pub fn stem_tier(vault: &Vault, stem: &str) -> Result<StemTier, TargetError> {
+    let walk = doc_walk(vault)?;
+    let register = resolvable_register_paths(vault)
+        .into_iter()
+        .filter(|path| path.file_stem().and_then(|name| name.to_str()) == Some(stem))
+        .collect();
+    let id_shaped = crate::doc::is_valid_id(vault, stem);
+    let live_issue = id_shaped
+        .then(|| {
+            crate::issue::list_issues(vault)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|issue| issue.id == stem)
+                .map(|issue| issue.id)
+        })
+        .flatten();
+    let archived_issue = if live_issue.is_some() {
+        // The live record shadows the archive record of the same id, so
+        // the archived leg is not a second candidate.
+        None
+    } else {
+        id_shaped
+            .then(|| {
+                crate::archive::read_archived(vault, stem)
+                    .ok()
+                    .flatten()
+                    .map(|issue| issue.id)
+            })
+            .flatten()
+    };
+    // The third id leg: a docs-tree document whose own frontmatter id is
+    // the name. Only an id-shaped name walks the documents, because only
+    // then can one carry this id.
+    let doc_id = if id_shaped {
+        match crate::doc::load_schema(vault) {
+            Ok(schema) => walk
+                .paths
+                .iter()
+                .filter(
+                    |path| matches!(doc_identity_strict(&schema, path), Ok(Some(id)) if id == stem),
+                )
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(StemTier {
+        docs_tree: walk.by_stem.get(stem).cloned().unwrap_or_default(),
+        register,
+        live_issue,
+        archived_issue,
+        doc_id,
+    })
+}
+
 /// The docs-tree walk: every Markdown path under the docs root, bucketed
 /// by file stem. Directory reads only — no document is opened here.
 struct DocWalk {
