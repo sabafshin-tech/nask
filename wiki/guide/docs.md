@@ -58,8 +58,9 @@ nask doc create --type doc --title "Plan" --path docs/guides/PLAN.md
 
 A destination that already exists, is a symlink (a dangling one included),
 is already registered, sits in the issues tree or nask's storage set, is
-gitignored, or differs only by ASCII case from a registered key is refused
-before any byte is written. Both routes walk every component of the
+gitignored, or differs only by ASCII case from an existing entry — a
+directory component, a file already at the leaf, or a registered key — is
+refused before any byte is written. Both routes walk every component of the
 destination — the selected one, not a spelling that resolves elsewhere: a
 symlinked component, a storage-set component, and an ancestor that is not a
 directory are refused by name instead of failing on the write. The in-place
@@ -67,12 +68,17 @@ boundary holds: `raw` is the only type admitted outside the docs tree, and a
 registered file has no frontmatter for `--field` values to land in — or for
 `--category`, which needs frontmatter too.
 
-Two types place their files by their own rules. An ADR's destination must be
-its `docs/adr/` directory, its file name spells `ADR-NNNN` with an optional
-`-slug`, and its number is unique across every ADR — by file name and by
-frontmatter. A research note's destination names the category by its
-directory: `docs/research/<category>/`, which must agree with `--category`
-when both are given.
+Two types carry their own identity rules. An ADR keeps one number space
+across the docs tree: a named destination spells `ADR-NNNN` in its file name,
+an optional `-slug` may follow, and the number is unique — by file name and
+by frontmatter — wherever the file sits under `docs/`. A directory
+destination, or none at all, derives the next free number and names the file
+after the title. The default destination is `docs/adr/`; a named destination
+elsewhere in the docs tree is allowed and its number still counts, because
+placement is a conformance question and the create never gates on it. A
+research note's destination names the category by its directory:
+`docs/research/<category>/`, which must agree with `--category` when both are
+given.
 
 The body is rendered from the type's template with the create's context,
 and the same preflight guards both routes: a type whose mandatory fields or
