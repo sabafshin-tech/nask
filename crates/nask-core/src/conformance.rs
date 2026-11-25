@@ -215,8 +215,9 @@ pub struct ConformanceConfig {
     /// flags them and normalizes them on doc writes.
     pub table_separator: RuleSeverity,
     /// Severity of AMBIGUOUS-WIKILINK findings — a wikilink whose
-    /// target's file stem matches more than one node (the first in
-    /// path-sorted order wins silently). Default `Warn`.
+    /// target's file stem matches more than one node (an ambiguous stem
+    /// binds no node, so the link is also reported dangling). Default
+    /// `Warn`.
     pub stem_ambiguity: RuleSeverity,
     /// Severity of SLUG-MISMATCH findings — the filename slug does not
     /// match the title-derived slug. Default `Warn`.

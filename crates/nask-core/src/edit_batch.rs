@@ -3140,15 +3140,7 @@ fn canonical_target(vault: &Vault, target: &Target) -> Result<(Target, PathBuf),
     if !canonical.starts_with(&root) {
         return Err(SnapshotError::InvalidPath(path));
     }
-    if canonical.strip_prefix(&root).map_or(true, |relative| {
-        relative.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::Normal(name)
-                    if matches!(name.to_str(), Some(".nask" | ".trash" | ".archive" | "templates"))
-            )
-        })
-    }) {
+    if crate::storage::is_storage_path(vault, &canonical) {
         return Err(SnapshotError::InvalidPath(path));
     }
     let safe_target = match target {

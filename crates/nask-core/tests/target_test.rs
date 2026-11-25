@@ -2094,3 +2094,74 @@ fn a_suffixed_id_is_a_file_spelling_not_an_id() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The storage set is root-qualified
+// ---------------------------------------------------------------------------
+
+/// The storage trees are the record's root-qualified set: `.nask/` and
+/// `.git/` at the vault root, `docs/.trash`, `issues/.archive`, and a
+/// `templates` directory below the docs root. Every other `templates`
+/// component is ordinary path text — an `issues/templates/` file resolves,
+/// and so does a repository-root `templates/x.md`.
+#[test]
+fn the_storage_set_is_root_qualified() {
+    let vault = temp_vault("storage-set");
+    for (path, body) in [
+        ("docs/templates/t.md", "# Doc template\n"),
+        ("docs/.trash/gone.md", "# Gone\n"),
+        ("issues/.archive/record.md", "# Record\n"),
+        ("docs/.archive/user.md", "# User archive\n"),
+        ("issues/templates/tpl.md", "# Issue template\n"),
+        ("templates/x.md", "# Root template\n"),
+        (".github/PULL_REQUEST_TEMPLATE.md", "# Pull requests\n"),
+        (".nask/managed.md", "# Internal\n"),
+        (".git/x.md", "# Git internals\n"),
+    ] {
+        let full = vault.root.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, body).unwrap();
+    }
+
+    for refused in [
+        "docs/templates/t.md",
+        "docs/.trash/gone.md",
+        "issues/.archive/record.md",
+        ".nask/managed.md",
+        ".git/x.md",
+    ] {
+        let error = resolve(&vault, refused).unwrap_err();
+        assert!(
+            matches!(error, TargetError::InvalidPath(_)),
+            "{refused} must be a storage refusal, got: {error:?}"
+        );
+    }
+
+    for served in [
+        // Not storage: `templates` outside the docs root, a user's hidden
+        // archive under docs, and the `.github/` tree.
+        "issues/templates/tpl.md",
+        "templates/x.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "docs/.archive/user.md",
+    ] {
+        let target = resolve(&vault, served)
+            .unwrap_or_else(|error| panic!("{served} must resolve, got: {error:?}"));
+        assert_eq!(target.kind(), TargetKind::PlainMarkdown, "{served}");
+    }
+
+    // The issues archive itself stays addressable as an archive file
+    // reference: the tree is the target, not a storage path to refuse. An
+    // empty log yields the not-found class, never the storage refusal.
+    let archive = vault.issues_dir().join(".archive/closed.jsonl");
+    fs::write(&archive, "").unwrap();
+    let reference = format!("{}#NASK-abc12", archive.display());
+    let error = resolve(&vault, &reference)
+        .err()
+        .unwrap_or_else(|| panic!("an empty archive has no records: {reference}"));
+    assert!(
+        matches!(error, TargetError::NotFound(_)),
+        "the archive tree is not a storage refusal: {error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

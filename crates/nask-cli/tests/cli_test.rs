@@ -21917,8 +21917,9 @@ fn create_field_lossy_render_is_refused_loudly_and_writes_nothing() {
         "{}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let docs_before = nask_core::index::markdown_files(&dir.join("docs")).unwrap();
-    let issues_before = nask_core::index::markdown_files(&dir.join("issues")).unwrap();
+    let vault = nask_core::vault::Vault::discover(&dir).unwrap();
+    let docs_before = nask_core::index::markdown_files(&vault, &dir.join("docs")).unwrap();
+    let issues_before = nask_core::index::markdown_files(&vault, &dir.join("issues")).unwrap();
 
     for args in [
         vec![
@@ -21953,12 +21954,12 @@ fn create_field_lossy_render_is_refused_loudly_and_writes_nothing() {
         );
     }
     assert_eq!(
-        nask_core::index::markdown_files(&dir.join("docs")).unwrap(),
+        nask_core::index::markdown_files(&vault, &dir.join("docs")).unwrap(),
         docs_before,
         "zero bytes: a refused doc create leaves the docs tree unchanged"
     );
     assert_eq!(
-        nask_core::index::markdown_files(&dir.join("issues")).unwrap(),
+        nask_core::index::markdown_files(&vault, &dir.join("issues")).unwrap(),
         issues_before,
         "zero bytes: a refused issue create leaves the issues tree unchanged"
     );

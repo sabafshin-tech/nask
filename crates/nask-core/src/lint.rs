@@ -1172,9 +1172,10 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     }
 
     // AMBIGUOUS-WIKILINK: a wikilink whose target's file stem matches more
-    // than one node. The first in path-sorted order wins silently; this
-    // lint warns when a disambiguation decision was made implicitly.
-    // Severity from `conformance.stem_ambiguity` (warn by default).
+    // than one node. An ambiguous stem binds no node at all, so the link is
+    // dangling too; this lint names the candidates the bare stem could not
+    // choose between. Severity from `conformance.stem_ambiguity` (warn by
+    // default).
     if let Some(severity) = input.conformance.stem_ambiguity.as_lint_severity() {
         ambiguous_wikilink_findings(link_text, graph, severity, &mut findings);
     }
@@ -1683,11 +1684,10 @@ pub fn ambiguous_wikilink_findings(
             column,
             message: format!(
                 "[[{}]] matches multiple files by stem: {}{extra} — \
-                 {} resolved (the first in path-sorted order wins; \
+                 none is bound (a bare stem cannot pick one of them; \
                  use a path-qualified target to disambiguate)",
                 link.target,
                 names.join(", "),
-                names[0],
             ),
         });
     }
@@ -2096,7 +2096,7 @@ fn frontmatter_adr(frontmatter: &serde_yaml::Mapping) -> Option<u32> {
 /// [`LintError::Index`] when the docs walk fails.
 fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntity>, LintError> {
     let mut entities = Vec::new();
-    for path in crate::index::markdown_files(&vault.docs_dir())? {
+    for path in crate::index::markdown_files(vault, &vault.docs_dir())? {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -2669,8 +2669,8 @@ pub enum LintError {
 /// [`LintError::Index`] when a directory walk fails.
 pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>, LintError> {
     if paths.is_empty() {
-        let mut all = crate::index::markdown_files(&vault.docs_dir())?;
-        all.extend(crate::index::markdown_files(&vault.issues_dir())?);
+        let mut all = crate::index::markdown_files(vault, &vault.docs_dir())?;
+        all.extend(crate::index::markdown_files(vault, &vault.issues_dir())?);
         return Ok(all);
     }
     let root_canonical = crate::target::normalize_verbatim(
@@ -2693,7 +2693,7 @@ pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>,
             });
         }
         if absolute.is_dir() {
-            resolved.extend(crate::index::markdown_files(&absolute)?);
+            resolved.extend(crate::index::markdown_files(vault, &absolute)?);
         } else if absolute.is_file() {
             resolved.push(absolute);
         } else {
@@ -2782,7 +2782,7 @@ pub fn lint_context(vault: &Vault) -> Result<LintContextData, LintError> {
     // Best-effort issue collection by design: unreadable files and
     // unparseable issues are skipped (they surface as PARSE findings in
     // `lint_file`), never aborting the vault-wide run.
-    let issues: Vec<issue::Issue> = crate::index::markdown_files(&vault.issues_dir())?
+    let issues: Vec<issue::Issue> = crate::index::markdown_files(vault, &vault.issues_dir())?
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;

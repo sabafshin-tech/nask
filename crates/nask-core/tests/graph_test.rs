@@ -1238,7 +1238,12 @@ fn issue_adr_bidirectional_wikilinks_resolve() {
 
 #[test]
 fn target_resolves_exact_then_stem_with_fragments() {
-    let nodes = ["docs/a/foo.md", "docs/b/foo.md", "issues/TASK-1.md"];
+    let nodes = [
+        "docs/a/foo.md",
+        "docs/b/foo.md",
+        "docs/a/unique.md",
+        "issues/TASK-1.md",
+    ];
     // Exact vault-relative match (with or without the .md extension).
     assert!(target_resolves(nodes, "docs/a/foo"));
     assert!(target_resolves(nodes, "docs/a/foo.md"));
@@ -1246,10 +1251,12 @@ fn target_resolves_exact_then_stem_with_fragments() {
     assert!(target_resolves(nodes, "docs/a/foo.md#section"));
     assert!(target_resolves(nodes, "docs/a/foo^anchor"));
     assert!(target_resolves(nodes, "issues/TASK-1"));
-    // Stem fallback (a path-bearing target still falls back to its stem,
-    // matching `Graph::resolve`).
-    assert!(target_resolves(nodes, "foo"));
+    // Stem fallback for a UNIQUE stem.
+    assert!(target_resolves(nodes, "unique"));
     assert!(target_resolves(nodes, "TASK-1"));
+    // A stem two nodes share binds nothing — the same rule the graph's
+    // stem tier applies.
+    assert!(!target_resolves(nodes, "foo"));
     // Misses: no exact path and no matching stem anywhere.
     assert!(!target_resolves(nodes, "docs/c/nope"));
     assert!(!target_resolves(nodes, "TASK-2"));
@@ -5244,8 +5251,14 @@ fn a_registered_node_joins_the_stem_tier() {
     );
     assert_eq!(
         graph.resolve_target("README"),
-        Some("README.md"),
-        "wikilink resolution keeps its first-in-path-order rule over the one node set"
+        None,
+        "the registered node joins the stem tier, so the shared stem binds nothing"
+    );
+    assert_eq!(
+        graph.resolve_target("docs/guides/README.md"),
+        Some("docs/guides/README.md"),
+        "a path-shaped wikilink resolves its node; the markdown path link is the \
+         registered file's spelling"
     );
     assert_eq!(graph.resolve_unique_stem("nothing-shares-this"), None);
     fs::remove_dir_all(&dir).ok();
@@ -5321,6 +5334,122 @@ fn the_cached_graph_reversions_on_a_registered_file_change_add_and_removal() {
     assert!(
         dir.join(".github/PULL_REQUEST_TEMPLATE.md").is_file(),
         "the unmanaged file is untouched"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A shared stem binds nothing
+// ---------------------------------------------------------------------------
+
+/// A bare stem several nodes share names none of them: the graph carries no
+/// forward edge, no backlink and no inbound rewrite source, and the dangling
+/// relation reports the wikilink that AMBIGUOUS-WIKILINK explains. The rule
+/// is stem-tier wide — it holds for a docs-only collision exactly as for a
+/// docs-plus-register one.
+#[test]
+fn an_ambiguous_stem_binds_no_node() {
+    let graph = build_graph(&[
+        (
+            "docs/x/note.md".to_string(),
+            "# X note\n\n[[a-doc]]\n".to_string(),
+        ),
+        (
+            "docs/y/note.md".to_string(),
+            "# Y note\n\n[[a-doc]]\n".to_string(),
+        ),
+        (
+            "docs/a-doc.md".to_string(),
+            "# A doc\n\nSee [[note]].\n".to_string(),
+        ),
+    ]);
+
+    assert_eq!(
+        graph.resolve_target("note"),
+        None,
+        "an ambiguous stem resolves to nothing"
+    );
+    assert_eq!(
+        graph.resolve_unique_stem("note"),
+        None,
+        "the unique-stem probe agrees"
+    );
+    assert_eq!(
+        graph.forward_links("docs/a-doc.md"),
+        Vec::<String>::new(),
+        "no edge is carried from an ambiguous wikilink"
+    );
+    assert_eq!(
+        graph.dangling_links("docs/a-doc.md"),
+        vec!["note".to_string()],
+        "the dangling relation reports the unbound wikilink"
+    );
+    assert!(
+        graph.backlinks("docs/x/note.md").is_empty()
+            && graph.backlinks("docs/y/note.md").is_empty(),
+        "neither candidate gains a backlink: {:?} {:?}",
+        graph.backlinks("docs/x/note.md"),
+        graph.backlinks("docs/y/note.md")
+    );
+    assert!(
+        graph.inbound_files("docs/x/note.md").is_empty(),
+        "no move seam sees an inbound source for an ambiguous stem: {:?}",
+        graph.inbound_files("docs/x/note.md")
+    );
+    assert_eq!(
+        graph.forward_links("docs/x/note.md"),
+        vec!["docs/a-doc.md".to_string()],
+        "an unambiguous wikilink still binds"
+    );
+}
+
+/// The same rule when a registered document joins the tier: an existing
+/// `[[README]]` that named the docs-tree file stops binding the moment a
+/// root `README.md` is registered, and neither candidate gains the edge.
+#[test]
+fn a_registered_stem_collision_binds_no_node() {
+    let dir = temp_dir("ambiguous-register-stem");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    fs::write(
+        dir.join("docs/guides/README.md"),
+        "---\nid: TEST-guide01\ntitle: Guides readme\n---\n\n# Guides readme\n",
+    )
+    .unwrap();
+    fs::write(dir.join("README.md"), "# Root readme\n").unwrap();
+    fs::write(
+        dir.join("docs/b.md"),
+        "---\nid: TEST-b00001\ntitle: B\n---\n\n# B\n\nSee [[README]].\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("README"),
+        None,
+        "the shared stem binds neither candidate"
+    );
+    assert_eq!(
+        graph.forward_links("docs/b.md"),
+        Vec::<String>::new(),
+        "no forward edge: {:?}",
+        graph.forward_links("docs/b.md")
+    );
+    assert_eq!(
+        graph.dangling_links("docs/b.md"),
+        vec!["README".to_string()],
+        "the unbound wikilink is dangling"
+    );
+    assert!(
+        graph.backlinks("docs/guides/README.md").is_empty()
+            && graph.backlinks("README.md").is_empty(),
+        "neither candidate gains a backlink"
+    );
+    assert!(
+        graph.inbound_files("docs/guides/README.md").is_empty()
+            && graph.inbound_files("README.md").is_empty(),
+        "no move seam binds either candidate"
     );
     fs::remove_dir_all(&dir).ok();
 }

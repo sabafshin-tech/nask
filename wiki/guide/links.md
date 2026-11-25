@@ -55,8 +55,8 @@ wikilinks in source order with the 1-based indexes the edit ops
 address. A wikilink target
 resolves by exact relative path first, then by file-stem fallback, plus
 closed-archived issue ids. When a stem matches several nodes, the
-ambiguity finding fires and the first path-sorted match wins — use a
-path-qualified target to disambiguate. Links inside fenced or indented
+ambiguity finding fires and no candidate is bound — the link is dangling
+too, so use a path-qualified target to disambiguate. Links inside fenced or indented
 code blocks are not extracted. A managed `## Comments` span's links are
 comment content and stay out of the graph, while a plain file's user
 `## Comments` section keeps its links.

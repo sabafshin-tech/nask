@@ -1758,7 +1758,7 @@ fn canonical_target_path(
     if !canonical.starts_with(&root) {
         return Err(TargetError::InvalidPath(path.display().to_string()));
     }
-    if rejected_storage_path(&root, &canonical, archive_path) {
+    if rejected_storage_path(vault, &canonical, archive_path) {
         return Err(TargetError::InvalidPath(path.display().to_string()));
     }
     Ok(canonical)
@@ -1855,20 +1855,18 @@ fn validate_lexical_path(vault: &Vault, path: &Path) -> Result<(), TargetError> 
     Ok(())
 }
 
-fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return true;
-    };
-    relative.components().any(|component| {
-        let Component::Normal(name) = component else {
-            return false;
-        };
-        if archive_path {
-            name == ".nask" || name == ".trash"
-        } else {
-            name == ".nask" || name == ".trash" || name == ".archive" || name == "templates"
-        }
-    })
+/// The resolver's storage guard: whether `path` lies inside one of nask's
+/// storage trees ([`crate::storage`]).
+///
+/// An `archive_path` reference addresses the issues archive itself — that
+/// tree is the target, not a storage path to refuse — so only the other
+/// storage trees refuse it.
+fn rejected_storage_path(vault: &Vault, path: &Path, archive_path: bool) -> bool {
+    match crate::storage::StorageTree::containing(vault, path) {
+        Some(crate::storage::StorageTree::IssuesArchive) => !archive_path,
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The explicit-path candidates of a reference.

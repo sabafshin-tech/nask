@@ -96,7 +96,7 @@ fn archived_record(vault: &Vault, id: &str) -> nask_core::issue::Issue {
 }
 
 fn markdown_issue_files(vault: &Vault) -> Vec<PathBuf> {
-    nask_core::index::markdown_files(&vault.issues_dir()).unwrap()
+    nask_core::index::markdown_files(vault, &vault.issues_dir()).unwrap()
 }
 
 #[test]

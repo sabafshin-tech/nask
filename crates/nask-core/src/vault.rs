@@ -1086,7 +1086,7 @@ pub fn portability_findings(
     let mut findings = Vec::new();
     let mut managed = Vec::new();
     for dir in [vault.docs_dir(), vault.issues_dir()] {
-        for path in crate::index::markdown_files(&dir)? {
+        for path in crate::index::markdown_files(vault, &dir)? {
             managed.push((path, dir.clone()));
         }
     }

@@ -33,6 +33,7 @@ use nask_core::{
     doctor::{DoctorArea, DoctorOptions},
     fmt, index,
     validate::{ValidateOptions, validate_run},
+    vault::Vault,
 };
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
@@ -85,8 +86,8 @@ impl NaskServer {
             let freshness = nask_core::reindex::freshness(&vault);
             Ok::<_, crate::tools::ToolError>(VaultInfoResult {
                 root: vault.root.display().to_string(),
-                doc_count: count_markdown(&vault.docs_dir()),
-                issue_count: count_markdown(&vault.issues_dir()),
+                doc_count: count_markdown(&vault, &vault.docs_dir()),
+                issue_count: count_markdown(&vault, &vault.issues_dir()),
                 blocks_mode: match blocks_mode {
                     nask_core::lint_block::BlockParserMode::Strict => "strict".to_string(),
                     nask_core::lint_block::BlockParserMode::Heuristic => "heuristic".to_string(),
@@ -344,6 +345,6 @@ struct VaultFmtArgs {
 }
 
 /// Count `.md` files under `dir`; a missing directory counts as zero.
-fn count_markdown(dir: &Path) -> usize {
-    index::markdown_files(dir).map_or(0, |files| files.len())
+fn count_markdown(vault: &Vault, dir: &Path) -> usize {
+    index::markdown_files(vault, dir).map_or(0, |files| files.len())
 }

@@ -32,8 +32,9 @@
 //!    matches `docs/a.md`), or
 //! 2. another node's file stem (e.g. `a` matches `docs/sub/a.md`).
 //!
-//! Stem matches are ambiguous when two files share a stem; the first node in
-//! path-sorted order wins. Fenced and indented code blocks are stripped
+//! Stem matches are ambiguous when two files share a stem, and an ambiguous
+//! stem binds no node: the link is dangling until it names one candidate by
+//! path. Fenced and indented code blocks are stripped
 //! before extraction — links inside code samples are not extracted — and a
 //! managed `## Comments` span is masked too: a comment body is raw markdown
 //! under element headings, and its links are comment content, never graph
@@ -842,29 +843,38 @@ impl Graph {
 /// Whether `target` resolves against the given node paths — the same
 /// resolution semantics the graph uses internally: the target is
 /// normalized (fragments, anchors, trailing slashes and a `.md`
-/// extension stripped), then matched as an exact vault-relative path,
-/// then by file stem, then by ID prefix.
-/// Shared by the graph itself and the link edit ops,
-/// which receive the node paths from the vault boundary.
+/// extension stripped), then matched as a path-shaped exact
+/// vault-relative path, then by a UNIQUE file stem, then by ID prefix.
+/// A bare name several nodes share resolves to nothing, exactly as the
+/// graph's stem tier binds nothing. Shared by the graph itself and the
+/// link edit ops, which receive the node paths from the vault boundary.
 #[must_use]
 pub fn target_resolves<'a>(nodes: impl IntoIterator<Item = &'a str>, target: &str) -> bool {
     let nodes: Vec<&str> = nodes.into_iter().collect();
     let normalized = normalize_target(target);
-    if nodes
-        .iter()
-        .any(|node| node.strip_suffix(".md") == Some(normalized.as_str()))
+    // A bare name belongs to the stem tier: only a path-shaped target
+    // matches a node's stripped path.
+    if normalized.contains('/')
+        && nodes
+            .iter()
+            .any(|node| node.strip_suffix(".md") == Some(normalized.as_str()))
     {
         return true;
     }
     let Some(normalized_stem) = Path::new(&normalized).file_stem().and_then(|s| s.to_str()) else {
         return false;
     };
-    // Exact stem match
-    if nodes
+    // Exact stem match — exactly one candidate, or no binding at all.
+    let stem_matches = nodes
         .iter()
-        .any(|node| Path::new(node).file_stem().and_then(|s| s.to_str()) == Some(normalized_stem))
-    {
-        return true;
+        .filter(|node| {
+            Path::new(node).file_stem().and_then(|s| s.to_str()) == Some(normalized_stem)
+        })
+        .count();
+    match stem_matches {
+        1 => return true,
+        0 => {}
+        _ => return false,
     }
     // Prefix match (ID prefix of slug-based filename)
     let prefix = format!("{normalized_stem}-");
@@ -1446,9 +1456,11 @@ pub fn graph_clusters(graph: &Graph) -> Vec<ClusterSummary> {
 /// per call — what makes it storable on [`Graph`] (a borrowed index cannot
 /// borrow its own graph). [`Self::resolve`] mirrors [`Graph::resolve`]
 /// (wikilinks) exactly — same pass order (exact frontmatter id, exact
-/// relative path, exact stem, slug prefix, slug suffix,
-/// archived issue id) and first-match-in-path-order precedence, held by
-/// `entry.or_insert` during an in-order walk of the path-sorted nodes.
+/// relative path, unique exact stem, the slug prefix/suffix guesses only
+/// when no node carries the exact stem, then the archived issue id) and
+/// first-match-in-path-order precedence, held by `entry.or_insert` during
+/// an in-order walk of the path-sorted nodes. An ambiguous exact stem
+/// binds nothing and stops the guesses.
 /// [`Self::resolve_md_uri`] mirrors [`Graph::resolve_md_uri`] (markdown
 /// links) exactly: strict source-relative normalisation then a byte-equal
 /// path lookup, with no fallbacks.
@@ -1461,13 +1473,11 @@ struct GraphIndex {
     /// Relative path without its `.md` suffix → position (exact path
     /// matches, `resolve`'s second pass).
     by_stripped_path: HashMap<String, usize>,
-    /// File stem → position (exact stem matches).
-    by_stem: HashMap<String, usize>,
     /// File stem → its single node position, or `None` when several nodes
-    /// share the stem — the lint legacy-stem classifier's unique-match
-    /// gate (`Graph::resolve_unique_stem`). Ambiguous stems are `None` so
-    /// a stem-form destination with several candidates classifies as dead
-    /// and reports through the AMBIGUOUS-WIKILINK rule instead.
+    /// share the stem. This is the ONLY stem binding: a wikilink's bare
+    /// stem resolves through it, the lint legacy-stem classifier reads it
+    /// (`Graph::resolve_unique_stem`), and an ambiguous stem binds nothing
+    /// so no surface silently picks a candidate.
     by_unique_stem: HashMap<String, Option<usize>>,
     /// `(stem, position)` in path order — the linear slug
     /// prefix/suffix fallback (rare; only runs on exact misses).
@@ -1487,7 +1497,6 @@ impl GraphIndex {
         let mut by_path = HashMap::with_capacity(nodes.len());
         let mut by_id = HashMap::new();
         let mut by_stripped_path = HashMap::new();
-        let mut by_stem = HashMap::new();
         let mut by_unique_stem: HashMap<String, Option<usize>> = HashMap::new();
         let mut stems = Vec::with_capacity(nodes.len());
         let mut stems_ci: HashMap<String, Vec<String>> = HashMap::new();
@@ -1502,7 +1511,6 @@ impl GraphIndex {
                     .or_insert(index);
             }
             if let Some(stem) = Path::new(&node.path).file_stem().and_then(|s| s.to_str()) {
-                by_stem.entry(stem.to_string()).or_insert(index);
                 match by_unique_stem.entry(stem.to_string()) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         entry.insert(Some(index));
@@ -1527,7 +1535,6 @@ impl GraphIndex {
             by_path,
             by_id,
             by_stripped_path,
-            by_stem,
             by_unique_stem,
             stems,
             archived,
@@ -1558,14 +1565,35 @@ impl GraphIndex {
         if let Some(&position) = self.by_id.get(normalized.as_str()) {
             return Some(&nodes[position].path);
         }
-        // Exact relative-path match.
-        if let Some(&position) = self.by_stripped_path.get(normalized.as_str()) {
+        // Exact relative-path match — a path-shaped target only. A bare
+        // name belongs to the stem tier: a vault-root node's stripped path
+        // carries no separator, and matching one here would let a
+        // repository-root register key shadow the stem tier's ambiguity
+        // rule for an ordinary `[[README]]`.
+        if normalized.contains('/')
+            && let Some(&position) = self.by_stripped_path.get(normalized.as_str())
+        {
             return Some(&nodes[position].path);
         }
-        // Exact stem match (legacy `<ID>.md` or doc stems).
+        // Exact stem match (legacy `<ID>.md` or doc stems) — only an
+        // UNAMBIGUOUS stem binds. A stem several nodes share names none of
+        // them: binding the first in path order would let the graph
+        // silently pick a document (and a move rewrite the pick), so the
+        // target resolves to nothing here, AMBIGUOUS-WIKILINK reports the
+        // candidates, and the slug guesses below are skipped too — a
+        // prefix or suffix match past an ambiguous exact stem would be a
+        // second guess at the same name. An exact archived id still
+        // answers: it is a spelling, not a stem guess.
         let normalized_stem = Path::new(&normalized).file_stem()?.to_str()?;
-        if let Some(&position) = self.by_stem.get(normalized_stem) {
-            return Some(&nodes[position].path);
+        match self.by_unique_stem.get(normalized_stem) {
+            Some(Some(position)) => return Some(&nodes[*position].path),
+            Some(None) => {
+                return self
+                    .archived
+                    .get(&normalized)
+                    .map(|&position| archived[position].path.as_str());
+            }
+            None => {}
         }
         // Prefix match — the target is an ID prefix of a
         // slug-based filename stem.
@@ -2537,7 +2565,7 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
     let mut max_mtime_ns: u128 = 0;
     for (dir, rel) in scan_roots(vault)? {
         if dir.is_dir() {
-            stat_tree(&dir, &rel, &mut files, &mut dirs, &mut max_mtime_ns)?;
+            stat_tree(vault, &dir, &rel, &mut files, &mut dirs, &mut max_mtime_ns)?;
         } else {
             // A missing tree is part of the version: creating it later
             // must invalidate.
@@ -2619,10 +2647,11 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
 }
 
 /// Recursively stat `dir` (relative path `rel`) into `files` + `dirs`.
-/// Hidden entries and `templates` components are skipped — the same rule
-/// [`scan_vault`] applies — so the stat set covers exactly what a rebuild
-/// would read. Entries that vanish mid-walk are skipped.
+/// Hidden entries and the resolver's storage trees are skipped — the same
+/// rule [`scan_vault`] applies — so the stat set covers exactly what a
+/// rebuild would read. Entries that vanish mid-walk are skipped.
 fn stat_tree(
+    vault: &Vault,
     dir: &Path,
     rel: &str,
     files: &mut Vec<FileStat>,
@@ -2642,12 +2671,12 @@ fn stat_tree(
         let path = entry.path();
         // The ONE canonical exclusion rule: the stat set
         // covers exactly what the content walk reads.
-        if crate::walk::excludes_markdown_entry(&path) {
+        if crate::walk::excludes_markdown_entry(vault, &path) {
             continue;
         }
         let rel_path = format!("{rel}/{name}");
         if path.is_dir() {
-            stat_tree(&path, &rel_path, files, dirs, max_mtime_ns)?;
+            stat_tree(vault, &path, &rel_path, files, dirs, max_mtime_ns)?;
         } else if path.extension().is_some_and(|ext| ext == "md") {
             let (size, mtime) = match fs::metadata(&path) {
                 Ok(meta) => (meta.len(), mtime_ns_of(&path).unwrap_or(0)),
@@ -3119,8 +3148,8 @@ fn content_roots(vault: &Vault) -> Result<(String, String), GraphError> {
 /// The trees come from [`Vault::docs_dir`] / [`Vault::issues_dir`], so a
 /// vault configured with custom `paths:` (or env overrides) scans its
 /// real content — never a hardcoded `docs/` + `issues/` pair.
-/// Missing trees, hidden entries (dotfiles and dot-directories) and
-/// `templates` components are skipped. A register key is its file's
+/// Missing trees, hidden entries (dotfiles and dot-directories) and the
+/// resolver's storage trees are skipped. A register key is its file's
 /// path, the same vault-relative form the trees produce (`strip_prefix`
 /// with the absolute-path fallback for a tree configured outside the
 /// root), `/`-separated regardless of platform.
@@ -3150,13 +3179,13 @@ fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
     let mut files = Vec::new();
     for (dir, rel) in scan_roots(vault)? {
         // The ONE shared recursive walk, carrying the
-        // canonical exclusion rule: hidden entries and `templates`
-        // components are skipped. `suffix` is the `/`-normalized
+        // canonical exclusion rule: hidden entries and the resolver's
+        // storage trees are skipped. `suffix` is the `/`-normalized
         // key below the root — the same child-key convention the stat
         // walker uses, so the content walk and the fingerprint always
         // agree on a file's identity.
-        let paths =
-            crate::walk::collect_markdown(&dir).map_err(|error| GraphError::Io(error.into_io()))?;
+        let paths = crate::walk::collect_markdown(vault, &dir)
+            .map_err(|error| GraphError::Io(error.into_io()))?;
         for path in paths {
             let suffix = path
                 .strip_prefix(&dir)
@@ -4331,10 +4360,10 @@ fn lint_per_file_graph_lookups_are_o1_not_whole_vault() {
         links: &links,
         blocks_mode: crate::lint::BlockParserMode::Heuristic,
     };
-    let files: Vec<std::path::PathBuf> = crate::index::markdown_files(&vault.docs_dir())
+    let files: Vec<std::path::PathBuf> = crate::index::markdown_files(&vault, &vault.docs_dir())
         .unwrap()
         .into_iter()
-        .chain(crate::index::markdown_files(&vault.issues_dir()).unwrap())
+        .chain(crate::index::markdown_files(&vault, &vault.issues_dir()).unwrap())
         .collect();
     let n = files.len();
     assert!(n >= 10, "the fixture has the seeded docs (got {n})");

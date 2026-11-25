@@ -34,6 +34,7 @@ use crate::edit_ops::SpanOwnership;
 use crate::issue;
 use crate::parse::{self, Document, ParseError};
 use crate::schema::{self, AUTO_FIELDS, DocSchema, FieldKind, SchemaError};
+use crate::storage::StorageTree;
 use crate::target::Target;
 use crate::template::{self, TemplateError};
 use crate::vault::Vault;
@@ -2797,54 +2798,11 @@ fn under_canonical(path: &Path, root: &Path) -> bool {
 }
 
 /// The rejected storage component of a vault-relative path, when it has
-/// one: `.nask/` and `.git/` anywhere, a `templates` component under the
-/// docs root, `docs/.trash` and `issues/.archive`.
+/// one — the shared root-qualified set, never a second copy of it.
 fn rejected_entry_component(vault: &Vault, relative: &str) -> Option<&'static str> {
-    let components: Vec<&str> = relative.split('/').collect();
-    if components.contains(&".nask") {
-        return Some(".nask");
-    }
-    if components.contains(&".git") {
-        return Some(".git");
-    }
-    let docs_prefix = docs_root_prefix(vault);
-    let docs_components: Vec<&str> = docs_prefix
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|component| !component.is_empty())
-        .collect();
-    let issues_prefix = issues_root_prefix(vault);
-    let issues_components: Vec<&str> = issues_prefix
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|component| !component.is_empty())
-        .collect();
-    let under = |prefix: &[&str]| components.len() > prefix.len() && components.starts_with(prefix);
-    if under(&docs_components) && components[docs_components.len()..].contains(&"templates") {
-        return Some("templates");
-    }
-    if under(&docs_components) && components[..=docs_components.len()].contains(&".trash") {
-        return Some(".trash");
-    }
-    if under(&issues_components) && components.contains(&".archive") {
-        return Some(".archive");
-    }
-    None
-}
-
-/// The vault-relative, `/`-separated prefix of the configured issues tree,
-/// trailing `/` included.
-fn issues_root_prefix(vault: &Vault) -> String {
-    let root = vault.issues_dir();
-    let relative = root.strip_prefix(&vault.root).unwrap_or(root.as_path());
-    let trimmed = relative
-        .to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/");
-    let trimmed = trimmed.trim_matches('/');
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    format!("{trimmed}/")
+    let path = vault.root.join(relative);
+    let tree = StorageTree::containing(vault, &path)?;
+    Some(tree.component(vault, &path))
 }
 
 /// Why an entry-creation path failed one of the boundary clauses.
@@ -4621,7 +4579,14 @@ pub fn is_importable_path(vault: &Vault, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(&docs) else {
         return false;
     };
-    if has_ignored_component(relative) {
+    // A file the walk never lists is not importable: a hidden component
+    // and a storage tree are both out, through the same predicates the
+    // content walk uses.
+    if relative
+        .components()
+        .any(|component| crate::walk::is_hidden_entry(Path::new(component.as_os_str())))
+        || crate::storage::is_storage_path(vault, path)
+    {
         return false;
     }
     let Ok(canonical_docs) = fs::canonicalize(&docs) else {
@@ -5088,15 +5053,6 @@ fn has_parent_component(path: &Path) -> bool {
         .any(|component| matches!(component, Component::ParentDir))
 }
 
-fn has_ignored_component(path: &Path) -> bool {
-    path.components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(|name| matches!(name, ".trash" | ".archive" | "templates"))
-    })
-}
-
 /// The docs-tree id namespace: every Markdown file the docs walk yields.
 ///
 /// This is the corpus the import id check reads — a frontmatter id belongs
@@ -5105,8 +5061,9 @@ fn has_ignored_component(path: &Path) -> bool {
 fn doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DocError> {
     // The ONE shared recursive walk with the canonical exclusion rule:
     // hidden entries (`.trash`, `.archive`, dot-directories and
-    // dot-files) and `templates` components are skipped.
-    crate::walk::collect_markdown(&vault.docs_dir()).map_err(|error| DocError::Io(error.into_io()))
+    // dot-files) and the resolver's storage trees are skipped.
+    crate::walk::collect_markdown(vault, &vault.docs_dir())
+        .map_err(|error| DocError::Io(error.into_io()))
 }
 
 /// The listing enumeration: the docs-tree paths plus the resolvable

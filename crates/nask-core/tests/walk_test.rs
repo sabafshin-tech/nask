@@ -4,12 +4,16 @@
 //! Canonical markdown-walk convergence.
 //!
 //! Contract: the graph scan, the index walk, and the doc listing share
-//! ONE exclusion rule — hidden entries (a leading `.`) and a `templates`
-//! path component are never content. The three surfaces must return the
-//! same file set for the same vault, so a file can never be a graph node,
-//! an indexed document, and a listed doc in disagreeing combinations.
-//! The resolver's storage denylist is the authority, so a file the walk
-//! excludes is a file `read` and `edit` refuse: one rule, every surface.
+//! ONE entry predicate. A hidden entry (a leading `.`) is never content,
+//! and a path inside one of the resolver's storage trees (the shared
+//! storage predicate) is skipped — a `templates` directory under the
+//! docs root, `docs/.trash`, `issues/.archive`, and the vault-root
+//! `.nask/`/`.git/` trees. The three surfaces must return the same file
+//! set for the same vault, so a file can never be a graph node, an
+//! indexed document, and a listed doc in disagreeing combinations.
+//! `templates` elsewhere is ordinary path text: an issues-tree
+//! `templates/` directory is content, and a repository-root
+//! `templates/x.md` may be a managed document.
 #![expect(
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"
@@ -45,23 +49,32 @@ const DOC_TEMPLATE: &str = "---\nid: \"NASK-doc001\"\ntype: \"doc\"\ntitle: \"D\
 
 const ISSUE_TEMPLATE: &str = "---\nid: \"NASK-ab12cd\"\ntitle: \"T\"\ntype: \"task\"\nstatus: open\npriority: PriorityUnassigned\ncreated_at: \"2026-09-14T00:00:00Z\"\nupdated_at: \"2026-09-14T00:00:00Z\"\n---\n\n# T\n\nZebra issue body.\n";
 
+const ISSUES_TEMPLATES_FILE: &str = "---\nid: \"NASK-it0001\"\ntitle: \"IT\"\ntype: \"task\"\nstatus: open\npriority: PriorityUnassigned\ncreated_at: \"2026-09-14T00:00:00Z\"\nupdated_at: \"2026-09-14T00:00:00Z\"\n---\n\n# IT\n\nZebra issue body.\n";
+
 /// The exclusion cases plus a visible control, all asserted consistent:
-/// `docs/templates/t.md` (excluded — the resolver refuses the tree),
+/// `docs/templates/t.md` (excluded — storage under the docs root),
 /// `docs/.hidden/h.md` (excluded), `docs/.archive/a.md` (excluded), the
 /// hidden dot-file `docs/.draft.md` (excluded), `docs/plain.md`
-/// (included), and a valid issue file.
+/// (included), a valid issue file, and `issues/templates/it.md` — a
+/// `templates` directory outside the docs root, which is ordinary content.
 fn build_walk_vault(dir: &Path) -> Vault {
     let vault = Vault::init(dir, "NASK").expect("init vault");
     fs::create_dir_all(dir.join("docs/templates")).unwrap();
     fs::create_dir_all(dir.join("docs/.hidden")).unwrap();
     fs::create_dir_all(dir.join("docs/.archive")).unwrap();
     fs::create_dir_all(dir.join("issues/open")).unwrap();
+    fs::create_dir_all(dir.join("issues/templates")).unwrap();
     fs::write(dir.join("docs/plain.md"), DOC_TEMPLATE).unwrap();
     fs::write(dir.join("docs/templates/t.md"), DOC_TEMPLATE).unwrap();
     fs::write(dir.join("docs/.hidden/h.md"), DOC_TEMPLATE).unwrap();
     fs::write(dir.join("docs/.archive/a.md"), DOC_TEMPLATE).unwrap();
     fs::write(dir.join("docs/.draft.md"), DOC_TEMPLATE).unwrap();
     fs::write(dir.join("issues/open/NASK-ab12cd-t.md"), ISSUE_TEMPLATE).unwrap();
+    fs::write(
+        dir.join("issues/templates/NASK-it0001-it.md"),
+        ISSUES_TEMPLATES_FILE,
+    )
+    .unwrap();
     vault
 }
 
@@ -85,7 +98,7 @@ fn graph_keys(vault: &Vault, prefix: &str) -> BTreeSet<String> {
 
 /// The vault-relative keys of the index walk for one root directory.
 fn index_keys(vault: &Vault, dir: &Path) -> BTreeSet<String> {
-    index::markdown_files(dir)
+    index::markdown_files(vault, dir)
         .expect("index walk")
         .into_iter()
         .map(|path| relative(vault, &path))
@@ -115,11 +128,15 @@ fn canonical_docs() -> BTreeSet<String> {
     ["docs/plain.md".to_string()].into_iter().collect()
 }
 
-/// The canonical issues set: every visible `.md` under the issues tree.
+/// The canonical issues set: every visible `.md` under the issues tree,
+/// a `templates/` directory outside the docs root included.
 fn canonical_issues() -> BTreeSet<String> {
-    ["issues/open/NASK-ab12cd-t.md".to_string()]
-        .into_iter()
-        .collect()
+    [
+        "issues/open/NASK-ab12cd-t.md".to_string(),
+        "issues/templates/NASK-it0001-it.md".to_string(),
+    ]
+    .into_iter()
+    .collect()
 }
 
 #[test]
@@ -188,7 +205,7 @@ fn shared_walk_keeps_sorted_surface_order() {
     let dir = temp_dir("order");
     let vault = build_walk_vault(&dir);
 
-    let index_paths: Vec<String> = index::markdown_files(&vault.docs_dir())
+    let index_paths: Vec<String> = index::markdown_files(&vault, &vault.docs_dir())
         .expect("index walk")
         .iter()
         .map(|path| relative(&vault, path))
@@ -208,12 +225,12 @@ fn shared_walk_keeps_sorted_surface_order() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The rule the walk and the resolver share: the excluded template file
-/// is exactly the path `read`/`edit` refuse, and the graph holds no node
-/// for it — the failure the earlier premature inclusion created.
+/// The templates rule is root-qualified: a `templates` directory under the
+/// docs root is storage on every surface, while the same directory under
+/// the issues root is ordinary content — listed, indexed and served.
 #[test]
-fn the_excluded_template_is_the_path_read_refuses() {
-    let dir = temp_dir("templates-refused");
+fn the_templates_rule_is_root_qualified() {
+    let dir = temp_dir("templates-root-qualified");
     let vault = build_walk_vault(&dir);
 
     let refused = target::resolve(&vault, "docs/templates/t.md").unwrap_err();
@@ -221,39 +238,63 @@ fn the_excluded_template_is_the_path_read_refuses() {
         refused.to_string().contains("templates"),
         "the resolver names the storage component: {refused}"
     );
+    assert!(
+        target::resolve(&vault, "issues/templates/NASK-it0001-it.md").is_ok(),
+        "the issues tree's templates directory is ordinary path text"
+    );
 
     let graph = build_vault_graph(&vault).unwrap();
-    assert!(
-        !graph
-            .nodes()
-            .iter()
-            .any(|node| node.path.contains("templates")),
-        "no template file is a graph node: {:?}",
-        graph
-            .nodes()
-            .iter()
-            .map(|node| &node.path)
-            .collect::<Vec<_>>()
-    );
-    let listing = doc::list_docs(&vault, None).unwrap();
-    let listed: Vec<&Path> = listing
-        .docs
+    let nodes: Vec<&str> = graph
+        .nodes()
         .iter()
-        .map(|entry| entry.path.as_path())
-        .chain(listing.unimported.iter().map(|entry| entry.path.as_path()))
-        .chain(listing.errors.iter().map(|(path, _)| path.as_path()))
+        .map(|node| node.path.as_str())
         .collect();
     assert!(
-        listed
+        !nodes.iter().any(|path| path.starts_with("docs/templates/")),
+        "no docs-tree template file is a graph node: {nodes:?}"
+    );
+    assert!(
+        nodes.contains(&"issues/templates/NASK-it0001-it.md"),
+        "the issues-tree template file is a graph node: {nodes:?}"
+    );
+
+    let listing = doc::list_docs(&vault, None).unwrap();
+    let listed: Vec<String> = listing
+        .docs
+        .iter()
+        .map(|entry| relative(&vault, &entry.path))
+        .chain(
+            listing
+                .unimported
+                .iter()
+                .map(|entry| relative(&vault, &entry.path)),
+        )
+        .chain(
+            listing
+                .errors
+                .iter()
+                .map(|(path, _)| relative(&vault, path)),
+        )
+        .collect();
+    assert!(
+        !listed
             .iter()
-            .all(|path| !relative(&vault, path).contains("templates")),
-        "the listing serves no template file: {listed:?}"
+            .any(|path| path.starts_with("docs/templates/")),
+        "the listing serves no docs-tree template file: {listed:?}"
+    );
+
+    // The issues listing reads the same walk, so the issues-tree template
+    // file is a live issue row.
+    let issues = nask_core::issue::list_issues(&vault).expect("issue listing");
+    assert!(
+        issues.iter().any(|issue| issue.id == "NASK-it0001"),
+        "the issues listing serves the issues-tree template file: {issues:?}"
     );
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The register's membership rule follows the resolver's storage denylist:
-/// a hand-written key naming a file inside a storage tree declares an entry
+/// The register's membership rule follows the resolver's storage set: a
+/// hand-written key naming a file inside a storage tree declares an entry
 /// the resolver refuses, so it may join no surface either — the listing,
 /// the index and the graph stay blind to a file `read` and `edit` reject.
 #[test]
@@ -261,19 +302,19 @@ fn a_register_key_inside_a_storage_tree_joins_no_surface() {
     let dir = temp_dir("register-storage-key");
     let vault = Vault::init(&dir, "NASK").expect("init vault");
     fs::create_dir_all(dir.join("docs")).unwrap();
-    fs::create_dir_all(dir.join("templates")).unwrap();
-    fs::write(dir.join("templates/x.md"), "# Root template\n\nzebra\n").unwrap();
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    fs::write(dir.join(".git/x.md"), "# Git internals\n\nzebra\n").unwrap();
     let config_path = dir.join(".nask/nask.yaml");
     let mut config = fs::read_to_string(&config_path).unwrap();
     if !config.ends_with('\n') {
         config.push('\n');
     }
-    config.push_str("managed_paths:\n  templates/x.md: raw\n");
+    config.push_str("managed_paths:\n  .git/x.md: raw\n");
     fs::write(&config_path, config).unwrap();
 
     assert!(
-        target::resolve(&vault, "templates/x.md").is_err(),
-        "the resolver refuses a storage-tree path outright"
+        target::resolve(&vault, ".git/x.md").is_err(),
+        "the resolver refuses a vault-internals path outright"
     );
     assert!(
         doc_keys(&vault).is_empty(),
@@ -298,8 +339,97 @@ fn a_register_key_inside_a_storage_tree_joins_no_surface() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// `templates` is storage only under the docs root: a repository-root
+/// `templates/x.md` is ordinary path text, so a register key naming it is a
+/// served document on every surface — and `.github/` stays registerable
+/// while `.git/` does not.
 #[test]
-fn index_build_skips_templates_and_hidden_entries() {
+fn a_root_templates_register_key_is_served() {
+    let dir = temp_dir("register-root-templates");
+    let vault = Vault::init(&dir, "NASK").expect("init vault");
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::create_dir_all(dir.join("templates")).unwrap();
+    fs::create_dir_all(dir.join(".github")).unwrap();
+    fs::write(
+        dir.join("templates/x.md"),
+        "# Root template\n\nzebra prose\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".github/PULL_REQUEST_TEMPLATE.md"),
+        "# Pull requests\n\nnarwhal prose\n",
+    )
+    .unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(
+        "managed_paths:\n  templates/x.md: raw\n  .github/PULL_REQUEST_TEMPLATE.md: raw\n",
+    );
+    fs::write(&config_path, config).unwrap();
+
+    assert!(
+        target::resolve(&vault, "templates/x.md").is_ok(),
+        "a repository-root templates file is ordinary path text"
+    );
+    let listing = doc::list_docs(&vault, None).unwrap();
+    let listed: BTreeSet<String> = listing
+        .docs
+        .iter()
+        .map(|entry| relative(&vault, &entry.path))
+        .collect();
+    assert_eq!(
+        listed,
+        BTreeSet::from([
+            ".github/PULL_REQUEST_TEMPLATE.md".to_string(),
+            "templates/x.md".to_string(),
+        ]),
+        "both register entries are served as docs"
+    );
+
+    index::build(&vault).expect("index build");
+    let index = index::Index::open(&vault).expect("open").expect("built");
+    let zebra: BTreeSet<String> = index
+        .search("zebra", None, None, 20)
+        .expect("search")
+        .iter()
+        .map(|hit| hit.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        zebra,
+        BTreeSet::from(["templates/x.md".to_string()]),
+        "the root templates file is indexed"
+    );
+    let narwhal: BTreeSet<String> = index
+        .search("narwhal", None, None, 20)
+        .expect("search")
+        .iter()
+        .map(|hit| hit.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        narwhal,
+        BTreeSet::from([".github/PULL_REQUEST_TEMPLATE.md".to_string()]),
+        ".github stays registerable"
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let nodes: BTreeSet<&str> = graph
+        .nodes()
+        .iter()
+        .map(|node| node.path.as_str())
+        .collect();
+    assert_eq!(
+        nodes,
+        BTreeSet::from(["templates/x.md", ".github/PULL_REQUEST_TEMPLATE.md"]),
+        "both entries are graph nodes"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn index_build_skips_storage_and_hidden_entries() {
     let dir = temp_dir("index-build");
     let vault = build_walk_vault(&dir);
     index::build(&vault).expect("index build");
@@ -312,8 +442,12 @@ fn index_build_skips_templates_and_hidden_entries() {
 
     assert!(paths.contains("docs/plain.md"), "control hit: {paths:?}");
     assert!(
-        !paths.iter().any(|path| path.contains("templates")),
-        "no template file is indexed: {paths:?}"
+        !paths.iter().any(|path| path.starts_with("docs/templates/")),
+        "no docs-tree template file is indexed: {paths:?}"
+    );
+    assert!(
+        paths.contains("issues/templates/NASK-it0001-it.md"),
+        "the issues-tree template file is indexed: {paths:?}"
     );
     assert!(
         !paths.iter().any(|path| path.contains(".hidden")),

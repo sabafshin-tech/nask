@@ -594,7 +594,9 @@ fn archive_log_is_a_single_snapshot_entry() {
     index::build(&vault).unwrap();
     assert!(!index::needs_rebuild(&vault));
 
-    let md_count = index::markdown_files(&vault.issues_dir()).unwrap().len();
+    let md_count = index::markdown_files(&vault, &vault.issues_dir())
+        .unwrap()
+        .len();
     let entries = index::snapshot_file_count(&vault).expect("snapshot recorded");
     assert_eq!(
         entries,
@@ -1829,7 +1831,9 @@ fn index_fingerprint_moves_when_a_segment_appears_or_is_touched() {
     let vault = init_vault("snapshot-archive-segment");
     let id = create_and_close(&vault, "Segmented zebra", "zebra body");
     index::build(&vault).unwrap();
-    let md_count = index::markdown_files(&vault.issues_dir()).unwrap().len();
+    let md_count = index::markdown_files(&vault, &vault.issues_dir())
+        .unwrap()
+        .len();
     assert!(!index::needs_rebuild(&vault));
     assert_eq!(
         index::snapshot_file_count(&vault).unwrap(),

@@ -1937,10 +1937,13 @@ fn cmd_vault_info() -> anyhow::Result<()> {
     let index_stale = freshness != reindex::IndexFreshness::Fresh;
     let index_hint = reindex::reindex_hint(freshness).map(str::to_string);
     println!("root: {}", vault.root.display());
-    println!("docs: {}", index::markdown_files(&vault.docs_dir())?.len());
+    println!(
+        "docs: {}",
+        index::markdown_files(&vault, &vault.docs_dir())?.len()
+    );
     println!(
         "issues: {}",
-        index::markdown_files(&vault.issues_dir())?.len()
+        index::markdown_files(&vault, &vault.issues_dir())?.len()
     );
     println!(
         "blocks_mode: {}",

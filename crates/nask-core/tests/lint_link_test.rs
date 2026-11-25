@@ -79,10 +79,10 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         blocks_mode: BlockParserMode::Heuristic,
     };
     let mut reports = Vec::new();
-    for path in nask_core::index::markdown_files(&vault.docs_dir()).expect("docs") {
+    for path in nask_core::index::markdown_files(vault, &vault.docs_dir()).expect("docs") {
         reports.push(lint_file(&input, &path).expect("lint doc"));
     }
-    for path in nask_core::index::markdown_files(&vault.issues_dir()).expect("issues") {
+    for path in nask_core::index::markdown_files(vault, &vault.issues_dir()).expect("issues") {
         reports.push(lint_file(&input, &path).expect("lint issue"));
     }
     reports
@@ -819,10 +819,33 @@ fn a_shared_stem_between_the_docs_tree_and_the_register_is_a_loud_ambiguity() {
         message.contains("README, docs/guides/README"),
         "the report names both candidates: {message}"
     );
+    assert!(
+        message.contains("none is bound"),
+        "an ambiguous stem binds nothing, and the report says so: {message}"
+    );
     let markdown = source_findings(&vault, "MARKDOWN-LINK");
     assert!(
         markdown.is_empty(),
         "a path-shaped markdown link is unaffected by the stem collision: {markdown:?}"
+    );
+
+    // The graph and the lint agree on the pair: the ambiguous wikilink is
+    // unbound in the dangling relation, and the ambiguity rule names both
+    // candidates.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .dangling_links("docs/research/tooling/source.md")
+            .contains(&"README".to_string()),
+        "the unbound wikilink is dangling: {:?}",
+        graph.dangling_links("docs/research/tooling/source.md")
+    );
+    let wikilink = source_findings(&vault, "WIKILINK");
+    assert!(
+        wikilink
+            .iter()
+            .any(|finding| finding.message.contains("[[README]]")),
+        "the wikilink rule reports the unbound target: {wikilink:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

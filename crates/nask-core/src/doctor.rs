@@ -390,7 +390,7 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     // the content roots, and the register's own area reports the entry
     // without ever writing the file.
     all_docs.retain(|path| !registered_file(vault, path));
-    let mut issue_paths = index::markdown_files(&vault.issues_dir())?;
+    let mut issue_paths = index::markdown_files(vault, &vault.issues_dir())?;
     issue_paths.retain(|path| !registered_file(vault, path));
     if full {
         b.push_info(
@@ -1119,7 +1119,7 @@ fn layout_check(
             // see live paths.
             all_docs.clear();
             all_docs.extend(doctor_doc_paths(vault)?);
-            all_docs.extend(index::markdown_files(&vault.issues_dir())?);
+            all_docs.extend(index::markdown_files(vault, &vault.issues_dir())?);
         }
     }
     let repaired = b.fix() && !b.dry_run();
@@ -2544,7 +2544,7 @@ fn updated_history_check(
     // `all_docs`, which in a `--fix` run also carries issue files after
     // a layout migration. Archived records are JSONL, not markdown: the
     // walk never reaches them.
-    let issue_paths = index::markdown_files(&vault.issues_dir())?;
+    let issue_paths = index::markdown_files(vault, &vault.issues_dir())?;
     for path in &issue_paths {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
@@ -3192,5 +3192,5 @@ fn refuse_registered_repair(vault: &Vault, path: &Path) -> Result<(), DoctorErro
 /// already excludes a `templates` component, so doctor's docs scan and fix
 /// scope derive from the same rule every other surface uses.
 fn doctor_doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DoctorError> {
-    Ok(index::markdown_files(&vault.docs_dir())?)
+    Ok(index::markdown_files(vault, &vault.docs_dir())?)
 }

@@ -56,10 +56,10 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         blocks_mode: BlockParserMode::Heuristic,
     };
     let mut reports = Vec::new();
-    for path in nask_core::index::markdown_files(&vault.docs_dir()).expect("docs") {
+    for path in nask_core::index::markdown_files(vault, &vault.docs_dir()).expect("docs") {
         reports.push(lint_file(&input, &path).expect("lint doc"));
     }
-    for path in nask_core::index::markdown_files(&vault.issues_dir()).expect("issues") {
+    for path in nask_core::index::markdown_files(vault, &vault.issues_dir()).expect("issues") {
         reports.push(lint_file(&input, &path).expect("lint issue"));
     }
     reports
@@ -607,8 +607,8 @@ fn ambiguous_wikilink_fires_when_stem_matches_multiple_docs() {
         finding.message
     );
     assert!(
-        finding.message.contains("docs/arch/decisions resolved"),
-        "must name which candidate resolves (path-sorted first): {}",
+        finding.message.contains("none is bound"),
+        "an ambiguous stem binds nothing, and the report says so: {}",
         finding.message
     );
     fs::remove_dir_all(&vault.root).ok();

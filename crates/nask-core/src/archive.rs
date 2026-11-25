@@ -4082,7 +4082,7 @@ fn at_or_before(stamp: &str, bound: chrono::DateTime<chrono::Utc>) -> bool {
 /// for shadow detection without a per-id directory walk.
 fn live_issue_stems(vault: &Vault) -> Result<std::collections::BTreeSet<String>, ArchiveError> {
     let mut stems = std::collections::BTreeSet::new();
-    for path in crate::index::markdown_files(&vault.issues_dir())? {
+    for path in crate::index::markdown_files(vault, &vault.issues_dir())? {
         if let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) {
             let _ = stems.insert(stem.to_string());
         }

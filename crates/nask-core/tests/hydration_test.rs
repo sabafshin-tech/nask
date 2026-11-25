@@ -43,7 +43,7 @@ fn create_and_close(vault: &Vault, title: &str) -> nask_core::issue::Issue {
 
 /// Every markdown issue file under `issues/` (archive records excluded).
 fn markdown_issue_files(vault: &Vault) -> Vec<std::path::PathBuf> {
-    nask_core::index::markdown_files(&vault.issues_dir()).unwrap()
+    nask_core::index::markdown_files(vault, &vault.issues_dir()).unwrap()
 }
 
 // ---------------------------------------------------------------------------

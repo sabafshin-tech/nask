@@ -212,8 +212,8 @@ fn read_issue_on_disk(vault: &Vault, id: &str) -> Result<issue::Issue, crate::to
 /// List all issues under `issues/`, sorted by path.
 fn list_issues_on_disk(vault: &Vault) -> Result<Vec<issue::Issue>, crate::tools::ToolError> {
     let mut issues = Vec::new();
-    for path in
-        index::markdown_files(&vault.issues_dir()).map_err(crate::tools::ToolError::rejection)?
+    for path in index::markdown_files(vault, &vault.issues_dir())
+        .map_err(crate::tools::ToolError::rejection)?
     {
         let text = fs::read_to_string(&path).map_err(crate::tools::ToolError::rejection)?;
         let parsed = issue::parse_issue(&path.display().to_string(), &text)

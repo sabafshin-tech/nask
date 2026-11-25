@@ -634,7 +634,7 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
     // Live issue ids: archived records for ids that still
     // have a markdown file are stale — the live file wins.
     let mut live_issue_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for path in markdown_files(&vault.docs_dir())? {
+    for path in markdown_files(vault, &vault.docs_dir())? {
         match Document::parse_file(&path) {
             Ok(document) => {
                 writer.add_document(index_document(
@@ -648,7 +648,7 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
             Err(error) => report.skipped.push((path, error.to_string())),
         }
     }
-    for path in markdown_files(&vault.issues_dir())? {
+    for path in markdown_files(vault, &vault.issues_dir())? {
         match Document::parse_file(&path) {
             // Issue files always index as doc_type `issue`: their
             // frontmatter `type` is the *issue type* (task, bug, ...),
@@ -879,7 +879,7 @@ fn source_fingerprint(
 ) -> Option<SourceSnapshot> {
     let mut dirs = Vec::with_capacity(2);
     for dir in [vault.docs_dir(), vault.issues_dir()] {
-        dirs.push(dir_fingerprint(&dir, &vault.root)?);
+        dirs.push(dir_fingerprint(vault, &dir)?);
     }
     dirs.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -955,13 +955,17 @@ fn source_fingerprint(
 ///
 /// The canonical content-walk exclusion
 /// ([`crate::walk::excludes_markdown_entry`]) — same rule as
-/// [`markdown_files`]: hidden entries and `templates` components are
+/// [`markdown_files`]: hidden entries and the resolver's storage trees are
 /// skipped. A missing directory fingerprints as zeros so creating or
 /// removing the whole tree is still detected. File type comes from the
 /// readdir entry (no syscall on Linux); mtime and size come from ONE
 /// `metadata` per file; directories get one `metadata` each.
-fn dir_fingerprint(dir: &Path, root: &Path) -> Option<DirFingerprint> {
-    let path = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
+fn dir_fingerprint(vault: &Vault, dir: &Path) -> Option<DirFingerprint> {
+    let path = dir
+        .strip_prefix(&vault.root)
+        .unwrap_or(dir)
+        .display()
+        .to_string();
     if !dir.is_dir() {
         return Some(DirFingerprint {
             path,
@@ -987,7 +991,7 @@ fn dir_fingerprint(dir: &Path, root: &Path) -> Option<DirFingerprint> {
         for entry in entries {
             let entry = entry.ok()?;
             let file_type = entry.file_type().ok()?;
-            if crate::walk::excludes_markdown_entry(&entry.path()) {
+            if crate::walk::excludes_markdown_entry(vault, &entry.path()) {
                 continue;
             }
             if file_type.is_dir() {
@@ -1071,17 +1075,17 @@ fn read_snapshot(vault: &Vault) -> Option<SourceSnapshot> {
 /// directories yield an empty list), path-sorted. Delegates to the ONE
 /// shared recursive walk (`crate::walk::collect_markdown`), whose
 /// canonical exclusion rule skips hidden entries — `docs/.trash/`,
-/// `issues/.archive/`, and every other dot-directory — and every
-/// `templates` component.
+/// `issues/.archive/`, and every other dot-directory — and the resolver's
+/// storage trees (`vault` supplies the roots they are qualified against).
 /// The archive holds JSONL records, not markdown.
 ///
 /// # Errors
 ///
 /// [`IndexError::Io`] on filesystem errors (the shared walk's error is
 /// mapped into the index error type here).
-pub fn markdown_files(dir: &Path) -> Result<Vec<PathBuf>, IndexError> {
-    let mut out =
-        crate::walk::collect_markdown(dir).map_err(|error| IndexError::Io(error.into_io()))?;
+pub fn markdown_files(vault: &Vault, dir: &Path) -> Result<Vec<PathBuf>, IndexError> {
+    let mut out = crate::walk::collect_markdown(vault, dir)
+        .map_err(|error| IndexError::Io(error.into_io()))?;
     out.sort();
     Ok(out)
 }

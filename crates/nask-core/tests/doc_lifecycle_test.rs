@@ -2766,7 +2766,7 @@ fn doc_create_break_bearing_field_key_round_trips() {
     // readable file and the key reads back byte-identically — instead of
     // leaving an unparseable file behind while the call errors.
     let vault = init_vault("field-break-key");
-    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let docs_before = nask_core::index::markdown_files(&vault, &vault.docs_dir()).unwrap();
     let key = "a\u{2028}b".to_string();
     let doc = doc::create_doc_with_fields(
         &vault,
@@ -2827,7 +2827,7 @@ fn doc_create_break_bearing_field_key_round_trips() {
         "the nested escaped key reads back byte-identically"
     );
     assert_eq!(
-        nask_core::index::markdown_files(&vault.docs_dir())
+        nask_core::index::markdown_files(&vault, &vault.docs_dir())
             .unwrap()
             .len(),
         docs_before.len() + 2,
@@ -2842,7 +2842,7 @@ fn doc_create_unparseable_render_is_refused_with_zero_bytes() {
     // serialises to a mangled entry — must be refused BEFORE any byte
     // lands: never write the unparseable file and report afterwards.
     let vault = init_vault("field-refused-render");
-    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let docs_before = nask_core::index::markdown_files(&vault, &vault.docs_dir()).unwrap();
     let complex = serde_yaml::from_str::<Value>("? [a, b]\n: v").unwrap();
     let err = doc::create_doc_with_fields(
         &vault,
@@ -2854,7 +2854,7 @@ fn doc_create_unparseable_render_is_refused_with_zero_bytes() {
     )
     .expect_err("a render that cannot parse is refused");
     assert_eq!(
-        nask_core::index::markdown_files(&vault.docs_dir()).unwrap(),
+        nask_core::index::markdown_files(&vault, &vault.docs_dir()).unwrap(),
         docs_before,
         "zero bytes: a refused create leaves the docs tree unchanged"
     );
@@ -2887,7 +2887,7 @@ fn doc_create_lossy_render_is_refused_with_zero_bytes() {
     // render must re-parse to that exact mapping (the equality contract
     // the frontmatter mutators already enforce on their rewrite paths).
     let vault = init_vault("field-refused-lossy");
-    let docs_before = nask_core::index::markdown_files(&vault.docs_dir()).unwrap();
+    let docs_before = nask_core::index::markdown_files(&vault, &vault.docs_dir()).unwrap();
     let mut complex = Mapping::new();
     complex.insert(
         Value::Sequence(vec![
@@ -2907,7 +2907,7 @@ fn doc_create_lossy_render_is_refused_with_zero_bytes() {
     )
     .expect_err("a parseable-but-lossy render is refused");
     assert_eq!(
-        nask_core::index::markdown_files(&vault.docs_dir()).unwrap(),
+        nask_core::index::markdown_files(&vault, &vault.docs_dir()).unwrap(),
         docs_before,
         "zero bytes: a refused create leaves the docs tree unchanged"
     );
@@ -4025,6 +4025,94 @@ fn rename_preserves_an_unmanaged_inbound_files_bytes() {
         fs::read_to_string(&foreign).unwrap(),
         "---\ntitle: Foreign tool metadata\n---\n\n# Foreign\n\n[Target](../target-renamed-again.md)\n",
         "a foreign frontmatter block must survive byte-for-byte"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered file is a graph node, so it can be the source of an
+/// inbound rewrite for the first time in this band. The rewrite must touch
+/// exactly the URI bytes: no managed frontmatter, no History block, and a
+/// stale frontmatter block survives verbatim — the file is the user's.
+#[test]
+fn a_rename_rewrites_only_the_uri_in_a_registered_inbound_file() {
+    let vault = init_vault("rename-registered-inbound");
+    let target =
+        doc::create_doc(&vault, "doc", "Target Doc", Some("# Target Doc\n\nbody\n")).unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(
+        &readme,
+        "---\ntitle: Repository front door\nmaintainer: someone\n---\n\n\
+         # Front door\n\nSee [the doc](./docs/target-doc.md) and [web](https://example.com).\n\n\
+         - keep me\n",
+    )
+    .unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let before = fs::read_to_string(&readme).unwrap();
+
+    doc::doc_rename_checked(
+        &vault,
+        &target.path.display().to_string(),
+        "target-renamed",
+        &file_version(&target.path),
+    )
+    .expect("rename must succeed");
+
+    let after = fs::read_to_string(&readme).unwrap();
+    assert_eq!(
+        after,
+        before.replace("./docs/target-doc.md", "./docs/target-renamed.md"),
+        "only the URI bytes of the registered file may change"
+    );
+    assert!(
+        after.starts_with("---\ntitle: Repository front door\nmaintainer: someone\n---\n"),
+        "the frontmatter block survives byte-for-byte: {after}"
+    );
+    assert!(
+        !after.contains("updated:") && !after.contains("<details>"),
+        "no managed frontmatter or History block may be injected: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An ambiguous wikilink binds nothing, so a rename of either candidate
+/// never rewrites it: the guess the graph used to make is not committed to
+/// disk.
+#[test]
+fn a_rename_does_not_rewrite_an_ambiguous_wikilink() {
+    let vault = init_vault("rename-ambiguous-wikilink");
+    let guides = vault.docs_dir().join("guides/README.md");
+    fs::create_dir_all(guides.parent().unwrap()).unwrap();
+    fs::write(
+        &guides,
+        "---\nid: NASK-guide01\ntype: doc\ntitle: Guides readme\n---\n\n# Guides readme\n",
+    )
+    .unwrap();
+    // The registered file sorts AFTER the docs-tree one, so a first-match
+    // stem bind would pick the docs file and rewrite on its rename.
+    let registered = vault.root.join("zzz/README.md");
+    fs::create_dir_all(registered.parent().unwrap()).unwrap();
+    fs::write(&registered, "# Registered readme\n").unwrap();
+    register_raw_keys(&vault, &["zzz/README.md"]);
+    let linker = vault.docs_dir().join("b.md");
+    fs::write(
+        &linker,
+        "---\nid: NASK-b00001\ntype: doc\ntitle: B\n---\n\n# B\n\nSee [[README]].\n",
+    )
+    .unwrap();
+    let before = fs::read_to_string(&linker).unwrap();
+
+    doc::doc_rename_checked(
+        &vault,
+        &guides.display().to_string(),
+        "guides-home",
+        &file_version(&guides),
+    )
+    .expect("rename must succeed");
+
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        before,
+        "an ambiguous wikilink must never be rewritten"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -6375,4 +6463,60 @@ fn vault_relative(vault: &Vault, path: &std::path::Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// Entry creation derives its storage refusal from the same root-qualified
+/// set the resolver and the walks use: a repository-root `templates/x.md`
+/// is a registrable document, an `issues/templates/` file routes as an
+/// issue, and the docs-root `templates/` tree and the two internal trees
+/// stay refused. No register key is silently inert.
+#[test]
+fn an_entry_route_refuses_exactly_the_root_qualified_storage_set() {
+    let vault = init_vault("entry-storage-set");
+    write_tree_file(&vault.root, "templates/x.md", "# Root template\n");
+    write_tree_file(&vault.root, "issues/templates/it.md", "# Issue template\n");
+    write_tree_file(&vault.docs_dir(), "templates/tpl.md", "# Docs template\n");
+    write_tree_file(&vault.root, ".nask/note.md", "# Internal\n");
+    write_tree_file(&vault.root, ".git/note.md", "# Internal\n");
+    write_tree_file(
+        &vault.issues_dir(),
+        "project/.archive/note.md",
+        "# Internal\n",
+    );
+
+    let registered = doc::resolve_import(&vault, "./templates/x.md")
+        .unwrap_or_else(|error| panic!("a root templates file is registrable: {error}"));
+    assert_eq!(registered.route, doc::ImportRoute::Register);
+
+    // The internal trees are root-qualified: a same-named directory further
+    // down the tree is ordinary path text.
+    write_tree_file(&vault.root, "foo/.nask/y.md", "# Nested internal\n");
+    let nested = doc::resolve_import(&vault, "./foo/.nask/y.md")
+        .unwrap_or_else(|error| panic!("a nested internals directory is content: {error}"));
+    assert_eq!(nested.route, doc::ImportRoute::Register);
+
+    let error = doc::resolve_import(&vault, "issues/templates/it.md")
+        .err()
+        .unwrap_or_else(|| panic!("an issues templates file is an issue record, not an entry"));
+    assert!(
+        error.to_string().contains("issues tree"),
+        "the refusal is the issues-tree clause, never the storage clause: {error}"
+    );
+
+    for (input, component) in [
+        ("./docs/templates/tpl.md", "templates"),
+        ("./.nask/note.md", ".nask"),
+        ("./.git/note.md", ".git"),
+        ("./issues/project/.archive/note.md", ".archive"),
+    ] {
+        let error = doc::resolve_import(&vault, input)
+            .err()
+            .unwrap_or_else(|| panic!("{input} must be refused"));
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("`{component}`")),
+            "{input} must name the storage component: {message}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
 }
