@@ -28259,3 +28259,239 @@ fn a_degraded_collision_report_still_registers_the_entry() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// `doc create --path`: one destination parameter, the two storage routes.
+// ---------------------------------------------------------------------------
+
+/// Init a vault in `dir` with the standard `nask init`.
+fn init_vault_cli(dir: &std::path::Path) {
+    let init = nask().current_dir(dir).arg("init").output().unwrap();
+    assert!(
+        init.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+}
+
+#[test]
+fn doc_create_path_registers_a_root_file_and_reports_the_route() {
+    let dir = temp_dir("create-path-root");
+    init_vault_cli(&dir);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Agent guide",
+            "--path",
+            "AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("AGENTS.md"),
+        "the created path is printed: {stdout}"
+    );
+    assert!(
+        stdout.contains("route: register") && stdout.contains("type: raw"),
+        "the register route and declared type are reported: {stdout}"
+    );
+    let text = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+    assert_eq!(text, "# Agent guide\n");
+    assert!(
+        !text.starts_with("---"),
+        "no frontmatter is written in place"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("managed_paths") && config.contains("AGENTS.md: raw"),
+        "the register records the path: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_path_inside_the_docs_tree_keeps_the_frontmatter_route() {
+    let dir = temp_dir("create-path-docs");
+    init_vault_cli(&dir);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Plan",
+            "--path",
+            "docs/guides/PLAN.md",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("route: register"),
+        "a docs-tree destination is the frontmatter route: {stdout}"
+    );
+    let text = fs::read_to_string(dir.join("docs/guides/PLAN.md")).unwrap();
+    assert!(text.starts_with("---\n"), "frontmatter route: {text}");
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        !config.contains("managed_paths"),
+        "no register entry is made: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_path_directory_leg_derives_the_file_name_from_the_title() {
+    let dir = temp_dir("create-path-dir");
+    init_vault_cli(&dir);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc", "create", "--type", "raw", "--title", "Roadmap", "--path", "notes/",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("notes/roadmap.md")).unwrap(),
+        "# Roadmap\n"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_path_refuses_a_value_that_names_neither_a_file_nor_a_directory() {
+    let dir = temp_dir("create-path-grammar");
+    init_vault_cli(&dir);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Plan",
+            "--path",
+            "notes/PLAN",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2), "a grammar error is exit 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("`.md`") && stderr.contains("`/`"),
+        "the grammar refusal names both spellings: {stderr}"
+    );
+    assert!(
+        !dir.join("notes").exists(),
+        "a refused create writes nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_path_refuses_an_existing_destination() {
+    let dir = temp_dir("create-path-exists");
+    init_vault_cli(&dir);
+    fs::write(dir.join("AGENTS.md"), "# Authored\n").unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Agent guide",
+            "--path",
+            "AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already exists"),
+        "the Exists refusal: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        "# Authored\n"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_path_refuses_the_issues_tree() {
+    let dir = temp_dir("create-path-issues");
+    init_vault_cli(&dir);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Note",
+            "--path",
+            "issues/note.md",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("issues tree"),
+        "the issues-tree clause: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!dir.join("issues/note.md").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_create_help_lists_the_path_destination() {
+    let out = nask().args(["doc", "create", "--help"]).output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("--path"), "{text}");
+    assert!(
+        text.contains(".md") && text.contains('/'),
+        "the help states the destination grammar: {text}"
+    );
+}

@@ -813,12 +813,14 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             title,
             category,
             body_file,
+            path,
             field,
         } => cmd_doc_create(
             &doc_type,
             &title,
             category.as_deref(),
             body_file.as_deref(),
+            path.as_deref(),
             &field,
         ),
         DocCommands::Show { params, json } => {
@@ -2433,6 +2435,7 @@ fn cmd_doc_create(
     title: &str,
     category: Option<&str>,
     body_file: Option<&str>,
+    destination: Option<&str>,
     fields: &[String],
 ) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
@@ -2446,15 +2449,18 @@ fn cmd_doc_create(
         Some(path) => Some(read_body_file(path)?),
     };
     let fields = parse_field_args(fields)?;
-    let doc = match doc::create_doc_with_fields(
+    let annotations = tool_annotations_for_cli();
+    let created = match doc::create_doc_with_destination(
         &vault,
         doc_type,
         title,
         body_override.as_deref(),
         category,
         &fields,
+        destination,
+        &annotations,
     ) {
-        Ok(doc) => doc,
+        Ok(created) => created,
         // Doc-create errors are self-contained messages (an unknown doc
         // type lists every valid type). Bubbling them up the anyhow
         // chain prints each message twice — once as the top-level error
@@ -2466,11 +2472,24 @@ fn cmd_doc_create(
             std::process::exit(2);
         }
     };
-    println!("{}", doc.path.display());
+    println!("{}", created.doc.path.display());
+    if let Some(key) = &created.key {
+        println!(
+            "registered ./{key} (route: {}, type: {})",
+            created.route.as_str(),
+            created.declared_type.as_deref().unwrap_or_default()
+        );
+        if let Some(collision) = &created.collision {
+            print_stem_collision(collision);
+        }
+        if let Some(reason) = &created.collision_error {
+            println!("  collision report unavailable: {reason}");
+        }
+    }
     // Warn-only lint surfacing: conformance findings (SECTIONS /
     // FRONTMATTER) are RETURNED to the agent on stderr, never blocking
     // the create.
-    warn_lint_findings(&vault, &doc.path);
+    warn_lint_findings(&vault, &created.doc.path);
     Ok(())
 }
 

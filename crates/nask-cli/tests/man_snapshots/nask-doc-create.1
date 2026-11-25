@@ -4,7 +4,7 @@
 .SH NAME
 nask\-doc\-create \- Create a typed doc from a template
 .SH SYNOPSIS
-\fBnask doc create\fR [\fB\-\-category\fR] [\fB\-\-body\-file\fR] [\fB\-\-field\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-type\fR> <\fB\-\-title\fR>
+\fBnask doc create\fR [\fB\-\-category\fR] [\fB\-\-body\-file\fR] [\fB\-\-path\fR] [\fB\-\-field\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-type\fR> <\fB\-\-title\fR>
 .SH DESCRIPTION
 Create a typed doc from a template
 .SH OPTIONS
@@ -20,6 +20,9 @@ Research category for `research\-note` docs: the `docs/research/<category>/` sub
 .TP
 \fB\-\-body\-file\fR \fI<BODY_FILE>\fR
 Read the body from a file, or `\-` for stdin (never argv)
+.TP
+\fB\-\-path\fR \fI<PATH>\fR
+Destination: a value ending in `.md` names the file, a value ending in `/` names the directory (the file name derives from the title). Omitting it lands the document at the type\*(Aqs place in the docs tree. Inside the docs tree the file is a nask doc with frontmatter; outside both content roots it is registered in `nask.yaml` and written without frontmatter
 .TP
 \fB\-\-field\fR \fI<KEY=VALUE>\fR
 Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars — `sprint=12` is an int; reserved keys are rejected loudly; wins over template defaults)

@@ -196,6 +196,10 @@
           "required": false
         },
         {
+          "name": "--path",
+          "required": false
+        },
+        {
           "name": "--title",
           "required": true
         },
@@ -216,6 +220,7 @@
         "title",
         "body",
         "category",
+        "path",
         "fields",
         "full_payload"
       ],

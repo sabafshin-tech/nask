@@ -24,6 +24,45 @@ instead of deleting them, and keep `## Related` as the final section.
 The created document is checked against the type's manifest, and
 conformance findings come back in the create result.
 
+## Create at a destination
+
+`doc create` takes an optional `--path` (the MCP `path`). A value ending in
+`.md` names the file; a value ending in `/` names the directory, and the
+file name derives from the title as usual. Anything else is refused, and so
+is an absolute value or one carrying `..` — no filesystem probing decides
+what the caller meant. Omitting the destination lands the document at the
+type's place in the docs tree.
+
+Where the destination sits decides how the document is stored, exactly as
+import decides it for an existing file:
+
+- **Inside the docs tree** — a nask doc: frontmatter, the type's template,
+  and no register entry.
+- **Outside both content roots** — a registered file: the body rendered
+  from the type's template, no frontmatter, and a `managed_paths:` entry
+  recording the path and the declared type. The file is written first and
+  the entry second, so a failure between them leaves an unmanaged file —
+  the harmless state, which `doc import` adopts on the next run — never an
+  entry naming a file that does not exist.
+
+```sh
+nask doc create --type raw --title "Agent guide" --path AGENTS.md
+nask doc create --type raw --title "Pull request" --path .github/PULL_REQUEST_TEMPLATE.md
+nask doc create --type doc --title "Plan" --path docs/guides/PLAN.md
+```
+
+A destination that already exists, is a symlink (a dangling one included),
+is already registered, sits in the issues tree or nask's storage set, is
+gitignored, or differs only by ASCII case from a registered key is refused
+before any byte is written. The in-place boundary holds: `raw` is the only
+type admitted outside the docs tree, and a registered file has no
+frontmatter for `--field` values to land in.
+
+A created entry may share its file stem with a docs-tree document, another
+entry, or an issue id. The create succeeds and its result reports the
+consequence: the ambiguous bare spelling, every candidate, and the spelling
+that names each one alone — the same report an import gives.
+
 ## The conformance loop
 
 Create → fill → `validate` → fix findings → re-validate clean.
@@ -83,7 +122,9 @@ conformant doc is a no-op (`outcome: already_doc`).
 
 A path outside the docs tree and outside the issues tree is not copied
 and not rewritten: `doc_import` records it in `managed_paths:` in
-`.nask/nask.yaml` and leaves every byte of the file as it is. The
+`.nask/nask.yaml` and leaves every byte of the file as it is. `doc create
+--path` writes such a file too: the body comes from the type's template and
+the entry records the path. The
 result reports the route the file took — `frontmatter` inside the docs
 tree, `register` outside it, with the declared type. A hidden path such
 as `.github/SECURITY.md` is allowed: it is named, never walked, so no

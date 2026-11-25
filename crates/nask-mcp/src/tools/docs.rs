@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use nask_api::{
-    DocImportFileResult, DocImportResult, DocRenameResult, DocStemCandidate, DocStemCollision,
-    DocSummary,
+    DocCreateResult, DocImportFileResult, DocImportResult, DocRenameResult, DocStemCandidate,
+    DocStemCollision, DocSummary,
 };
 use nask_core::{doc, params, unified::UnifiedEditResult, vault::Vault};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
@@ -26,9 +26,10 @@ use crate::{NaskServer, field_args};
 #[allow(missing_docs)]
 #[tool_router(router = docs_tools_router, vis = "pub(crate)")]
 impl NaskServer {
-    /// Create a typed doc from its template or an explicit body.
+    /// Create a typed doc from its template or an explicit body, optionally
+    /// at a named destination.
     #[tool(
-        description = "Create a typed doc from its template or an explicit body; conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+        description = "Create a typed doc from its template or an explicit body, optionally at a path whose name ends in `.md` (the file) or `/` (the directory); inside the docs tree the file carries frontmatter, outside the content roots it is registered in nask.yaml without frontmatter. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -39,29 +40,38 @@ impl NaskServer {
     async fn doc_create(
         &self,
         Parameters(args): Parameters<DocCreateArgs>,
-    ) -> Result<Json<DocSummary>, crate::tools::ToolError> {
+    ) -> Result<Json<DocCreateResult>, crate::tools::ToolError> {
         // The create is a mutation: serialize it so two concurrent
         // creates with the same title/type cannot generate the same id
         // and clobber each other.
         let _guard = self.mutation_lock.lock().await;
         let fields = field_args(args.fields.as_ref())?;
-        let doc = doc::create_doc_with_fields(
+        let annotations = crate::tool_annotations_from_router(&self.tool_router);
+        let created = doc::create_doc_with_destination(
             &self.vault,
             &args.doc_type,
             &args.title,
             args.body.as_deref(),
             args.category.as_deref(),
             &fields,
+            args.path.as_deref(),
+            &annotations,
         )
         // ONE envelope on the issue/doc mutation family.
         .map_err(crate::tools::ToolError::rejection)?;
-        let mut summary = summarize_doc(&doc::DocRegister::load(&self.vault), &doc);
+        let mut summary = summarize_doc(&doc::DocRegister::load(&self.vault), &created.doc);
         // The produced artifact's findings ride the payload as bounded
         // structured warnings — the cheap set (schema, conformance,
         // markdown rules), so the agent sees what still needs filling
         // instead of discovering it at validate time.
-        summary.set_warnings(crate::tools::file_warnings(&self.vault, &doc.path));
-        Ok(Json(summary))
+        summary.set_warnings(crate::tools::file_warnings(&self.vault, &created.doc.path));
+        Ok(Json(DocCreateResult {
+            doc: summary,
+            route: created.route.as_str().to_string(),
+            key: created.key,
+            collision: created.collision.map(stem_collision),
+            collision_error: created.collision_error,
+        }))
     }
 
     /// Unified read of any target, switched by view.
@@ -597,6 +607,13 @@ pub struct DocCreateArgs {
     /// `docs/research/<category>/` subdir (default `projects`).
     #[serde(default)]
     pub category: Option<String>,
+    /// Optional destination: a value ending in `.md` names the file, a
+    /// value ending in `/` names the directory (the file name derives
+    /// from the title). Inside the docs tree the document is a nask doc
+    /// with frontmatter; outside both content roots it is registered in
+    /// `nask.yaml` and written without frontmatter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Extra frontmatter fields keyed by name (the CLI's repeatable
     /// `--field KEY=VALUE`); values use JSON scalar semantics (a number
     /// is an int, a string stays a string). Reserved keys (id, type,
