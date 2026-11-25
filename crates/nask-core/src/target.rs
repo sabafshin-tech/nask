@@ -1138,9 +1138,9 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
     }
 }
 
-/// The register's resolvable entries as canonical file paths paired with
-/// the declared type each names, in register order — the enumeration the
-/// resolver's stem tier and the doc listings share.
+/// The register's resolvable entries as register keys paired with the
+/// declared type each names, in register order — the enumeration the
+/// graph scan and the index walk take their third source from.
 ///
 /// A key is resolvable when its file exists, is a regular file and has no
 /// symlinked component below the canonical vault root; a stale key joins no
@@ -1152,18 +1152,35 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
 /// caller that classifies or reports many documents takes this snapshot
 /// rather than asking about each path in turn.
 #[must_use]
-pub fn resolvable_register_entries(vault: &Vault) -> Vec<(PathBuf, String)> {
+pub fn resolvable_register_keys(vault: &Vault) -> Vec<(String, String)> {
     let text = crate::config::read_text(vault).unwrap_or_default();
     let register = crate::config::managed_paths_register(&text);
-    let root = crate::vault::comparison_form(&vault.root);
     register
         .entries()
         .iter()
         .filter(|entry| crate::config::key_is_resolvable(vault, &entry.key))
-        .filter_map(|entry| {
-            fs::canonicalize(vault.root.join(&entry.key))
+        .map(|entry| (entry.key.clone(), entry.declared_type.clone()))
+        .collect()
+}
+
+/// The register's resolvable entries as canonical file paths paired with
+/// the declared type each names, in register order — the enumeration the
+/// resolver's stem tier and the doc listings share.
+///
+/// A key is resolvable when its file exists, is a regular file and has no
+/// symlinked component below the canonical vault root; a stale key joins no
+/// candidate set and is reported by the loader instead. Order is the
+/// register's own, so a caller that lists or counts these entries is
+/// deterministic.
+#[must_use]
+pub fn resolvable_register_entries(vault: &Vault) -> Vec<(PathBuf, String)> {
+    let root = crate::vault::comparison_form(&vault.root);
+    resolvable_register_keys(vault)
+        .into_iter()
+        .filter_map(|(key, declared_type)| {
+            fs::canonicalize(vault.root.join(&key))
                 .ok()
-                .map(|path| (normalize_verbatim(&path), entry.declared_type.clone()))
+                .map(|path| (normalize_verbatim(&path), declared_type))
         })
         .filter(|(path, _)| path.starts_with(&root))
         .collect()
@@ -1298,11 +1315,10 @@ struct DocWalk {
 }
 
 fn doc_walk(vault: &Vault) -> Result<DocWalk, TargetError> {
-    let paths = safe_markdown_paths(
-        vault,
-        &vault.docs_dir(),
-        &[".trash", ".archive", "templates"],
-    )?;
+    // The walk's exclusion is the resolver's own storage guard, applied by
+    // `safe_canonical_path` per entry: the storage set is stated once
+    // ([`crate::storage`]) and the stem tier inherits it here.
+    let paths = safe_markdown_paths(vault, &vault.docs_dir())?;
     let mut by_stem: std::collections::BTreeMap<String, Vec<PathBuf>> =
         std::collections::BTreeMap::new();
     for path in &paths {
@@ -1466,11 +1482,10 @@ fn frontmatter_string<'a>(document: &'a Document, name: &str) -> Option<&'a str>
 }
 
 fn live_issue_candidates(vault: &Vault, needle: &str) -> Result<Vec<TargetCandidate>, TargetError> {
-    let files = safe_markdown_paths(
-        vault,
-        &vault.issues_dir(),
-        &[".trash", ".archive", "templates"],
-    )?;
+    // Same exclusion as the docs walk: the resolver's storage guard, so an
+    // issue under the issues tree's own `templates/` directory resolves by
+    // id exactly as one under any other subdirectory does.
+    let files = safe_markdown_paths(vault, &vault.issues_dir())?;
     let exact = issue_file_candidates(vault, &files, needle, true)?;
     if !exact.is_empty() {
         return Ok(exact);
@@ -1741,7 +1756,7 @@ fn canonical_target_path(
     if !canonical.starts_with(&root) {
         return Err(TargetError::InvalidPath(path.display().to_string()));
     }
-    if rejected_storage_path(&root, &canonical, archive_path) {
+    if rejected_storage_path(vault, &canonical, archive_path) {
         return Err(TargetError::InvalidPath(path.display().to_string()));
     }
     Ok(canonical)
@@ -1765,31 +1780,85 @@ fn safe_canonical_paths(
         .collect()
 }
 
-fn safe_markdown_paths(
-    vault: &Vault,
-    root: &Path,
-    skipped_directories: &[&str],
-) -> Result<Vec<PathBuf>, TargetError> {
+fn safe_markdown_paths(vault: &Vault, root: &Path) -> Result<Vec<PathBuf>, TargetError> {
     match fs::symlink_metadata(root) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(TargetError::Io(error)),
     }
-    let Some(root) = safe_canonical_path(vault, root, false)? else {
-        return Ok(Vec::new());
+    // The walk root is the one candidate this whole-tree walk resolves;
+    // everything below derives its comparison form from a canonical parent.
+    let context = WalkContext::for_vault(vault)?;
+    let root = match fs::canonicalize(root) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(TargetError::Io(error)),
     };
+    if !root.starts_with(&context.root) || context.storage.is_storage(&root) {
+        return Ok(Vec::new());
+    }
     let mut paths = Vec::new();
     let mut visited = HashSet::new();
-    collect_safe_markdown_paths(vault, &root, skipped_directories, &mut visited, &mut paths)?;
+    collect_safe_markdown_paths(&context, &root, &mut visited, &mut paths)?;
     paths.sort();
     paths.dedup();
     Ok(paths)
 }
 
+/// A whole-tree walk's fixed context, resolved ONCE per walk: the canonical
+/// vault root and the storage comparison forms. Each entry's comparison form
+/// then comes from its canonical parent plus the entry name — a lexical
+/// composition, not a filesystem probe — so a walk costs a constant handful
+/// of resolutions however large the tree is. Only a symlink is resolved,
+/// because its target is the path the walk must classify.
+struct WalkContext {
+    /// The canonical vault root: a path outside it is refused, exactly as
+    /// [`canonical_target_path`] refuses one.
+    root: PathBuf,
+    /// The storage roots, in the same comparison form.
+    storage: crate::storage::StorageRoots,
+}
+
+impl WalkContext {
+    fn for_vault(vault: &Vault) -> Result<Self, TargetError> {
+        Ok(Self {
+            root: fs::canonicalize(&vault.root)?,
+            storage: crate::storage::StorageRoots::for_vault(vault),
+        })
+    }
+
+    /// The comparison form of one directory entry, or `None` when the walk
+    /// refuses it — outside the vault root, or inside a storage tree. The
+    /// resolver's storage guard is the authority; this is its whole-tree
+    /// spelling, so the walk skips exactly the trees [`crate::storage`]
+    /// names, never a second list of names.
+    fn entry_form(
+        &self,
+        parent: &Path,
+        entry: &fs::DirEntry,
+    ) -> Result<Option<PathBuf>, TargetError> {
+        let entry_path = parent.join(entry.file_name());
+        let path = match entry.file_type() {
+            Ok(file_type) if !file_type.is_symlink() => entry_path,
+            Ok(_) => match fs::canonicalize(&entry_path) {
+                Ok(target) => target,
+                // A broken link names nothing: the walk skips it, as the
+                // candidate guard skips a vanished path.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(TargetError::Io(error)),
+            },
+            Err(error) => return Err(TargetError::Io(error)),
+        };
+        if !path.starts_with(&self.root) || self.storage.is_storage(&path) {
+            return Ok(None);
+        }
+        Ok(Some(path))
+    }
+}
+
 fn collect_safe_markdown_paths(
-    vault: &Vault,
+    context: &WalkContext,
     directory: &Path,
-    skipped_directories: &[&str],
     visited: &mut HashSet<PathBuf>,
     paths: &mut Vec<PathBuf>,
 ) -> Result<(), TargetError> {
@@ -1798,36 +1867,16 @@ fn collect_safe_markdown_paths(
     }
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        let Some(path) = safe_canonical_path(vault, &entry.path(), false)? else {
+        let Some(path) = context.entry_form(directory, &entry)? else {
             continue;
         };
         if path.is_dir() {
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| skipped_directories.contains(&name))
-            {
-                continue;
-            }
-            collect_safe_markdown_paths(vault, &path, skipped_directories, visited, paths)?;
+            collect_safe_markdown_paths(context, &path, visited, paths)?;
         } else if path.is_file() && path.extension().is_some_and(|extension| extension == "md") {
             paths.push(path);
         }
     }
     Ok(())
-}
-
-fn safe_canonical_path(
-    vault: &Vault,
-    path: &Path,
-    archive_path: bool,
-) -> Result<Option<PathBuf>, TargetError> {
-    match canonical_target_path(vault, path, archive_path) {
-        Ok(canonical) => Ok(Some(canonical)),
-        Err(TargetError::InvalidPath(_)) => Ok(None),
-        Err(TargetError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 fn validate_lexical_path(vault: &Vault, path: &Path) -> Result<(), TargetError> {
@@ -1838,20 +1887,18 @@ fn validate_lexical_path(vault: &Vault, path: &Path) -> Result<(), TargetError> 
     Ok(())
 }
 
-fn rejected_storage_path(root: &Path, path: &Path, archive_path: bool) -> bool {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return true;
-    };
-    relative.components().any(|component| {
-        let Component::Normal(name) = component else {
-            return false;
-        };
-        if archive_path {
-            name == ".nask" || name == ".trash"
-        } else {
-            name == ".nask" || name == ".trash" || name == ".archive" || name == "templates"
-        }
-    })
+/// The resolver's storage guard: whether `path` lies inside one of nask's
+/// storage trees ([`crate::storage`]).
+///
+/// An `archive_path` reference addresses the issues archive itself — that
+/// tree is the target, not a storage path to refuse — so only the other
+/// storage trees refuse it.
+fn rejected_storage_path(vault: &Vault, path: &Path, archive_path: bool) -> bool {
+    match crate::storage::StorageTree::containing(vault, path) {
+        Some(crate::storage::StorageTree::IssuesArchive) => !archive_path,
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The explicit-path candidates of a reference.

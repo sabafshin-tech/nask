@@ -275,7 +275,7 @@ fn over_cap_markdown_vault_closes_without_evicting() {
         })
         .collect();
     assert_eq!(
-        nask_core::index::markdown_files(&vault.issues_dir())
+        nask_core::index::markdown_files(&vault, &vault.issues_dir())
             .unwrap()
             .len(),
         1200,
@@ -568,7 +568,7 @@ fn markdown_files_skips_the_archive_directory() {
     create_and_close(&vault, "Walk me", "done");
     assert!(archive_path(&vault, "closed.jsonl").is_file());
 
-    let files = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    let files = nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap();
     assert!(
         files
             .iter()
@@ -1530,7 +1530,7 @@ fn markdown_files_skips_archive_directory() {
     )
     .unwrap();
 
-    let files = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    let files = nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap();
     assert!(
         files
             .iter()

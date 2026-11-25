@@ -59,6 +59,7 @@ pub mod readiness;
 pub mod reindex;
 pub mod resources;
 pub mod schema;
+pub(crate) mod storage;
 pub mod subtask;
 pub mod target;
 pub mod telemetry;

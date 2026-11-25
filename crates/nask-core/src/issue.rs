@@ -1796,7 +1796,7 @@ pub fn find_issue_path(
     id_or_stem: &str,
 ) -> Result<PathBuf, IssueError> {
     let id = normalize_id(id_or_stem);
-    let files = crate::index::markdown_files(&vault.issues_dir())?;
+    let files = crate::index::markdown_files(vault, &vault.issues_dir())?;
     // First try exact stem match (legacy <ID>.md)
     if let Some(path) = files.iter().find(|path| {
         path.file_stem()
@@ -2332,7 +2332,7 @@ fn write_issue_inner(
     // Remove every stale copy in other status directories. For slug-based
     // filenames, match by ID prefix (the stem starts with the id); for
     // legacy files, match by exact stem.
-    for path in crate::index::markdown_files(&vault.issues_dir())? {
+    for path in crate::index::markdown_files(vault, &vault.issues_dir())? {
         if path != target
             && path
                 .file_stem()
@@ -2734,7 +2734,7 @@ pub fn repair_after_editor_edit(
 /// [`IssueError::Io`] on filesystem errors.
 pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>, IssueError> {
     let mut findings = Vec::new();
-    for path in crate::index::markdown_files(&vault.issues_dir())? {
+    for path in crate::index::markdown_files(vault, &vault.issues_dir())? {
         let Some(dir) = path.parent().and_then(|p| p.file_name()) else {
             continue;
         };
@@ -2863,7 +2863,7 @@ pub fn slug_migration_candidates(
     vault: &crate::vault::Vault,
 ) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
     let mut candidates = Vec::new();
-    let files = crate::index::markdown_files(&vault.issues_dir())?;
+    let files = crate::index::markdown_files(vault, &vault.issues_dir())?;
     for path in files {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -3002,7 +3002,7 @@ pub fn read_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Issue
 /// - [`IssueError::Io`] when the issues directory cannot be read.
 /// - [`IssueError::Parse`] when any issue file fails to parse.
 pub fn list_issues(vault: &crate::vault::Vault) -> Result<Vec<Issue>, IssueError> {
-    crate::index::markdown_files(&vault.issues_dir())?
+    crate::index::markdown_files(vault, &vault.issues_dir())?
         .into_iter()
         .map(|path| {
             let text = std::fs::read_to_string(&path)?;

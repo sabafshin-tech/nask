@@ -229,7 +229,7 @@ fn duplicate_doc_id_violations(
     targets: &[PathBuf],
 ) -> Vec<String> {
     let docs_root = crate::target::normalize_verbatim(&vault.docs_dir());
-    let Ok(paths) = crate::index::markdown_files(&vault.docs_dir()) else {
+    let Ok(paths) = crate::index::markdown_files(vault, &vault.docs_dir()) else {
         return Vec::new();
     };
     let mut by_id: std::collections::BTreeMap<String, Vec<PathBuf>> =

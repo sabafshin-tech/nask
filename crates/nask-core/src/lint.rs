@@ -1172,9 +1172,10 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     }
 
     // AMBIGUOUS-WIKILINK: a wikilink whose target's file stem matches more
-    // than one node. The first in path-sorted order wins silently; this
-    // lint warns when a disambiguation decision was made implicitly.
-    // Severity from `conformance.stem_ambiguity` (warn by default).
+    // than one node. An ambiguous stem binds no node at all, so the link is
+    // dangling too; this lint names the candidates the bare stem could not
+    // choose between. Severity from `conformance.stem_ambiguity` (warn by
+    // default).
     if let Some(severity) = input.conformance.stem_ambiguity.as_lint_severity() {
         ambiguous_wikilink_findings(link_text, graph, severity, &mut findings);
     }
@@ -1193,7 +1194,10 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // errors carrying the corrected source-relative path (report-only, never
     // an autofix). A destination naming a deleted issue keeps the distinct
     // trash-archive wording.
-    let roots = crate::link_form::ContentRoots::new(&docs_root, &issues_root);
+    // The graph's own content roots — the configured trees plus the
+    // register's resolvable keys — so the lint and the graph classify every
+    // markdown destination through ONE reading.
+    let roots = graph.content_roots();
     let resolve_exact =
         |_source: &str, candidate: &str| graph.resolve_exact_path(candidate).map(str::to_string);
     let resolve_stem = |stem: &str| graph.resolve_unique_stem(stem).map(str::to_string);
@@ -1326,8 +1330,6 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         text,
         &parsed.body,
         graph,
-        &docs_root,
-        &issues_root,
         &display,
         input.conformance,
         input.doc_sections,
@@ -1627,11 +1629,12 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// AMBIGUOUS-WIKILINK: a wikilink whose target's file stem matches more
-/// than one node in the vault graph. The first in path-sorted order
-/// resolves silently; this rule warns when a disambiguation decision
-/// was made implicitly. One finding per ambiguous link, on the link's
-/// line. `severity` comes from `conformance.stem_ambiguity` (warn by
-/// default).
+/// than one node in the vault graph. An ambiguous stem binds no node — the
+/// link is dangling as well as ambiguous — so this rule names the
+/// candidates the bare stem could not choose between, and a path-qualified
+/// target is the way to pick one. One finding per ambiguous link, on the
+/// link's line. `severity` comes from `conformance.stem_ambiguity` (warn
+/// by default).
 pub fn ambiguous_wikilink_findings(
     text: &str,
     graph: &Graph,
@@ -1682,11 +1685,10 @@ pub fn ambiguous_wikilink_findings(
             column,
             message: format!(
                 "[[{}]] matches multiple files by stem: {}{extra} — \
-                 {} resolved (the first in path-sorted order wins; \
+                 none is bound (a bare stem cannot pick one of them; \
                  use a path-qualified target to disambiguate)",
                 link.target,
                 names.join(", "),
-                names[0],
             ),
         });
     }
@@ -1707,14 +1709,12 @@ pub fn ambiguous_wikilink_findings(
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "one walker emitting the section rules; the configured content roots and the source path are plain &str slices threaded from the lint caller"
+    reason = "one walker emitting the section rules; the source path and the reported type are plain &str slices threaded from the lint caller"
 )]
 fn doc_section_findings(
     text: &str,
     body: &str,
     graph: &Graph,
-    docs_root: &str,
-    issues_root: &str,
     source_path: &str,
     conformance: &ConformanceConfig,
     doc_sections: &DocSectionsConfig,
@@ -1791,8 +1791,9 @@ fn doc_section_findings(
         // form fails like a dead source-relative target (carrying the
         // corrected source-relative destination), and any other form is the
         // class error.
+        let issues_root = graph.issue_root();
         let issue_prefix = format!("{issues_root}/");
-        let roots = crate::link_form::ContentRoots::new(docs_root, issues_root);
+        let roots = graph.content_roots();
         let resolve_exact = |_source: &str, candidate: &str| {
             graph.resolve_exact_path(candidate).map(str::to_string)
         };
@@ -2096,7 +2097,7 @@ fn frontmatter_adr(frontmatter: &serde_yaml::Mapping) -> Option<u32> {
 /// [`LintError::Index`] when the docs walk fails.
 fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntity>, LintError> {
     let mut entities = Vec::new();
-    for path in crate::index::markdown_files(&vault.docs_dir())? {
+    for path in crate::index::markdown_files(vault, &vault.docs_dir())? {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -2669,8 +2670,8 @@ pub enum LintError {
 /// [`LintError::Index`] when a directory walk fails.
 pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>, LintError> {
     if paths.is_empty() {
-        let mut all = crate::index::markdown_files(&vault.docs_dir())?;
-        all.extend(crate::index::markdown_files(&vault.issues_dir())?);
+        let mut all = crate::index::markdown_files(vault, &vault.docs_dir())?;
+        all.extend(crate::index::markdown_files(vault, &vault.issues_dir())?);
         return Ok(all);
     }
     let root_canonical = crate::target::normalize_verbatim(
@@ -2693,7 +2694,7 @@ pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>,
             });
         }
         if absolute.is_dir() {
-            resolved.extend(crate::index::markdown_files(&absolute)?);
+            resolved.extend(crate::index::markdown_files(vault, &absolute)?);
         } else if absolute.is_file() {
             resolved.push(absolute);
         } else {
@@ -2782,7 +2783,7 @@ pub fn lint_context(vault: &Vault) -> Result<LintContextData, LintError> {
     // Best-effort issue collection by design: unreadable files and
     // unparseable issues are skipped (they surface as PARSE findings in
     // `lint_file`), never aborting the vault-wide run.
-    let issues: Vec<issue::Issue> = crate::index::markdown_files(&vault.issues_dir())?
+    let issues: Vec<issue::Issue> = crate::index::markdown_files(vault, &vault.issues_dir())?
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;

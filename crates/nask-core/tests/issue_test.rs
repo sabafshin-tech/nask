@@ -4641,7 +4641,7 @@ fn create_with_misplaced_comments_heading_writes_zero_bytes() {
     // pre-write gate, mirrored) — never write the unreadable file and
     // report afterwards.
     let vault = temp_vault("create-refused-render");
-    let issues_before = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    let issues_before = nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap();
     let err = nask_core::issue::create_issue_full(
         &vault,
         "Misplaced comments",
@@ -4662,7 +4662,7 @@ fn create_with_misplaced_comments_heading_writes_zero_bytes() {
         "the refusal names the parse reason: {message}"
     );
     assert_eq!(
-        nask_core::index::markdown_files(&vault.issues_dir()).unwrap(),
+        nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap(),
         issues_before,
         "zero bytes: a refused create leaves the issues tree unchanged"
     );
@@ -4686,7 +4686,7 @@ fn create_with_misplaced_comments_heading_writes_zero_bytes() {
         "Plain body."
     );
     assert_eq!(
-        nask_core::index::markdown_files(&vault.issues_dir())
+        nask_core::index::markdown_files(&vault, &vault.issues_dir())
             .unwrap()
             .len(),
         1,
@@ -4703,7 +4703,7 @@ fn create_lossy_frontmatter_render_is_refused_with_zero_bytes() {
     // create contract, the constructed mapping IS the source, so the
     // render must re-parse to it exactly.
     let vault = temp_vault("create-refused-lossy-render");
-    let issues_before = nask_core::index::markdown_files(&vault.issues_dir()).unwrap();
+    let issues_before = nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap();
     let mut complex = serde_yaml::Mapping::new();
     complex.insert(
         serde_yaml::Value::Sequence(vec![
@@ -4727,7 +4727,7 @@ fn create_lossy_frontmatter_render_is_refused_with_zero_bytes() {
     )
     .expect_err("a parseable-but-lossy render is refused");
     assert_eq!(
-        nask_core::index::markdown_files(&vault.issues_dir()).unwrap(),
+        nask_core::index::markdown_files(&vault, &vault.issues_dir()).unwrap(),
         issues_before,
         "zero bytes: a refused create leaves the issues tree unchanged"
     );
@@ -4789,7 +4789,7 @@ fn assert_issue_single_trailing_newline(path: &std::path::Path, context: &str) {
 
 /// Resolve an issue's on-disk path by its id prefix (status subdir layout).
 fn issue_file(vault: &Vault, id: &str) -> std::path::PathBuf {
-    let mut hits = nask_core::index::markdown_files(&vault.issues_dir())
+    let mut hits = nask_core::index::markdown_files(vault, &vault.issues_dir())
         .unwrap()
         .into_iter()
         .filter(|path| {

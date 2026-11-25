@@ -2894,6 +2894,20 @@ async fn doc_rename_rejects_missing_version() -> anyhow::Result<()> {
 #[tokio::test]
 async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("rename-success"), "TEST")?;
+    // A registered file is an inbound source too: it is content the reader
+    // can reach and its links must survive the rename exactly as a
+    // docs-tree doc's do — including every byte outside the link.
+    let registered = vault.root.join("README.md");
+    let registered_before = "---\ntitle: Repository front door\n---\n\n\
+# Front door\n\nStart at [[anchor]].\n"
+        .to_string();
+    fs::write(&registered, &registered_before)?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
 
     // Anchor with version captured up-front.
@@ -2964,7 +2978,7 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
         names.iter().any(|n| n.ends_with("renamed-anchor.md")),
         "touched names the renamed doc: {names:?}"
     );
-    for stem in ["source-a.md", "source-b.md"] {
+    for stem in ["source-a.md", "source-b.md", "README.md"] {
         assert!(
             names.iter().any(|n| n.ends_with(stem)),
             "touched names the inbound {stem}: {names:?}"
@@ -2991,6 +3005,16 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
             "old stem must be gone from inbound: {text}"
         );
     }
+
+    // Transport parity with the core byte-identity contract: the registered
+    // file's link is the only changed sequence, the frontmatter is kept
+    // verbatim, and the boundary injects no managed block.
+    let registered_after = fs::read_to_string(&registered)?;
+    assert_eq!(
+        registered_after,
+        registered_before.replace("[[anchor]]", "[[renamed-anchor]]"),
+        "only the wikilink bytes of the registered inbound file may change"
+    );
     teardown(server_handle, client).await;
     Ok(())
 }

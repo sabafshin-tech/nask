@@ -4,13 +4,16 @@
 //! rebuildable — never the source of truth. No embeddings.
 //!
 //! Schema (fields): `path` (STORED, indexed string, relative to the vault
-//! root), `title` (STORED+TEXT), `doc_type` (STORED string — frontmatter
-//! `type` for docs, or `issue` for issue files whose frontmatter `type`
-//! is the issue type, not a doc type), `status` (STORED
+//! root — the register key for a registered file), `title` (STORED+TEXT),
+//! `doc_type` (STORED string — frontmatter `type` for docs, the register
+//! entry's declared type for a registered file, or `issue` for issue
+//! files whose frontmatter `type` is the issue type, not a doc type), `status` (STORED
 //! string, from frontmatter when present), `tags` (STORED string, one
 //! term per tag — docs' `tags` and issues' `labels` frontmatter), `body` (TEXT), `archived` (STORED string — `"true"` for
 //! documents indexed from the JSONL archive). Issues live under
-//! `issues/`, docs under `docs/`; `.trash/` is skipped. Archived closed
+//! `issues/`, docs under `docs/`, and every file the `managed_paths:`
+//! register resolves outside both trees; `.trash/` and `templates/` are
+//! skipped. Archived closed
 //! issues are indexed from `issues/.archive/closed.jsonl`
 //! with path `issues/.archive/closed.jsonl#<id>` — compacted issues
 //! stay full-text searchable. Trash records are not indexed (deleted
@@ -20,16 +23,20 @@
 //!
 //! Staleness: the index records a `SourceSnapshot` — an aggregate
 //! fingerprint per top-level source directory (file count, size sum,
-//! latest file mtime, latest directory mtime) plus one entry per archive
-//! log and the schema mtime; [`needs_rebuild`] compares it against the
-//! current sources, so new, changed, and trashed files are picked up on
-//! the next query. The fingerprint costs ONE stat per markdown file
-//! (mtime+size from one `metadata` (stat) per file; only the file type
-//! comes from the readdir entry) and one stat per directory — a
-//! 100k-file vault short-circuits in ~100k syscalls and an O(1) compare
-//! instead of a two-stat-per-file walk plus a 100k-entry snapshot parse.
-//! Each archive log file is ONE snapshot entry (mtime+size of the whole
-//! log), never a per-line stat-walk.
+//! latest file mtime, latest directory mtime), one mtime+size entry per
+//! registered file, one entry per archive log and the schema mtime;
+//! [`needs_rebuild`] compares it against the current sources, so new,
+//! changed, and trashed files — and a changed, added or removed registered
+//! file — are picked up on the next query. The fingerprint costs ONE stat
+//! per markdown file (mtime+size from one `metadata` (stat) per file; only
+//! the file type comes from the readdir entry), one stat per directory, and
+//! a constant handful of path resolutions per tree — the storage
+//! comparison forms are built once per tree, then every entry is compared
+//! lexically — so a 100k-file vault
+//! short-circuits in ~100k syscalls and an O(1) compare instead of a
+//! two-stat-per-file walk plus a 100k-entry snapshot parse. Each archive
+//! log file is ONE snapshot entry (mtime+size of the whole log), never a
+//! per-line stat-walk.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -133,7 +140,10 @@ pub fn index_build_count(vault: &Vault) -> u64 {
 /// declaration change rebuilds without a version bump.
 /// Version 10: `priority` is a STRING field (the named value) — the
 /// retired numeric scale's u64 field is gone.
-const SNAPSHOT_VERSION: u32 = 10;
+/// Version 11: `SourceSnapshot` gained the register's per-file entries (the
+/// `managed_paths:` third source), so an index built before registered docs
+/// were indexed reports stale on the missing field and rebuilds.
+const SNAPSHOT_VERSION: u32 = 11;
 
 /// Errors produced by index build, open, and search.
 #[derive(Debug, Error)]
@@ -209,6 +219,11 @@ struct SourceSnapshot {
     /// Per top-level source directory (`docs/`, `issues/`), sorted by
     /// path; a directory that does not exist is recorded with zeros.
     dirs: Vec<DirFingerprint>,
+    /// One entry per registered file — the register key and the file's
+    /// mtime+size — sorted by path. A changed, added or removed registered
+    /// file, and a register entry joining or leaving, move the fingerprint
+    /// exactly as a tree change does.
+    registered: Vec<SnapshotEntry>,
 }
 
 /// One declared enum field's fingerprint: its name and its ordered value
@@ -225,7 +240,9 @@ struct DeclaredFingerprint {
 ///
 /// File type comes from the readdir entry (no syscall on Linux); mtime
 /// and size come from ONE `metadata` per file; directories get one
-/// `metadata` each — the old per-file walk stat'ed each entry twice.
+/// `metadata` each — the old per-file walk stat'ed each entry twice. The
+/// storage comparison forms are built once per tree, so the exclusion costs
+/// no resolution per entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DirFingerprint {
     /// Vault-root-relative directory path, e.g. `docs` or `issues`.
@@ -622,17 +639,21 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
     // Live issue ids: archived records for ids that still
     // have a markdown file are stale — the live file wins.
     let mut live_issue_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for path in markdown_files(&vault.docs_dir())? {
+    for path in markdown_files(vault, &vault.docs_dir())? {
         match Document::parse_file(&path) {
             Ok(document) => {
                 writer.add_document(index_document(
-                    vault, &path, &document, DOC_TYPE, &fields, true,
+                    vault,
+                    &path,
+                    &document,
+                    DocumentType::DocsTree,
+                    &fields,
                 ))?;
             }
             Err(error) => report.skipped.push((path, error.to_string())),
         }
     }
-    for path in markdown_files(&vault.issues_dir())? {
+    for path in markdown_files(vault, &vault.issues_dir())? {
         match Document::parse_file(&path) {
             // Issue files always index as doc_type `issue`: their
             // frontmatter `type` is the *issue type* (task, bug, ...),
@@ -645,12 +666,17 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
                     live_issue_ids.insert(id);
                 }
                 writer.add_document(index_document(
-                    vault, &path, &document, ISSUE_TYPE, &fields, false,
+                    vault,
+                    &path,
+                    &document,
+                    DocumentType::IssuesTree,
+                    &fields,
                 ))?;
             }
             Err(error) => report.skipped.push((path, error.to_string())),
         }
     }
+    index_registered_documents(&mut writer, vault, &fields, &mut report)?;
     // Archived closed issues: every *effective* record of the
     // closed log becomes one document with path
     // `issues/.archive/closed.jsonl#<id>` and the `archived` marker, so
@@ -721,6 +747,40 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
     // assert the 1-rebuild invariant.
     count_build(vault);
     Ok(report)
+}
+
+/// Index the register's explicit file list — the third scan source: a
+/// registered file indexes with the entry's declared type, its derived
+/// title, its register key as the path, and its body as usual. A register
+/// key is its identity, so the file's own frontmatter (a loader finding
+/// when present) is never the type. A file that does not parse is reported
+/// in `report.skipped` and the rest of the vault stays searchable.
+///
+/// # Errors
+///
+/// [`IndexError::Tantivy`] when a document cannot be added to the writer.
+fn index_registered_documents(
+    writer: &mut tantivy::IndexWriter<TantivyDocument>,
+    vault: &Vault,
+    fields: &IndexFields,
+    report: &mut BuildReport,
+) -> Result<(), IndexError> {
+    for (key, declared_type) in crate::target::resolvable_register_keys(vault) {
+        let path = vault.root.join(&key);
+        match Document::parse_file(&path) {
+            Ok(document) => {
+                writer.add_document(index_document(
+                    vault,
+                    &path,
+                    &document,
+                    DocumentType::Registered(&declared_type),
+                    fields,
+                ))?;
+            }
+            Err(error) => report.skipped.push((path, error.to_string())),
+        }
+    }
+    Ok(())
 }
 
 /// Rebuild the index when it is missing or stale.
@@ -814,19 +874,45 @@ pub fn needs_rebuild(vault: &Vault) -> bool {
 ///
 /// The fingerprint costs ONE stat per markdown file (mtime+size come
 /// from one `metadata` (stat) per file; only the file type comes from
-/// the readdir entry) plus one stat per directory — a 100k-file
-/// vault is ~100k syscalls and a handful of snapshot entries, instead of
-/// the old per-file `(path, mtime, size)` list with two stats per file
-/// and a 100k-entry snapshot parse on every query.
+/// the readdir entry), one stat per directory, and a constant handful of
+/// path resolutions per tree (the storage comparison forms, built once) —
+/// a 100k-file vault is ~100k syscalls and a handful of snapshot entries,
+/// instead of the old per-file `(path, mtime, size)` list with two stats
+/// per file and a 100k-entry snapshot parse on every query.
 fn source_fingerprint(
     vault: &Vault,
     declared: &BTreeMap<String, EnumField>,
 ) -> Option<SourceSnapshot> {
     let mut dirs = Vec::with_capacity(2);
     for dir in [vault.docs_dir(), vault.issues_dir()] {
-        dirs.push(dir_fingerprint(&dir, &vault.root)?);
+        dirs.push(dir_fingerprint(vault, &dir)?);
     }
     dirs.sort_by(|a, b| a.path.cmp(&b.path));
+
+    // The third source: one stat per registered file. The register key is
+    // the document's path, so the entry reads exactly as an archive log's
+    // whole-file entry does.
+    let mut registered = Vec::new();
+    for (key, _) in crate::target::resolvable_register_keys(vault) {
+        let path = vault.root.join(&key);
+        let Ok(metadata) = fs::metadata(&path) else {
+            // Vanished between the resolvability check and the stat — the
+            // next query re-resolves the register.
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) else {
+            continue;
+        };
+        registered.push(SnapshotEntry {
+            path: key,
+            mtime_ns: duration.as_nanos(),
+            size: metadata.len(),
+        });
+    }
+    registered.sort_by(|a, b| a.path.cmp(&b.path));
 
     let declared_fingerprint: Vec<DeclaredFingerprint> = declared
         .iter()
@@ -867,20 +953,28 @@ fn source_fingerprint(
         declared: declared_fingerprint,
         archive,
         dirs,
+        registered,
     })
 }
 
 /// The aggregate fingerprint of one top-level source directory tree.
 ///
 /// The canonical content-walk exclusion
-/// ([`crate::walk::excludes_markdown_entry`]) — same rule as
-/// [`markdown_files`]: hidden entries are skipped, `templates/` is
-/// content. A missing directory fingerprints as zeros so creating or
-/// removing the whole tree is still detected. File type comes from the
-/// readdir entry (no syscall on Linux); mtime and size come from ONE
-/// `metadata` per file; directories get one `metadata` each.
-fn dir_fingerprint(dir: &Path, root: &Path) -> Option<DirFingerprint> {
-    let path = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
+/// ([`crate::walk::excludes_entry`]) — same rule as [`markdown_files`]:
+/// hidden entries and the resolver's storage trees are skipped. A missing
+/// directory fingerprints as zeros so creating or removing the whole tree
+/// is still detected. File type comes from the readdir entry (no syscall
+/// on Linux); mtime and size come from ONE `metadata` per file; directories
+/// get one `metadata` each.
+fn dir_fingerprint(vault: &Vault, dir: &Path) -> Option<DirFingerprint> {
+    let path = dir
+        .strip_prefix(&vault.root)
+        .unwrap_or(dir)
+        .display()
+        .to_string();
+    // One comparison form per tree and one for the walk root: every entry
+    // is compared lexically, so the fingerprint stays one stat per file.
+    let storage_roots = crate::storage::StorageRoots::for_vault(vault);
     if !dir.is_dir() {
         return Some(DirFingerprint {
             path,
@@ -894,7 +988,7 @@ fn dir_fingerprint(dir: &Path, root: &Path) -> Option<DirFingerprint> {
     let mut sum_size = 0u64;
     let mut latest_mtime_ns = 0u128;
     let mut dir_mtime_ns = 0u128;
-    let mut stack = vec![dir.to_path_buf()];
+    let mut stack = vec![crate::vault::comparison_form(dir)];
     while let Some(current) = stack.pop() {
         if let Ok(metadata) = fs::metadata(&current)
             && let Ok(modified) = metadata.modified()
@@ -906,7 +1000,7 @@ fn dir_fingerprint(dir: &Path, root: &Path) -> Option<DirFingerprint> {
         for entry in entries {
             let entry = entry.ok()?;
             let file_type = entry.file_type().ok()?;
-            if crate::walk::excludes_markdown_entry(&entry.path()) {
+            if crate::walk::excludes_entry(&storage_roots, &entry) {
                 continue;
             }
             if file_type.is_dir() {
@@ -948,15 +1042,16 @@ fn file_mtime_ns(path: &Path) -> Option<u128> {
 }
 
 /// The number of source entries the recorded snapshot covers: every
-/// markdown file plus ONE entry per archive log file. Exposed for
-/// observability and tests — the archive-as-one-entry contract is
-/// asserted against this. `None` when no snapshot is recorded.
+/// markdown file, the registered files (one entry each), plus ONE entry per
+/// archive log file. Exposed for observability and tests — the
+/// archive-as-one-entry contract is asserted against this. `None` when no
+/// snapshot is recorded.
 #[must_use]
 pub fn snapshot_file_count(vault: &Vault) -> Option<usize> {
     read_snapshot(vault).map(|snapshot| {
         let files: u64 = snapshot.dirs.iter().map(|dir| dir.file_count).sum();
-        usize::try_from(files + u64::try_from(snapshot.archive.len()).unwrap_or(u64::MAX))
-            .unwrap_or(usize::MAX)
+        let extras = snapshot.archive.len() + snapshot.registered.len();
+        usize::try_from(files + u64::try_from(extras).unwrap_or(u64::MAX)).unwrap_or(usize::MAX)
     })
 }
 
@@ -988,18 +1083,18 @@ fn read_snapshot(vault: &Vault) -> Option<SourceSnapshot> {
 /// Recursively list the `.md` files under `dir` (absent or empty
 /// directories yield an empty list), path-sorted. Delegates to the ONE
 /// shared recursive walk (`crate::walk::collect_markdown`), whose
-/// canonical exclusion rule skips
-/// hidden entries — `docs/.trash/`, `issues/.archive/`, and every other
-/// dot-directory — while a visible `templates/` directory is content.
+/// canonical exclusion rule skips hidden entries — `docs/.trash/`,
+/// `issues/.archive/`, and every other dot-directory — and the resolver's
+/// storage trees (`vault` supplies the roots they are qualified against).
 /// The archive holds JSONL records, not markdown.
 ///
 /// # Errors
 ///
 /// [`IndexError::Io`] on filesystem errors (the shared walk's error is
 /// mapped into the index error type here).
-pub fn markdown_files(dir: &Path) -> Result<Vec<PathBuf>, IndexError> {
-    let mut out =
-        crate::walk::collect_markdown(dir).map_err(|error| IndexError::Io(error.into_io()))?;
+pub fn markdown_files(vault: &Vault, dir: &Path) -> Result<Vec<PathBuf>, IndexError> {
+    let mut out = crate::walk::collect_markdown(vault, dir)
+        .map_err(|error| IndexError::Io(error.into_io()))?;
     out.sort();
     Ok(out)
 }
@@ -1185,27 +1280,43 @@ fn fields_from(
     })
 }
 
+/// Which scan source produced a document, and therefore what its
+/// `doc_type` field carries: a docs-tree file's frontmatter `type` (or the
+/// constant `doc`), the constant `issue` for an issue file — whose
+/// frontmatter `type` is the issue type and rides `issue_type` — or a
+/// register entry's declared type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentType<'a> {
+    /// A file under the configured docs tree.
+    DocsTree,
+    /// A file under the configured issues tree.
+    IssuesTree,
+    /// A `managed_paths:` entry; its declared type is the document type.
+    Registered(&'a str),
+}
+
 /// Build a tantivy document from a parsed source document.
 ///
-/// `honor_frontmatter_type` controls the `doc_type` derivation: docs use
-/// the frontmatter `type` (falling back to the directory type), while
-/// issue files always index as `issue` — their frontmatter `type` is the
-/// issue type, not a doc type. The issue's frontmatter `type` is stored
-/// separately in the `issue_type` field so `issue query --type` can
-/// filter on it.
+/// `source` controls the `doc_type` derivation: a docs-tree file uses its
+/// frontmatter `type` (falling back to `doc`), an issue file always
+/// indexes as `issue` — its frontmatter `type` is the issue type, not a
+/// doc type, and is stored separately in `issue_type` so `issue query
+/// --type` can filter on it — and a registered file takes the register
+/// entry's declared type.
 fn index_document(
     vault: &Vault,
     path: &Path,
     document: &Document,
-    dir_type: &str,
+    source: DocumentType<'_>,
     fields: &IndexFields,
-    honor_frontmatter_type: bool,
 ) -> TantivyDocument {
     let relative = path.strip_prefix(&vault.root).unwrap_or(path);
-    let doc_type = if honor_frontmatter_type {
-        frontmatter_str(document, "type").unwrap_or_else(|| dir_type.to_string())
-    } else {
-        dir_type.to_string()
+    let doc_type = match source {
+        DocumentType::DocsTree => {
+            frontmatter_str(document, "type").unwrap_or_else(|| DOC_TYPE.to_string())
+        }
+        DocumentType::IssuesTree => ISSUE_TYPE.to_string(),
+        DocumentType::Registered(declared_type) => declared_type.to_string(),
     };
     let title = frontmatter_str(document, "title").unwrap_or_else(|| {
         // A manifest-title-optional doc has no
@@ -1229,30 +1340,38 @@ fn index_document(
     doc.add_text(fields.path, relative.display().to_string());
     doc.add_text(fields.title, title);
     doc.add_text(fields.doc_type, doc_type);
-    if !honor_frontmatter_type && let Some(issue_type) = frontmatter_str(document, "type") {
+    if matches!(source, DocumentType::IssuesTree)
+        && let Some(issue_type) = frontmatter_str(document, "type")
+    {
         doc.add_text(fields.issue_type, issue_type);
     }
-    if let Some(status) = frontmatter_str(document, "status") {
-        doc.add_text(fields.status, status);
-    }
-    for tag in frontmatter_tags(document) {
-        doc.add_text(fields.tags, tag);
-    }
-    if let Some(doc_id) = frontmatter_str(document, "id") {
-        doc.add_text(fields.id, doc_id);
-    }
-    if let Some(priority) = frontmatter_str(document, "priority") {
-        doc.add_text(fields.priority, priority);
-    }
-    // Schema v9: a declared enum field indexes as its rank (declaration
-    // order, first = highest). A value outside the declared set is not
-    // indexed — the conformance rule reports it, and an unranked value
-    // must not match a graded query.
-    for (name, declared) in &fields.declared {
-        if let Some(value) = frontmatter_str(document, name)
-            && let Some(rank) = declared.rank(&value)
-        {
-            doc.add_u64(declared.ordinal, rank);
+    // A registered file's register entry is its identity: its status,
+    // tags, id, priority and declared enum values come from no frontmatter
+    // (a stale block is a loader finding, and the read surfaces report
+    // none), so only the docs-tree and issue sources index those fields.
+    if !matches!(source, DocumentType::Registered(_)) {
+        if let Some(status) = frontmatter_str(document, "status") {
+            doc.add_text(fields.status, status);
+        }
+        for tag in frontmatter_tags(document) {
+            doc.add_text(fields.tags, tag);
+        }
+        if let Some(doc_id) = frontmatter_str(document, "id") {
+            doc.add_text(fields.id, doc_id);
+        }
+        if let Some(priority) = frontmatter_str(document, "priority") {
+            doc.add_text(fields.priority, priority);
+        }
+        // Schema v9: a declared enum field indexes as its rank (declaration
+        // order, first = highest). A value outside the declared set is not
+        // indexed — the conformance rule reports it, and an unranked value
+        // must not match a graded query.
+        for (name, declared) in &fields.declared {
+            if let Some(value) = frontmatter_str(document, name)
+                && let Some(rank) = declared.rank(&value)
+            {
+                doc.add_u64(declared.ordinal, rank);
+            }
         }
     }
     doc.add_text(fields.body, &document.body);

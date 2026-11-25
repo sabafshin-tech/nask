@@ -41,7 +41,8 @@
 //! Non-vault destinations are skipped without a finding: scheme URLs
 //! (`https:`, `mailto:`, any `scheme:`), fragment-only anchors, absolute
 //! filesystem paths, paths that escape the vault root, paths outside the
-//! configured content roots, and non-`.md` paths.
+//! configured content roots and the `managed_paths:` register, and
+//! non-`.md` paths.
 //!
 //! That non-vault predicate is explicit: without it the repository's
 //! `../../../crates/...` destinations slip through the slug-prefix
@@ -53,13 +54,22 @@
 use std::path::{Component, Path};
 
 /// The content roots a markdown destination must stay inside: the
-/// configured docs and issues trees.
+/// configured docs and issues trees, plus the paths the `managed_paths:`
+/// register declares.
+///
+/// A registered file is a vault document wherever it sits — its register
+/// key is its vault-relative path — so a markdown link to it is a vault
+/// link, and a destination outside both trees and the register is
+/// non-vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentRoots<'a> {
     /// The docs tree root (`docs` by default).
     pub docs: &'a str,
     /// The issues tree root (`issues` by default).
     pub issues: &'a str,
+    /// The resolvable register keys, vault-relative and `/`-separated.
+    /// Empty for a vault with no register.
+    pub registered: &'a [String],
 }
 
 impl Default for ContentRoots<'_> {
@@ -67,28 +77,45 @@ impl Default for ContentRoots<'_> {
         Self {
             docs: "docs",
             issues: "issues",
+            registered: &[],
         }
     }
 }
 
 impl<'a> ContentRoots<'a> {
-    /// The configured content roots.
+    /// The configured content roots, with an empty register set.
     #[must_use]
     pub const fn new(docs: &'a str, issues: &'a str) -> Self {
-        Self { docs, issues }
+        Self {
+            docs,
+            issues,
+            registered: &[],
+        }
     }
 
-    /// Whether `path` (vault-relative, `/`-separated) sits under one of
-    /// the roots. A root's trailing `/` is not significant.
+    /// The configured content roots plus the register's resolvable keys.
+    #[must_use]
+    pub const fn with_registered(docs: &'a str, issues: &'a str, registered: &'a [String]) -> Self {
+        Self {
+            docs,
+            issues,
+            registered,
+        }
+    }
+
+    /// Whether `path` (vault-relative, `/`-separated) is a content root,
+    /// sits under one, or is a register key. A root's trailing `/` is not
+    /// significant.
     fn contains(self, path: &str) -> bool {
-        [self.docs, self.issues].iter().any(|root| {
+        let under_a_root = [self.docs, self.issues].iter().any(|root| {
             let root = root.trim_end_matches('/');
             !root.is_empty()
                 && (path == root
                     || path
                         .strip_prefix(root)
                         .is_some_and(|rest| rest.starts_with('/')))
-        })
+        });
+        under_a_root || self.registered.iter().any(|key| key == path)
     }
 }
 
@@ -434,6 +461,57 @@ mod tests {
 
     fn classify_case(uri: &str, source: &str) -> LinkClassification {
         classify(uri, source, resolve, resolve_stem)
+    }
+
+    #[test]
+    fn registered_paths_join_the_content_roots() {
+        // The register is the third content source: a destination naming a
+        // resolvable register key is a vault link, while the same
+        // destination under the default roots is not.
+        const WITH_REGISTER: &[&str] = &["README.md", ".github/PULL_REQUEST_TEMPLATE.md"];
+        let resolve_registered = |_source: &str, candidate: &str| {
+            WITH_REGISTER
+                .contains(&candidate)
+                .then(|| candidate.to_string())
+        };
+        let registered = vec![
+            "README.md".to_string(),
+            ".github/PULL_REQUEST_TEMPLATE.md".to_string(),
+        ];
+        let roots = ContentRoots::with_registered("docs", "issues", &registered);
+
+        assert_eq!(
+            classify_with_roots(
+                "../README.md",
+                "docs/a.md",
+                roots,
+                resolve_registered,
+                resolve_stem
+            ),
+            LinkClassification::Canonical,
+            "a source-relative destination to a registered file resolves"
+        );
+        assert_eq!(
+            classify_with_roots(
+                "./.github/PULL_REQUEST_TEMPLATE.md",
+                "README.md",
+                roots,
+                resolve_registered,
+                resolve_stem
+            ),
+            LinkClassification::Canonical,
+            "the repository-root source spells the same register key relative to itself"
+        );
+        assert_eq!(
+            LinkClassification::NonVault,
+            classify(
+                "../README.md",
+                "docs/a.md",
+                resolve_registered,
+                resolve_stem
+            ),
+            "without the register the same destination is outside the content roots"
+        );
     }
 
     fn corrected_case(uri: &str, source: &str) -> Option<String> {

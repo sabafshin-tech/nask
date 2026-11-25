@@ -945,8 +945,47 @@ pub(crate) fn content_roots_error(root: &Path, docs: &Path, issues: &Path) -> Op
 /// The comparison form of one content root for the reject checks: the
 /// canonicalized path when the root exists (symlinks resolved, `.`/`..`
 /// folded), else a purely lexical `.`/`..` fold.
+///
+/// This is the ONE filesystem canonicalisation primitive: `fs::canonicalize`
+/// resolves every component with its own probe, so a caller that runs it per
+/// file buys that probe per file. Callers that compare a whole tree build
+/// their comparison forms once (see [`crate::storage::StorageRoots`]).
 pub(crate) fn comparison_form(path: &Path) -> PathBuf {
+    canonical_probe::bump();
     fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path))
+}
+
+/// The test-only per-thread count of comparison-form calls — test
+/// observability for the walk's cost class: a content walk must build its
+/// comparison forms a constant number of times, never once per file, so the
+/// counter stays flat as the tree grows. `#[doc(hidden)] pub` test
+/// observability (mirroring the graph's read probe), not a public contract.
+/// Thread-local for the same reason as the graph probes: libtest runs
+/// `#[test]` fns concurrently, and a process-global counter would leak
+/// another test's calls into this test's delta.
+#[doc(hidden)]
+pub mod canonical_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Count one comparison-form call on the calling thread.
+    pub fn bump() {
+        CALLS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// Zero the calling thread's counter.
+    pub fn reset() {
+        CALLS.with(|count| count.set(0));
+    }
+
+    /// The calling thread's comparison-form call count since the last reset.
+    #[must_use]
+    pub fn count() -> usize {
+        CALLS.with(Cell::get)
+    }
 }
 
 /// Fold `.` components away and resolve `..` against the preceding
@@ -1086,7 +1125,7 @@ pub fn portability_findings(
     let mut findings = Vec::new();
     let mut managed = Vec::new();
     for dir in [vault.docs_dir(), vault.issues_dir()] {
-        for path in crate::index::markdown_files(&dir)? {
+        for path in crate::index::markdown_files(vault, &dir)? {
             managed.push((path, dir.clone()));
         }
     }

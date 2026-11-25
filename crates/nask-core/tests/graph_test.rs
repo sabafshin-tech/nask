@@ -341,6 +341,51 @@ fn dedups_and_sorts_dangling_links() {
     );
 }
 
+/// The integrity report and the dangling relation are the same reading of
+/// the same destinations: a non-vault destination is absent from both, and
+/// a registered destination resolves in both.
+#[test]
+fn integrity_and_dangling_agree_on_non_vault_and_registered_destinations() {
+    let dir = temp_dir("integrity-register");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(
+        dir.join("docs/a.md"),
+        "---\nid: TEST-a00001\ntitle: A\n---\n\n# A\n\n\
+         [esc](../../../crates/x.md) and [root](../README.md)\n",
+    )
+    .unwrap();
+    fs::write(dir.join("README.md"), "# Front door\n").unwrap();
+
+    // Unregistered: both out-of-root destinations are non-vault.
+    let report = nask_core::graph::link_integrity(&vault, None).expect("integrity");
+    assert!(
+        report.entries.is_empty(),
+        "non-vault destinations are not classified: {:?}",
+        report.entries
+    );
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(graph.dangling().is_empty(), "{:?}", graph.dangling());
+
+    // Registered: the source-relative destination resolves in both.
+    register_raw(&vault, "README.md");
+    let report = nask_core::graph::link_integrity(&vault, None).expect("integrity");
+    let root = entry_for(&report, "../README.md", "markdown_link");
+    assert_eq!(
+        root.status,
+        nask_core::graph::LinkIntegrityStatus::Resolved,
+        "{root:?}"
+    );
+    assert_eq!(root.resolved_to.as_deref(), Some("README.md"));
+    assert_eq!(
+        report.summary.unresolved, 0,
+        "the escaping destination stays non-vault: {report:?}"
+    );
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(graph.dangling().is_empty(), "{:?}", graph.dangling());
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn dangling_relation_ignores_fragment_only_markdown_links() {
     // The overview's dangling relation agrees with the link-integrity
@@ -1193,7 +1238,12 @@ fn issue_adr_bidirectional_wikilinks_resolve() {
 
 #[test]
 fn target_resolves_exact_then_stem_with_fragments() {
-    let nodes = ["docs/a/foo.md", "docs/b/foo.md", "issues/TASK-1.md"];
+    let nodes = [
+        "docs/a/foo.md",
+        "docs/b/foo.md",
+        "docs/a/unique.md",
+        "issues/TASK-1.md",
+    ];
     // Exact vault-relative match (with or without the .md extension).
     assert!(target_resolves(nodes, "docs/a/foo"));
     assert!(target_resolves(nodes, "docs/a/foo.md"));
@@ -1201,10 +1251,12 @@ fn target_resolves_exact_then_stem_with_fragments() {
     assert!(target_resolves(nodes, "docs/a/foo.md#section"));
     assert!(target_resolves(nodes, "docs/a/foo^anchor"));
     assert!(target_resolves(nodes, "issues/TASK-1"));
-    // Stem fallback (a path-bearing target still falls back to its stem,
-    // matching `Graph::resolve`).
-    assert!(target_resolves(nodes, "foo"));
+    // Stem fallback for a UNIQUE stem.
+    assert!(target_resolves(nodes, "unique"));
     assert!(target_resolves(nodes, "TASK-1"));
+    // A stem two nodes share binds nothing — the same rule the graph's
+    // stem tier applies.
+    assert!(!target_resolves(nodes, "foo"));
     // Misses: no exact path and no matching stem anywhere.
     assert!(!target_resolves(nodes, "docs/c/nope"));
     assert!(!target_resolves(nodes, "TASK-2"));
@@ -1561,9 +1613,10 @@ fn markdown_sibling_dot_and_fragment_forms_resolve_source_relative() {
 #[test]
 fn markdown_escaping_destination_is_not_a_vault_link() {
     // `../../../crates/x.md` from a three-level-deep doc normalises to
-    // `crates/x.md` — outside the content roots, so it is not a vault link:
-    // it resolves to nothing, backlinks nothing, and stays reportable by the
-    // dangling surface as written.
+    // `crates/x.md` — outside the content roots and outside the register,
+    // so it is not a vault link: the graph reports it as neither resolved
+    // nor dangling, matching the lint's silent non-vault classification for
+    // the same destination.
     let dir = temp_dir("mdescape");
     let vault = Vault::init(&dir, "TEST").unwrap();
     fs::create_dir_all(dir.join("docs/research/projects")).unwrap();
@@ -1579,19 +1632,21 @@ fn markdown_escaping_destination_is_not_a_vault_link() {
         .iter()
         .find(|n| n.path.ends_with("projects/source.md"))
         .unwrap();
-    // The escaping destination never resolves: it is reported by the
-    // dangling surface as written (no node path is produced from it).
     assert_eq!(
         graph.dangling_links(&source.path),
-        vec!["../../../crates/x.md"],
-        "the escaping destination is reported as written"
+        Vec::<String>::new(),
+        "a non-vault destination is never a dangling vault link"
     );
     assert!(
-        !graph.dangling_links(&source.path).is_empty()
-            && !graph
-                .forward_links(&source.path)
-                .iter()
-                .any(|p| p.starts_with("docs/") || p.starts_with("issues/")),
+        graph.dangling().is_empty(),
+        "the whole-vault dangling relation agrees: {:?}",
+        graph.dangling()
+    );
+    assert!(
+        !graph
+            .forward_links(&source.path)
+            .iter()
+            .any(|p| p.starts_with("docs/") || p.starts_with("issues/")),
         "no vault node path is produced from an escaping destination: {:?}",
         graph.forward_links(&source.path)
     );
@@ -1795,9 +1850,14 @@ fn doc_frontmatter_id_resolves_for_wikilinks_and_never_for_markdown_links() {
         graph.forward_links("docs/other.md")
     );
     assert_eq!(
-        graph.dangling_links("docs/other.md"),
-        vec!["NASK-x1y2z3".to_string()],
+        graph.resolve_md_uri("docs/other.md", "NASK-x1y2z3"),
+        None,
         "the markdown destination does not resolve by doc id (path-only)"
+    );
+    assert_eq!(
+        graph.dangling_links("docs/other.md"),
+        Vec::<String>::new(),
+        "a non-`.md` destination is not a vault link, so the graph does not          call it dangling — the lint is silent for the same reading"
     );
 }
 
@@ -4903,12 +4963,11 @@ fn a_titled_raw_doc_still_masks_its_managed_span() {
 #[test]
 fn a_marker_complete_file_under_the_templates_tree_stays_unmasked() {
     // `templates` is a resolver storage tree: the resolver refuses the
-    // path outright (its storage-path guard rejects the component) and
-    // its registry walks skip the tree, so no tool-written thread can
-    // exist under it. The file's `## Comments` content is the user's,
-    // and its links stay in the graph — the recorded boundary for the
-    // class (the doc listing and validate still enumerate the conformant
-    // file as a doc).
+    // path outright (its storage-path guard rejects the component) and the
+    // content walk excludes the tree, so no tool-written thread can exist
+    // under it. The mask seam answers for the path when a graph is built
+    // from explicit pairs: the file's `## Comments` content is the user's,
+    // and its links stay in the graph.
     let dir = temp_dir("span-mask-templates");
     let vault = Vault::init(&dir, "TEST").unwrap();
     let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
@@ -4917,13 +4976,10 @@ fn a_marker_complete_file_under_the_templates_tree_stays_unmasked() {
         .text;
     let tpl_path = dir.join("docs/templates/tpl.md");
     fs::create_dir_all(dir.join("docs/templates")).unwrap();
-    fs::write(
-        &tpl_path,
-        format!(
-            "---\ntype: doc\nid: TEST-tpl001\ntitle: Template\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Template\n\n{section}"
-        ),
-    )
-    .unwrap();
+    let template = format!(
+        "---\ntype: doc\nid: TEST-tpl001\ntitle: Template\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\n# Template\n\n{section}"
+    );
+    fs::write(&tpl_path, &template).unwrap();
     assert!(
         target::resolve(&vault, "docs/templates/tpl.md").is_err(),
         "the resolver refuses a templates-tree path outright"
@@ -4934,7 +4990,11 @@ fn a_marker_complete_file_under_the_templates_tree_stays_unmasked() {
         "the doc-side surfaces still classify the file as a conformant doc"
     );
 
-    let graph = build_vault_graph(&vault).unwrap();
+    let beta_text = fs::read_to_string(vault.root.join(&beta)).unwrap();
+    let graph = build_graph(&[
+        (beta.clone(), beta_text),
+        ("docs/templates/tpl.md".to_string(), template),
+    ]);
     assert_eq!(
         graph.forward_links("docs/templates/tpl.md"),
         vec![beta.clone()],
@@ -5031,6 +5091,403 @@ fn the_recorded_schema_free_residual_keeps_masking_a_marker_complete_unknown_typ
             .contains(&"docs/unknown-type.md".to_string()),
         "no backlink from the recorded residual: {:?}",
         graph.backlinks(&beta)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The register as the graph's third scan source (repo-wide managed docs)
+// ---------------------------------------------------------------------------
+
+/// Declare `key` as a `raw` register entry through the real config writer.
+fn register_raw(vault: &Vault, key: &str) {
+    nask_core::config_edit::set_managed_path(vault, key, "raw", &[]).expect("register entry");
+}
+
+/// Remove `key` from the register through the real config writer.
+fn unregister_raw(vault: &Vault, key: &str) {
+    nask_core::config_edit::remove_managed_path(vault, key, &[]).expect("register removal");
+}
+
+#[test]
+fn a_registered_file_is_a_graph_node_with_its_key_title_and_declared_type() {
+    let dir = temp_dir("register-node");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("README.md"), "# Front door\n\nRepository prose.\n").unwrap();
+    register_raw(&vault, "README.md");
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == "README.md")
+        .expect("the registered file is a node");
+    assert_eq!(node.path, "README.md", "the register key is the node path");
+    assert_eq!(
+        node.title.as_deref(),
+        Some("Front door"),
+        "the title is derived from the first body heading"
+    );
+    assert_eq!(node.id, None, "a registered file carries no frontmatter id");
+    assert_eq!(
+        node.doc_type.as_deref(),
+        Some("raw"),
+        "the node carries the entry's declared type"
+    );
+
+    // A stale frontmatter block contributes no identity: the entry owns the
+    // type, and the node reports no id, status or traversal edge from it.
+    fs::write(
+        dir.join("stale.md"),
+        "---\nid: NASK-stale01\ntype: adr\nstatus: accepted\n\
+         related_issues: [NASK-other1]\n---\n\n# Stale\n",
+    )
+    .unwrap();
+    register_raw(&vault, "stale.md");
+    let graph = build_vault_graph(&vault).unwrap();
+    let stale = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == "stale.md")
+        .expect("the registered node");
+    assert_eq!(stale.doc_type.as_deref(), Some("raw"));
+    assert_eq!(stale.id, None, "the entry is the identity");
+    assert_eq!(stale.status, None, "the entry carries no status");
+    assert!(
+        stale.related_issues.is_empty(),
+        "the stale block contributes no traversal edge: {:?}",
+        stale.related_issues
+    );
+
+    // A docs-tree doc keeps its frontmatter type, and an issue node names
+    // no doc type — its frontmatter type is the issue type.
+    fs::write(
+        dir.join("docs/a.md"),
+        "---\ntype: adr\ntitle: A\nid: TEST-a00001\n---\n\n# A\n",
+    )
+    .unwrap();
+    let graph = build_vault_graph(&vault).unwrap();
+    let doc_node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == "docs/a.md")
+        .unwrap();
+    assert_eq!(doc_node.doc_type.as_deref(), Some("adr"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_markdown_link_to_a_registered_file_resolves_and_backlinks() {
+    let dir = temp_dir("register-md-link");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("README.md"), "# Front door\n\nRepository prose.\n").unwrap();
+    fs::write(
+        dir.join("docs/a.md"),
+        "---\nid: TEST-link001\ntitle: A\n---\n\n# A\n\nSee [root](../README.md).\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.dangling_links("docs/a.md"),
+        Vec::<String>::new(),
+        "a source-relative destination to a registered file resolves"
+    );
+    assert!(
+        graph
+            .forward_links("docs/a.md")
+            .contains(&"README.md".to_string()),
+        "the forward edge names the register key: {:?}",
+        graph.forward_links("docs/a.md")
+    );
+    assert!(
+        graph
+            .backlinks("README.md")
+            .contains(&"docs/a.md".to_string()),
+        "the link backlinks the registered node: {:?}",
+        graph.backlinks("README.md")
+    );
+
+    // The very same destination without the entry is non-vault on both
+    // surfaces: not resolved, and not dangling.
+    unregister_raw(&vault, "README.md");
+    let graph = build_vault_graph(&vault).unwrap();
+    assert!(
+        !graph
+            .forward_links("docs/a.md")
+            .contains(&"README.md".to_string()),
+        "an unregistered out-of-root destination resolves to nothing: {:?}",
+        graph.forward_links("docs/a.md")
+    );
+    assert_eq!(
+        graph.dangling_links("docs/a.md"),
+        Vec::<String>::new(),
+        "and it is not a dangling vault link"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_registered_node_joins_the_stem_tier() {
+    let dir = temp_dir("register-stem-tier");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    fs::write(dir.join("README.md"), "# Root readme\n").unwrap();
+    fs::write(
+        dir.join("docs/guides/README.md"),
+        "---\nid: TEST-guide01\ntitle: Guides readme\n---\n\n# Guides readme\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_unique_stem("README"),
+        None,
+        "a stem shared by a docs-tree document and a registered document is ambiguous"
+    );
+    assert_eq!(
+        graph.resolve_target("README"),
+        None,
+        "the registered node joins the stem tier, so the shared stem binds nothing"
+    );
+    assert_eq!(
+        graph.resolve_target("docs/guides/README.md"),
+        Some("docs/guides/README.md"),
+        "a path-shaped wikilink resolves its node; the markdown path link is the \
+         registered file's spelling"
+    );
+    assert_eq!(graph.resolve_unique_stem("nothing-shares-this"), None);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_cached_graph_reversions_on_a_registered_file_change_add_and_removal() {
+    let dir = temp_dir("register-fingerprint");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    let readme = dir.join("README.md");
+    fs::write(&readme, "# Front door\n").unwrap();
+    register_raw(&vault, "README.md");
+
+    let initial = build_vault_graph_cached(&vault).unwrap();
+    assert_eq!(
+        initial
+            .nodes()
+            .iter()
+            .filter(|node| node.path == "README.md")
+            .count(),
+        1,
+        "the registered file is a node: {:?}",
+        initial.nodes().iter().map(|n| &n.path).collect::<Vec<_>>()
+    );
+    let initial_version = initial.staleness.version;
+
+    // CHANGE: an in-place edit of a registered file re-versions and the
+    // node reflects it — exactly as a tree edit does.
+    fs::write(&readme, "# Front door, revised\n\n[[README]]\n").unwrap();
+    let changed = build_vault_graph_cached(&vault).unwrap();
+    assert_ne!(
+        changed.staleness.version, initial_version,
+        "a registered file edit moves the version"
+    );
+    let node = changed
+        .nodes()
+        .iter()
+        .find(|node| node.path == "README.md")
+        .unwrap();
+    assert_eq!(node.title.as_deref(), Some("Front door, revised"));
+
+    // ADD: a second registered file joins the scan.
+    fs::create_dir_all(dir.join(".github")).unwrap();
+    fs::write(
+        dir.join(".github/PULL_REQUEST_TEMPLATE.md"),
+        "# Pull requests\n",
+    )
+    .unwrap();
+    register_raw(&vault, ".github/PULL_REQUEST_TEMPLATE.md");
+    let added = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        added
+            .nodes()
+            .iter()
+            .any(|node| node.path == ".github/PULL_REQUEST_TEMPLATE.md"),
+        "an added register entry appears without a manual rebuild: {:?}",
+        added.nodes().iter().map(|n| &n.path).collect::<Vec<_>>()
+    );
+
+    // REMOVAL: the file stays on disk; the entry leaves, and so does the
+    // node — the file no longer re-versions anything, the register set does.
+    unregister_raw(&vault, ".github/PULL_REQUEST_TEMPLATE.md");
+    let removed = build_vault_graph_cached(&vault).unwrap();
+    assert!(
+        !removed
+            .nodes()
+            .iter()
+            .any(|node| node.path == ".github/PULL_REQUEST_TEMPLATE.md"),
+        "an unregistered file leaves the node set: {:?}",
+        removed.nodes().iter().map(|n| &n.path).collect::<Vec<_>>()
+    );
+    assert!(
+        dir.join(".github/PULL_REQUEST_TEMPLATE.md").is_file(),
+        "the unmanaged file is untouched"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A shared stem binds nothing
+// ---------------------------------------------------------------------------
+
+/// A bare stem several nodes share names none of them: the graph carries no
+/// forward edge, no backlink and no inbound rewrite source, and the dangling
+/// relation reports the wikilink that AMBIGUOUS-WIKILINK explains. The rule
+/// is stem-tier wide — it holds for a docs-only collision exactly as for a
+/// docs-plus-register one.
+#[test]
+fn an_ambiguous_stem_binds_no_node() {
+    let graph = build_graph(&[
+        (
+            "docs/x/note.md".to_string(),
+            "# X note\n\n[[a-doc]]\n".to_string(),
+        ),
+        (
+            "docs/y/note.md".to_string(),
+            "# Y note\n\n[[a-doc]]\n".to_string(),
+        ),
+        (
+            "docs/a-doc.md".to_string(),
+            "# A doc\n\nSee [[note]].\n".to_string(),
+        ),
+    ]);
+
+    assert_eq!(
+        graph.resolve_target("note"),
+        None,
+        "an ambiguous stem resolves to nothing"
+    );
+    assert_eq!(
+        graph.resolve_unique_stem("note"),
+        None,
+        "the unique-stem probe agrees"
+    );
+    assert_eq!(
+        graph.forward_links("docs/a-doc.md"),
+        Vec::<String>::new(),
+        "no edge is carried from an ambiguous wikilink"
+    );
+    assert_eq!(
+        graph.dangling_links("docs/a-doc.md"),
+        vec!["note".to_string()],
+        "the dangling relation reports the unbound wikilink"
+    );
+    assert!(
+        graph.backlinks("docs/x/note.md").is_empty()
+            && graph.backlinks("docs/y/note.md").is_empty(),
+        "neither candidate gains a backlink: {:?} {:?}",
+        graph.backlinks("docs/x/note.md"),
+        graph.backlinks("docs/y/note.md")
+    );
+    assert!(
+        graph.inbound_files("docs/x/note.md").is_empty(),
+        "no move seam sees an inbound source for an ambiguous stem: {:?}",
+        graph.inbound_files("docs/x/note.md")
+    );
+    assert_eq!(
+        graph.forward_links("docs/x/note.md"),
+        vec!["docs/a-doc.md".to_string()],
+        "an unambiguous wikilink still binds"
+    );
+}
+
+/// The same rule when a registered document joins the tier: an existing
+/// `[[README]]` that named the docs-tree file stops binding the moment a
+/// root `README.md` is registered, and neither candidate gains the edge.
+#[test]
+fn a_registered_stem_collision_binds_no_node() {
+    let dir = temp_dir("ambiguous-register-stem");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    fs::create_dir_all(dir.join("docs/guides")).unwrap();
+    fs::write(
+        dir.join("docs/guides/README.md"),
+        "---\nid: TEST-guide01\ntitle: Guides readme\n---\n\n# Guides readme\n",
+    )
+    .unwrap();
+    fs::write(dir.join("README.md"), "# Root readme\n").unwrap();
+    fs::write(
+        dir.join("docs/b.md"),
+        "---\nid: TEST-b00001\ntitle: B\n---\n\n# B\n\nSee [[README]].\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("README"),
+        None,
+        "the shared stem binds neither candidate"
+    );
+    assert_eq!(
+        graph.forward_links("docs/b.md"),
+        Vec::<String>::new(),
+        "no forward edge: {:?}",
+        graph.forward_links("docs/b.md")
+    );
+    assert_eq!(
+        graph.dangling_links("docs/b.md"),
+        vec!["README".to_string()],
+        "the unbound wikilink is dangling"
+    );
+    assert!(
+        graph.backlinks("docs/guides/README.md").is_empty()
+            && graph.backlinks("README.md").is_empty(),
+        "neither candidate gains a backlink"
+    );
+    assert!(
+        graph.inbound_files("docs/guides/README.md").is_empty()
+            && graph.inbound_files("README.md").is_empty(),
+        "no move seam binds either candidate"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A live issue owns a managed thread wherever it sits below the issues
+/// root: the issues tree's `templates/` directory is ordinary content
+/// (storage is `templates/` below the docs root only), so a thread that
+/// followed the file out of a status directory is still masked — its
+/// comment-body links never become graph edges, while the description's
+/// own link does.
+#[test]
+fn a_managed_thread_under_the_issues_templates_directory_is_masked() {
+    let dir = temp_dir("span-mask-issues-templates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let created =
+        issue::create_issue(&vault, "Template issue", Some("See [[beta-doc]].\n")).unwrap();
+    let section = comment_add("", "Thread link [[ghost-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let original = issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+    let text = fs::read_to_string(&original).unwrap();
+    fs::write(&original, format!("{text}\n{section}")).unwrap();
+    let templates = vault.issues_dir().join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let relocated = templates.join(original.file_name().unwrap());
+    fs::rename(&original, &relocated).unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.id.as_deref() == Some(created.id.as_str()))
+        .expect("the relocated issue is a graph node");
+    let targets: Vec<&str> = node.links.iter().map(|link| link.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        vec!["beta-doc"],
+        "only the description link extracts; the thread link stays out: {targets:?}"
     );
     fs::remove_dir_all(&dir).ok();
 }

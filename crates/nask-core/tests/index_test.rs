@@ -594,7 +594,9 @@ fn archive_log_is_a_single_snapshot_entry() {
     index::build(&vault).unwrap();
     assert!(!index::needs_rebuild(&vault));
 
-    let md_count = index::markdown_files(&vault.issues_dir()).unwrap().len();
+    let md_count = index::markdown_files(&vault, &vault.issues_dir())
+        .unwrap()
+        .len();
     let entries = index::snapshot_file_count(&vault).expect("snapshot recorded");
     assert_eq!(
         entries,
@@ -659,8 +661,12 @@ fn snapshot_is_an_aggregate_fingerprint() {
     and the schema mtime — not a per-file list. */
     let text = fs::read_to_string(snapshot_path(&vault)).unwrap();
     assert!(
-        text.contains("version: 10"),
-        "snapshot version must be 10:\n{text}"
+        text.contains("version: 11"),
+        "snapshot version must be 11:\n{text}"
+    );
+    assert!(
+        text.contains("registered:"),
+        "snapshot must record the register's per-file entries:\n{text}"
     );
     assert!(
         text.contains("declared:"),
@@ -1825,7 +1831,9 @@ fn index_fingerprint_moves_when_a_segment_appears_or_is_touched() {
     let vault = init_vault("snapshot-archive-segment");
     let id = create_and_close(&vault, "Segmented zebra", "zebra body");
     index::build(&vault).unwrap();
-    let md_count = index::markdown_files(&vault.issues_dir()).unwrap().len();
+    let md_count = index::markdown_files(&vault, &vault.issues_dir())
+        .unwrap()
+        .len();
     assert!(!index::needs_rebuild(&vault));
     assert_eq!(
         index::snapshot_file_count(&vault).unwrap(),
@@ -1872,5 +1880,205 @@ fn index_fingerprint_moves_when_a_segment_appears_or_is_touched() {
             .iter()
             .any(|path| path.contains(&format!("closed.jsonl#{id}"))),
         "the archived document key is the logical log, not the segment: {paths:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The register as the index's third source (repo-wide managed docs)
+// ---------------------------------------------------------------------------
+
+/// Declare `key` as a `raw` register entry through the real config writer.
+fn register_raw(vault: &Vault, key: &str) {
+    nask_core::config_edit::set_managed_path(vault, key, "raw", &[]).expect("register entry");
+}
+
+#[test]
+fn a_registered_doc_indexes_with_its_declared_type_key_title_and_body() {
+    let vault = init_vault("registered-fields");
+    fs::write(
+        vault.root.join("README.md"),
+        "# Front door\n\nZebra prose from the repository front door.\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+    index::build(&vault).unwrap();
+
+    let index = Index::open(&vault).unwrap().expect("built");
+    let hits = index.search("zebra", None, None, 20).unwrap();
+    let hit = hits
+        .iter()
+        .find(|hit| hit.path == Path::new("README.md"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the registered doc is searchable by body: {:?}",
+                hit_paths(&hits)
+            )
+        });
+    assert_eq!(
+        hit.doc_type, "raw",
+        "the declared type is the document type"
+    );
+    assert_eq!(hit.title, "Front door", "the title is derived (first H1)");
+    assert_eq!(hit.status, None, "the register entry carries no status");
+    assert!(!hit.archived);
+
+    // `scope: docs` includes a registered doc because it is a doc.
+    let docs = index
+        .search_scoped("zebra", index::SearchScope::Docs, None, None, None, 20)
+        .unwrap();
+    assert!(
+        docs.iter().any(|hit| hit.path == Path::new("README.md")),
+        "a registered doc is in the docs scope: {:?}",
+        hit_paths(&docs)
+    );
+    // The declared type is filterable as the document type.
+    let raw = index
+        .search_scoped("", index::SearchScope::Docs, Some("raw"), None, None, 20)
+        .unwrap();
+    assert!(
+        raw.iter().any(|hit| hit.path == Path::new("README.md")),
+        "the declared type filters: {:?}",
+        hit_paths(&raw)
+    );
+}
+
+#[test]
+fn the_index_heals_a_registered_file_change_add_and_move() {
+    let vault = init_vault("registered-heal");
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Front door\n\nzebra body\n").unwrap();
+    register_raw(&vault, "README.md");
+    index::build(&vault).unwrap();
+    assert!(!index::needs_rebuild(&vault));
+
+    // CHANGE: one stat per registered file carries the edit.
+    fs::write(&readme, "# Front door\n\nyak body\n").unwrap();
+    assert!(
+        index::needs_rebuild(&vault),
+        "an in-place edit of a registered file stales the index"
+    );
+    index::build(&vault).unwrap();
+    let index = Index::open(&vault).unwrap().unwrap();
+    assert!(
+        index
+            .search("yak", None, None, 20)
+            .unwrap()
+            .iter()
+            .any(|hit| hit.path == Path::new("README.md"))
+    );
+    assert!(
+        index.search("zebra", None, None, 20).unwrap().is_empty(),
+        "the rebuilt index serves the new body only"
+    );
+
+    // ADD: a second registered file joins the scan.
+    fs::create_dir_all(vault.root.join(".github")).unwrap();
+    fs::write(
+        vault.root.join(".github/PULL_REQUEST_TEMPLATE.md"),
+        "# Pull requests\n\nnarwhal guidance\n",
+    )
+    .unwrap();
+    register_raw(&vault, ".github/PULL_REQUEST_TEMPLATE.md");
+    assert!(
+        index::needs_rebuild(&vault),
+        "an added register entry stales the index"
+    );
+    index::build(&vault).unwrap();
+    let index = Index::open(&vault).unwrap().unwrap();
+    assert!(
+        index
+            .search("narwhal", None, None, 20)
+            .unwrap()
+            .iter()
+            .any(|hit| hit.path == Path::new(".github/PULL_REQUEST_TEMPLATE.md"))
+    );
+
+    // MOVE: the file moves and the entry follows; the stale path leaves.
+    fs::rename(&readme, vault.root.join("GUIDE.md")).unwrap();
+    nask_core::config_edit::remove_managed_path(&vault, "README.md", &[]).unwrap();
+    register_raw(&vault, "GUIDE.md");
+    assert!(
+        index::needs_rebuild(&vault),
+        "a registered move stales the index"
+    );
+    index::build(&vault).unwrap();
+    let index = Index::open(&vault).unwrap().unwrap();
+    let paths = hit_paths(&index.search("yak", None, None, 20).unwrap());
+    assert_eq!(paths, vec!["GUIDE.md".to_string()], "{paths:?}");
+}
+
+#[test]
+fn the_index_heals_a_docs_tree_move_at_any_depth() {
+    let vault = init_vault("docs-move-heal");
+    let from = vault.docs_dir().join("a/zebra.md");
+    fs::create_dir_all(from.parent().unwrap()).unwrap();
+    fs::write(
+        &from,
+        "---\nid: NASK-move001\ntype: doc\ntitle: Zebra\n---\n\n# Zebra\n\nbody\n",
+    )
+    .unwrap();
+    index::build(&vault).unwrap();
+    assert!(!index::needs_rebuild(&vault));
+
+    let to = vault.docs_dir().join("b/zebra.md");
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(&from, &to).unwrap();
+    assert!(
+        index::needs_rebuild(&vault),
+        "a move at any depth bumps the two directories' fingerprints"
+    );
+    index::build(&vault).unwrap();
+    let index = Index::open(&vault).unwrap().unwrap();
+    let paths = hit_paths(&index.search("zebra", None, None, 20).unwrap());
+    assert_eq!(paths, vec!["docs/b/zebra.md".to_string()], "{paths:?}");
+}
+
+#[test]
+fn a_registered_doc_ignores_a_stale_frontmatter_block() {
+    let vault = init_vault("registered-stale-block");
+    fs::write(
+        vault.root.join("README.md"),
+        "---\nid: NASK-stale01\ntype: adr\nstatus: accepted\n\
+         title: Stale title\nrelated_issues: [NASK-other1]\n---\n\n\
+         # Front door\n\nZebra prose.\n",
+    )
+    .unwrap();
+    register_raw(&vault, "README.md");
+    index::build(&vault).unwrap();
+
+    let index = Index::open(&vault).unwrap().expect("built");
+    let hits = index.search("zebra", None, None, 20).unwrap();
+    let hit = hits
+        .iter()
+        .find(|hit| hit.path == Path::new("README.md"))
+        .expect("the registered doc");
+    assert_eq!(hit.doc_type, "raw", "the entry's type wins the stale block");
+    assert_eq!(
+        hit.title, "Stale title",
+        "the graph and the index share one title fallback (frontmatter, H1, stem)"
+    );
+    assert_eq!(hit.status, None, "the entry carries no status");
+    let stale_type = index
+        .search_scoped("", index::SearchScope::Docs, Some("adr"), None, None, 20)
+        .unwrap();
+    assert!(
+        stale_type.is_empty(),
+        "the stale frontmatter type is not indexed: {:?}",
+        hit_paths(&stale_type)
+    );
+    let stale_status = index
+        .search_scoped(
+            "",
+            index::SearchScope::All,
+            None,
+            None,
+            Some("accepted"),
+            20,
+        )
+        .unwrap();
+    assert!(
+        stale_status.is_empty(),
+        "the stale frontmatter status is not indexed: {:?}",
+        hit_paths(&stale_status)
     );
 }

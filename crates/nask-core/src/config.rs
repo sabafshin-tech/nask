@@ -2031,8 +2031,8 @@ pub fn managed_paths_register(text: &str) -> ManagedPaths {
 }
 
 /// Whether the register key `key` is resolvable in `vault`: the file
-/// exists, is a regular file, and no component between it and the vault
-/// root is a symlink.
+/// exists, is a regular file, no component between it and the vault root is
+/// a symlink, and the path lies outside the resolver's storage trees.
 ///
 /// This is the register's membership rule, the one question a name
 /// resolution may ask about a register key. A stale key — a file that was
@@ -2055,9 +2055,17 @@ pub fn managed_path_resolvable(vault: &Vault, key: &str) -> bool {
 
 /// The filesystem half of [`managed_path_resolvable`] for a key the
 /// caller already knows the register declares: the file exists, is a
-/// regular file, and no component between it and the vault root is a
-/// symlink.
+/// regular file, no component between it and the vault root is a symlink,
+/// and the path lies outside the resolver's storage trees.
+///
+/// The storage clause is [`crate::storage`]'s one root-qualified
+/// predicate: a key inside a storage tree names a file `read` and `edit`
+/// reject, so it joins no candidate set and no derived surface — while a
+/// repository-root `templates/x.md` is ordinary path text and is served.
 pub(crate) fn key_is_resolvable(vault: &Vault, key: &str) -> bool {
+    if crate::storage::is_storage_path(vault, &vault.root.join(key)) {
+        return false;
+    }
     let components: Vec<&str> = key.split('/').collect();
     let mut current = vault.root.clone();
     for (index, component) in components.iter().enumerate() {
@@ -3473,7 +3481,7 @@ mod tests {
         // The default walk still never sees it: `.github` is outside both
         // content roots and hidden entries are not walked.
         assert!(
-            crate::index::markdown_files(&vault.root)
+            crate::index::markdown_files(&vault, &vault.root)
                 .unwrap()
                 .iter()
                 .all(|path| path.file_name()

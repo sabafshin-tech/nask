@@ -7577,3 +7577,68 @@ fn edit_elements_gates_a_register_entry_by_its_declared_type() {
         "a refused write lands nothing"
     );
 }
+
+/// The read seam takes its storage refusal from the one root-qualified
+/// set, so the surfaces agree: a register key naming a repository-root
+/// `templates/` file is served, an `issues/templates/` file is ordinary
+/// content, and only `.nask/`, `.git/`, `docs/.trash`, `issues/.archive`
+/// and a `templates` directory below the docs root are refused.
+#[test]
+fn the_read_seam_refuses_exactly_the_root_qualified_storage_set() {
+    use nask_core::unified::read;
+
+    let vault = temp_vault("read-storage-set");
+    let root_template = vault.root.join("templates/x.md");
+    fs::create_dir_all(root_template.parent().expect("parent")).unwrap();
+    fs::write(&root_template, "# Root template\n\nroot level prose\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  templates/x.md: raw\n"),
+    )
+    .unwrap();
+    let issue_template = vault.issues_dir().join("templates/it.md");
+    fs::create_dir_all(issue_template.parent().expect("parent")).unwrap();
+    fs::write(&issue_template, "# Issue template\n\nissue level prose\n").unwrap();
+    let nested_internals = vault.root.join("foo/.nask/y.md");
+    fs::create_dir_all(nested_internals.parent().expect("parent")).unwrap();
+    fs::write(&nested_internals, "# Nested internal\n\nordinary prose\n").unwrap();
+
+    for (reference, title) in [
+        ("./templates/x.md", "Root template"),
+        ("issues/templates/it.md", "Issue template"),
+        ("foo/.nask/y.md", "Nested internal"),
+    ] {
+        let read = read(&vault, reference, UnifiedReadOptions::default())
+            .unwrap_or_else(|error| panic!("{reference} must read, got: {error}"));
+        assert_eq!(read.read.title, title, "{reference}");
+    }
+
+    let refused = [
+        vault.docs_dir().join("templates/tpl.md"),
+        vault.root.join(".nask/note.md"),
+        vault.root.join(".git/x.md"),
+        vault.docs_dir().join(".trash/gone.md"),
+        vault.issues_dir().join(".archive/gone.md"),
+        vault.issues_dir().join("project/.archive/gone.md"),
+    ];
+    for path in refused {
+        fs::create_dir_all(path.parent().expect("parent")).unwrap();
+        fs::write(&path, "# Storage\n\nnever content\n").unwrap();
+        let error = read(
+            &vault,
+            &path.display().to_string(),
+            UnifiedReadOptions::default(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{} must be refused", path.display()));
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid target path") || message.contains("outside the vault"),
+            "{} must be the storage refusal, got: {message}",
+            path.display()
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}

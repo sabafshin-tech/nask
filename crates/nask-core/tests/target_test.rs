@@ -2094,3 +2094,173 @@ fn a_suffixed_id_is_a_file_spelling_not_an_id() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The storage set is root-qualified
+// ---------------------------------------------------------------------------
+
+/// The storage trees are the record's root-qualified set: `.nask/` and
+/// `.git/` at the vault root, `docs/.trash`, `issues/.archive`, and a
+/// `templates` directory below the docs root. Every other `templates`
+/// component is ordinary path text — an `issues/templates/` file resolves,
+/// and so does a repository-root `templates/x.md`.
+#[test]
+fn the_storage_set_is_root_qualified() {
+    let vault = temp_vault("storage-set");
+    for (path, body) in [
+        ("docs/templates/t.md", "# Doc template\n"),
+        ("docs/.trash/gone.md", "# Gone\n"),
+        ("issues/.archive/record.md", "# Record\n"),
+        ("docs/.archive/user.md", "# User archive\n"),
+        ("issues/templates/tpl.md", "# Issue template\n"),
+        ("templates/x.md", "# Root template\n"),
+        (".github/PULL_REQUEST_TEMPLATE.md", "# Pull requests\n"),
+        (".nask/managed.md", "# Internal\n"),
+        (".git/x.md", "# Git internals\n"),
+    ] {
+        let full = vault.root.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, body).unwrap();
+    }
+
+    for refused in [
+        "docs/templates/t.md",
+        "docs/.trash/gone.md",
+        "issues/.archive/record.md",
+        ".nask/managed.md",
+        ".git/x.md",
+    ] {
+        let error = resolve(&vault, refused).unwrap_err();
+        assert!(
+            matches!(error, TargetError::InvalidPath(_)),
+            "{refused} must be a storage refusal, got: {error:?}"
+        );
+    }
+
+    for served in [
+        // Not storage: `templates` outside the docs root, a user's hidden
+        // archive under docs, and the `.github/` tree.
+        "issues/templates/tpl.md",
+        "templates/x.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "docs/.archive/user.md",
+    ] {
+        let target = resolve(&vault, served)
+            .unwrap_or_else(|error| panic!("{served} must resolve, got: {error:?}"));
+        assert_eq!(target.kind(), TargetKind::PlainMarkdown, "{served}");
+    }
+
+    // The issues archive itself stays addressable as an archive file
+    // reference: the tree is the target, not a storage path to refuse. An
+    // empty log yields the not-found class, never the storage refusal.
+    let archive = vault.issues_dir().join(".archive/closed.jsonl");
+    fs::write(&archive, "").unwrap();
+    let reference = format!("{}#NASK-abc12", archive.display());
+    let error = resolve(&vault, &reference)
+        .err()
+        .unwrap_or_else(|| panic!("an empty archive has no records: {reference}"));
+    assert!(
+        matches!(error, TargetError::NotFound(_)),
+        "the archive tree is not a storage refusal: {error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// An issue under the issues tree's own `templates/` directory is ordinary
+/// content (the directory is storage only below the docs root), so the id
+/// tier serves it exactly as it serves an issue in any other subdirectory.
+#[test]
+fn an_issue_under_the_issues_templates_directory_resolves_by_id() {
+    let vault = temp_vault("issue-templates-id");
+    let created = issue::create_issue(&vault, "Template issue", None).unwrap();
+    let original = issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+    let templates = vault.issues_dir().join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let relocated = templates.join(original.file_name().unwrap());
+    fs::rename(&original, &relocated).unwrap();
+
+    let target = resolve(&vault, &created.id)
+        .unwrap_or_else(|error| panic!("{} must resolve by id: {error}", created.id));
+    assert!(matches!(target, Target::LiveIssue { .. }));
+    assert_eq!(target.identifier(), Some(created.id.as_str()));
+    assert_eq!(target.path(), relocated.as_path());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A file under `docs/.archive/` is a user's own hidden archive, not nask
+/// storage (`.archive` is storage below the issues root only), so the stem
+/// tier sees it exactly as it sees any other hidden docs-tree file.
+#[test]
+fn a_docs_archive_file_resolves_by_stem_like_any_hidden_file() {
+    let vault = temp_vault("docs-archive-stem");
+    let archive = vault.docs_dir().join(".archive/user.md");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, "# User archive\n").unwrap();
+    let hidden = vault.docs_dir().join(".hidden/h.md");
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    fs::write(&hidden, "# Hidden\n").unwrap();
+
+    for (stem, path) in [("user", &archive), ("h", &hidden)] {
+        let target = resolve(&vault, stem)
+            .unwrap_or_else(|error| panic!("`{stem}` must resolve by stem: {error}"));
+        assert_eq!(target.kind(), TargetKind::PlainMarkdown, "{stem}");
+        assert_eq!(target.path(), path.as_path(), "{stem}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The resolver's whole-tree walks build their comparison forms once per
+/// walk: a bare-stem resolution and an issue-id resolution stay constant in
+/// the tree size — the two name forms are nask's primary addresses, so the
+/// count must not be one probe per directory entry. Mirrors the content
+/// walk's pin (`walk_test`).
+#[test]
+fn name_and_id_resolution_build_their_comparison_forms_once() {
+    use nask_core::vault::canonical_probe;
+
+    let mut stem_counts = Vec::new();
+    let mut id_counts = Vec::new();
+    for files in [4usize, 40] {
+        let vault = temp_vault(&format!("resolution-cost-{files}"));
+        let mut stem = None;
+        let mut id = None;
+        for index in 0..files {
+            let created = imported_doc(&vault, &format!("Note {index}"));
+            let issue = issue::create_issue(&vault, &format!("Issue {index}"), None).unwrap();
+            if index == 0 {
+                stem = created
+                    .path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned());
+                id = Some(issue.id);
+            }
+        }
+        let stem = stem.unwrap_or_else(|| panic!("a doc stem"));
+        canonical_probe::reset();
+        resolve(&vault, &stem).unwrap_or_else(|error| panic!("`{stem}` must resolve: {error}"));
+        stem_counts.push((files, canonical_probe::count()));
+
+        let id = id.unwrap_or_else(|| panic!("an issue id"));
+        canonical_probe::reset();
+        resolve(&vault, &id).unwrap_or_else(|error| panic!("`{id}` must resolve: {error}"));
+        id_counts.push((files, canonical_probe::count()));
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    assert_eq!(
+        stem_counts[0].1, stem_counts[1].1,
+        "a bare-stem resolution's comparison-form count must not grow with the tree: {stem_counts:?}"
+    );
+    assert!(
+        stem_counts[1].1 <= 32,
+        "a stem resolution builds a few forms, not one per entry: {stem_counts:?}"
+    );
+    assert_eq!(
+        id_counts[0].1, id_counts[1].1,
+        "an id resolution's comparison-form count must not grow with the tree: {id_counts:?}"
+    );
+    assert!(
+        id_counts[1].1 <= 32,
+        "an id resolution builds a few forms, not one per entry: {id_counts:?}"
+    );
+}

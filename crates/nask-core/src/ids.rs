@@ -165,9 +165,9 @@ fn base36_u128(mut n: u128, width: usize) -> String {
 /// [`IdsError::ArchiveRead`] when an archive file cannot be read.
 pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
     let mut ids = HashSet::new();
-    collect_issue_ids(&vault.issues_dir(), &mut ids)?;
+    collect_issue_ids(vault, &vault.issues_dir(), &mut ids)?;
     collect_archive_ids(&vault.issues_dir().join(".archive"), &mut ids)?;
-    collect_doc_ids(&vault.docs_dir(), &mut ids)?;
+    collect_doc_ids(vault, &vault.docs_dir(), &mut ids)?;
     Ok(ids)
 }
 
@@ -176,8 +176,10 @@ pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
 /// the stem alone is not an identity (see [`existing_ids`]). The shared
 /// content walk decides which files count, so the id scan and the graph,
 /// index and listing walks never disagree about what exists.
-fn collect_issue_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
-    for path in crate::walk::collect_markdown(dir).map_err(crate::walk::WalkError::into_io)? {
+fn collect_issue_ids(vault: &Vault, dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
+    for path in
+        crate::walk::collect_markdown(vault, dir).map_err(crate::walk::WalkError::into_io)?
+    {
         if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
             out.insert(stem.to_string());
         }
@@ -194,8 +196,10 @@ fn collect_issue_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsErr
 /// shared content walk. A file that cannot be read is skipped exactly like
 /// one that fails to parse: it contributes no id this scan can see, and
 /// one unreadable entry must never abort every mint in the vault.
-fn collect_doc_ids(dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
-    for path in crate::walk::collect_markdown(dir).map_err(crate::walk::WalkError::into_io)? {
+fn collect_doc_ids(vault: &Vault, dir: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
+    for path in
+        crate::walk::collect_markdown(vault, dir).map_err(crate::walk::WalkError::into_io)?
+    {
         if let Some(text) = read_scannable(&path)
             && let Some(id) = frontmatter_id(&text)
         {

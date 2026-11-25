@@ -79,10 +79,10 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         blocks_mode: BlockParserMode::Heuristic,
     };
     let mut reports = Vec::new();
-    for path in nask_core::index::markdown_files(&vault.docs_dir()).expect("docs") {
+    for path in nask_core::index::markdown_files(vault, &vault.docs_dir()).expect("docs") {
         reports.push(lint_file(&input, &path).expect("lint doc"));
     }
-    for path in nask_core::index::markdown_files(&vault.issues_dir()).expect("issues") {
+    for path in nask_core::index::markdown_files(vault, &vault.issues_dir()).expect("issues") {
         reports.push(lint_file(&input, &path).expect("lint issue"));
     }
     reports
@@ -740,6 +740,116 @@ fn source_findings(vault: &Vault, rule: &str) -> Vec<Finding> {
 /// roots is NON-VAULT — skipped without a finding. The predicate is
 /// explicit: `crates/x.md` is outside the content roots, so the link is
 /// not a vault link.
+/// Declare `key` as a `raw` register entry through the real config writer.
+fn register_raw(vault: &Vault, key: &str) {
+    nask_core::config_edit::set_managed_path(vault, key, "raw", &[]).expect("register entry");
+}
+
+/// The one classification both integrity surfaces read: a markdown link to
+/// a registered file resolves on the graph and stays silent in lint; the
+/// same destination without the register is a non-vault link on both — the
+/// graph's dangling relation is empty where lint is silent, so the two
+/// surfaces agree on which one it is.
+#[test]
+fn graph_and_lint_agree_on_a_registered_destination() {
+    let vault = init_vault_docs("md-registered");
+    write_relative_source(&vault, "[root](../../../README.md)");
+    fs::write(vault.root.join("README.md"), "# Front door\n").unwrap();
+
+    // Unregistered: out-of-root, so non-vault on both surfaces.
+    let findings = source_findings(&vault, "MARKDOWN-LINK");
+    assert!(
+        findings.is_empty(),
+        "an unregistered out-of-root destination is non-vault and stays silent: {findings:?}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.dangling_links("docs/research/tooling/source.md"),
+        Vec::<String>::new(),
+        "the graph must not report a working repository link as dangling"
+    );
+
+    // Registered: the same destination resolves, and lint stays silent
+    // because it is canonical now.
+    register_raw(&vault, "README.md");
+    let findings = source_findings(&vault, "MARKDOWN-LINK");
+    assert!(
+        findings.is_empty(),
+        "a source-relative destination to a registered file is canonical: {findings:?}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.dangling_links("docs/research/tooling/source.md"),
+        Vec::<String>::new()
+    );
+    assert!(
+        graph
+            .forward_links("docs/research/tooling/source.md")
+            .contains(&"README.md".to_string()),
+        "the graph resolves the registered destination: {:?}",
+        graph.forward_links("docs/research/tooling/source.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The shared-stem report: a wikilink whose stem names both a docs-tree
+/// document and a registered document is a loud ambiguity naming both,
+/// while a path-shaped markdown link to either file is unaffected.
+#[test]
+fn a_shared_stem_between_the_docs_tree_and_the_register_is_a_loud_ambiguity() {
+    let vault = init_vault_docs("md-shared-stem");
+    let guides = vault.docs_dir().join("guides");
+    fs::create_dir_all(&guides).unwrap();
+    fs::write(
+        guides.join("README.md"),
+        "---\nid: TEST-guide01\ntype: doc\ntitle: Guides readme\n---\n\n# Guides readme\n",
+    )
+    .unwrap();
+    fs::write(vault.root.join("README.md"), "# Root readme\n").unwrap();
+    register_raw(&vault, "README.md");
+    write_relative_source(
+        &vault,
+        "See [[README]] and [root](../../../README.md) and [guides](../../guides/README.md).",
+    );
+
+    let ambiguity = source_findings(&vault, "AMBIGUOUS-WIKILINK");
+    assert_eq!(ambiguity.len(), 1, "{ambiguity:?}");
+    let message = &ambiguity[0].message;
+    assert!(
+        message.contains("README, docs/guides/README"),
+        "the report names both candidates: {message}"
+    );
+    assert!(
+        message.contains("none is bound"),
+        "an ambiguous stem binds nothing, and the report says so: {message}"
+    );
+    let markdown = source_findings(&vault, "MARKDOWN-LINK");
+    assert!(
+        markdown.is_empty(),
+        "a path-shaped markdown link is unaffected by the stem collision: {markdown:?}"
+    );
+
+    // The graph and the lint agree on the pair: the ambiguous wikilink is
+    // unbound in the dangling relation, and the ambiguity rule names both
+    // candidates.
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .dangling_links("docs/research/tooling/source.md")
+            .contains(&"README".to_string()),
+        "the unbound wikilink is dangling: {:?}",
+        graph.dangling_links("docs/research/tooling/source.md")
+    );
+    let wikilink = source_findings(&vault, "WIKILINK");
+    assert!(
+        wikilink
+            .iter()
+            .any(|finding| finding.message.contains("[[README]]")),
+        "the wikilink rule reports the unbound target: {wikilink:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn out_of_vault_destination_is_silent_non_vault() {
     let vault = init_vault_docs("md-out-of-vault");

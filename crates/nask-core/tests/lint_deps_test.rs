@@ -79,10 +79,10 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         blocks_mode: BlockParserMode::Heuristic,
     };
     let mut reports = Vec::new();
-    for path in nask_core::index::markdown_files(&vault.docs_dir()).expect("docs") {
+    for path in nask_core::index::markdown_files(vault, &vault.docs_dir()).expect("docs") {
         reports.push(lint_file(&input, &path).expect("lint doc"));
     }
-    for path in nask_core::index::markdown_files(&vault.issues_dir()).expect("issues") {
+    for path in nask_core::index::markdown_files(vault, &vault.issues_dir()).expect("issues") {
         reports.push(lint_file(&input, &path).expect("lint issue"));
     }
     reports
