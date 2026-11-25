@@ -152,13 +152,14 @@ pub struct DocCreateResult {
     /// How the document is stored: `frontmatter` inside the docs tree,
     /// `register` outside the content roots.
     pub route: String,
-    /// The register key, on the `register` route; absent on the
-    /// frontmatter route, whose file is addressed by its path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    /// The ambiguity a `register`-route create's stem created: every
-    /// candidate the bare spelling now reaches, the consequence, and the
-    /// spelling that names each one. Omitted when the stem is unique.
+    /// The vault-root-relative key of the created file, on both routes: a
+    /// register key outside the content roots, a docs-tree path inside
+    /// them. The create always writes a file, so the key is always present.
+    pub key: String,
+    /// The ambiguity the created stem took on: every candidate the bare
+    /// spelling now reaches, the consequence, the class each candidate
+    /// belongs to, and the spelling that names each one. Reported on both
+    /// routes; omitted when the stem is unique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision: Option<DocStemCollision>,
     /// Why the collision report could not be computed, when it could not.

@@ -6625,7 +6625,7 @@ fn an_md_destination_names_the_file_and_a_slash_destination_names_the_directory(
     );
     assert!(is_registered_relative(&vault, "notes/roadmap.md"));
 
-    for input in ["notes/PLAN", "", "notes", "./notes"] {
+    for input in ["notes/PLAN", "notes"] {
         let error = create_at(&vault, "raw", "Plan", Some(input))
             .err()
             .unwrap_or_else(|| panic!("{input:?} names neither a file nor a directory"));
@@ -6636,6 +6636,14 @@ fn an_md_destination_names_the_file_and_a_slash_destination_names_the_directory(
              {message}"
         );
     }
+
+    let empty = create_at(&vault, "raw", "Plan", Some(""))
+        .expect_err("an empty destination is refused, not read as the vault root");
+    assert!(
+        empty.to_string().contains("names nothing")
+            && empty.to_string().contains("vault-root-relative"),
+        "an empty value names nothing and the refusal anchors the spelling: {empty}"
+    );
     assert!(
         !vault.root.join("notes/PLAN").exists(),
         "a refused grammar writes nothing"
@@ -7095,16 +7103,29 @@ fn a_failed_register_write_leaves_an_unmanaged_file_and_the_import_recovers_it()
 }
 
 #[test]
-fn a_docs_tree_create_with_a_destination_reports_no_collision() {
+fn a_docs_tree_create_with_a_destination_reports_its_collision() {
     let vault = init_vault("create-docs-collision");
     write_tree_file(&vault.root, "docs/guides/PLAN.md", "# Existing plan\n");
 
     let created = create_at(&vault, "doc", "Plan", Some("docs/other/PLAN.md")).unwrap();
 
     assert_eq!(created.route, doc::ImportRoute::Frontmatter);
+    assert_eq!(created.key, "docs/other/PLAN.md");
+    let report = created
+        .collision
+        .expect("the ambiguity report is route-independent");
+    assert_eq!(report.stem, "PLAN");
     assert!(
-        created.collision.is_none(),
-        "the ambiguity report belongs to the register route, as import has it"
+        report.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::DocsTreeDoc
+            && candidate.reference == "docs/guides/PLAN.md"),
+        "the docs-tree sibling is the other candidate: {report:?}"
+    );
+    assert!(
+        report.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::DocsTreeDoc
+            && candidate.reference == "docs/other/PLAN.md"),
+        "the created document is a candidate too: {report:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -7145,21 +7166,26 @@ fn a_docs_tree_destination_that_is_a_symlink_is_refused() {
 }
 
 #[test]
-fn a_destination_that_names_no_register_key_is_refused_before_any_write() {
+fn a_destination_outside_the_literal_grammar_is_refused_before_any_write() {
     let vault = init_vault("create-path-key-shape");
 
-    for input in ["notes\\PLAN.md", "notes/\u{0}PLAN.md"] {
+    for (input, clause) in [
+        ("notes\\PLAN.md", "backslash"),
+        ("notes/\u{0}PLAN.md", "control character"),
+        ("notes /PLAN.md", "space"),
+        ("notes./PLAN.md", "trailing dot"),
+    ] {
         let error = create_at(&vault, "raw", "Plan", Some(input))
-            .expect_err("a path the register cannot hold is refused");
+            .expect_err("a destination the grammar cannot hold is refused");
         let message = error.to_string();
         assert!(
-            message.contains("register key"),
-            "{input:?} must be refused by the key-shape rule: {message}"
+            message.contains(clause),
+            "{input:?} must be refused by the grammar, naming the {clause}: {message}"
         );
     }
     assert!(
-        !vault.root.join("notes\\PLAN.md").exists(),
-        "a refused key writes nothing"
+        !vault.root.join("notes\\PLAN.md").exists() && !vault.root.join("notes /PLAN.md").exists(),
+        "a refused destination writes nothing"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

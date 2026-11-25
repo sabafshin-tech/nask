@@ -724,6 +724,30 @@ pub fn backfill_candidate(schema: &DocSchema, doc_type: &str, doc: &str) -> bool
     })
 }
 
+/// The manifest's required sections that `text` does not carry, as their
+/// declared names in declaration order. `text` is document text: a
+/// frontmatter block is tolerated and ignored.
+///
+/// This is the create preflight's question — "can this body satisfy the
+/// manifest?" — over the SAME heading matcher the SECTIONS rule uses, so
+/// the refusal and the lint finding cannot disagree.
+#[must_use]
+pub fn missing_required_sections(spec: &crate::schema::DocType, text: &str) -> Vec<String> {
+    let body = crate::parse::Document::parse(text)
+        .map_or_else(|_| text.to_string(), |document| document.body);
+    let headings = flat_headings(&body);
+    spec.sections
+        .iter()
+        .filter(|section| section.kind == SectionKind::Required)
+        .filter(|section| {
+            !headings
+                .iter()
+                .any(|heading| section_matches(section, heading))
+        })
+        .map(|section| section.name.clone())
+        .collect()
+}
+
 /// Backfill the missing *required* sections of `doc` from the type's
 /// template skeleton: every required section declared in the manifest
 /// that the doc body lacks is inserted in template order before

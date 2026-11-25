@@ -2473,18 +2473,22 @@ fn cmd_doc_create(
         }
     };
     println!("{}", created.doc.path.display());
-    if let Some(key) = &created.key {
-        println!(
-            "registered ./{key} (route: {}, type: {})",
+    match created.route {
+        doc::ImportRoute::Register => println!(
+            "registered ./{} (route: {}, type: {})",
+            created.key,
             created.route.as_str(),
             created.declared_type.as_deref().unwrap_or_default()
-        );
-        if let Some(collision) = &created.collision {
-            print_stem_collision(collision);
+        ),
+        doc::ImportRoute::Frontmatter => {
+            println!("key: {} (route: {})", created.key, created.route.as_str());
         }
-        if let Some(reason) = &created.collision_error {
-            println!("  collision report unavailable: {reason}");
-        }
+    }
+    if let Some(collision) = &created.collision {
+        print_stem_collision(collision);
+    }
+    if let Some(reason) = &created.collision_error {
+        println!("  collision report unavailable: {reason}");
     }
     // Warn-only lint surfacing: conformance findings (SECTIONS /
     // FRONTMATTER) are RETURNED to the agent on stderr, never blocking

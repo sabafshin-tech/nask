@@ -29,7 +29,7 @@ impl NaskServer {
     /// Create a typed doc from its template or an explicit body, optionally
     /// at a named destination.
     #[tool(
-        description = "Create a typed doc from its template or an explicit body, optionally at a path whose name ends in `.md` (the file) or `/` (the directory); inside the docs tree the file carries frontmatter, outside the content roots it is registered in nask.yaml without frontmatter. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+        description = "Create a typed doc from its template or an explicit body, optionally at a vault-root-relative `path`: a value ending in `.md` names the file, one ending in `/` names the directory, and `./` names the vault root. Inside the docs tree the file carries frontmatter; outside both content roots it is registered in nask.yaml without frontmatter. The result names the route, the key and any stem ambiguity the create took on. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -1184,8 +1184,9 @@ pub struct SearchReplaceArgs {
 #[must_use]
 fn mixed_batch_rejection(count: usize) -> nask_core::unified::UnifiedEditRejection {
     let reason = "a batch cannot mix coordinate-range operations and typed element ops".to_string();
-    let suggestion = "split into two edit calls: one with line/section splices,                       one with op-tagged element ops"
-        .to_string();
+    let suggestion =
+        "split into two edit calls: one with line/section splices, one with op-tagged element ops"
+            .to_string();
     let verdicts: Vec<nask_core::edit_batch::OpVerdict> = (0..count)
         .map(|index| {
             nask_core::edit_batch::OpVerdict::fail(
