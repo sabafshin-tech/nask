@@ -26,12 +26,17 @@ conformance findings come back in the create result.
 
 ## Create at a destination
 
-`doc create` takes an optional `--path` (the MCP `path`). A value ending in
-`.md` names the file; a value ending in `/` names the directory, and the
-file name derives from the title as usual. Anything else is refused, and so
-is an absolute value or one carrying `..` — no filesystem probing decides
-what the caller meant. Omitting the destination lands the document at the
-type's place in the docs tree.
+`doc create` takes an optional `--path` (the MCP `path`), read as one
+vault-root-relative value — never relative to the current directory, never
+absolute. A value ending in `.md` names the file; a value ending in `/`
+names the directory, and the file name derives from the title as usual. `./`
+names the vault root. The value is taken literally: nask does not trim it
+and does not probe the filesystem to decide what the caller meant. Anything
+else is refused — a value that is empty, absolute, carries `..`, a
+backslash, a control character, a component ending in a dot or a space, an
+ASCII drive prefix, or a component that differs only by ASCII case from an
+existing one. Omitting the destination lands the document at the type's
+place in the docs tree.
 
 Where the destination sits decides how the document is stored, exactly as
 import decides it for an existing file:
@@ -54,14 +59,34 @@ nask doc create --type doc --title "Plan" --path docs/guides/PLAN.md
 A destination that already exists, is a symlink (a dangling one included),
 is already registered, sits in the issues tree or nask's storage set, is
 gitignored, or differs only by ASCII case from a registered key is refused
-before any byte is written. The in-place boundary holds: `raw` is the only
-type admitted outside the docs tree, and a registered file has no
-frontmatter for `--field` values to land in.
+before any byte is written. Both routes walk every component of the
+destination — the selected one, not a spelling that resolves elsewhere: a
+symlinked component, a storage-set component, and an ancestor that is not a
+directory are refused by name instead of failing on the write. The in-place
+boundary holds: `raw` is the only type admitted outside the docs tree, and a
+registered file has no frontmatter for `--field` values to land in — or for
+`--category`, which needs frontmatter too.
 
-A created entry may share its file stem with a docs-tree document, another
-entry, or an issue id. The create succeeds and its result reports the
-consequence: the ambiguous bare spelling, every candidate, and the spelling
-that names each one alone — the same report an import gives.
+Two types place their files by their own rules. An ADR's destination must be
+its `docs/adr/` directory, its file name spells `ADR-NNNN` with an optional
+`-slug`, and its number is unique across every ADR — by file name and by
+frontmatter. A research note's destination names the category by its
+directory: `docs/research/<category>/`, which must agree with `--category`
+when both are given.
+
+The body is rendered from the type's template with the create's context,
+and the same preflight guards both routes: a type whose mandatory fields or
+required sections cannot exist in a frontmatter-free file is refused before
+any byte, naming the field or section and both ways out; a body carrying
+its own frontmatter block is refused as well, because the register route
+persists the body alone.
+
+A created file may share its stem with a docs-tree document at any depth, a
+registered path, a live issue id, an archived issue id, or a document whose
+frontmatter id is the stem. The create succeeds on both routes and its
+result reports the consequence: the ambiguous bare spelling, every candidate
+with its class, and the spelling that names each one alone — the same report
+an import gives.
 
 ## The conformance loop
 

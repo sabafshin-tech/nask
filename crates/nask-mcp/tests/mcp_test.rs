@@ -21833,3 +21833,53 @@ async fn doc_create_path_refusals_reach_the_wire() -> anyhow::Result<()> {
     fs::remove_dir_all(&root).ok();
     Ok(())
 }
+
+#[tokio::test]
+async fn doc_create_path_reports_a_docs_tree_collision_on_the_wire() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-docs-collision");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let first = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Root agents",
+                "path": "docs/AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(!first.is_error.unwrap_or(false), "{}", first_text(&first));
+    let first_json = first.structured_content.expect("structured content");
+    assert_eq!(first_json["route"], "frontmatter");
+    assert_eq!(first_json["key"], "docs/AGENTS.md");
+
+    let second = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Guides agents",
+                "path": "docs/guides/AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(
+        !second.is_error.unwrap_or(false),
+        "the ambiguity is reported, never refused: {}",
+        first_text(&second)
+    );
+    let second_json = second.structured_content.expect("structured content");
+    assert_eq!(second_json["key"], "docs/guides/AGENTS.md");
+    let collision = &second_json["collision"];
+    assert_eq!(collision["stem"], "AGENTS");
+    let candidates = collision["candidates"].as_array().expect("candidate list");
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "docs_tree" && candidate["reference"] == "docs/AGENTS.md"
+        }),
+        "{candidates:?}"
+    );
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
