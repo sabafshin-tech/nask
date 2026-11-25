@@ -3865,7 +3865,7 @@ fn cli_create_doc(dir: &std::path::Path, doc_type: &str, title: &str) -> String 
         "create {doc_type} {title}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let path = created_line(&out.stdout);
     let stem = path.rsplit('/').next().unwrap_or(&path);
     stem.strip_suffix(".md").unwrap_or(stem).to_string()
 }
@@ -3918,7 +3918,7 @@ fn doc_related_adds_are_archive_aware_and_lint_clean() {
         "{}",
         String::from_utf8_lossy(&created.stderr)
     );
-    let path = String::from_utf8_lossy(&created.stdout).trim().to_string();
+    let path = created_line(&created.stdout);
     let anchor = path
         .rsplit('/')
         .next()
@@ -4164,7 +4164,7 @@ fn doc_related_add_persists_and_remove_finds_it_cli() {
         "{}",
         String::from_utf8_lossy(&created.stderr)
     );
-    let path = String::from_utf8_lossy(&created.stdout).trim().to_string();
+    let path = created_line(&created.stdout);
     let anchor = path
         .rsplit('/')
         .next()
@@ -9899,6 +9899,17 @@ fn doc_read_numbered_prints_lines_with_version_and_json() {
 }
 
 /// Create a doc via stdin with a body and return its file path.
+/// The created file's path: the first line of a `doc create` result. The
+/// lines that follow name its key, route and any ambiguity.
+fn created_line(stdout: &[u8]) -> String {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 fn create_doc_via_stdin(dir: &std::path::Path, title: &str, body: &str) -> std::path::PathBuf {
     let create = nask()
         .current_dir(dir)
@@ -9930,8 +9941,7 @@ fn create_doc_via_stdin(dir: &std::path::Path, title: &str, body: &str) -> std::
         "create {title}: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let path = String::from_utf8_lossy(&create.stdout).trim().to_string();
-    dir.join(path)
+    dir.join(created_line(&create.stdout))
 }
 
 #[test]
@@ -13234,7 +13244,7 @@ fn create_doc_for_resolution(dir: &std::path::Path, title: &str) -> (std::path::
         "doc create {title:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let path = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let path = std::path::PathBuf::from(created_line(&out.stdout));
     let text = fs::read_to_string(&path).unwrap();
     let id = text
         .lines()
@@ -13889,7 +13899,7 @@ fn doctor_fix_keeps_empty_section_finding_when_backfill_succeeds() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join(String::from_utf8_lossy(&create.stdout).trim());
+    let doc_path = dir.join(created_line(&create.stdout));
     let text = fs::read_to_string(&doc_path).unwrap();
     let lines: Vec<&str> = text.lines().collect();
 
@@ -14044,7 +14054,7 @@ fn doctor_fix_keeps_frontmatter_finding_when_backfill_succeeds() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join(String::from_utf8_lossy(&create.stdout).trim());
+    let doc_path = dir.join(created_line(&create.stdout));
 
     // Introduce a FRONTMATTER type error (`severity` becomes a list) and
     // delete the `## Recs` section.
@@ -21497,7 +21507,7 @@ fn doc_section_delete_history_and_comments_rejected_doc_untouched() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = std::path::PathBuf::from(String::from_utf8_lossy(&create.stdout).trim());
+    let doc_path = std::path::PathBuf::from(created_line(&create.stdout));
     let doc_id = doc_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -21598,7 +21608,7 @@ fn doc_codeblock_remove_and_edit_reject_the_comments_block() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = std::path::PathBuf::from(String::from_utf8_lossy(&create.stdout).trim());
+    let doc_path = std::path::PathBuf::from(created_line(&create.stdout));
     let doc_id = doc_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -28494,4 +28504,160 @@ fn doc_create_help_lists_the_path_destination() {
         text.contains(".md") && text.contains('/'),
         "the help states the destination grammar: {text}"
     );
+}
+
+#[test]
+fn doc_create_path_docs_route_prints_the_route_and_the_collision() {
+    let dir = temp_dir("create-path-docs-collision");
+    init_vault_cli(&dir);
+
+    let first = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Root agents",
+            "--path",
+            "docs/AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_out = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        first_out.contains("route: frontmatter"),
+        "the docs route prints its route: {first_out}"
+    );
+
+    let second = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Guides agents",
+            "--path",
+            "docs/guides/AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        second.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let second_out = String::from_utf8_lossy(&second.stdout);
+    assert!(
+        second_out.contains("route: frontmatter")
+            && second_out.contains("stem `AGENTS`")
+            && second_out.contains("docs/AGENTS.md")
+            && second_out.contains("docs/guides/AGENTS.md"),
+        "the docs route prints the same ambiguity the wire carries: {second_out}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn concurrent_create_aliases_cannot_both_succeed() {
+    let dir = temp_dir("create-path-concurrent-alias");
+    init_vault_cli(&dir);
+
+    // Large bodies widen the write window the lock must cover.
+    let body_a = "a".repeat(50 * 1024 * 1024);
+    let body_b = "b".repeat(50 * 1024 * 1024);
+    let body_a_path = dir.join("body-a.md");
+    let body_b_path = dir.join("body-b.md");
+    fs::write(&body_a_path, &body_a).unwrap();
+    fs::write(&body_b_path, &body_b).unwrap();
+
+    let mut first = nask();
+    first.current_dir(&dir).args([
+        "doc",
+        "create",
+        "--type",
+        "raw",
+        "--title",
+        "First",
+        "--path",
+        "notes/SAME.md",
+        "--body-file",
+        body_a_path.to_str().unwrap(),
+    ]);
+    let mut second = nask();
+    second.current_dir(&dir).args([
+        "doc",
+        "create",
+        "--type",
+        "raw",
+        "--title",
+        "Second",
+        "--path",
+        "notes/./SAME.md",
+        "--body-file",
+        body_b_path.to_str().unwrap(),
+    ]);
+
+    let first = std::thread::spawn(move || first.output().unwrap());
+    let second = std::thread::spawn(move || second.output().unwrap());
+    let first = first.join().unwrap();
+    let second = second.join().unwrap();
+
+    let successes = [&first, &second]
+        .iter()
+        .filter(|output| output.status.success())
+        .count();
+    assert_eq!(
+        successes,
+        1,
+        "exactly one create leaves its body: first={:?} second={:?}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&second.stdout)
+    );
+
+    let loser = if first.status.success() {
+        &second
+    } else {
+        &first
+    };
+    assert_eq!(loser.status.code(), Some(2), "the loser is a refusal");
+    let stderr = String::from_utf8_lossy(&loser.stderr);
+    assert!(
+        stderr.contains("already exists") || stderr.contains("already managed"),
+        "the loser names the destination's state: {stderr}"
+    );
+
+    let first_won = first.status.success();
+    let (winner_body, loser_marker) = if first_won {
+        (&body_a, 'b')
+    } else {
+        (&body_b, 'a')
+    };
+    let written = fs::read_to_string(dir.join("notes/SAME.md")).unwrap();
+    let trimmed = written.trim_end();
+    assert!(
+        trimmed.len() == winner_body.len() && trimmed.as_bytes() == winner_body.as_bytes(),
+        "the file is the winner's body, whole (wrote {} bytes, expected {})",
+        trimmed.len(),
+        winner_body.len()
+    );
+    assert!(
+        !trimmed.contains(loser_marker),
+        "the loser's body never reached the file"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert_eq!(
+        config.matches("notes/SAME.md").count(),
+        1,
+        "one register entry for one destination: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
 }
