@@ -780,21 +780,10 @@ pub fn create_doc_with_destination(
     // spelling: the number comes from the file name when it carries one,
     // else from the sequence.
     let adr_number = if doc_type == "adr" {
-        // Every ADR is created at the one place the sequence and the
-        // duplicate check can see: the docs tree's `adr/` directory. A
-        // destination elsewhere would put a number outside the ledger that
-        // the next derived create scans, so the number would be reused.
-        let adr_dir = resolved_form(&vault.docs_dir().join("adr"));
-        if let Some(resolved) = &resolved
-            && resolved_form(&resolved.directory) != adr_dir
-        {
-            return Err(create_refusal(
-                vault,
-                &resolved.absolute,
-                "an `adr` create lands in `docs/adr/` — name a destination there, or omit the \
-                 destination",
-            ));
-        }
+        // One number space, wherever the file lands: the ledger covers the
+        // whole docs tree, so a named destination outside the ADR directory
+        // still advances the sequence the next derived create reads. The
+        // placement itself is a conformance question, never a create gate.
         let (next, collision) = adr_sequence(vault, title)?;
         if let Some(existing) = collision {
             return Err(DocError::Exists(existing));
@@ -814,9 +803,9 @@ pub fn create_doc_with_destination(
                             || vault.root.clone(),
                             |resolved| resolved.absolute.clone(),
                         ),
-                        "carries no `ADR-NNNN` number in its file name: name it \
-                         `ADR-NNNN-<slug>.md`, or name the destination as a directory and the \
-                         number is derived",
+                        "carries no ADR number in its file name: name it \
+                         `ADR-NNNN-<slug>.md`, or name a directory destination and the number is \
+                         derived",
                     )
                 })?;
                 if let Some(existing) = adr_number_collision(vault, &number)? {
@@ -1111,6 +1100,23 @@ fn resolve_create_destination(
                     "names no file: a destination is one vault-root-relative path",
                 )
             })?;
+            // The leaf is held to the same rule as a directory component: a
+            // name that differs only by ASCII case from an entry already in
+            // its directory names no new path, because a case-insensitive
+            // filesystem would resolve it there.
+            if fs::symlink_metadata(resolved_dir.join(name)).is_err()
+                && let Some(existing) = case_variant_entry(&resolved_dir, name)
+            {
+                return Err(create_refusal(
+                    vault,
+                    &label,
+                    format!(
+                        "differs only by ASCII case from the existing `{existing}`: a \
+                         case-insensitive filesystem would resolve it there, so it names no new \
+                         path"
+                    ),
+                ));
+            }
             resolved_dir.join(name)
         }
         CreateDestination::Directory(_) => resolved_dir.clone(),
@@ -1311,39 +1317,97 @@ fn refuse_occupied_create_path(
     ))
 }
 
-/// The existing ADR that already carries `number`, when one does: by its
-/// file name or by its frontmatter `adr` value.
-fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, DocError> {
-    let dir = vault.docs_dir().join("adr");
-    if !dir.is_dir() {
-        return Ok(None);
-    }
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        if path.extension().is_none_or(|extension| extension != "md") {
-            continue;
-        }
-        let by_name = path
+/// One ADR the docs tree already carries: the numbers its file name and
+/// its frontmatter claim, and the title it records.
+struct AdrClaim {
+    /// The file that carries the claim.
+    path: PathBuf,
+    /// Every number the file claims — the name's and the frontmatter's,
+    /// which a hand-written mismatch can split.
+    numbers: Vec<u32>,
+    /// The title the frontmatter records, when it records one.
+    title: Option<String>,
+}
+
+/// Every ADR claim under the docs root, in path order.
+///
+/// The docs tree is the whole scope, not one directory: a named destination
+/// may place an ADR anywhere the docs tree reaches, and a number claimed
+/// anywhere must advance the sequence, or the next derived create reuses
+/// it.
+fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
+    let mut claims: Vec<AdrClaim> = Vec::new();
+    for path in crate::walk::collect_markdown(vault, &vault.docs_dir())
+        .map_err(|error| DocError::Io(error.into_io()))?
+    {
+        let mut numbers: Vec<u32> = path
             .file_name()
             .and_then(OsStr::to_str)
             .and_then(adr_number_from_file_name)
-            .is_some_and(|carried| carried == number);
-        if by_name {
-            return Ok(Some(path));
-        }
+            .and_then(|number| adr_number_value(&number))
+            .into_iter()
+            .collect();
+        let mut title = None;
         if let Ok(text) = fs::read_to_string(&path)
             && let Ok(document) = Document::parse(&text)
-            && document
-                .frontmatter
-                .as_ref()
-                .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
-                .and_then(Value::as_str)
-                == Some(number)
+            && let Some(frontmatter) = document.frontmatter.as_ref()
         {
-            return Ok(Some(path));
+            if let Some(number) = frontmatter
+                .get(Value::String("adr".to_string()))
+                .and_then(Value::as_str)
+                .and_then(adr_number_value)
+                && !numbers.contains(&number)
+            {
+                numbers.push(number);
+            }
+            title = frontmatter
+                .get(Value::String("title".to_string()))
+                .and_then(Value::as_str)
+                .map(str::to_string);
         }
+        numbers.sort_unstable();
+        claims.push(AdrClaim {
+            path,
+            numbers,
+            title,
+        });
     }
-    Ok(None)
+    claims.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(claims)
+}
+
+/// The next free ADR number and the ADR that already carries `title`, when
+/// one does.
+fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), DocError> {
+    let claims = adr_claims(vault)?;
+    let highest = claims
+        .iter()
+        .flat_map(|claim| claim.numbers.iter().copied())
+        .max()
+        .unwrap_or(0);
+    let collision = claims
+        .into_iter()
+        .find(|claim| claim.title.as_deref() == Some(title))
+        .map(|claim| claim.path);
+    Ok((highest.saturating_add(1), collision))
+}
+
+/// The ADR that already claims `number`, by file name or frontmatter.
+fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, DocError> {
+    let Some(value) = adr_number_value(number) else {
+        return Ok(None);
+    };
+    Ok(adr_claims(vault)?
+        .into_iter()
+        .find(|claim| claim.numbers.contains(&value))
+        .map(|claim| claim.path))
+}
+
+/// The numeric value a canonical `ADR-NNNN` number spells.
+fn adr_number_value(number: &str) -> Option<u32> {
+    number
+        .strip_prefix("ADR-")
+        .and_then(|digits| digits.parse::<u32>().ok())
 }
 
 /// The ADR number a file name spells: `ADR-NNNN` with an optional
@@ -1619,7 +1683,6 @@ fn create_register_entry(
              or create the document in the docs tree",
         ));
     }
-    refuse_unrepresentable_fields(vault, &resolved.absolute, doc_type, schema_type)?;
     let path = if resolved.named_file() {
         // A named file: the destination is the file the caller named.
         resolved.absolute.clone()
@@ -1685,6 +1748,10 @@ fn create_register_entry(
             &key, doc_type,
         )));
     }
+    // The effective manifest is the next question: only a type the route
+    // admits can have a body written, so a refusal here never points at a
+    // remedy the boundary has already ruled out.
+    refuse_unrepresentable_fields(vault, &resolved.absolute, doc_type, schema_type)?;
     // The invariant the write surface shares with the read surface: a
     // registered file is a regular file that does not exist yet.
     match fs::symlink_metadata(&path) {
@@ -1755,18 +1822,31 @@ fn create_register_entry(
         ));
     }
     // A registered file's sections are authored prose and nask never
-    // backfills them, so a required section the rendered template does not
-    // carry can never be satisfied in place.
+    // backfills them, so a required section that the body the create writes
+    // does not carry can never be satisfied in place. The diagnosis and the
+    // remedy name the source the body came from: the caller's own text when
+    // it supplied one, the type's template otherwise.
     let missing = conformance::missing_required_sections(schema_type, &body);
     if !missing.is_empty() {
+        let (source, remedy) = if body_override.is_some() {
+            (
+                "the body does not carry them",
+                "add the section(s) to the body, or create the document in the docs tree",
+            )
+        } else {
+            (
+                "the rendered template does not carry them",
+                "render the section(s) from the type's template, or create the document in the \
+                 docs tree",
+            )
+        };
         return Err(create_refusal(
             vault,
             &path,
             format!(
                 "cannot satisfy the effective `{doc_type}` manifest's required section(s) `{}`: \
-                 the rendered template does not carry them, and a registered file's sections are \
-                 only what the create writes — render the section(s) from the type's template, \
-                 or create the document in the docs tree",
+                 {source}, and a registered file's sections are only what the create writes — \
+                 {remedy}",
                 missing.join("`, `")
             ),
         ));
@@ -6394,72 +6474,6 @@ fn id_format_error(vault: &Vault, value: &Value) -> DocError {
 /// Scan `docs/adr/` for the next ADR number and for an existing ADR that
 /// already carries `title`.
 ///
-/// Numbering follows the bundled adr template's convention
-/// (`docs/adr/ADR-NNNN-kebab-case-title.md`): sequential, never reused,
-/// first ADR is 0001 — the next number is the max existing `ADR-NNNN-*`
-/// number + 1. Files that do not match `ADR-<4 digits>-*.md` are ignored,
-/// so an index README can live next to the ADRs. Returns
-/// `(next_number, collision)` where `collision` is the path of an existing
-/// ADR doc with the same title, if any.
-fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), DocError> {
-    let dir = vault.docs_dir().join("adr");
-    let mut max: u32 = 0;
-    let mut collision: Option<PathBuf> = None;
-    if dir.is_dir() {
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|extension| extension != "md") {
-                continue;
-            }
-            // The number a name spells and the number its frontmatter
-            // records are both claims on it: a hand-written mismatch must
-            // still advance the sequence, or the next derived create reuses
-            // the number.
-            let by_name = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .and_then(adr_number_from_file_name)
-                .and_then(|number| {
-                    number
-                        .strip_prefix("ADR-")
-                        .and_then(|d| d.parse::<u32>().ok())
-                });
-            if let Some(number) = by_name {
-                max = max.max(number);
-            }
-            if let Ok(text) = fs::read_to_string(&path)
-                && let Ok(document) = Document::parse(&text)
-            {
-                let by_frontmatter = document
-                    .frontmatter
-                    .as_ref()
-                    .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
-                    .and_then(Value::as_str)
-                    .and_then(|number| {
-                        number
-                            .strip_prefix("ADR-")
-                            .and_then(|digits| digits.parse::<u32>().ok())
-                    });
-                if let Some(number) = by_frontmatter {
-                    max = max.max(number);
-                }
-                if collision.is_none() {
-                    let same = document
-                        .frontmatter
-                        .as_ref()
-                        .and_then(|frontmatter| frontmatter.get(Value::String("title".to_string())))
-                        .and_then(Value::as_str)
-                        .is_some_and(|existing| existing == title);
-                    if same {
-                        collision = Some(path);
-                    }
-                }
-            }
-        }
-    }
-    Ok((max + 1, collision))
-}
-
 /// Slugify a title: lowercase ASCII alphanumerics, everything else a
 /// dash, consecutive dashes collapsed, leading/trailing dashes trimmed,
 /// and a stem that folds to a Windows-reserved device name guarded with

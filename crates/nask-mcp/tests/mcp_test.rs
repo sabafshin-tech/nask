@@ -21703,6 +21703,41 @@ async fn doc_create_path_registers_a_root_file_and_reports_the_route() -> anyhow
 }
 
 #[tokio::test]
+async fn doc_create_body_with_a_frontmatter_block_is_refused_on_the_wire() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-body-smuggle");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "raw",
+                "title": "Smuggle",
+                "path": "SMUGGLE.md",
+                "body": "---\ntitle: \"Smuggled\"\n---\n\n# Body\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a body beginning with frontmatter is a second identity"
+    );
+    let message = first_text(&refused);
+    assert!(
+        message.contains("frontmatter") && message.contains("`title`"),
+        "the refusal names the block's first key: {message}"
+    );
+    assert!(!root.join("SMUGGLE.md").exists());
+    assert!(
+        !fs::read_to_string(root.join(".nask/nask.yaml"))?.contains("SMUGGLE.md"),
+        "a refused create writes no register entry"
+    );
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_create_path_inside_the_docs_tree_reports_the_frontmatter_route() -> anyhow::Result<()>
 {
     let root = temp_vault("doc-create-path-docs");

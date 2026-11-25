@@ -168,6 +168,107 @@ fn a_case_variant_of_an_existing_directory_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
+// The leaf case alias.
+// ---------------------------------------------------------------------------
+
+/// A refusal reads `destination `<path>` <predicate>`: the reason is a
+/// clause after the quoted destination, never a noun phrase.
+fn assert_refusal_reads_as_a_predicate(message: &str) {
+    let rest = message
+        .strip_prefix("destination `")
+        .unwrap_or_else(|| panic!("the message opens with the quoted destination: {message}"));
+    let (path, clause) = rest
+        .split_once("` ")
+        .unwrap_or_else(|| panic!("the destination is quoted then the clause: {message}"));
+    assert!(!path.is_empty(), "{message}");
+    let first = clause.split_whitespace().next().unwrap_or_default();
+    assert!(
+        !matches!(first, "a" | "an" | "the"),
+        "the reason must be a predicate after the quoted destination, not a noun phrase: {message}"
+    );
+}
+
+#[test]
+fn every_refusal_reads_as_a_predicate() {
+    let vault = init_vault("refusal-predicate");
+    write_tree_file(&vault.root, "docs/adr/PLAIN.md", "# Plain\n");
+
+    for (doc_type, title, destination) in [
+        ("adr", "Plain", "docs/adr/plain-name.md"),
+        ("research-note", "R", "R.md"),
+        ("doc", "Escape", "../OUT.md"),
+        ("doc", "Ancestor", "docs/adr/PLAIN.md/X.md"),
+        ("doc", "Spaced", "notes /K.md"),
+        ("raw", "Ignored", ".nask/nask.yaml"),
+    ] {
+        let message = create_at(&vault, doc_type, title, Some(destination))
+            .expect_err("each row names a destination the create refuses")
+            .to_string();
+        if message.starts_with("destination `") {
+            assert_refusal_reads_as_a_predicate(&message);
+        } else {
+            // The admission rule speaks for the route, not for one
+            // destination, and states its own subject.
+            assert!(
+                message.contains("`raw` only"),
+                "a refusal that is not destination-scoped is the route's rule: {message}"
+            );
+        }
+    }
+
+    create_at(&vault, "raw", "Other", Some("OTHER.md")).unwrap();
+    let managed = create_at(&vault, "doc", "Other", Some("OTHER.md"))
+        .expect_err("a registered destination is refused")
+        .to_string();
+    assert_refusal_reads_as_a_predicate(&managed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_leaf_case_variant_is_refused_on_both_routes() {
+    let vault = init_vault("leaf-case-alias");
+
+    // Docs route, upper existing: the new leaf resolves to it on a
+    // case-insensitive filesystem.
+    write_tree_file(
+        &vault.root,
+        "docs/README.md",
+        "---\ntitle: \"Readme\"\ntype: doc\nid: \"NASK-aaaaaa\"\n---\n\n# Readme\n",
+    );
+    let error = create_at(&vault, "doc", "Readme two", Some("docs/Readme.md"))
+        .expect_err("a leaf case variant names no new path");
+    assert!(
+        error.to_string().contains("only by ASCII case"),
+        "the refusal names the existing spelling: {error}"
+    );
+    assert!(!vault.root.join("docs/Readme.md").exists());
+
+    // Docs route, lower existing: the same rule in the other direction.
+    fs::remove_file(vault.root.join("docs/README.md")).unwrap();
+    write_tree_file(&vault.root, "docs/Readme.md", "# Lower\n");
+    let error = create_at(&vault, "doc", "Upper", Some("docs/README.md"))
+        .expect_err("the lower spelling claims the path the upper one holds");
+    assert!(error.to_string().contains("only by ASCII case"), "{error}");
+    assert!(!vault.root.join("docs/README.md").exists());
+
+    // Register route, lower existing at the vault root.
+    write_tree_file(&vault.root, "readme.md", "# lower\n");
+    let error = create_at(&vault, "raw", "Upper", Some("README.md"))
+        .expect_err("an unregistered leaf case variant is refused on the register route");
+    assert!(error.to_string().contains("only by ASCII case"), "{error}");
+    assert!(!vault.root.join("README.md").exists());
+
+    // Register route, upper existing: the other direction.
+    fs::remove_file(vault.root.join("readme.md")).unwrap();
+    write_tree_file(&vault.root, "README.md", "# upper\n");
+    let error = create_at(&vault, "raw", "Lower", Some("readme.md"))
+        .expect_err("the lower spelling claims the path the upper one holds");
+    assert!(error.to_string().contains("only by ASCII case"), "{error}");
+    assert!(!vault.root.join("readme.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
 // The shared content preflight.
 // ---------------------------------------------------------------------------
 
@@ -276,10 +377,34 @@ fn a_raw_override_with_a_required_section_the_template_lacks_is_refused() {
 
     let message = error.to_string();
     assert!(
-        message.contains("`Ownership`") && message.contains("template"),
-        "the refusal names the section and the remedies: {message}"
+        message.contains("`Ownership`")
+            && message.contains("the rendered template does not carry them")
+            && message.contains("render the section(s) from the type's template"),
+        "the template route names the template and its remedy: {message}"
     );
     assert!(!vault.root.join("AGENTS.md").exists());
+
+    // A body override replaces the template, so the diagnosis and the
+    // remedy name the body the caller supplied.
+    let error = doc::create_doc_with_destination(
+        &vault,
+        "raw",
+        "Agent body",
+        Some("# Agent body\n\nNo ownership section here.\n"),
+        None,
+        &[],
+        Some("AGENTBODY.md"),
+        &gating_annotations(),
+    )
+    .expect_err("a body that lacks the section cannot satisfy the manifest in place");
+    let message = error.to_string();
+    assert!(
+        message.contains("the body does not carry them")
+            && message.contains("add the section(s) to the body"),
+        "the body route names the body and its remedy: {message}"
+    );
+    assert!(!message.contains("rendered template"), "{message}");
+    assert!(!vault.root.join("AGENTBODY.md").exists());
 
     // The same manifest is satisfiable when the template renders the
     // section: the refusal is about the rendered body, not the manifest.
@@ -433,23 +558,95 @@ fn an_adr_file_name_without_a_slug_carries_its_number() {
 }
 
 #[test]
-fn an_adr_destination_outside_the_adr_directory_is_refused() {
+fn an_adr_destination_outside_the_adr_directory_carries_its_number() {
     let vault = init_vault("adr-outside");
+    fs::create_dir_all(vault.root.join("docs/guides")).unwrap();
 
-    let error = create_at(
+    let named = create_at(
         &vault,
         "adr",
         "Guides adr",
         Some("docs/guides/ADR-0002-g.md"),
     )
-    .expect_err("an ADR lives in docs/adr");
-
-    let message = error.to_string();
-    assert!(
-        message.contains("docs/adr"),
-        "the refusal names the one ADR location: {message}"
+    .expect("a named destination outside the ADR directory is allowed");
+    assert_eq!(
+        named
+            .doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0002".to_string())),
+        "the name's number is the document's number"
     );
-    assert!(!vault.root.join("docs/guides/ADR-0002-g.md").exists());
+
+    let next = create_at(&vault, "adr", "Next derived", None).unwrap();
+    assert_eq!(
+        next.doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0003".to_string())),
+        "the sequence sees an ADR outside the ADR directory, so the number is never reused"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_below_a_subdirectory_of_the_adr_directory_is_allowed() {
+    let vault = init_vault("adr-subdirectory");
+
+    let created = create_at(&vault, "adr", "Nested", Some("docs/adr/sub/ADR-0050-x.md"))
+        .expect("a nested destination is a placement question, not a refusal");
+    assert_eq!(
+        created
+            .doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0050".to_string()))
+    );
+
+    let next = create_at(&vault, "adr", "After nested", None).unwrap();
+    assert_eq!(
+        next.doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0051".to_string())),
+        "a nested ADR claims its number"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_directory_destination_derives_a_numbered_file() {
+    let vault = init_vault("adr-directory-leg");
+
+    let created = create_at(&vault, "adr", "Via dir", Some("docs/adr/")).unwrap();
+
+    assert_eq!(
+        created.doc.path,
+        vault.root.join("docs/adr/ADR-0001-via-dir.md"),
+        "the directory leg derives the numbered name"
+    );
+    assert_eq!(
+        created
+            .doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0001".to_string()))
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -460,9 +657,11 @@ fn an_adr_file_name_without_a_number_is_refused() {
     let error = create_at(&vault, "adr", "Plain", Some("docs/adr/plain-name.md"))
         .expect_err("a name that spells no number cannot carry an ADR identity");
 
-    assert!(
-        error.to_string().contains("ADR-NNNN"),
-        "the refusal states the name convention: {error}"
+    assert_eq!(
+        error.to_string(),
+        "destination `docs/adr/plain-name.md` carries no ADR number in its file name: name it \
+         `ADR-NNNN-<slug>.md`, or name a directory destination and the number is derived",
+        "the reason is a predicate after the quoted destination"
     );
     assert!(!vault.root.join("docs/adr/plain-name.md").exists());
     fs::remove_dir_all(&vault.root).ok();
@@ -601,6 +800,46 @@ fn already_managed_is_reported_before_the_in_place_type_boundary() {
     assert!(
         error.to_string().contains("already managed"),
         "already managed outranks the type boundary: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_route_admission_rule_outranks_the_manifest_preflight() {
+    let vault = init_vault("order-admission");
+
+    // A type the route never admits reports the boundary, never the
+    // effective manifest's fields: the field remedy cannot be taken here.
+    let error = create_at(&vault, "research-note", "R", Some("R.md"))
+        .expect_err("the register route admits one type");
+    let message = error.to_string();
+    assert!(
+        message.contains("`raw` only") && !message.contains("manifest"),
+        "the type boundary is the first question: {message}"
+    );
+    assert!(!vault.root.join("R.md").exists());
+
+    // An admitted type with an unsatisfiable manifest reports the fields.
+    append_config(
+        &vault,
+        "doc_types:\n  raw:\n    fields:\n      owner:\n        kind: mandatory\n",
+    );
+    let error = create_at(&vault, "raw", "Agent", Some("AGENTS.md"))
+        .expect_err("a mandatory field cannot be represented without frontmatter");
+    assert!(
+        error.to_string().contains("`owner`"),
+        "the manifest preflight follows the boundary: {error}"
+    );
+
+    // A registered destination still outranks both.
+    fs::remove_dir_all(&vault.root).ok();
+    let vault = init_vault("order-admission-managed");
+    create_at(&vault, "raw", "Other", Some("OTHER.md")).unwrap();
+    let error = create_at(&vault, "research-note", "R", Some("OTHER.md"))
+        .expect_err("a registered destination is refused first");
+    assert!(
+        error.to_string().contains("already managed"),
+        "already managed outranks admission and the manifest: {error}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
