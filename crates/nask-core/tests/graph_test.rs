@@ -5453,3 +5453,41 @@ fn a_registered_stem_collision_binds_no_node() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// A live issue owns a managed thread wherever it sits below the issues
+/// root: the issues tree's `templates/` directory is ordinary content
+/// (storage is `templates/` below the docs root only), so a thread that
+/// followed the file out of a status directory is still masked — its
+/// comment-body links never become graph edges, while the description's
+/// own link does.
+#[test]
+fn a_managed_thread_under_the_issues_templates_directory_is_masked() {
+    let dir = temp_dir("span-mask-issues-templates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let created =
+        issue::create_issue(&vault, "Template issue", Some("See [[beta-doc]].\n")).unwrap();
+    let section = comment_add("", "Thread link [[ghost-doc]].", SPAN_AUTHOR, SPAN_AT, None)
+        .unwrap()
+        .text;
+    let original = issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+    let text = fs::read_to_string(&original).unwrap();
+    fs::write(&original, format!("{text}\n{section}")).unwrap();
+    let templates = vault.issues_dir().join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let relocated = templates.join(original.file_name().unwrap());
+    fs::rename(&original, &relocated).unwrap();
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.id.as_deref() == Some(created.id.as_str()))
+        .expect("the relocated issue is a graph node");
+    let targets: Vec<&str> = node.links.iter().map(|link| link.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        vec!["beta-doc"],
+        "only the description link extracts; the thread link stays out: {targets:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

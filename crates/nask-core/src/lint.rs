@@ -1629,11 +1629,12 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// AMBIGUOUS-WIKILINK: a wikilink whose target's file stem matches more
-/// than one node in the vault graph. The first in path-sorted order
-/// resolves silently; this rule warns when a disambiguation decision
-/// was made implicitly. One finding per ambiguous link, on the link's
-/// line. `severity` comes from `conformance.stem_ambiguity` (warn by
-/// default).
+/// than one node in the vault graph. An ambiguous stem binds no node — the
+/// link is dangling as well as ambiguous — so this rule names the
+/// candidates the bare stem could not choose between, and a path-qualified
+/// target is the way to pick one. One finding per ambiguous link, on the
+/// link's line. `severity` comes from `conformance.stem_ambiguity` (warn
+/// by default).
 pub fn ambiguous_wikilink_findings(
     text: &str,
     graph: &Graph,

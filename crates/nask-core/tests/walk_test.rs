@@ -463,3 +463,61 @@ fn index_build_skips_storage_and_hidden_entries() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// The walk's filesystem-canonicalisation class: the comparison forms are
+/// built a constant number of times per walk, never once per entry, so the
+/// cost of a freshness check stays linear in ENTRIES (one stat each), not
+/// in canonicalisation probes. Ten times the files is the same count — a
+/// deterministic complexity signal rather than a wall-clock budget.
+#[test]
+fn the_walk_and_the_fingerprint_build_their_comparison_forms_once() {
+    use nask_core::vault::canonical_probe;
+
+    let mut walk_counts = Vec::new();
+    let mut fingerprint_counts = Vec::new();
+    for files in [4usize, 40] {
+        let dir = temp_dir(&format!("cost-{files}"));
+        let vault = Vault::init(&dir, "NASK").expect("init vault");
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        for index in 0..files {
+            fs::write(
+                vault.docs_dir().join(format!("doc-{index:03}.md")),
+                DOC_TEMPLATE,
+            )
+            .unwrap();
+        }
+        index::build(&vault).expect("index build");
+
+        canonical_probe::reset();
+        let walked = index::markdown_files(&vault, &vault.docs_dir()).expect("walk");
+        walk_counts.push((files, walked.len(), canonical_probe::count()));
+
+        canonical_probe::reset();
+        let stale = index::needs_rebuild(&vault);
+        fingerprint_counts.push((files, stale, canonical_probe::count()));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    assert_eq!((walk_counts[0].1, walk_counts[1].1), (4, 40));
+    assert_eq!(
+        walk_counts[0].2, walk_counts[1].2,
+        "the walk's comparison-form count must not grow with the tree: {walk_counts:?}"
+    );
+    assert!(
+        walk_counts[1].2 <= 8,
+        "one walk builds a handful of forms, not one per file: {walk_counts:?}"
+    );
+
+    assert_eq!(
+        (fingerprint_counts[0].1, fingerprint_counts[1].1),
+        (false, false)
+    );
+    assert_eq!(
+        fingerprint_counts[0].2, fingerprint_counts[1].2,
+        "the fingerprint's comparison-form count must not grow with the tree: {fingerprint_counts:?}"
+    );
+    assert!(
+        fingerprint_counts[1].2 <= 16,
+        "one fingerprint builds a handful of forms, not one per file: {fingerprint_counts:?}"
+    );
+}

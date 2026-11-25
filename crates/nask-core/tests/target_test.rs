@@ -2165,3 +2165,46 @@ fn the_storage_set_is_root_qualified() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// An issue under the issues tree's own `templates/` directory is ordinary
+/// content (the directory is storage only below the docs root), so the id
+/// tier serves it exactly as it serves an issue in any other subdirectory.
+#[test]
+fn an_issue_under_the_issues_templates_directory_resolves_by_id() {
+    let vault = temp_vault("issue-templates-id");
+    let created = issue::create_issue(&vault, "Template issue", None).unwrap();
+    let original = issue::issue_path_for(&vault, None, created.status, &created.id, &created.slug);
+    let templates = vault.issues_dir().join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let relocated = templates.join(original.file_name().unwrap());
+    fs::rename(&original, &relocated).unwrap();
+
+    let target = resolve(&vault, &created.id)
+        .unwrap_or_else(|error| panic!("{} must resolve by id: {error}", created.id));
+    assert!(matches!(target, Target::LiveIssue { .. }));
+    assert_eq!(target.identifier(), Some(created.id.as_str()));
+    assert_eq!(target.path(), relocated.as_path());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A file under `docs/.archive/` is a user's own hidden archive, not nask
+/// storage (`.archive` is storage below the issues root only), so the stem
+/// tier sees it exactly as it sees any other hidden docs-tree file.
+#[test]
+fn a_docs_archive_file_resolves_by_stem_like_any_hidden_file() {
+    let vault = temp_vault("docs-archive-stem");
+    let archive = vault.docs_dir().join(".archive/user.md");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, "# User archive\n").unwrap();
+    let hidden = vault.docs_dir().join(".hidden/h.md");
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    fs::write(&hidden, "# Hidden\n").unwrap();
+
+    for (stem, path) in [("user", &archive), ("h", &hidden)] {
+        let target = resolve(&vault, stem)
+            .unwrap_or_else(|error| panic!("`{stem}` must resolve by stem: {error}"));
+        assert_eq!(target.kind(), TargetKind::PlainMarkdown, "{stem}");
+        assert_eq!(target.path(), path.as_path(), "{stem}");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}

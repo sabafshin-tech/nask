@@ -1315,11 +1315,10 @@ struct DocWalk {
 }
 
 fn doc_walk(vault: &Vault) -> Result<DocWalk, TargetError> {
-    let paths = safe_markdown_paths(
-        vault,
-        &vault.docs_dir(),
-        &[".trash", ".archive", "templates"],
-    )?;
+    // The walk's exclusion is the resolver's own storage guard, applied by
+    // `safe_canonical_path` per entry: the storage set is stated once
+    // ([`crate::storage`]) and the stem tier inherits it here.
+    let paths = safe_markdown_paths(vault, &vault.docs_dir())?;
     let mut by_stem: std::collections::BTreeMap<String, Vec<PathBuf>> =
         std::collections::BTreeMap::new();
     for path in &paths {
@@ -1483,11 +1482,10 @@ fn frontmatter_string<'a>(document: &'a Document, name: &str) -> Option<&'a str>
 }
 
 fn live_issue_candidates(vault: &Vault, needle: &str) -> Result<Vec<TargetCandidate>, TargetError> {
-    let files = safe_markdown_paths(
-        vault,
-        &vault.issues_dir(),
-        &[".trash", ".archive", "templates"],
-    )?;
+    // Same exclusion as the docs walk: the resolver's storage guard, so an
+    // issue under the issues tree's own `templates/` directory resolves by
+    // id exactly as one under any other subdirectory does.
+    let files = safe_markdown_paths(vault, &vault.issues_dir())?;
     let exact = issue_file_candidates(vault, &files, needle, true)?;
     if !exact.is_empty() {
         return Ok(exact);
@@ -1782,11 +1780,7 @@ fn safe_canonical_paths(
         .collect()
 }
 
-fn safe_markdown_paths(
-    vault: &Vault,
-    root: &Path,
-    skipped_directories: &[&str],
-) -> Result<Vec<PathBuf>, TargetError> {
+fn safe_markdown_paths(vault: &Vault, root: &Path) -> Result<Vec<PathBuf>, TargetError> {
     match fs::symlink_metadata(root) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1797,16 +1791,18 @@ fn safe_markdown_paths(
     };
     let mut paths = Vec::new();
     let mut visited = HashSet::new();
-    collect_safe_markdown_paths(vault, &root, skipped_directories, &mut visited, &mut paths)?;
+    collect_safe_markdown_paths(vault, &root, &mut visited, &mut paths)?;
     paths.sort();
     paths.dedup();
     Ok(paths)
 }
 
+/// Each entry passes the resolver's own path guard ([`safe_canonical_path`]),
+/// which refuses every storage path — so the walk skips exactly the trees
+/// [`crate::storage`] names, never a second list of names.
 fn collect_safe_markdown_paths(
     vault: &Vault,
     directory: &Path,
-    skipped_directories: &[&str],
     visited: &mut HashSet<PathBuf>,
     paths: &mut Vec<PathBuf>,
 ) -> Result<(), TargetError> {
@@ -1819,14 +1815,7 @@ fn collect_safe_markdown_paths(
             continue;
         };
         if path.is_dir() {
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| skipped_directories.contains(&name))
-            {
-                continue;
-            }
-            collect_safe_markdown_paths(vault, &path, skipped_directories, visited, paths)?;
+            collect_safe_markdown_paths(vault, &path, visited, paths)?;
         } else if path.is_file() && path.extension().is_some_and(|extension| extension == "md") {
             paths.push(path);
         }

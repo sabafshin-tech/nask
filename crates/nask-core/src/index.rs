@@ -27,13 +27,16 @@
 //! registered file, one entry per archive log and the schema mtime;
 //! [`needs_rebuild`] compares it against the current sources, so new,
 //! changed, and trashed files — and a changed, added or removed registered
-//! file — are picked up on the next query. The fingerprint costs ONE stat per markdown file
-//! (mtime+size from one `metadata` (stat) per file; only the file type
-//! comes from the readdir entry) and one stat per directory — a
-//! 100k-file vault short-circuits in ~100k syscalls and an O(1) compare
-//! instead of a two-stat-per-file walk plus a 100k-entry snapshot parse.
-//! Each archive log file is ONE snapshot entry (mtime+size of the whole
-//! log), never a per-line stat-walk.
+//! file — are picked up on the next query. The fingerprint costs ONE stat
+//! per markdown file (mtime+size from one `metadata` (stat) per file; only
+//! the file type comes from the readdir entry), one stat per directory, and
+//! a constant handful of path resolutions per tree — the storage
+//! comparison forms are built once per tree, then every entry is compared
+//! lexically — so a 100k-file vault
+//! short-circuits in ~100k syscalls and an O(1) compare instead of a
+//! two-stat-per-file walk plus a 100k-entry snapshot parse. Each archive
+//! log file is ONE snapshot entry (mtime+size of the whole log), never a
+//! per-line stat-walk.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -237,7 +240,9 @@ struct DeclaredFingerprint {
 ///
 /// File type comes from the readdir entry (no syscall on Linux); mtime
 /// and size come from ONE `metadata` per file; directories get one
-/// `metadata` each — the old per-file walk stat'ed each entry twice.
+/// `metadata` each — the old per-file walk stat'ed each entry twice. The
+/// storage comparison forms are built once per tree, so the exclusion costs
+/// no resolution per entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DirFingerprint {
     /// Vault-root-relative directory path, e.g. `docs` or `issues`.
@@ -869,10 +874,11 @@ pub fn needs_rebuild(vault: &Vault) -> bool {
 ///
 /// The fingerprint costs ONE stat per markdown file (mtime+size come
 /// from one `metadata` (stat) per file; only the file type comes from
-/// the readdir entry) plus one stat per directory — a 100k-file
-/// vault is ~100k syscalls and a handful of snapshot entries, instead of
-/// the old per-file `(path, mtime, size)` list with two stats per file
-/// and a 100k-entry snapshot parse on every query.
+/// the readdir entry), one stat per directory, and a constant handful of
+/// path resolutions per tree (the storage comparison forms, built once) —
+/// a 100k-file vault is ~100k syscalls and a handful of snapshot entries,
+/// instead of the old per-file `(path, mtime, size)` list with two stats
+/// per file and a 100k-entry snapshot parse on every query.
 fn source_fingerprint(
     vault: &Vault,
     declared: &BTreeMap<String, EnumField>,
@@ -954,18 +960,21 @@ fn source_fingerprint(
 /// The aggregate fingerprint of one top-level source directory tree.
 ///
 /// The canonical content-walk exclusion
-/// ([`crate::walk::excludes_markdown_entry`]) — same rule as
-/// [`markdown_files`]: hidden entries and the resolver's storage trees are
-/// skipped. A missing directory fingerprints as zeros so creating or
-/// removing the whole tree is still detected. File type comes from the
-/// readdir entry (no syscall on Linux); mtime and size come from ONE
-/// `metadata` per file; directories get one `metadata` each.
+/// ([`crate::walk::excludes_entry`]) — same rule as [`markdown_files`]:
+/// hidden entries and the resolver's storage trees are skipped. A missing
+/// directory fingerprints as zeros so creating or removing the whole tree
+/// is still detected. File type comes from the readdir entry (no syscall
+/// on Linux); mtime and size come from ONE `metadata` per file; directories
+/// get one `metadata` each.
 fn dir_fingerprint(vault: &Vault, dir: &Path) -> Option<DirFingerprint> {
     let path = dir
         .strip_prefix(&vault.root)
         .unwrap_or(dir)
         .display()
         .to_string();
+    // One comparison form per tree and one for the walk root: every entry
+    // is compared lexically, so the fingerprint stays one stat per file.
+    let storage_roots = crate::storage::StorageRoots::for_vault(vault);
     if !dir.is_dir() {
         return Some(DirFingerprint {
             path,
@@ -979,7 +988,7 @@ fn dir_fingerprint(vault: &Vault, dir: &Path) -> Option<DirFingerprint> {
     let mut sum_size = 0u64;
     let mut latest_mtime_ns = 0u128;
     let mut dir_mtime_ns = 0u128;
-    let mut stack = vec![dir.to_path_buf()];
+    let mut stack = vec![crate::vault::comparison_form(dir)];
     while let Some(current) = stack.pop() {
         if let Ok(metadata) = fs::metadata(&current)
             && let Ok(modified) = metadata.modified()
@@ -991,7 +1000,7 @@ fn dir_fingerprint(vault: &Vault, dir: &Path) -> Option<DirFingerprint> {
         for entry in entries {
             let entry = entry.ok()?;
             let file_type = entry.file_type().ok()?;
-            if crate::walk::excludes_markdown_entry(vault, &entry.path()) {
+            if crate::walk::excludes_entry(&storage_roots, &entry) {
                 continue;
             }
             if file_type.is_dir() {

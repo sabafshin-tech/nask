@@ -2051,9 +2051,12 @@ pub(crate) fn mask_managed_comments_span(
 /// managed entity — a live issue under the issues root (the resolver's
 /// own test) or a nask doc under the docs root (frontmatter carrying the
 /// doc marker fields) — and its path is one the resolver serves at all:
-/// a file under a `templates` component is refused by the resolver's
-/// storage-path guard, so no tool-written thread can exist there and its
-/// user `## Comments` content stays ordinary.
+/// a path inside one of the storage trees ([`crate::storage`]) is refused
+/// by the resolver's storage-path guard, so no tool-written thread can
+/// exist there and its user `## Comments` content stays ordinary. The
+/// storage question is the shared predicate in the scan-key spelling, so
+/// the issues tree's own `templates/` directory is not storage and a
+/// thread that moved there stays masked.
 ///
 /// The doc side reads the doc classification rule's field half
 /// ([`crate::doc::nask_doc_problem`]) against the compiled built-in
@@ -2063,7 +2066,9 @@ pub(crate) fn mask_managed_comments_span(
 /// the deliberate approximation boundary.
 #[must_use]
 fn manages_comments_span(path: &str, text: &str, docs_root: &str, issue_root: &str) -> bool {
-    if under_templates_tree(path) {
+    if crate::storage::StorageRoots::for_scan_keys(docs_root, issue_root)
+        .is_storage(Path::new(path))
+    {
         return false;
     }
     (under_root(path, issue_root) && crate::issue::parse_issue(path, text).is_ok())
@@ -2078,17 +2083,6 @@ fn manages_comments_span(path: &str, text: &str, docs_root: &str, issue_root: &s
 fn under_root(path: &str, root: &str) -> bool {
     path.strip_prefix(root)
         .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// Whether a scan-key path carries a `templates` path component — the
-/// visible storage tree the resolver refuses as a target path: its
-/// storage guard rejects every `templates` component and its doc/issue
-/// registry walks skip the tree, so no tool-written thread can exist
-/// under it. Components are `/`-separated, the [`scan_vault`] key
-/// convention.
-#[must_use]
-fn under_templates_tree(path: &str) -> bool {
-    path.split('/').any(|component| component == "templates")
 }
 
 /// Whether a file's frontmatter carries the nask-doc marker fields: the
@@ -2551,6 +2545,12 @@ struct VaultState {
 /// [`vault_fingerprint`] output, so version tokens (and the cache's
 /// fast-path) are unchanged.
 ///
+/// Cost: one stat per file, one per directory, and a constant handful of
+/// path resolutions per scan root — the storage comparison forms are built
+/// once ([`crate::storage::StorageRoots`]) and each entry is compared
+/// lexically, so the fingerprint never pays a canonicalisation probe per
+/// file.
+///
 /// # Errors
 ///
 /// [`GraphError::Io`] when a directory cannot be read; [`GraphError::Archive`]
@@ -2563,9 +2563,20 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
     let mut dirs = Vec::new();
     let mut absent_dirs: Vec<String> = Vec::new();
     let mut max_mtime_ns: u128 = 0;
+    // The storage comparison forms are built once for the whole walk, so
+    // each entry's exclusion question is lexical.
+    let storage_roots = crate::storage::StorageRoots::for_vault(vault);
     for (dir, rel) in scan_roots(vault)? {
         if dir.is_dir() {
-            stat_tree(vault, &dir, &rel, &mut files, &mut dirs, &mut max_mtime_ns)?;
+            let canonical = crate::vault::comparison_form(&dir);
+            stat_tree(
+                &storage_roots,
+                &canonical,
+                &rel,
+                &mut files,
+                &mut dirs,
+                &mut max_mtime_ns,
+            )?;
         } else {
             // A missing tree is part of the version: creating it later
             // must invalidate.
@@ -2650,8 +2661,13 @@ fn scan_vault_state(vault: &Vault) -> Result<VaultState, GraphError> {
 /// Hidden entries and the resolver's storage trees are skipped — the same
 /// rule [`scan_vault`] applies — so the stat set covers exactly what a
 /// rebuild would read. Entries that vanish mid-walk are skipped.
+///
+/// `dir` is the walk's canonical root and `storage_roots` carries the
+/// storage comparison forms, so an entry's exclusion costs no
+/// canonicalisation probe — one stat per file, as the fingerprint
+/// documents.
 fn stat_tree(
-    vault: &Vault,
+    storage_roots: &crate::storage::StorageRoots,
     dir: &Path,
     rel: &str,
     files: &mut Vec<FileStat>,
@@ -2671,12 +2687,12 @@ fn stat_tree(
         let path = entry.path();
         // The ONE canonical exclusion rule: the stat set
         // covers exactly what the content walk reads.
-        if crate::walk::excludes_markdown_entry(vault, &path) {
+        if crate::walk::excludes_entry(storage_roots, &entry) {
             continue;
         }
         let rel_path = format!("{rel}/{name}");
         if path.is_dir() {
-            stat_tree(vault, &path, &rel_path, files, dirs, max_mtime_ns)?;
+            stat_tree(storage_roots, &path, &rel_path, files, dirs, max_mtime_ns)?;
         } else if path.extension().is_some_and(|ext| ext == "md") {
             let (size, mtime) = match fs::metadata(&path) {
                 Ok(meta) => (meta.len(), mtime_ns_of(&path).unwrap_or(0)),
