@@ -2208,3 +2208,59 @@ fn a_docs_archive_file_resolves_by_stem_like_any_hidden_file() {
     }
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The resolver's whole-tree walks build their comparison forms once per
+/// walk: a bare-stem resolution and an issue-id resolution stay constant in
+/// the tree size — the two name forms are nask's primary addresses, so the
+/// count must not be one probe per directory entry. Mirrors the content
+/// walk's pin (`walk_test`).
+#[test]
+fn name_and_id_resolution_build_their_comparison_forms_once() {
+    use nask_core::vault::canonical_probe;
+
+    let mut stem_counts = Vec::new();
+    let mut id_counts = Vec::new();
+    for files in [4usize, 40] {
+        let vault = temp_vault(&format!("resolution-cost-{files}"));
+        let mut stem = None;
+        let mut id = None;
+        for index in 0..files {
+            let created = imported_doc(&vault, &format!("Note {index}"));
+            let issue = issue::create_issue(&vault, &format!("Issue {index}"), None).unwrap();
+            if index == 0 {
+                stem = created
+                    .path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned());
+                id = Some(issue.id);
+            }
+        }
+        let stem = stem.unwrap_or_else(|| panic!("a doc stem"));
+        canonical_probe::reset();
+        resolve(&vault, &stem).unwrap_or_else(|error| panic!("`{stem}` must resolve: {error}"));
+        stem_counts.push((files, canonical_probe::count()));
+
+        let id = id.unwrap_or_else(|| panic!("an issue id"));
+        canonical_probe::reset();
+        resolve(&vault, &id).unwrap_or_else(|error| panic!("`{id}` must resolve: {error}"));
+        id_counts.push((files, canonical_probe::count()));
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    assert_eq!(
+        stem_counts[0].1, stem_counts[1].1,
+        "a bare-stem resolution's comparison-form count must not grow with the tree: {stem_counts:?}"
+    );
+    assert!(
+        stem_counts[1].1 <= 32,
+        "a stem resolution builds a few forms, not one per entry: {stem_counts:?}"
+    );
+    assert_eq!(
+        id_counts[0].1, id_counts[1].1,
+        "an id resolution's comparison-form count must not grow with the tree: {id_counts:?}"
+    );
+    assert!(
+        id_counts[1].1 <= 32,
+        "an id resolution builds a few forms, not one per entry: {id_counts:?}"
+    );
+}
