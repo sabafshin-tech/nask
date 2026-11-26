@@ -768,13 +768,17 @@ impl Graph {
     /// markdown link is absent from it — and a move that rewrote only the
     /// backlink set would leave exactly those links stale.
     ///
-    /// Live self-edges are excluded (a file is not its own inbound file);
-    /// archived records are included, matching [`Self::backlinks`] — the
-    /// move seams skip paths that are not live files when they plan their
-    /// writes.
+    /// A live self-edge IS included: a document that names itself is an
+    /// inbound file of its own move, because the move changes the address
+    /// its reference spells. [`Self::backlinks`] stays self-exclusive —
+    /// the two answer different questions (what points at the document
+    /// from elsewhere, versus what bytes a move must rewrite).
+    ///
+    /// Archived records are included, matching [`Self::backlinks`]: a
+    /// move's planner classifies a path it cannot rewrite by identity
+    /// rather than dropping it silently.
     #[must_use]
     pub fn inbound_files(&self, path: &str) -> Vec<String> {
-        let is_live = self.nodes.iter().any(|node| node.path == path);
         let mut sources: Vec<String> = Vec::new();
         for (source, links, markdown_links) in self
             .nodes
@@ -786,9 +790,6 @@ impl Graph {
                     .map(|node| (node.path.as_str(), &node.links, &node.markdown_links)),
             )
         {
-            if is_live && source == path {
-                continue;
-            }
             let wikilink_hit = links.iter().any(|link| {
                 self.index
                     .resolve(&self.nodes, &self.archived, &link.target)
@@ -1753,7 +1754,15 @@ pub fn rename_report(
     let to_rel = vault_relative_path(vault, to);
     let changed = from_rel != to_rel;
 
-    let mut touched: Vec<String> = inbound_touched.to_vec();
+    // The moved document is reported at its NEW path. Its own body may be
+    // in the covered set (a self-linking document is rewritten by the
+    // move), but the file the caller reads afterwards is `to_rel`, so the
+    // old spelling is not a touched file.
+    let mut touched: Vec<String> = inbound_touched
+        .iter()
+        .filter(|path| path.as_str() != from_rel)
+        .cloned()
+        .collect();
     touched.push(to_rel.clone());
     touched.sort();
     touched.dedup();
@@ -1786,8 +1795,13 @@ pub fn rename_report(
     let mut links_resolved = 0usize;
     let mut links_broken = 0usize;
     for path in inbound_touched {
-        if *path == to_rel {
-            // The renamed doc itself is not "inbound".
+        if *path == to_rel || *path == from_rel {
+            // The reporting rule: the renamed document is not its own
+            // inbound file, in either spelling. Its body may carry the
+            // move's rewrite (the planner includes a live self-edge), and
+            // the pre-commit coverage check is where that entry is proven
+            // — never this backlink count, which excludes the self-edge
+            // by design.
             continue;
         }
         if !live_nodes.contains(path.as_str()) {

@@ -5491,3 +5491,45 @@ fn a_managed_thread_under_the_issues_templates_directory_is_masked() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The inbound set includes a live self-edge
+// ---------------------------------------------------------------------------
+
+/// A document's own reference to itself is an inbound reference: a move
+/// must rewrite it like any other, so `inbound_files` reports the live
+/// self-edge. `backlinks` keeps its own contract and stays
+/// self-exclusive — the report counts what points at the document from
+/// elsewhere, while the move set is every file whose bytes must change.
+#[test]
+fn inbound_files_includes_a_live_self_edge() {
+    let graph = build_graph(&[
+        (
+            "docs/selfy.md".to_string(),
+            "---\nid: NASK-self01\ntype: doc\ntitle: Selfy\n---\n\n## Related\n\n- [[selfy]]\n"
+                .to_string(),
+        ),
+        (
+            "docs/other.md".to_string(),
+            "---\nid: NASK-other1\ntype: doc\ntitle: Other\n---\n\nSee [[selfy]].\n".to_string(),
+        ),
+    ]);
+
+    assert_eq!(
+        graph.inbound_files("docs/selfy.md"),
+        vec!["docs/other.md".to_string(), "docs/selfy.md".to_string()],
+        "the moved document joins its own inbound set"
+    );
+    assert!(
+        !graph
+            .backlinks("docs/selfy.md")
+            .contains(&"docs/selfy.md".to_string()),
+        "backlinks stays self-exclusive: {:?}",
+        graph.backlinks("docs/selfy.md")
+    );
+    assert!(
+        graph.inbound_files("docs/other.md").is_empty(),
+        "a document nobody references has an empty inbound set: {:?}",
+        graph.inbound_files("docs/other.md")
+    );
+}

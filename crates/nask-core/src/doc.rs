@@ -5305,6 +5305,16 @@ fn plan_inbound_rewrites(
         let span = resolved.as_ref().map_or(SpanOwnership::Managed, |target| {
             inbound_rewrite_span(vault, target)
         });
+        // A relative destination is emitted from where the rewritten body
+        // will live. Every inbound file keeps its path, so its source is
+        // also its emit source — except the moved document itself, whose
+        // body travels to the destination: its links are read against the
+        // old directory and written against the new one.
+        let emit_source = if source_rel == old_rel {
+            new_rel
+        } else {
+            source_rel.as_str()
+        };
         let (address, body, version) = match resolved {
             Ok(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
                 let id = target.identifier().unwrap_or_default().to_string();
@@ -5326,6 +5336,7 @@ fn plan_inbound_rewrites(
                 let rewritten_body = rewrite_inbound_links(
                     &body,
                     &source_rel,
+                    emit_source,
                     old_rel,
                     new_rel,
                     &graph,
@@ -5356,7 +5367,15 @@ fn plan_inbound_rewrites(
                 )
             }
         };
-        let rewritten = rewrite_inbound_links(&body, &source_rel, old_rel, new_rel, &graph, span);
+        let rewritten = rewrite_inbound_links(
+            &body,
+            &source_rel,
+            emit_source,
+            old_rel,
+            new_rel,
+            &graph,
+            span,
+        );
         if rewritten == body {
             // No link in this file actually named the moved doc (the
             // graph may report a backlink from a code-fenced block its
@@ -5566,23 +5585,30 @@ pub fn plan_inbound_rewrites_for_test(
 /// `old_path` so it now points at `new_path`. Returns the rewritten body
 /// (byte-for-byte identical when no link matched).
 ///
+/// `source_path` is where the body reads from — the directory its
+/// relative destinations resolve against. `emit_source` is where the
+/// rewritten body will live: the two are the same path for every inbound
+/// file except the moved document itself, whose body travels to
+/// `new_path`, so its links are resolved from `source_path` and written
+/// from `emit_source`.
+///
 /// Rewrites:
 ///
 /// - Wikilink `[[target]]` or `[[target|alias]]`: the `target` portion is
 ///   replaced with the new file stem when it resolves to `old_path` under
 ///   the graph's id/stem rules. The alias is preserved.
 /// - Markdown link `[label](uri)`: the `uri` portion is replaced with the
-///   destination [`crate::link_form::emit`] computes from `source_path`
+///   destination [`crate::link_form::emit`] computes from `emit_source`
 ///   to `new_path` — the file's OWN relative destination, so two inbound
 ///   files in different directories receive different strings — when
 ///   `uri` names `old_path` in one of the three accepted forms (canonical
 ///   relative, vault-root, unambiguous stem). External URLs are never
 ///   rewritten, and a fragment carried by the URI is preserved.
 ///
-/// `source_path` and `old_path`/`new_path` are vault-relative,
-/// `/`-separated paths; `graph` supplies the resolution the match uses,
-/// so a rewrite and a lint finding cannot disagree about which link names
-/// the target.
+/// `source_path`, `emit_source` and `old_path`/`new_path` are
+/// vault-relative, `/`-separated paths; `graph` supplies the resolution
+/// the match uses, so a rewrite and a lint finding cannot disagree about
+/// which link names the target.
 ///
 /// A managed `## Comments` span (`span` is [`SpanOwnership::Managed`]) is
 /// never a rewrite target: a comment body is verbatim comment content,
@@ -5608,6 +5634,7 @@ pub fn plan_inbound_rewrites_for_test(
 fn rewrite_inbound_links(
     body: &str,
     source_path: &str,
+    emit_source: &str,
     old_path: &str,
     new_path: &str,
     graph: &crate::graph::Graph,
@@ -5650,7 +5677,7 @@ fn rewrite_inbound_links(
         // destination comes from the shared writer formatter, with the
         // input's fragment carried through it.
         let new_uri = crate::link_form::emit(
-            source_path,
+            emit_source,
             &format!("{new_path}{}", fragment_of(&link.uri)),
         );
         out.replace_range(uri_open..uri_close, &new_uri);

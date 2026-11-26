@@ -19776,6 +19776,76 @@ fn doc_rename_prints_verification_report() {
 }
 
 #[test]
+fn doc_rename_rewrites_the_moved_documents_own_link() {
+    // The report is a truthfulness surface: a rename that leaves the moved
+    // document's own reference dangling may not print a clean link line
+    // while `vault lint` flags the same file.
+    let dir = temp_dir("doc-rename-cli-self-link");
+    init_ok(&dir);
+    // The template's conformant sections keep the lint claim about the LINK
+    // alone: append the self-reference to the document's Related list.
+    let selfy = cli_create_doc(&dir, "doc", "Selfy Doc");
+    let path = dir.join(format!("docs/{selfy}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}- [[{selfy}]]\n")).unwrap();
+    let version = cli_doc_version(&dir, &format!("{selfy}.md"));
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            &format!("{selfy}.md"),
+            "--new-stem",
+            "selfy-doc2",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rename must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("links: 0 resolved, 0 broken"),
+        "the report claims no broken inbound link: {stdout}"
+    );
+
+    let moved = fs::read_to_string(dir.join("docs/selfy-doc2.md")).unwrap();
+    assert!(
+        moved.contains("[[selfy-doc2]]"),
+        "the moved body carries the rewritten self-link: {moved}"
+    );
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint", "docs"])
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "the rename leaves the vault lint-clean: {}{}",
+        String::from_utf8_lossy(&lint.stdout),
+        String::from_utf8_lossy(&lint.stderr)
+    );
+
+    let links = nask()
+        .current_dir(&dir)
+        .args(["doc", "links", "docs/selfy-doc2.md"])
+        .output()
+        .unwrap();
+    let link_text = String::from_utf8_lossy(&links.stdout);
+    assert!(
+        !link_text.contains("dangling: [[selfy-doc]]"),
+        "no dangling reference may remain: {link_text}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_rename_rejects_unsafe_new_stem() {
     let dir = temp_dir("doc-rename-cli-unsafe");
     init_ok(&dir);

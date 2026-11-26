@@ -3647,6 +3647,108 @@ fn rename_rewrites_outside_links_but_never_the_managed_comments_span() {
 }
 
 #[test]
+fn rename_rewrites_the_moved_documents_own_self_link() {
+    // A document that links to itself is the one inbound file a rename
+    // cannot leave alone: the move changes the address its own reference
+    // spells, so the body travels with the rewritten link. The report is
+    // a truthfulness surface too — it may not claim the rename left
+    // nothing to resolve while the tool's own lint flags the dangling
+    // reference.
+    let vault = init_vault("rename-self-link");
+    let doc = write_doc_at(
+        &vault,
+        "docs/selfy-doc.md",
+        "NASK-self01",
+        "Selfy Doc",
+        Some("[[selfy-doc]]"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &doc.display().to_string(),
+        "selfy-doc2",
+        &file_version(&doc),
+    )
+    .expect("rename must succeed");
+
+    let moved = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        moved.contains("- [[selfy-doc2]]"),
+        "the moved body must carry the rewritten self-link: {moved}"
+    );
+    assert!(
+        !moved.contains("[[selfy-doc]]"),
+        "the stale self-link must be gone: {moved}"
+    );
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/selfy-doc2.md").is_empty(),
+        "the moved document's own reference must resolve: {:?}",
+        graph.dangling_links("docs/selfy-doc2.md")
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &new_path)).is_empty(),
+        "the moved document must lint clean: {:?}",
+        lint_doc(&vault, &new_path)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_emits_the_moved_documents_own_links_from_its_destination() {
+    // A relative markdown self-link is written against the directory the
+    // file reads from, but the rewritten body is written to the
+    // DESTINATION: the emitted destination must be computed from where the
+    // body will live. Emitting against the source directory leaves the
+    // link pointing at a file the move has just vacated.
+    let vault = init_vault("rename-self-emit-source");
+    let doc = write_doc_at(
+        &vault,
+        "docs/a/nested-selfy.md",
+        "NASK-nest01",
+        "Nested Selfy",
+        Some("[Self](./nested-selfy.md)"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &doc.display().to_string(),
+        "nested-selfy2",
+        &file_version(&doc),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("nested-selfy2.md"));
+
+    let moved = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        moved.contains("- [Self](./nested-selfy2.md)"),
+        "the self-link is emitted from the destination directory: {moved}"
+    );
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.md_link_names_path(
+            "./nested-selfy2.md",
+            "docs/nested-selfy2.md",
+            "docs/nested-selfy2.md"
+        ),
+        "the emitted destination names the moved document from its new directory"
+    );
+    assert!(
+        graph.dangling_links("docs/nested-selfy2.md").is_empty(),
+        "no reference in the moved body dangles: {:?}",
+        graph.dangling_links("docs/nested-selfy2.md")
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &new_path)).is_empty(),
+        "the moved document must lint clean: {:?}",
+        lint_doc(&vault, &new_path)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn category_move_rewrites_inbound_links_to_the_moved_files_destination() {
     // The category move relocates the file and updates its frontmatter, so
     // it must rewrite inbound links too — otherwise the stored vault-root
