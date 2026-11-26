@@ -546,30 +546,35 @@ impl NaskServer {
             // ONE envelope on the issue/doc mutation family.
             .map_err(crate::tools::ToolError::rejection)?;
         let old_path = doc.path;
-        // The pre-rename inbound set (files whose links the rename will
-        // rewrite), computed from a FRESH graph — the same snapshot
-        // discipline the seam uses for the rewrites.
-        let old_rel = nask_core::graph::vault_relative_path(&self.vault, &old_path);
-        let inbound = nask_core::graph::build_vault_graph(&self.vault)
-            .map_err(crate::tools::ToolError::rejection)?
-            .inbound_files(&old_rel);
-        let new_path = doc::doc_rename_checked(
+        let pre_text = doc.doc.to_markdown();
+        // The rewritten set comes from the transaction itself: a second
+        // graph snapshot would be a different view of the vault from the
+        // one that did the writes.
+        let outcome = doc::doc_rename_checked_reporting(
             &self.vault,
             &args.id,
             &args.new_stem,
             args.expect_version.as_deref().unwrap_or(""),
         )
         .map_err(crate::tools::ToolError::rejection)?;
+        let new_path = outcome.path;
         let after = doc::read_doc(&self.vault, &new_path.display().to_string())
             .map_err(crate::tools::ToolError::rejection)?;
         let verification = nask_core::graph::rename_report(
             &self.vault,
             &old_path,
             &new_path,
-            &inbound,
-            &doc.doc.to_markdown(),
+            &outcome.rewritten,
+            &pre_text,
         )
         .map_err(crate::tools::ToolError::rejection)?;
+        // The CLI's fail condition, on the same terms: a failed link check
+        // after the plan proved itself is a contract violation, and the
+        // notice states the commit and names what to look at.
+        if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &verification)
+        {
+            return Err(crate::tools::ToolError::rejection(notice));
+        }
         Ok(Json(DocRenameResult {
             id: after.field_str("id").unwrap_or_default(),
             from: old_path.display().to_string(),

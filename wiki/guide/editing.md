@@ -142,6 +142,16 @@ alphanumerics and hyphens, no leading dot, no path separators); a stem
 equal to the current one is a no-op (`changed: false`). Resolution is
 by exact path, so an unrelated sibling with the same stem is untouched.
 
+Every reference keeps the identity it already uses: a wikilink naming the
+document by its id is left byte-identical, one naming it by path is
+re-qualified to the new path, and one naming it by stem takes the new
+stem — the choice is made from how the reference resolves, never from how
+it is spelled. The moved document's own references are rewritten with it.
+A move that cannot account for every file it must update — one relocated
+or edited while the rename was preparing — stops before its first write
+and names the file, so a rename never lands with a stale reference behind
+it.
+
 ## Delete and restore
 
 `delete` soft-deletes a doc or issue into trash: a doc moves to the

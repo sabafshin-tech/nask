@@ -1758,6 +1758,9 @@ pub struct RenameReport {
     /// (`links_ok: false`) — the "unresolved inbound links" fail
     /// condition of the rename AC.
     pub links_broken: usize,
+    /// The vault-relative paths counted by `links_broken`, sorted: the
+    /// files the caller must look at. Empty when every link resolves.
+    pub unresolved: Vec<String>,
     /// Whether every link is resolved (`links_broken == 0`).
     pub links_ok: bool,
     /// Whether the rename touched a managed protected range. Always
@@ -1765,21 +1768,25 @@ pub struct RenameReport {
     /// managed History/Comments and managed frontmatter are never
     /// edited).
     pub protected_touched: bool,
-    /// Whether the rename appended a history entry. `false` for a
-    /// rename — the moved doc's history is untouched.
+    /// Whether the rename revised the renamed document's own body. Only a
+    /// self-referencing document is in its own rewrite set; its body is
+    /// written through the managed path, which appends a history entry
+    /// when the document's type manages one.
     pub history_appended: bool,
 }
 
 /// Build the post-rename verification report. Call AFTER
-/// [`crate::doc::doc_rename_checked`] succeeds: `from`/`to` are the
-/// pre/post paths and `inbound_touched` is the vault-relative path
-/// list of the inbound files the rename rewrote (computed from a
-/// fresh `build_vault_graph` pre-rename via [`Graph::backlinks`] —
-/// the same snapshot discipline the seam uses: a write must never ride
-/// a possibly-stale cached graph). `pre_text` is the renamed doc's text
-/// BEFORE the move (the caller captures it when it reads the doc to
-/// resolve `from`/validate the version) — the lint figure is its
-/// true-delta baseline.
+/// [`crate::doc::doc_rename_checked_reporting`] succeeds: `from`/`to` are
+/// the pre/post paths, `inbound_touched` is the plan's covered set — the
+/// files the transaction actually rewrote, taken from the transaction
+/// itself rather than from a second graph snapshot — and `pre_text` is the
+/// renamed doc's text BEFORE the move (the caller captures it when it
+/// reads the doc to resolve `from`/validate the version) — the lint figure
+/// is its true-delta baseline.
+///
+/// The renamed document is never counted as its own inbound file, in
+/// either spelling: a self-linking document is part of the plan's covered
+/// set, and the pre-commit coverage check is where that entry is proven.
 ///
 /// The link check uses a FRESH graph (never the cache — post-mutation
 /// state). Archived nodes' links are frozen records and are never
@@ -1841,7 +1848,7 @@ pub fn rename_report(
         graph.nodes.iter().map(|node| node.path.as_str()).collect();
     let backlinks = graph.backlinks(&to_rel);
     let mut links_resolved = 0usize;
-    let mut links_broken = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
     for path in inbound_touched {
         if *path == to_rel || *path == from_rel {
             // The reporting rule: the renamed document is not its own
@@ -1860,9 +1867,11 @@ pub fn rename_report(
         if backlinks.contains(path) {
             links_resolved += 1;
         } else {
-            links_broken += 1;
+            unresolved.push(path.clone());
         }
     }
+    unresolved.sort();
+    let links_broken = unresolved.len();
     let links_ok = links_broken == 0;
 
     Ok(RenameReport {
@@ -1872,10 +1881,33 @@ pub fn rename_report(
         new_lint_findings,
         links_resolved,
         links_broken,
+        unresolved,
         links_ok,
         protected_touched: false,
-        history_appended: false,
+        history_appended: inbound_touched.contains(&from_rel),
     })
+}
+
+/// The post-commit notice for a report that failed its link check, or
+/// `None` when every planned inbound file resolves.
+///
+/// A failure here is a contract violation, not a partly-applied rename:
+/// the plan's coverage and destination checks ran before the move
+/// committed. The notice therefore states that the rename committed, names
+/// the document's new path, and names the files that still point at its
+/// previous path — it never claims the rename failed. `to` is the
+/// document's post-rename path.
+#[must_use]
+pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
+    if report.links_ok {
+        return None;
+    }
+    Some(format!(
+        "the rename committed: the document is at {}; these inbound files still reference its \
+         previous path: {}",
+        to.display(),
+        report.unresolved.join(", ")
+    ))
 }
 
 /// The vault-relative, `/`-separated path of a file (the form

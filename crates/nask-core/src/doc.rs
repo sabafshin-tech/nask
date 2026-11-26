@@ -5049,6 +5049,19 @@ fn set_doc_category_checked_inner(
 /// (the rewrite batch is all-or-nothing; one stale inbound file blocks
 /// the move).
 ///
+/// Every rewrite keeps the address the reference already uses: an
+/// id-spelled target is left byte-identical, a path-spelled one is
+/// re-qualified to the new path, and a stem-spelled one takes the new
+/// stem. The moved document is in its own inbound set, so a reference it
+/// makes to itself is rewritten with it, and its relative destinations are
+/// emitted against where the body will live.
+///
+/// The plan is complete and precise before the first write: every path the
+/// graph reports is classified, and a path that is neither rewriteable nor
+/// a named exception aborts the move naming the file. The post-move check
+/// therefore only detects a contract violation; it never compensates for
+/// one.
+///
 /// Duplicate-stem aliasing (the exact-path contract): the
 /// rename binds to the resolved `current.path` (exact path under
 /// `docs/`), not the caller's `id_or_path`. Two docs with the same
@@ -5074,6 +5087,10 @@ fn set_doc_category_checked_inner(
 ///   when an inbound-link rewrite's captured version is stale (the rename
 ///   is aborted and the file is left at its original path); with the
 ///   `precondition_required` class when `expected_version` is empty.
+/// - [`DocError::InboundIncomplete`] when a reported inbound path is not a
+///   live file, carries no reference the rewrite could locate, or fails
+///   the plan's completeness or destination check — the move writes
+///   nothing and names the file.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
 pub fn doc_rename_checked(
@@ -5082,6 +5099,34 @@ pub fn doc_rename_checked(
     new_stem: &str,
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
+    doc_rename_checked_inner(vault, id_or_path, new_stem, expected_version, &|| {})
+        .map(|outcome| outcome.path)
+}
+
+/// A completed rename: the document's new path and the files the move's
+/// plan rewrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocRenameOutcome {
+    /// The document's path after the move (`from` for a no-op).
+    pub path: PathBuf,
+    /// The vault-relative, `/`-separated paths the plan rewrote. The
+    /// verification report is built from this set — the transaction's own
+    /// coverage, not a second graph snapshot.
+    pub rewritten: Vec<String>,
+}
+
+/// [`doc_rename_checked`] plus the plan's covered set, for a caller that
+/// reports on what the rename rewrote.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked`].
+pub fn doc_rename_checked_reporting(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: &str,
+    expected_version: &str,
+) -> Result<DocRenameOutcome, DocError> {
     doc_rename_checked_inner(vault, id_or_path, new_stem, expected_version, &|| {})
 }
 
@@ -5097,6 +5142,7 @@ pub fn doc_rename_checked_with_hook_for_test(
     after_scan: &dyn Fn(),
 ) -> Result<PathBuf, DocError> {
     doc_rename_checked_inner(vault, id_or_path, new_stem, expected_version, after_scan)
+        .map(|outcome| outcome.path)
 }
 
 fn doc_rename_checked_inner(
@@ -5105,7 +5151,7 @@ fn doc_rename_checked_inner(
     new_stem: &str,
     expected_version: &str,
     after_scan: &dyn Fn(),
-) -> Result<PathBuf, DocError> {
+) -> Result<DocRenameOutcome, DocError> {
     // Step 1: validate the caller's version against the resolved doc.
     // Resolution is the shared precedence, so a duplicate stem is a loud
     // ambiguity here rather than a rename of whichever file sorted first.
@@ -5171,7 +5217,10 @@ fn doc_rename_checked_inner(
     // No-op: same path. Return the unchanged path and the unchanged
     // version (no-op mutators return the unchanged current version).
     if new_path == current.path {
-        return Ok(current.path);
+        return Ok(DocRenameOutcome {
+            path: current.path,
+            rewritten: Vec::new(),
+        });
     }
     // Exists check (loud, exact-path): a different file at the target
     // path blocks the rename.
@@ -5187,6 +5236,7 @@ fn doc_rename_checked_inner(
     let old_rel = graph_normalize_path(vault, &current.path);
     let new_rel = graph_normalize_path(vault, &new_path);
     let plan = plan_inbound_rewrites_with(vault, &old_rel, &new_rel, after_scan)?;
+    let rewritten = plan.planned();
     let rewrites = plan.rewrites;
 
     // Step 4: acquire the transaction's whole file-key set in ONE
@@ -5236,15 +5286,16 @@ fn doc_rename_checked_inner(
     }
     fs::rename(&current.path, &new_path)?;
 
-    // Step 7: re-read the moved doc to confirm it landed. A move does
-    // not change the bytes, so the file's version token is unchanged by
-    // the rename (the token hashes the content only). We do NOT
-    // auto-edit the body here: the rename moves the file and rewrites
-    // inbound links; the body is untouched.
+    // Step 7: re-read the moved doc to confirm it landed. An inbound
+    // rewrite is the only thing that changes bytes, and it committed
+    // before the move, so the token here is the one the caller reads next.
     let after = read_doc(vault, &new_path.display().to_string())?;
     let _ = after; // version is read on demand by the caller.
 
-    Ok(new_path)
+    Ok(DocRenameOutcome {
+        path: new_path,
+        rewritten,
+    })
 }
 
 /// Convert an absolute path to the vault-relative, `/`-separated form
@@ -5349,6 +5400,143 @@ impl MovePlan {
     }
 }
 
+/// One destination the rewrite emitted, and the shape it was written in.
+pub(crate) enum Emitted {
+    /// A markdown URI, source-relative to the emitting body's directory.
+    Markdown(String),
+    /// A wikilink target naming the moved document by its new path.
+    WikiPath(String),
+    /// A wikilink target naming the moved document by its new stem.
+    WikiStem(String),
+}
+
+/// One planned rewrite as the pre-commit gate reads it: the rewritten
+/// body, where that body reads from, its protection context, and every
+/// destination the rewrite emitted.
+pub(crate) struct PlannedCheck {
+    /// The vault-relative path of the planned file.
+    pub(crate) path: String,
+    /// The path the body's relative destinations resolve against — where
+    /// the body was read from.
+    pub(crate) resolution_source: String,
+    /// The path the body's emitted destinations are written against —
+    /// where the body will live. The two differ for the moved document
+    /// itself.
+    pub(crate) emit_source: String,
+    /// Whether the body owns a managed `## Comments` span.
+    pub(crate) span: SpanOwnership,
+    /// The rewritten body.
+    pub(crate) text: String,
+    /// Every destination the rewrite emitted.
+    pub(crate) emitted: Vec<Emitted>,
+}
+
+/// Check a move's plan before it writes a byte: no planned body may still
+/// name the document's previous path, and every destination the rewrite
+/// emitted must name its new one.
+///
+/// A reference still naming the old path is residue — the rewriter matched
+/// a link the graph reported and produced no replacement, so the move
+/// would land it stale. A destination that names something else is a
+/// mis-emitted reference, which would retarget the link. The named
+/// exceptions are the same ones the classification uses: a reference the
+/// move leaves byte-identical (an id spelling, or a stem the move keeps —
+/// a category move relocates without renaming) and a reference inside a
+/// managed comment span.
+///
+/// `old_rel` and `new_rel` are vault-relative, `/`-separated paths.
+///
+/// # Errors
+///
+/// [`DocError::InboundIncomplete`] naming the planned file.
+pub(crate) fn verify_planned_rewrites(
+    graph: &crate::graph::Graph,
+    old_rel: &str,
+    new_rel: &str,
+    planned: &[PlannedCheck],
+) -> Result<(), DocError> {
+    let new_stem = Path::new(new_rel)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_string();
+    let old_stem = Path::new(old_rel)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_string();
+    let stem_changes = old_stem != new_stem;
+    let old_normalized = crate::graph::normalize_target(old_rel);
+    for check in planned {
+        let span = match check.span {
+            SpanOwnership::Managed => crate::comment::comments_span(&check.text),
+            SpanOwnership::Unowned => None,
+        };
+        // Residue is read LEXICALLY, from the address the reference
+        // spells: the rewritten body is checked against the pre-move
+        // graph, where the destination does not exist yet, so asking the
+        // resolver would read a freshly written path as a legacy stem and
+        // report the rewrite's own output. A reference is residue when it
+        // still spells the document's previous path, or its previous stem
+        // once the move changes that stem.
+        let markdown_residue = parse::extract_markdown_links(&check.text)
+            .iter()
+            .any(|link| {
+                crate::link_form::normalized_md_path(&check.resolution_source, &link.uri).as_deref()
+                    == Some(old_rel)
+                    && !in_comments_span(span, link.start, link.end)
+            });
+        let wikilink_residue = parse::extract_wikilinks(&check.text).iter().any(|link| {
+            let Some((resolved, class)) = graph.resolve_target_class(&link.target) else {
+                return false;
+            };
+            if resolved != old_rel
+                || class == crate::graph::TargetClass::Id
+                || in_comments_span(span, link.start, link.end)
+            {
+                return false;
+            }
+            let normalized = crate::graph::normalize_target(&link.target);
+            let spells_old_path = normalized == old_normalized;
+            let spells_old_stem = stem_changes
+                && !normalized.contains('/')
+                && Path::new(&normalized).file_stem().and_then(OsStr::to_str)
+                    == Some(old_stem.as_str());
+            spells_old_path || spells_old_stem
+        });
+        if markdown_residue || wikilink_residue {
+            return Err(DocError::InboundIncomplete {
+                path: check.path.clone(),
+                moved: old_rel.to_string(),
+                problem: "still references the document's previous path",
+            });
+        }
+        let misemitted = check.emitted.iter().any(|emitted| match emitted {
+            Emitted::Markdown(uri) => {
+                crate::link_form::normalized_md_path(&check.emit_source, uri).as_deref()
+                    != Some(new_rel)
+            }
+            Emitted::WikiPath(target) => {
+                crate::graph::normalize_target(target) != crate::graph::normalize_target(new_rel)
+            }
+            Emitted::WikiStem(target) => {
+                Path::new(&crate::graph::normalize_target(target))
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    != Some(new_stem.as_str())
+            }
+        });
+        if misemitted {
+            return Err(DocError::InboundIncomplete {
+                path: check.path.clone(),
+                moved: old_rel.to_string(),
+                problem: "was rewritten to a destination that does not name the document's new path",
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Plan the inbound-link rewrites for a move of `old_rel` to `new_rel`
 /// (both vault-relative, `/`-separated).
 ///
@@ -5401,9 +5589,11 @@ fn plan_inbound_rewrites_with(
     let graph = crate::graph::build_vault_graph(vault)
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
     let reported = graph.inbound_files(old_rel);
+    let reported_len = reported.len();
     after_scan();
     let mut classification: Vec<(String, InboundClass)> = Vec::with_capacity(reported.len());
     let mut rewrites: InboundPlan = Vec::new();
+    let mut planned: Vec<PlannedCheck> = Vec::new();
     for source_rel in reported {
         if graph.is_archived_path(&source_rel) {
             classification.push((source_rel, InboundClass::Archived));
@@ -5471,6 +5661,14 @@ fn plan_inbound_rewrites_with(
             });
         }
         if class == InboundClass::Planned {
+            planned.push(PlannedCheck {
+                path: source_rel.clone(),
+                resolution_source: source_rel.clone(),
+                emit_source: emit_source.to_string(),
+                span,
+                text: rewritten.text.clone(),
+                emitted: rewritten.emitted,
+            });
             let text = match inbound.verbatim {
                 Some(mut parsed) => {
                     parsed.body = rewritten.text;
@@ -5482,6 +5680,17 @@ fn plan_inbound_rewrites_with(
         }
         classification.push((source_rel, class));
     }
+    // Coverage: one class per reported path, so the plan's rewrites plus
+    // the named exceptions are the graph's inbound set — never a subset.
+    // Every branch above either classifies the path or returns an error, so
+    // the equality is structural; it is stated because an early exit added
+    // later is exactly how a path would leave the set silently.
+    debug_assert_eq!(
+        classification.len(),
+        reported_len,
+        "every reported inbound path must be classified exactly once"
+    );
+    verify_planned_rewrites(&graph, old_rel, new_rel, &planned)?;
     Ok(MovePlan {
         classification,
         rewrites,
@@ -5827,6 +6036,7 @@ fn rewrite_inbound_links(
     let mut relocated = 0usize;
     let mut preserved = 0usize;
     let mut protected = 0usize;
+    let mut emitted: Vec<Emitted> = Vec::new();
     // The managed span's range is re-derived per pass: a rewrite to the
     // left of the span shifts its offsets, and right-to-left processing
     // within a pass keeps the extracted offsets valid against the range
@@ -5868,6 +6078,7 @@ fn rewrite_inbound_links(
             continue;
         }
         relocated += 1;
+        emitted.push(Emitted::Markdown(new_uri.clone()));
         out.replace_range(uri_open..uri_close, &new_uri);
     }
     // Wikilinks (right-to-left).
@@ -5914,6 +6125,12 @@ fn rewrite_inbound_links(
             continue;
         }
         relocated += 1;
+        emitted.push(match class {
+            crate::graph::TargetClass::Path => Emitted::WikiPath(replacement.clone()),
+            crate::graph::TargetClass::Stem | crate::graph::TargetClass::Id => {
+                Emitted::WikiStem(replacement.clone())
+            }
+        });
         out.replace_range(target_open..target_close, &replacement);
     }
     BodyRewrite {
@@ -5921,6 +6138,7 @@ fn rewrite_inbound_links(
         relocated,
         preserved,
         protected,
+        emitted,
     }
 }
 
@@ -5939,6 +6157,9 @@ struct BodyRewrite {
     /// References inside the managed `## Comments` span, which the rewrite
     /// never touches.
     protected: usize,
+    /// Every destination the rewrite emitted, for the plan's destination
+    /// check.
+    emitted: Vec<Emitted>,
 }
 
 /// Re-qualify a path-spelled wikilink target to `new_path`, keeping the
@@ -7188,6 +7409,130 @@ mod tests {
         // id; neither shape can arrive through a slugged create).
         assert_eq!(trashed_base_stem("report-2026-01-02T03-04-05Z"), "report");
         assert_eq!(trashed_base_stem("notes-2026-01-02T03-04-05Z-1"), "notes");
+    }
+}
+
+#[cfg(test)]
+mod plan_gate_tests {
+    //! The two text-level checks a move's plan passes before its first
+    //! write: no planned body may still name the old path, and every
+    //! destination the rewrite emitted must name the new one.
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::{DocError, Emitted, PlannedCheck, SpanOwnership, verify_planned_rewrites};
+    use crate::graph::build_graph;
+
+    fn graph() -> crate::graph::Graph {
+        build_graph(&[
+            (
+                "docs/old.md".to_string(),
+                "---\nid: TEST-old01\ntype: doc\ntitle: Old\n---\n\n# Old\n".to_string(),
+            ),
+            (
+                "docs/linker.md".to_string(),
+                "---\nid: TEST-lnk01\ntype: doc\ntitle: Linker\n---\n\n# Linker\n\n- [[old]]\n"
+                    .to_string(),
+            ),
+        ])
+    }
+
+    fn check(text: &str, emitted: Vec<Emitted>) -> PlannedCheck {
+        PlannedCheck {
+            path: "docs/linker.md".to_string(),
+            resolution_source: "docs/linker.md".to_string(),
+            emit_source: "docs/linker.md".to_string(),
+            span: SpanOwnership::Managed,
+            text: text.to_string(),
+            emitted,
+        }
+    }
+
+    #[test]
+    fn a_planned_body_that_still_names_the_old_path_trips_the_residue_check() {
+        let error = verify_planned_rewrites(
+            &graph(),
+            "docs/old.md",
+            "docs/new.md",
+            &[check("# Linker\n\n- [[old]]\n", Vec::new())],
+        )
+        .expect_err("a surviving reference to the old path must abort the move");
+        assert!(
+            matches!(
+                &error,
+                DocError::InboundIncomplete { path, .. } if path == "docs/linker.md"
+            ),
+            "the abort names the planned file, got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_planned_body_whose_only_surviving_reference_is_id_form_passes() {
+        // The id form is a named exception: it still resolves to the same
+        // document after the move, so it is not residue.
+        verify_planned_rewrites(
+            &graph(),
+            "docs/old.md",
+            "docs/new.md",
+            &[check(
+                "# Linker\n\n- [[TEST-old01]]\n",
+                vec![Emitted::WikiStem("new".to_string())],
+            )],
+        )
+        .expect("an id-form reference is preserved, not residue");
+    }
+
+    #[test]
+    fn a_planned_destination_that_does_not_name_the_new_path_trips_the_destination_check() {
+        let error = verify_planned_rewrites(
+            &graph(),
+            "docs/old.md",
+            "docs/new.md",
+            &[check(
+                "# Linker\n\n- [[new]]\n",
+                vec![Emitted::WikiStem("somewhere-else".to_string())],
+            )],
+        )
+        .expect_err("a destination that names another file must abort the move");
+        assert!(
+            matches!(
+                &error,
+                DocError::InboundIncomplete { path, .. } if path == "docs/linker.md"
+            ),
+            "the abort names the planned file, got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_markdown_destination_is_read_from_the_emitting_directory() {
+        // The emitted URI is source-relative to the body's own directory,
+        // so the check normalises it the same way the graph will.
+        verify_planned_rewrites(
+            &graph(),
+            "docs/old.md",
+            "docs/new.md",
+            &[check(
+                "# Linker\n\n- [Old](./new.md)\n",
+                vec![Emitted::Markdown("./new.md".to_string())],
+            )],
+        )
+        .expect("a canonical source-relative destination names the new path");
+        let error = verify_planned_rewrites(
+            &graph(),
+            "docs/old.md",
+            "docs/new.md",
+            &[check(
+                "# Linker\n\n- [Old](./other.md)\n",
+                vec![Emitted::Markdown("./other.md".to_string())],
+            )],
+        )
+        .expect_err("a destination naming another file is caught");
+        assert!(
+            matches!(error, DocError::InboundIncomplete { .. }),
+            "got: {error:?}"
+        );
     }
 }
 

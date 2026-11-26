@@ -3610,6 +3610,138 @@ fn rename_report_counts_broken_inbound_links() {
 }
 
 #[test]
+fn rename_report_flags_a_self_referencing_documents_body_revision() {
+    // A document that names itself is in its own rewrite set, so its body
+    // is written through the managed path. The report says so, and still
+    // names the document at its new path rather than at the old one.
+    let dir = temp_dir("rename-report-self");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Self Anchor",
+        Some("# Self Anchor\n\n- [[self-anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path.clone();
+    let pre_text = anchor.doc.to_markdown();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "self-anchor-v2",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &["docs/self-anchor.md".to_string()],
+        &pre_text,
+    )
+    .expect("report must build");
+    assert!(
+        report.history_appended,
+        "the moved body was revised through the managed write path"
+    );
+    assert!(
+        report.links_ok,
+        "the self reference resolves after the move: {:?}",
+        report.unresolved
+    );
+    assert_eq!(
+        report.touched,
+        vec!["docs/self-anchor-v2.md".to_string()],
+        "the document is named at its new path only"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_post_commit_notice_states_that_the_rename_committed() {
+    // A `links_ok: false` after the pre-commit gate passed is a contract
+    // violation: the rename has already committed, so the message must say
+    // so, name the new path and the files that still point at the old one,
+    // and never claim the rename failed or left a partial state.
+    let dir = temp_dir("rename-report-notice");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path.clone();
+    let pre_version = file_version(&old_path);
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &pre_version,
+    )
+    .expect("rename must succeed");
+
+    let phantom = vault.docs_dir().join("phantom.md");
+    fs::write(&phantom, "# Phantom\n\nSee [[anchor-old-name]]\n").unwrap();
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &["docs/phantom.md".to_string()],
+        &anchor.doc.to_markdown(),
+    )
+    .expect("report must build");
+    assert!(!report.links_ok, "the fixture must fail the link check");
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/phantom.md".to_string()],
+        "the report names the file that still points at the old path"
+    );
+
+    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+        .expect("a report that fails the link check produces a notice");
+    assert!(
+        notice.contains("the rename committed"),
+        "the notice states the rename committed: {notice}"
+    );
+    assert!(
+        notice.contains("docs/anchor-new.md"),
+        "the notice names the new path: {notice}"
+    );
+    assert!(
+        notice.contains("docs/phantom.md"),
+        "the notice names the unresolved file: {notice}"
+    );
+    assert!(
+        !notice.to_lowercase().contains("failed"),
+        "the notice never claims the rename failed: {notice}"
+    );
+    assert!(
+        rename_verification_notice_is_absent_when_clean(&vault, &old_path, &new_path, &anchor),
+        "a clean report produces no notice"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A clean report — every planned inbound file resolving — produces no
+/// notice: the notice exists for the contract violation alone.
+fn rename_verification_notice_is_absent_when_clean(
+    vault: &Vault,
+    old_path: &Path,
+    new_path: &Path,
+    anchor: &nask_core::doc::Doc,
+) -> bool {
+    let report =
+        nask_core::graph::rename_report(vault, old_path, new_path, &[], &anchor.doc.to_markdown())
+            .expect("report must build");
+    report.links_ok && nask_core::graph::rename_verification_notice(new_path, &report).is_none()
+}
+
+#[test]
 fn rename_with_issue_backlinker_is_rewritten_and_reported() {
     // The rename seam's inbound rewrite is KIND-AWARE — a LIVE ISSUE
     // backlinker is resolved through the unified resolver and rewritten

@@ -2912,23 +2912,24 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
 /// (lowercase alnum + hyphens); an unsafe stem fails loudly.
 fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
-    // The pre-rename inbound set (files whose links the rename will
-    // rewrite), from a FRESH graph — the same snapshot discipline the
-    // seam uses for the rewrites.
+    // The pre-rename bytes: the lint delta's baseline and the old path the
+    // report compares against. The set of rewritten files comes from the
+    // transaction itself — a second graph snapshot would be a different
+    // view of the vault from the one that did the writes.
     let doc = doc::read_doc(&vault, id)?;
     let old_path = doc.path;
-    let old_rel = nask_core::graph::vault_relative_path(&vault, &old_path);
-    let inbound = nask_core::graph::build_vault_graph(&vault)?.inbound_files(&old_rel);
-    let new_path = doc::doc_rename_checked(&vault, id, new_stem, expect_version)?;
+    let pre_text = doc.doc.to_markdown();
+    let outcome = doc::doc_rename_checked_reporting(&vault, id, new_stem, expect_version)?;
+    let new_path = outcome.path;
     // The post-rename lint figure is the delta vs the pre-rename text
-    // the caller just read — a rename never rewrites the body, so a
-    // pre-dirty doc reports 0 new findings.
+    // the caller just read — a rename does not touch the body of an
+    // inbound file it only repoints.
     let report = nask_core::graph::rename_report(
         &vault,
         &old_path,
         &new_path,
-        &inbound,
-        &doc.doc.to_markdown(),
+        &outcome.rewritten,
+        &pre_text,
     )?;
     println!("renamed -> {}", new_path.display());
     // Verification report: the agent always sees that the bookkeeping
@@ -2953,14 +2954,11 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     );
     let after = doc::read_doc(&vault, &new_path.display().to_string())?;
     println!("version: {}", after.version());
-    // The AC's fail condition: unresolved inbound links fail loudly
-    // (the rename itself was atomic — nothing partial was written).
-    if !report.links_ok {
-        anyhow::bail!(
-            "rename verification failed: {} inbound link(s) do not resolve to {}",
-            report.links_broken,
-            new_path.display()
-        );
+    // A failed link check here is a contract violation, not a partial
+    // rename: the plan proved its coverage and destinations before the
+    // move committed. The notice says so and names what to look at.
+    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
+        anyhow::bail!("{notice}");
     }
     Ok(())
 }

@@ -4002,6 +4002,51 @@ fn a_comment_span_reference_is_protected_and_left_byte_identical() {
 }
 
 #[test]
+fn a_code_fenced_reference_is_never_rewritten_and_never_blocks_the_move() {
+    // A fenced example is content, not a reference: the graph never sees it
+    // as an edge, so the file is not in the inbound set, the move lands,
+    // and every byte of the fenced file survives.
+    let vault = init_vault("rename-code-fence");
+    let target = write_doc_at(
+        &vault,
+        "docs/fenced-target.md",
+        "NASK-fnc001",
+        "Fenced Target",
+        None,
+    );
+    let fenced = write_doc_at(
+        &vault,
+        "docs/example-notes.md",
+        "NASK-exm001",
+        "Example Notes",
+        None,
+    );
+    let text = fs::read_to_string(&fenced).unwrap();
+    fs::write(
+        &fenced,
+        format!("{text}```markdown\n- [[fenced-target]]\n```\n"),
+    )
+    .unwrap();
+    let before = fs::read_to_string(&fenced).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "fenced-target2",
+        &file_version(&target),
+    )
+    .expect("a fenced reference must not block the move");
+
+    assert!(new_path.is_file(), "the move landed");
+    assert_eq!(
+        fs::read_to_string(&fenced).unwrap(),
+        before,
+        "a fenced example is never rewritten"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn a_vanished_inbound_file_aborts_the_move_before_any_write() {
     // The plan is built from one graph scan and read file by file. A file
     // a concurrent move relocated between the two is neither rewritable
