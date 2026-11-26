@@ -839,6 +839,31 @@ impl Graph {
     pub fn resolve_target(&self, target: &str) -> Option<&str> {
         self.index.resolve(&self.nodes, &self.archived, target)
     }
+
+    /// Resolve a link target and report WHICH tier named the node — the
+    /// address the caller wrote, not a shape guess about the text. A move
+    /// that rewrites a reference must keep its identity class: an id
+    /// survives the move untouched, a path is re-qualified, and a stem
+    /// takes the new stem.
+    #[must_use]
+    pub fn resolve_target_class(&self, target: &str) -> Option<(&str, TargetClass)> {
+        self.index
+            .resolve_with_class(&self.nodes, &self.archived, target)
+    }
+}
+
+/// Which resolution tier bound a link target — the identity class the
+/// caller wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetClass {
+    /// The target spells a frontmatter id (a live document's, or a
+    /// closed-archived issue's). The id survives a move.
+    Id,
+    /// The target spells a vault-relative path, with or without its
+    /// `.md` suffix.
+    Path,
+    /// The target spells a file stem, or a slug prefix/suffix of one.
+    Stem,
 }
 
 /// Whether `target` resolves against the given node paths — the same
@@ -1561,10 +1586,23 @@ impl GraphIndex {
         archived: &'b [ArchivedNode],
         target: &str,
     ) -> Option<&'b str> {
+        self.resolve_with_class(nodes, archived, target)
+            .map(|(path, _class)| path)
+    }
+
+    /// [`Self::resolve`] plus the tier that bound the node — the one
+    /// implementation of the pass order, so a caller reading the identity
+    /// class can never disagree with the resolver about which tier won.
+    fn resolve_with_class<'b>(
+        &self,
+        nodes: &'b [GraphNode],
+        archived: &'b [ArchivedNode],
+        target: &str,
+    ) -> Option<(&'b str, TargetClass)> {
         let normalized = normalize_target(target);
         // Exact frontmatter doc id — the most specific key.
         if let Some(&position) = self.by_id.get(normalized.as_str()) {
-            return Some(&nodes[position].path);
+            return Some((&nodes[position].path, TargetClass::Id));
         }
         // Exact relative-path match — a path-shaped target only. A bare
         // name belongs to the stem tier: a vault-root node's stripped path
@@ -1574,7 +1612,7 @@ impl GraphIndex {
         if normalized.contains('/')
             && let Some(&position) = self.by_stripped_path.get(normalized.as_str())
         {
-            return Some(&nodes[position].path);
+            return Some((&nodes[position].path, TargetClass::Path));
         }
         // Exact stem match (legacy `<ID>.md` or doc stems) — only an
         // UNAMBIGUOUS stem binds. A stem several nodes share names none of
@@ -1587,12 +1625,12 @@ impl GraphIndex {
         // answers: it is a spelling, not a stem guess.
         let normalized_stem = Path::new(&normalized).file_stem()?.to_str()?;
         match self.by_unique_stem.get(normalized_stem) {
-            Some(Some(position)) => return Some(&nodes[*position].path),
+            Some(Some(position)) => return Some((&nodes[*position].path, TargetClass::Stem)),
             Some(None) => {
                 return self
                     .archived
                     .get(&normalized)
-                    .map(|&position| archived[position].path.as_str());
+                    .map(|&position| (archived[position].path.as_str(), TargetClass::Id));
             }
             None => {}
         }
@@ -1601,21 +1639,21 @@ impl GraphIndex {
         let prefix = format!("{normalized_stem}-");
         for (stem, position) in &self.stems {
             if stem.starts_with(&prefix) {
-                return Some(&nodes[*position].path);
+                return Some((&nodes[*position].path, TargetClass::Stem));
             }
         }
         // Suffix match — the target matches the slug portion.
         let suffix = format!("-{normalized_stem}");
         for (stem, position) in &self.stems {
             if stem.ends_with(&suffix) && *stem != normalized_stem {
-                return Some(&nodes[*position].path);
+                return Some((&nodes[*position].path, TargetClass::Stem));
             }
         }
         // Archive-aware fallback: an issue id resolves to its archived
         // node.
         self.archived
             .get(&normalized)
-            .map(|&position| archived[position].path.as_str())
+            .map(|&position| (archived[position].path.as_str(), TargetClass::Id))
     }
 
     /// Resolve a standard markdown link destination exactly as

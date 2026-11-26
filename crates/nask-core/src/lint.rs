@@ -1629,12 +1629,13 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// AMBIGUOUS-WIKILINK: a wikilink whose target's file stem matches more
-/// than one node in the vault graph. An ambiguous stem binds no node — the
-/// link is dangling as well as ambiguous — so this rule names the
-/// candidates the bare stem could not choose between, and a path-qualified
-/// target is the way to pick one. One finding per ambiguous link, on the
-/// link's line. `severity` comes from `conformance.stem_ambiguity` (warn
-/// by default).
+/// than one node in the vault graph and which therefore binds none of
+/// them. An ambiguous stem binds no node — the link is dangling as well as
+/// ambiguous — so this rule names the candidates the bare stem could not
+/// choose between, and a path-qualified target is the way to pick one. A
+/// target the resolver binds is never reported, whatever its stem
+/// collides with. One finding per ambiguous link, on the link's line.
+/// `severity` comes from `conformance.stem_ambiguity` (warn by default).
 pub fn ambiguous_wikilink_findings(
     text: &str,
     graph: &Graph,
@@ -1651,6 +1652,15 @@ pub fn ambiguous_wikilink_findings(
     let stem_to_paths = graph.index_stems_ci();
 
     for link in extract_wikilinks(text) {
+        // A target the resolver binds is not ambiguous. The rule's subject
+        // is the stem no node took — a link that resolves needs no remedy,
+        // and a path-qualified target (the remedy the report names) is a
+        // path, not a stem. Without the guard, the file a rename has just
+        // re-qualified would be reported as the very ambiguity the
+        // qualifier removes.
+        if graph.resolve_target(&link.target).is_some() {
+            continue;
+        }
         let normalized = normalize_target(&link.target);
         let Some(target_stem) = std::path::Path::new(&normalized)
             .file_stem()

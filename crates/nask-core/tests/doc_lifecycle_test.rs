@@ -3647,6 +3647,163 @@ fn rename_rewrites_outside_links_but_never_the_managed_comments_span() {
 }
 
 #[test]
+fn rename_leaves_an_id_form_wikilink_byte_identical() {
+    // A rewrite is a relocation, not a re-identification: an id-spelled
+    // reference keeps spelling the id, because the frontmatter id is the
+    // one address a move does not change. Replacing it with the new stem
+    // would trade the durable address for a name the next rename changes
+    // again.
+    let vault = init_vault("rename-id-form");
+    let target = write_doc_at(
+        &vault,
+        "docs/id-target.md",
+        "NASK-idt001",
+        "Id Target",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl001",
+        "Id Linker",
+        None,
+    );
+    let with_links = "- [[NASK-idt001]]\n- [[NASK-idt001|the target]]\n";
+    let text = fs::read_to_string(&linker).unwrap();
+    fs::write(&linker, format!("{text}{with_links}")).unwrap();
+    let before = fs::read_to_string(&linker).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "id-target2",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        before,
+        "an id-spelled reference is left byte-identical, alias included"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks(&graph_path(&vault, &new_path))
+            .contains(&"docs/id-linker.md".to_string()),
+        "the untouched id reference still resolves to the moved doc: {:?}",
+        graph.backlinks(&graph_path(&vault, &new_path))
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &linker)).is_empty(),
+        "the untouched reference lints clean: {:?}",
+        lint_doc(&vault, &linker)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_leaves_an_id_form_wikilink_byte_identical() {
+    // The category move keeps the stem, so nothing about an id-spelled
+    // reference may change either: the identity class survives a move
+    // that never touched the name.
+    let vault = init_vault("category-id-form");
+    write_research_note_at(
+        &vault,
+        "docs/research/tooling/id-note.md",
+        "NASK-idn001",
+        "Id Note",
+        "tooling",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl002",
+        "Id Linker",
+        None,
+    );
+    let text = fs::read_to_string(&linker).unwrap();
+    fs::write(&linker, format!("{text}- [[NASK-idn001]]\n")).unwrap();
+    let before = fs::read_to_string(&linker).unwrap();
+
+    doc::set_doc_category(&vault, "id-note", "projects").expect("move must succeed");
+
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        before,
+        "an id-spelled reference survives a category move byte-identically"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("docs/research/projects/id-note.md")
+            .contains(&"docs/id-linker.md".to_string()),
+        "the untouched id reference resolves at the new location"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_requalifies_a_path_qualified_wikilink() {
+    // A path-qualified target is the disambiguation the ambiguity report
+    // recommends. Rewriting it to a bare stem once the destination shares
+    // its stem with two other documents silently retargets the reference,
+    // so the rewrite keeps the qualifier and moves it.
+    let vault = init_vault("rename-path-form");
+    let foo = write_doc_at(&vault, "docs/a/foo.md", "NASK-foo001", "Foo", None);
+    write_doc_at(&vault, "docs/b/bar.md", "NASK-bar001", "Bar B", None);
+    write_doc_at(&vault, "docs/c/bar.md", "NASK-bar002", "Bar C", None);
+    let linker = write_doc_at(
+        &vault,
+        "docs/linker.md",
+        "NASK-lnk001",
+        "Linker",
+        Some("[[docs/a/foo]]"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &foo.display().to_string(),
+        "bar",
+        &file_version(&foo),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("bar.md"));
+
+    let rewritten = fs::read_to_string(&linker).unwrap();
+    assert!(
+        rewritten.contains("- [[docs/bar]]"),
+        "the qualifier moves with the document: {rewritten}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("docs/bar"),
+        Some("docs/bar.md"),
+        "the rewritten qualifier names the renamed document, not a shared stem"
+    );
+    assert!(
+        graph
+            .backlinks("docs/bar.md")
+            .contains(&"docs/linker.md".to_string()),
+        "the rewritten reference resolves to the renamed document: {:?}",
+        graph.backlinks("docs/bar.md")
+    );
+    let findings = lint_doc(&vault, &linker);
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.rule == "AMBIGUOUS-WIKILINK"),
+        "a qualified reference is not an ambiguous stem: {findings:?}"
+    );
+    assert!(
+        link_findings(&findings).is_empty(),
+        "the rewritten reference lints clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn rename_rewrites_the_moved_documents_own_self_link() {
     // A document that links to itself is the one inbound file a rename
     // cannot leave alone: the move changes the address its own reference

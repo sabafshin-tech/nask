@@ -5595,8 +5595,11 @@ pub fn plan_inbound_rewrites_for_test(
 /// Rewrites:
 ///
 /// - Wikilink `[[target]]` or `[[target|alias]]`: the `target` portion is
-///   replaced with the new file stem when it resolves to `old_path` under
-///   the graph's id/stem rules. The alias is preserved.
+///   rewritten to the same identity class the target resolved under. An
+///   id-spelled target is left byte-identical — the id survives the move
+///   — a path-spelled target is re-qualified to the new vault-relative
+///   path, and a stem-spelled target takes the new stem. The alias and
+///   any fragment are preserved.
 /// - Markdown link `[label](uri)`: the `uri` portion is replaced with the
 ///   destination [`crate::link_form::emit`] computes from `emit_source`
 ///   to `new_path` — the file's OWN relative destination, so two inbound
@@ -5689,7 +5692,18 @@ fn rewrite_inbound_links(
         if in_comments_span(wiki_span, link.start, link.end) {
             continue;
         }
-        if graph.resolve_target(&link.target) != Some(old_path) {
+        // The class is decided by HOW the target resolves against the
+        // pre-move graph, never by the shape of the string: a target that
+        // happens to look like a path but binds through the stem tier is
+        // re-stemmed, and an id-spelled target is left alone because the
+        // id is the document's durable address across the move.
+        let Some((resolved, class)) = graph.resolve_target_class(&link.target) else {
+            continue;
+        };
+        if resolved != old_path {
+            continue;
+        }
+        if class == crate::graph::TargetClass::Id {
             continue;
         }
         // Locate the target span inside `[[..]]` by scanning for `|`
@@ -5701,9 +5715,39 @@ fn rewrite_inbound_links(
         // Replace only the target bytes; the `[[`, alias, and `]]`
         // stay byte-stable. (If an alias is present, it lives between
         // `target_close` and `]]`, untouched.)
-        out.replace_range(target_open..target_close, &new_stem);
+        let written = out[target_open..target_close].to_string();
+        let replacement = match class {
+            crate::graph::TargetClass::Path => requalified_wikilink_target(&written, new_path),
+            crate::graph::TargetClass::Stem | crate::graph::TargetClass::Id => {
+                format!("{new_stem}{}", fragment_of(&written))
+            }
+        };
+        if replacement == written {
+            continue;
+        }
+        out.replace_range(target_open..target_close, &replacement);
     }
     out
+}
+
+/// Re-qualify a path-spelled wikilink target to `new_path`, keeping the
+/// spelling's own shape: its `.md` suffix when the author wrote one, and
+/// its fragment always. A path-qualified target is the disambiguation the
+/// ambiguity report recommends, so the rewrite may not narrow it to a
+/// bare stem.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the author's own suffix is carried through verbatim, never case-folded"
+)]
+fn requalified_wikilink_target(written: &str, new_path: &str) -> String {
+    let base = new_path.strip_suffix(".md").unwrap_or(new_path);
+    let fragment = fragment_of(written);
+    let path_text = written.split('#').next().unwrap_or_default();
+    if path_text.ends_with(".md") {
+        format!("{base}.md{fragment}")
+    } else {
+        format!("{base}{fragment}")
+    }
 }
 
 /// Whether a link range overlaps the managed comments span — wholly or
