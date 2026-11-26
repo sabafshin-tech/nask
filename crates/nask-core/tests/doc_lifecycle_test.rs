@@ -3943,6 +3943,113 @@ fn category_move_leaves_an_id_form_wikilink_byte_identical() {
 }
 
 #[test]
+fn rename_aborts_when_the_new_stem_would_leave_a_self_reference_ambiguous() {
+    // A stem the destination would share with surviving documents names no
+    // document at all. The moved body's own reference would land as a bare
+    // ambiguous stem while the report claimed nothing was broken, so the
+    // plan refuses the move before its first write.
+    let vault = init_vault("rename-self-stem-collision");
+    let target = write_doc_at(
+        &vault,
+        "docs/collision-target.md",
+        "NASK-col001",
+        "Collision Target",
+        Some("[[collision-target]]"),
+    );
+    let bar_b = write_doc_at(&vault, "docs/b/bar.md", "NASK-bar001", "Bar B", None);
+    let bar_c = write_doc_at(&vault, "docs/c/bar.md", "NASK-bar002", "Bar C", None);
+    let source_before = fs::read_to_string(&target).unwrap();
+    let b_before = fs::read_to_string(&bar_b).unwrap();
+    let c_before = fs::read_to_string(&bar_c).unwrap();
+
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "bar",
+        &file_version(&target),
+    )
+    .expect_err("a shared destination stem must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, class, .. }
+                if path == "docs/collision-target.md" && *class == doc::InboundClass::Unmatched
+        ),
+        "the abort names the moved document, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        source_before,
+        "the source is byte-identical after the abort"
+    );
+    assert!(
+        !vault.docs_dir().join("bar.md").exists(),
+        "no destination is written"
+    );
+    assert_eq!(fs::read_to_string(&bar_b).unwrap(), b_before);
+    assert_eq!(fs::read_to_string(&bar_c).unwrap(), c_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_aborts_when_an_inbound_stem_reference_would_become_ambiguous() {
+    // The same rule from another file: a stem-class inbound reference
+    // rewritten to a shared stem names nothing after the move.
+    let vault = init_vault("rename-inbound-stem-collision");
+    let target = write_doc_at(
+        &vault,
+        "docs/rename-me.md",
+        "NASK-ren002",
+        "Rename Me",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/linker.md",
+        "NASK-lnk002",
+        "Linker",
+        Some("[[rename-me]]"),
+    );
+    write_doc_at(&vault, "docs/b/bar.md", "NASK-bar003", "Bar B", None);
+    write_doc_at(&vault, "docs/c/bar.md", "NASK-bar004", "Bar C", None);
+    let source_before = fs::read_to_string(&target).unwrap();
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "bar",
+        &file_version(&target),
+    )
+    .expect_err("an inbound reference that would become ambiguous must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, class, .. }
+                if path == "docs/linker.md" && *class == doc::InboundClass::Unmatched
+        ),
+        "the abort names the inbound file, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        source_before,
+        "the source is byte-identical after the abort"
+    );
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the inbound file is byte-identical after the abort"
+    );
+    assert!(
+        !vault.docs_dir().join("bar.md").exists(),
+        "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn rename_requalifies_a_path_qualified_wikilink() {
     // A path-qualified target is the disambiguation the ambiguity report
     // recommends. Rewriting it to a bare stem once the destination shares

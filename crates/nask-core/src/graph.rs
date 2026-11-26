@@ -860,6 +860,32 @@ impl Graph {
     pub fn is_archived_path(&self, path: &str) -> bool {
         self.archived.iter().any(|node| node.path == path)
     }
+
+    /// A prospective view of this graph after a move: the node at
+    /// `from_rel` sits at `to_rel` and everything else is unchanged.
+    ///
+    /// Resolution is derived from node paths and frontmatter ids, so this
+    /// is the resolver view the move will produce. A move's plan proves
+    /// its rewritten spellings against it — a destination that would not
+    /// resolve uniquely after the move is refused before the first write.
+    /// A `from_rel` no node carries leaves the graph unchanged.
+    #[must_use]
+    pub fn relocated(&self, from_rel: &str, to_rel: &str) -> Self {
+        let mut nodes = self.nodes.clone();
+        for node in &mut nodes {
+            if node.path == from_rel {
+                node.path = to_rel.to_string();
+            }
+        }
+        nodes.sort_by(|left, right| left.path.cmp(&right.path));
+        assemble(
+            nodes,
+            self.archived.clone(),
+            self.docs_root.clone(),
+            self.issue_root.clone(),
+            self.registered.clone(),
+        )
+    }
 }
 
 /// Which resolution tier bound a link target — the identity class the
