@@ -20117,6 +20117,133 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Seed `count` plain `doc` files whose `## Related` list references
+/// `[[anchor]]` by stem. Written directly: the fixture needs a vault large
+/// enough for an inbound rewrite to race an external writer, and driving
+/// the create surface a hundred times over would dominate the suite.
+fn seed_inbound_linkers(dir: &std::path::Path, count: usize) {
+    let docs = dir.join("docs");
+    for index in 0..count {
+        let stem = format!("linker-{index:03}");
+        let title = format!("Linker {index:03}");
+        let text = format!(
+            "---\nid: {stem}\ntype: doc\ntitle: {title}\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+             # {title}\n\n## Summary\n\nsummary\n\n## Related\n\n- [[anchor]]\n"
+        );
+        fs::write(docs.join(format!("{stem}.md")), text).unwrap();
+    }
+}
+
+/// Rewrite a planned inbound file's reference to a missing target the
+/// moment the rename lands its destination — an external writer racing the
+/// post-commit verification. Returns once the destination appears or the
+/// deadline passes.
+fn break_a_planned_linker_when_the_destination_appears(
+    destination: std::path::PathBuf,
+    linker: std::path::PathBuf,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if destination.try_exists().unwrap_or(false) {
+                if let Ok(text) = fs::read_to_string(&linker) {
+                    let broken = text.replace("[[anchor-new]]", "[[no-such-doc]]");
+                    if broken != text {
+                        let _ = fs::write(&linker, broken);
+                    }
+                }
+                return;
+            }
+        }
+    })
+}
+
+#[test]
+fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
+    // The report is a truthfulness surface in both directions: a rename
+    // whose post-commit verification finds an unresolved reference has
+    // already committed. The CLI must state the commit, name the new path
+    // and the unresolved file, exit 2 — and never report a failure to
+    // apply a mutation that happened.
+    for attempt in 0..3 {
+        let dir = temp_dir(&format!("doc-rename-committed-{attempt}"));
+        init_ok(&dir);
+        create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+        seed_inbound_linkers(&dir, 120);
+        let anchor_version = cli_doc_version(&dir, "anchor.md");
+        let watcher = break_a_planned_linker_when_the_destination_appears(
+            dir.join("docs/anchor-new.md"),
+            dir.join("docs/linker-000.md"),
+        );
+
+        let out = nask()
+            .current_dir(&dir)
+            .args([
+                "doc",
+                "rename",
+                "anchor.md",
+                "--new-stem",
+                "anchor-new",
+                "--expect-version",
+                &anchor_version,
+            ])
+            .output()
+            .unwrap();
+        watcher.join().ok();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+
+        if !stdout.contains("1 broken") {
+            // The would-be racing writer lost the race; the vault is spent
+            // because the rename committed cleanly, so retry in a fresh one
+            // rather than asserting on a clean run.
+            fs::remove_dir_all(&dir).ok();
+            assert!(
+                attempt < 2,
+                "the fixture never produced a post-commit contract violation: {stdout}{stderr}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "a committed rename with an unresolved reference exits 2: {stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("links: 119 resolved, 1 broken"),
+            "the report shows the real link result: {stdout}"
+        );
+        assert!(
+            stderr.contains("the rename committed"),
+            "the message states the commit: {stderr}"
+        );
+        assert!(
+            stderr.contains("anchor-new.md"),
+            "the message names the new path: {stderr}"
+        );
+        assert!(
+            stderr.contains("docs/linker-000.md"),
+            "the message names the unresolved file: {stderr}"
+        );
+        assert!(
+            !stderr.contains("\"applied\""),
+            "a committed mutation is never reported through the rejection envelope: {stderr}"
+        );
+        assert!(
+            dir.join("docs/anchor-new.md").is_file(),
+            "the rename stays committed"
+        );
+        assert!(
+            !dir.join("docs/anchor.md").exists(),
+            "the old path is gone"
+        );
+        fs::remove_dir_all(&dir).ok();
+        return;
+    }
+}
+
 #[test]
 fn doctor_reports_malformed_foreign_docs_without_rewriting_them() {
     let dir = temp_dir("doctor-malformed-foreign");

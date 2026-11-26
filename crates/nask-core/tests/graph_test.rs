@@ -3660,6 +3660,67 @@ fn rename_report_flags_a_self_referencing_documents_body_revision() {
 }
 
 #[test]
+fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
+    // A self-referencing document is in its own rewrite set, but the
+    // managed write appends no history entry when the document's type
+    // disables that section. The report states the observed effect, not
+    // the membership of the rewrite set.
+    let dir = temp_dir("rename-report-self-no-history");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  runbook:\n    history: false\n"),
+    )
+    .unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "runbook",
+        "Self Runbook",
+        Some("# Self Runbook\n\n- [[self-runbook]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    assert!(
+        !pre_text.contains("## History"),
+        "the fixture's type must manage no history section: {pre_text}"
+    );
+    let old_path = anchor.path.clone();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "self-runbook-v2",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+    let renamed = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        renamed.contains("[[self-runbook-v2]]"),
+        "the self reference is rewritten: {renamed}"
+    );
+    assert!(
+        !renamed.contains("## History"),
+        "the type manages no history section: {renamed}"
+    );
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        &["docs/self-runbook.md".to_string()],
+        &pre_text,
+    )
+    .expect("report must build");
+    assert!(
+        !report.history_appended,
+        "a type that manages no history section gained no entry"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_post_commit_notice_states_that_the_rename_committed() {
     // A `links_ok: false` after the pre-commit gate passed is a contract
     // violation: the rename has already committed, so the message must say

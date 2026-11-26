@@ -3300,6 +3300,133 @@ async fn edit_category_set_rewrites_a_self_reference_and_lands() -> anyhow::Resu
     Ok(())
 }
 
+/// Break one planned inbound file the moment the rename's destination
+/// appears: the post-move report then sees a committed rename whose
+/// planned file no longer resolves — the contract violation the notice
+/// exists for.
+fn break_a_planned_linker_when_the_destination_appears(
+    destination: std::path::PathBuf,
+    linker: std::path::PathBuf,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if destination.try_exists().unwrap_or(false) {
+                if let Ok(text) = fs::read_to_string(&linker) {
+                    let broken = text.replace("[[anchor-new]]", "[[no-such-doc]]");
+                    if broken != text {
+                        let _ = fs::write(&linker, broken);
+                    }
+                }
+                return;
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() -> anyhow::Result<()>
+{
+    // The rename commits, then one planned inbound file stops resolving.
+    // The result must say the rename committed, carry the structured
+    // verification with the unresolved file, and never claim the mutation
+    // was not applied.
+    for attempt in 0..3 {
+        let vault = Vault::init(&temp_vault(&format!("rename-committed-{attempt}")), "TEST")?;
+        doc::create_doc_with(&vault, "doc", "Anchor", Some("# Anchor\n\nbody\n"), None::<&str>)?;
+        for index in 0..120 {
+            doc::create_doc_with(
+                &vault,
+                "doc",
+                &format!("Linker {index:03}"),
+                Some(&format!("# Linker {index:03}\n\n[[anchor]]\n")),
+                None::<&str>,
+            )?;
+        }
+        let (server_handle, client) = spawn_server(vault.clone()).await;
+        let version = read_version(&client, "anchor").await?;
+        let watcher = break_a_planned_linker_when_the_destination_appears(
+            vault.docs_dir().join("anchor-new.md"),
+            vault.docs_dir().join("linker-000.md"),
+        );
+
+        let renamed = client
+            .call_tool(
+                CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                    "id": "anchor",
+                    "new_stem": "anchor-new",
+                    "expect_version": version
+                }))),
+            )
+            .await?;
+        watcher.join().ok();
+
+        if renamed.is_error == Some(true) && renamed.structured_content.is_none() {
+            panic!(
+                "a committed rename must carry its structured verification, not a bare \
+                 rejection envelope: {}",
+                first_text(&renamed)
+            );
+        }
+        let verification = renamed
+            .structured_content
+            .as_ref()
+            .map(|content| content["verification"].clone())
+            .unwrap_or_default();
+        if verification["links_ok"] != json!(false) {
+            // The watcher lost the race; the vault is spent, so retry in a
+            // fresh one rather than asserting on a clean run.
+            teardown(server_handle, client).await;
+            if attempt == 2 {
+                panic!("the fixture never produced a post-commit contract violation");
+            }
+            continue;
+        }
+
+        assert_eq!(
+            renamed.is_error,
+            Some(true),
+            "a committed rename with an unresolved reference is surfaced as an error"
+        );
+        let text = first_text(&renamed);
+        assert!(
+            text.contains("the rename committed"),
+            "the message states the commit: {text}"
+        );
+        assert!(
+            text.contains("anchor-new.md"),
+            "the message names the new path: {text}"
+        );
+        assert!(
+            text.contains("docs/linker-000.md"),
+            "the message names the unresolved file: {text}"
+        );
+        assert!(
+            !text.contains("\"applied\":false"),
+            "a committed mutation is never reported as not applied: {text}"
+        );
+        let renamed_json = renamed.structured_content.expect("structured content");
+        assert_eq!(
+            renamed_json["changed"],
+            json!(true),
+            "the structured result reports the committed rename: {renamed_json:?}"
+        );
+        assert_eq!(renamed_json["to"], json!(vault.docs_dir().join("anchor-new.md").display().to_string()));
+        let unresolved = renamed_json["verification"]["unresolved"]
+            .as_array()
+            .expect("the verification names the unresolved files");
+        assert!(
+            unresolved
+                .iter()
+                .any(|path| path == "docs/linker-000.md"),
+            "the verification carries the unresolved file: {unresolved:?}"
+        );
+        teardown(server_handle, client).await;
+        return Ok(());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_category_get_set_roundtrip_moves_the_file() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("category-tool"), "TEST")?;

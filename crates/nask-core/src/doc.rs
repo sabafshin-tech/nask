@@ -5054,7 +5054,7 @@ fn set_doc_category_checked_inner(
 }
 
 /// Rename a doc to `new_stem` (the file stem, sans `.md`) and rewrite
-/// every inbound `wikilink/markdown_link` in the vault atomically.
+/// every inbound `wikilink/markdown_link` in the vault.
 ///
 /// This is the canonical "graph-aware rename" seam: the caller's
 /// `expected_version` is validated against the
@@ -5374,11 +5374,18 @@ pub type InboundPlan = Vec<(InboundRewrite, String, String)>;
 /// anything.
 ///
 /// The graph's inbound set is the completeness subject: every path it
-/// reports is classified exactly once, and only two of the classes are
-/// legitimate no-ops. A path that is neither planned nor one of the named
-/// exceptions aborts the move before its first byte, because the
-/// alternative — dropping it — lands a move whose inbound link is stale
-/// while every operation reports success.
+/// reports is classified exactly once, and the classes are decided in one
+/// fixed order, so they are disjoint by construction — the path-level
+/// classes [`Archived`](Self::Archived) and [`Vanished`](Self::Vanished)
+/// first, then [`Planned`](Self::Planned), [`Preserved`](Self::Preserved)
+/// and [`Protected`](Self::Protected) by what the rewrite did, and
+/// [`Unmatched`](Self::Unmatched) when it did nothing at all.
+///
+/// `Archived`, `Preserved` and `Protected` are the named exceptions: the
+/// move completes and the file is left as written. `Planned` is a rewrite.
+/// `Vanished` and `Unmatched` abort the move before its first byte,
+/// because the alternative — dropping the path — lands a move whose
+/// inbound link is stale while every operation reports success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundClass {
     /// The body changes; a rewrite is in the plan.
@@ -5386,11 +5393,15 @@ pub enum InboundClass {
     /// The path is a closed-archived record, not a file. History is
     /// immutable, so there is nothing to rewrite.
     Archived,
-    /// Every reference sits inside a managed `## Comments` span, which is
-    /// verbatim content the rewrite never touches.
+    /// Every reference that reaches the writable body sits inside a
+    /// managed `## Comments` span, which is verbatim content the rewrite
+    /// never touches.
     Protected,
     /// Every reference already names the document by an address the move
-    /// keeps — its id, or a stem the move does not change.
+    /// keeps — its id, or a stem the move does not change. Decided before
+    /// [`Protected`](Self::Protected): a file carrying both a preserved
+    /// reference and one inside a managed comment span is `Preserved`, and
+    /// the comment content is left as written with it.
     Preserved,
     /// A live node the graph named, and the file is not there: a
     /// concurrent move relocated it between the scan and the plan read.

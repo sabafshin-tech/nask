@@ -520,10 +520,10 @@ impl NaskServer {
         Ok(Json(DocImportResult { files }))
     }
 
-    /// Rename a doc to a new stem under `docs/` and rewrite every
-    /// inbound `wikilink/markdown_link` in the vault atomically.
+    /// Rename a doc to a new stem under `docs/` and rewrite every inbound
+    /// `wikilink/markdown_link` that names it.
     #[tool(
-        description = "Rename a doc's file stem and rewrite every inbound link atomically; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        description = "Rename a doc's file stem and rewrite the inbound links that name it; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -534,7 +534,7 @@ impl NaskServer {
     async fn doc_rename(
         &self,
         Parameters(args): Parameters<params::DocRenameParams>,
-    ) -> Result<Json<DocRenameResult>, crate::tools::ToolError> {
+    ) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
         // Per-target serialization: same-target mutations are ordered
         // by the target's lock before the per-vault lock.
         let _target = self.target_lock(&args.id).await;
@@ -568,21 +568,33 @@ impl NaskServer {
             &pre_text,
         )
         .map_err(crate::tools::ToolError::rejection)?;
-        // The CLI's fail condition, on the same terms: a failed link check
-        // after the plan proved itself is a contract violation, and the
-        // notice states the commit and names what to look at.
-        if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &verification)
-        {
-            return Err(crate::tools::ToolError::rejection(notice));
-        }
-        Ok(Json(DocRenameResult {
+        let result = DocRenameResult {
             id: after.field_str("id").unwrap_or_default(),
             from: old_path.display().to_string(),
             to: new_path.display().to_string(),
             changed: old_path != new_path,
             version: after.version(),
             verification,
-        }))
+        };
+        // The payload is plain data (strings, bools, counts), so a
+        // serialization failure is infrastructure, not a domain outcome.
+        let payload = serde_json::to_value(&result).map_err(|error| {
+            crate::tools::ToolError::Protocol(rmcp::ErrorData::internal_error(
+                format!("doc_rename result could not be serialized: {error}"),
+                None,
+            ))
+        })?;
+        // The CLI's fail condition, on the same terms: a failed link check
+        // after the plan proved itself is a contract violation. The rename
+        // COMMITTED, so the result carries the verification — an envelope
+        // claiming the mutation was not applied would be false, and the
+        // unresolved files it names are what the caller acts on.
+        Ok(
+            match nask_core::graph::rename_verification_notice(&new_path, &result.verification) {
+                Some(notice) => crate::tools::committed_with_findings(&notice, payload),
+                None => rmcp::model::CallToolResult::structured(payload),
+            },
+        )
     }
 }
 

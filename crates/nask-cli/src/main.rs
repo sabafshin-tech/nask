@@ -2901,7 +2901,7 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
 }
 
 /// `doc rename`: move a doc to a new file stem under `docs/` and rewrite
-/// every inbound `wikilink/markdown_link` in the vault atomically.
+/// every inbound `wikilink/markdown_link` in the vault.
 ///
 /// Requires a `--expect_version` token for the target doc's current bytes
 /// The seam validates the token
@@ -2947,7 +2947,7 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         "reparse: {}",
         if report.reparse_ok { "ok" } else { "failed" }
     );
-    println!("lint: {} new findings", report.new_lint_findings);
+    println!("markdown lint: {} new findings", report.new_lint_findings);
     println!(
         "links: {} resolved, {} broken",
         report.links_resolved, report.links_broken

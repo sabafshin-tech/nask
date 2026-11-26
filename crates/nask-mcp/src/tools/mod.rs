@@ -104,6 +104,19 @@ pub(crate) fn blocking_join_error(what: &str, join: &tokio::task::JoinError) -> 
     ))
 }
 
+/// A committed mutation that completed with findings the caller must act
+/// on: the result rides `isError` so it is surfaced, and its structured
+/// content is the ordinary tool payload — never the rejection envelope,
+/// which would claim the mutation was not applied.
+pub(crate) fn committed_with_findings(
+    notice: &str,
+    payload: serde_json::Value,
+) -> CallToolResult {
+    let mut result = CallToolResult::structured_error(payload);
+    result.content = vec![ContentBlock::text(notice.to_string())];
+    result
+}
+
 impl IntoCallToolResult for ToolError {
     fn into_call_tool_result(self) -> Result<CallToolResponse, McpError> {
         match self {

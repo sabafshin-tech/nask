@@ -4140,6 +4140,70 @@ fn write_span_referencing_doc(
 }
 
 #[test]
+fn a_preserved_reference_decides_the_class_over_a_comment_span_one() {
+    // One file, two references: an id-spelled one the move keeps, and one
+    // inside a managed comment span the rewrite never touches. The classes
+    // are disjoint by a fixed decision order, so the file is `Preserved` —
+    // and every byte of it survives the move.
+    let vault = init_vault("inbound-classification-mixed");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let mixed = write_span_referencing_doc(
+        &vault,
+        "docs/mixed-linker.md",
+        "NASK-mix001",
+        "Mixed Linker",
+    );
+    // The id-spelled reference goes in the writable body, above the
+    // comment section: a reference appended after it would sit inside the
+    // same managed span and prove nothing about precedence.
+    let text = fs::read_to_string(&mixed).unwrap();
+    let (body, comments) = text
+        .split_once("## Comments")
+        .expect("the fixture carries a managed comment section");
+    fs::write(
+        &mixed,
+        format!("{body}## Related\n\n- [[NASK-spn001]]\n\n## Comments{comments}"),
+    )
+    .unwrap();
+    let before = fs::read(&mixed).unwrap();
+
+    let classification =
+        doc::inbound_classification_for_test(&vault, "docs/span-target.md", "docs/span-target2.md")
+            .expect("the classification must build");
+    let class_of = |path: &str| {
+        *classification
+            .iter()
+            .find_map(|(reported, class)| (reported == path).then_some(class))
+            .unwrap_or_else(|| panic!("{path} must be classified: {classification:?}"))
+    };
+    assert_eq!(
+        class_of("docs/mixed-linker.md"),
+        doc::InboundClass::Preserved,
+        "a preserved reference decides the class, not the comment-span one"
+    );
+
+    doc::doc_rename_checked(
+        &vault,
+        "docs/span-target.md",
+        "span-target2",
+        &file_version(&vault.root.join("docs/span-target.md")),
+    )
+    .expect("a preserved file is a named exception, so the move lands");
+    assert_eq!(
+        fs::read(&mixed).unwrap(),
+        before,
+        "the preserved file keeps every byte, comment span included"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn inbound_classification_names_every_reported_path() {
     // Every path the graph reports is classified exactly once: the plan's
     // covered set plus the named exceptions account for the whole inbound

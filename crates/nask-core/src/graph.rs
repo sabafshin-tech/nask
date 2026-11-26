@@ -1749,10 +1749,11 @@ const fn component_root(parent: &[usize], mut index: usize) -> usize {
 /// touched file and reports the post-rename parse, lint, and
 /// link-integrity verification of the graph-aware rename. The house
 /// rule for writes
-/// stays: the rename is committed atomically by the seam; this report
-/// is what the operation returns to the caller so the agent ALWAYS
-/// sees that the edit "compiled" — the renamed doc re-parses, lints
-/// with no new findings, and every rewritten inbound link resolves.
+/// stays: the seam commits the rename only after its plan proves every
+/// rewrite lands, and this report is what the operation returns to the
+/// caller so the agent ALWAYS sees that the edit "compiled" — the
+/// renamed doc re-parses, gains no markdown-lint findings, and every
+/// rewritten inbound link resolves.
 ///
 /// Bounded by construction: `touched` is the file inventory (paths
 /// only, never bodies), the lint count is a number, and the link
@@ -1794,10 +1795,12 @@ pub struct RenameReport {
     /// managed History/Comments and managed frontmatter are never
     /// edited).
     pub protected_touched: bool,
-    /// Whether the rename revised the renamed document's own body. Only a
-    /// self-referencing document is in its own rewrite set; its body is
-    /// written through the managed path, which appends a history entry
-    /// when the document's type manages one.
+    /// Whether the renamed document's body gained a `## History` entry,
+    /// counted on the file before and after the transaction: the writer's
+    /// observed effect. A self-referencing document is rewritten through
+    /// the managed path, and that path appends an entry only when the
+    /// document's type manages the section — an ordinary inbound-only
+    /// rename and a history-disabled type both report `false`.
     pub history_appended: bool,
 }
 
@@ -1910,7 +1913,8 @@ pub fn rename_report(
         unresolved,
         links_ok,
         protected_touched: false,
-        history_appended: inbound_touched.contains(&from_rel),
+        history_appended: crate::edit_batch::history_entry_count(&text)
+            > crate::edit_batch::history_entry_count(pre_text),
     })
 }
 

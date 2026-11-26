@@ -133,24 +133,37 @@ only door: `edit` carries no comment-write element ops.
 ## Rename a file stem
 
 `doc_rename` moves a doc to a new file stem under `docs/` and rewrites
-every inbound wikilink and markdown link in the vault atomically: the
-caller's version is validated before any change, and each inbound file
-is version-checked independently — a stale inbound-link file blocks the
-rename and leaves the doc at its original path. All inbound rewrites
-commit or none do. The new stem must be a safe slug (lowercase
-alphanumerics and hyphens, no leading dot, no path separators); a stem
-equal to the current one is a no-op (`changed: false`). Resolution is
-by exact path, so an unrelated sibling with the same stem is untouched.
+every inbound wikilink and markdown link in the vault. The caller's
+version is validated before any change, and each inbound file is
+version-checked independently: a stale inbound-link file blocks the
+rename with no inbound file written, and the doc stays at its original
+path. The new stem must be a safe slug (lowercase alphanumerics and
+hyphens, no leading dot, no path separators); a stem equal to the
+current one is a no-op (`changed: false`). Resolution is by exact path,
+so an unrelated sibling with the same stem is untouched.
 
 Every reference keeps the identity it already uses: a wikilink naming the
 document by its id is left byte-identical, one naming it by path is
 re-qualified to the new path, and one naming it by stem takes the new
 stem — the choice is made from how the reference resolves, never from how
 it is spelled. The moved document's own references are rewritten with it.
-A move that cannot account for every file it must update — one relocated
-or edited while the rename was preparing — stops before its first write
-and names the file, so a rename never lands with a stale reference behind
-it.
+
+Before its first write the rename accounts for every file the move must
+update, and proves every reference it rewrites resolves after the move. A
+file it cannot complete — moved or edited while the rename was preparing,
+carrying no reference it can find, or holding one that would land
+ambiguous or dangling — stops the rename before any byte is written and
+names the file.
+
+The multi-file operation is not atomic. It rewrites the inbound files and
+then moves the document, so an I/O failure or a crash between the two
+leaves the document at its previous path with its references already
+pointing at the new one; re-running the same rename completes it. One
+class of reference is never rewritten: content inside a managed
+`## Comments` span is verbatim, so a reference there survives the move
+even when it names the old stem. The report counts such a file among the
+unresolved ones, and the rename exits non-zero rather than claiming a
+clean move.
 
 ## Delete and restore
 

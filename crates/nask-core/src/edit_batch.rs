@@ -3496,7 +3496,13 @@ fn history_entry_for_doc(before: &str, after: &str) -> Option<String> {
     (after_count > before_count).then(|| "updated".to_string())
 }
 
-fn history_entry_count(text: &str) -> usize {
+/// The number of entries the managed `## History` section carries.
+///
+/// A rename report reads the renamed document before and after the
+/// transaction through this count: the writer's observed effect, not the
+/// membership of the plan, is what tells a caller whether its body gained
+/// a history entry (a type may manage none).
+pub(crate) fn history_entry_count(text: &str) -> usize {
     let Ok((_, body)) = parse::parse_frontmatter(text) else {
         return 0;
     };
