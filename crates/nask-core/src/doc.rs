@@ -230,6 +230,19 @@ pub enum DocError {
     /// the vault disabled.
     #[error("the `{1}` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
     SectionDisabled(String, String),
+    /// The move's inbound set cannot be completed: a path the graph
+    /// reported is not a live file, or it no longer carries the reference
+    /// the graph saw. The move aborts before it writes anything, naming the
+    /// file so the caller can resolve the state and run it again.
+    #[error("cannot move {moved}: the inbound file {path} {problem}; nothing was written")]
+    InboundIncomplete {
+        /// The graph-reported inbound path.
+        path: String,
+        /// The document the move relocates.
+        moved: String,
+        /// What is wrong with the inbound path, in user terms.
+        problem: &'static str,
+    },
     /// A comment element (`### comment-<id>` / `#### comment-<id>`) sits
     /// outside the `## Comments` section, after the section has ended.
     /// The section splice replaces only its span and the read surface
@@ -4777,7 +4790,8 @@ pub fn set_doc_category(
         vault,
         &graph_normalize_path(vault, &doc.path),
         &graph_normalize_path(vault, &target),
-    )?;
+    )?
+    .rewrites;
     // Acquire the transaction's whole file-key set in ONE ascending,
     // deduplicated pass — the source file, the destination file, and
     // every planned inbound doc or plain-Markdown target — and hold it
@@ -4960,11 +4974,14 @@ fn set_doc_category_checked_inner(
     // destination, so the move never leaves a stale inbound link behind.
     let rewrites = match plan {
         Some(plan) => plan,
-        None => plan_inbound_rewrites(
-            vault,
-            &graph_normalize_path(vault, &doc.path),
-            &graph_normalize_path(vault, &target),
-        )?,
+        None => {
+            plan_inbound_rewrites(
+                vault,
+                &graph_normalize_path(vault, &doc.path),
+                &graph_normalize_path(vault, &target),
+            )?
+            .rewrites
+        }
     };
     // Acquire the transaction's whole file-key set in ONE ascending,
     // deduplicated pass — the source file, the destination file, and
@@ -5065,6 +5082,30 @@ pub fn doc_rename_checked(
     new_stem: &str,
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
+    doc_rename_checked_inner(vault, id_or_path, new_stem, expected_version, &|| {})
+}
+
+/// Test-only seam exposing the rename transaction with a hook run between
+/// the plan's graph scan and its first file read — the window a concurrent
+/// move opens, and the state the completeness abort exists for.
+#[doc(hidden)]
+pub fn doc_rename_checked_with_hook_for_test(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: &str,
+    expected_version: &str,
+    after_scan: &dyn Fn(),
+) -> Result<PathBuf, DocError> {
+    doc_rename_checked_inner(vault, id_or_path, new_stem, expected_version, after_scan)
+}
+
+fn doc_rename_checked_inner(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: &str,
+    expected_version: &str,
+    after_scan: &dyn Fn(),
+) -> Result<PathBuf, DocError> {
     // Step 1: validate the caller's version against the resolved doc.
     // Resolution is the shared precedence, so a duplicate stem is a loud
     // ambiguity here rather than a rename of whichever file sorted first.
@@ -5145,7 +5186,8 @@ pub fn doc_rename_checked(
     // one writer formatter, with its fragment and label preserved.
     let old_rel = graph_normalize_path(vault, &current.path);
     let new_rel = graph_normalize_path(vault, &new_path);
-    let rewrites = plan_inbound_rewrites(vault, &old_rel, &new_rel)?;
+    let plan = plan_inbound_rewrites_with(vault, &old_rel, &new_rel, after_scan)?;
+    let rewrites = plan.rewrites;
 
     // Step 4: acquire the transaction's whole file-key set in ONE
     // ascending, deduplicated pass — the source file, the destination
@@ -5256,6 +5298,57 @@ impl InboundRewrite {
 /// captured for that file, and its rewritten body.
 pub type InboundPlan = Vec<(InboundRewrite, String, String)>;
 
+/// What one graph-reported inbound path is, before the move writes
+/// anything.
+///
+/// The graph's inbound set is the completeness subject: every path it
+/// reports is classified exactly once, and only two of the classes are
+/// legitimate no-ops. A path that is neither planned nor one of the named
+/// exceptions aborts the move before its first byte, because the
+/// alternative — dropping it — lands a move whose inbound link is stale
+/// while every operation reports success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboundClass {
+    /// The body changes; a rewrite is in the plan.
+    Planned,
+    /// The path is a closed-archived record, not a file. History is
+    /// immutable, so there is nothing to rewrite.
+    Archived,
+    /// Every reference sits inside a managed `## Comments` span, which is
+    /// verbatim content the rewrite never touches.
+    Protected,
+    /// Every reference already names the document by an address the move
+    /// keeps — its id, or a stem the move does not change.
+    Preserved,
+    /// A live node the graph named, and the file is not there: a
+    /// concurrent move relocated it between the scan and the plan read.
+    Vanished,
+    /// The file is there and the graph named it, but the rewriter found no
+    /// reference to the moved document in it.
+    Unmatched,
+}
+
+/// A move's inbound plan: the classification of every path the graph
+/// reported, and the rewrites among them.
+pub struct MovePlan {
+    /// One entry per graph-reported inbound path, in the graph's order.
+    pub classification: Vec<(String, InboundClass)>,
+    /// The rewrites: one entry per [`InboundClass::Planned`] path.
+    pub rewrites: InboundPlan,
+}
+
+impl MovePlan {
+    /// The vault-relative paths the plan rewrites.
+    #[must_use]
+    pub fn planned(&self) -> Vec<String> {
+        self.classification
+            .iter()
+            .filter(|(_, class)| *class == InboundClass::Planned)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+}
+
 /// Plan the inbound-link rewrites for a move of `old_rel` to `new_rel`
 /// (both vault-relative, `/`-separated).
 ///
@@ -5272,29 +5365,61 @@ pub type InboundPlan = Vec<(InboundRewrite, String, String)>;
 /// and writer, and a plain-Markdown file (no nask frontmatter) rides the
 /// doc reader for its text but is written back verbatim — only the link
 /// bytes change, so a file nask does not manage gains no managed
-/// frontmatter and no managed History block. Paths the graph reports that
-/// are not live files (archived records) are skipped.
+/// frontmatter and no managed History block.
+///
+/// Every path the graph reports is classified exactly once
+/// ([`InboundClass`]). The plan's rewrites plus the named exceptions
+/// account for the whole set; a [`InboundClass::Vanished`] or
+/// [`InboundClass::Unmatched`] path aborts the move before any byte is
+/// written, naming the file. Dropping such a path instead would land the
+/// move with a stale link behind it while every operation reported
+/// success.
 ///
 /// # Errors
 ///
-/// [`DocError::Io`] when the graph scan fails, plus the read errors of the
-/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]).
+/// [`DocError::Io`] when the graph scan fails, the read errors of the
+/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]), and
+/// [`DocError::InboundIncomplete`] when a reported path cannot be
+/// classified as planned or as a named exception.
 fn plan_inbound_rewrites(
     vault: &Vault,
     old_rel: &str,
     new_rel: &str,
-) -> Result<InboundPlan, DocError> {
+) -> Result<MovePlan, DocError> {
+    plan_inbound_rewrites_with(vault, old_rel, new_rel, &|| {})
+}
+
+/// [`plan_inbound_rewrites`] with a hook run after the graph scan and
+/// before the first file is read — the seam a test uses to relocate a file
+/// between the two, which is the state a concurrent move produces.
+fn plan_inbound_rewrites_with(
+    vault: &Vault,
+    old_rel: &str,
+    new_rel: &str,
+    after_scan: &dyn Fn(),
+) -> Result<MovePlan, DocError> {
     let graph = crate::graph::build_vault_graph(vault)
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
-    let mut plan: InboundPlan = Vec::new();
-    for source_rel in graph.inbound_files(old_rel) {
+    let reported = graph.inbound_files(old_rel);
+    after_scan();
+    let mut classification: Vec<(String, InboundClass)> = Vec::with_capacity(reported.len());
+    let mut rewrites: InboundPlan = Vec::new();
+    for source_rel in reported {
+        if graph.is_archived_path(&source_rel) {
+            classification.push((source_rel, InboundClass::Archived));
+            continue;
+        }
         // The graph returns vault-relative paths with `/` separators;
         // convert back to an OS-native path for the kind-aware read.
         let source_os = vault
             .root
             .join(source_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         if !source_os.is_file() {
-            continue;
+            return Err(DocError::InboundIncomplete {
+                path: source_rel,
+                moved: old_rel.to_string(),
+                problem: "is no longer a live file",
+            });
         }
         let resolved = crate::target::resolve(vault, &source_os.display().to_string());
         // The rewrite scope is the source target's protection context: a
@@ -5315,60 +5440,13 @@ fn plan_inbound_rewrites(
         } else {
             source_rel.as_str()
         };
-        let (address, body, version) = match resolved {
-            Ok(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
-                let id = target.identifier().unwrap_or_default().to_string();
-                let issue = crate::issue::read_issue(vault, &id).map_err(map_issue_error)?;
-                (
-                    InboundRewrite::Issue(id),
-                    issue.body.clone(),
-                    issue.version(),
-                )
-            }
-            Ok(_) if span == SpanOwnership::Unowned => {
-                // A repository-authored file nask does not maintain: repoint
-                // the link in its text and write the whole text back
-                // verbatim. The doc writer would recompute auto fields,
-                // fold the tail and append a managed History entry,
-                // injecting managed blocks into a file nask does not own.
-                let source_doc = read_doc(vault, &source_os.display().to_string())?;
-                let body = source_doc.doc.body.clone();
-                let rewritten_body = rewrite_inbound_links(
-                    &body,
-                    &source_rel,
-                    emit_source,
-                    old_rel,
-                    new_rel,
-                    &graph,
-                    SpanOwnership::Unowned,
-                );
-                if rewritten_body == body {
-                    continue;
-                }
-                let mut parsed = source_doc.doc.clone();
-                parsed.body = rewritten_body;
-                plan.push((
-                    InboundRewrite::PlainMarkdown(source_os),
-                    source_doc.version(),
-                    parsed.to_markdown(),
-                ));
-                continue;
-            }
-            _ => {
-                let source_doc = read_doc(vault, &source_os.display().to_string())?;
-                // The rewrite operates on the BODY: the per-file
-                // checked writer replaces the body and re-renders the
-                // file, so handing it the whole document would emit a
-                // second frontmatter block.
-                (
-                    InboundRewrite::Doc(source_os),
-                    source_doc.doc.body.clone(),
-                    source_doc.version(),
-                )
-            }
-        };
+        // `verbatim` carries the repository-authored file's parsed document
+        // when the rewrite must be written back whole: the doc writer would
+        // recompute auto fields, fold the tail and append a managed History
+        // entry, injecting managed blocks into a file nask does not own.
+        let inbound = read_inbound_source(vault, &source_os, resolved.as_ref().ok(), span)?;
         let rewritten = rewrite_inbound_links(
-            &body,
+            &inbound.body,
             &source_rel,
             emit_source,
             old_rel,
@@ -5376,15 +5454,100 @@ fn plan_inbound_rewrites(
             &graph,
             span,
         );
-        if rewritten == body {
-            // No link in this file actually named the moved doc (the
-            // graph may report a backlink from a code-fenced block its
-            // scanner skips). Skip the rewrite for this file.
-            continue;
+        let class = if rewritten.relocated > 0 {
+            InboundClass::Planned
+        } else if rewritten.preserved > 0 {
+            InboundClass::Preserved
+        } else if rewritten.protected > 0 {
+            InboundClass::Protected
+        } else {
+            InboundClass::Unmatched
+        };
+        if class == InboundClass::Unmatched {
+            return Err(DocError::InboundIncomplete {
+                path: source_rel,
+                moved: old_rel.to_string(),
+                problem: "carries no reference to the moved document",
+            });
         }
-        plan.push((address, version, rewritten));
+        if class == InboundClass::Planned {
+            let text = match inbound.verbatim {
+                Some(mut parsed) => {
+                    parsed.body = rewritten.text;
+                    parsed.to_markdown()
+                }
+                None => rewritten.text,
+            };
+            rewrites.push((inbound.address, inbound.version, text));
+        }
+        classification.push((source_rel, class));
     }
-    Ok(plan)
+    Ok(MovePlan {
+        classification,
+        rewrites,
+    })
+}
+
+/// One graph-reported inbound source, read through its own kind: the
+/// address the rewrite is written through, the text the rewrite operates
+/// on, that text's version token, and — for a repository-authored file —
+/// the parsed document the verbatim writer re-renders.
+struct InboundRead {
+    /// The kind-aware write address.
+    address: InboundRewrite,
+    /// The text the link rewrite operates on.
+    body: String,
+    /// The version token of the bytes `body` was read from.
+    version: String,
+    /// The parsed document for a repository-authored file: its own
+    /// frontmatter must travel back with the rewritten body, and the doc
+    /// writer would recompute it.
+    verbatim: Option<Document>,
+}
+
+/// Read one inbound source without touching it: a live issue through the
+/// issue reader, a repository-authored file through the doc reader with
+/// its document kept for the verbatim writer, and a managed doc's body
+/// alone. The body — never the whole document — is what the rewrite
+/// operates on: the per-file checked writer replaces the body and
+/// re-renders the file, so handing it the whole document would emit a
+/// second frontmatter block.
+fn read_inbound_source(
+    vault: &Vault,
+    source_os: &Path,
+    resolved: Option<&Target>,
+    span: SpanOwnership,
+) -> Result<InboundRead, DocError> {
+    match resolved {
+        Some(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
+            let id = target.identifier().unwrap_or_default().to_string();
+            let issue = crate::issue::read_issue(vault, &id).map_err(map_issue_error)?;
+            Ok(InboundRead {
+                address: InboundRewrite::Issue(id),
+                body: issue.body.clone(),
+                version: issue.version(),
+                verbatim: None,
+            })
+        }
+        Some(_) if span == SpanOwnership::Unowned => {
+            let source_doc = read_doc(vault, &source_os.display().to_string())?;
+            Ok(InboundRead {
+                address: InboundRewrite::PlainMarkdown(source_os.to_path_buf()),
+                body: source_doc.doc.body.clone(),
+                version: source_doc.version(),
+                verbatim: Some(source_doc.doc),
+            })
+        }
+        _ => {
+            let source_doc = read_doc(vault, &source_os.display().to_string())?;
+            Ok(InboundRead {
+                address: InboundRewrite::Doc(source_os.to_path_buf()),
+                body: source_doc.doc.body.clone(),
+                version: source_doc.version(),
+                verbatim: None,
+            })
+        }
+    }
 }
 
 /// The rewrite scope of one inbound source: the target's protection
@@ -5578,7 +5741,19 @@ pub fn plan_inbound_rewrites_for_test(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<InboundPlan, DocError> {
-    plan_inbound_rewrites(vault, old_rel, new_rel)
+    Ok(plan_inbound_rewrites(vault, old_rel, new_rel)?.rewrites)
+}
+
+/// Test-only seam exposing the classified inbound plan: every path the
+/// graph reports with the class it fell into, so the coverage contract can
+/// be asserted without a move.
+#[doc(hidden)]
+pub fn inbound_classification_for_test(
+    vault: &Vault,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<Vec<(String, InboundClass)>, DocError> {
+    Ok(plan_inbound_rewrites(vault, old_rel, new_rel)?.classification)
 }
 
 /// Rewrite every wikilink and markdown link in `body` that names
@@ -5642,13 +5817,16 @@ fn rewrite_inbound_links(
     new_path: &str,
     graph: &crate::graph::Graph,
     span: SpanOwnership,
-) -> String {
+) -> BodyRewrite {
     let new_stem = std::path::Path::new(new_path)
         .file_stem()
         .and_then(OsStr::to_str)
         .unwrap_or("")
         .to_string();
     let mut out = body.to_string();
+    let mut relocated = 0usize;
+    let mut preserved = 0usize;
+    let mut protected = 0usize;
     // The managed span's range is re-derived per pass: a rewrite to the
     // left of the span shifts its offsets, and right-to-left processing
     // within a pass keeps the extracted offsets valid against the range
@@ -5661,10 +5839,11 @@ fn rewrite_inbound_links(
     let md_links = parse::extract_markdown_links(&out);
     let md_span = managed_span(&out);
     for link in md_links.iter().rev() {
-        if in_comments_span(md_span, link.start, link.end) {
+        if !graph.md_link_names_path(&link.uri, source_path, old_path) {
             continue;
         }
-        if !graph.md_link_names_path(&link.uri, source_path, old_path) {
+        if in_comments_span(md_span, link.start, link.end) {
+            protected += 1;
             continue;
         }
         // Locate the actual byte boundaries in the original body. The
@@ -5679,19 +5858,22 @@ fn rewrite_inbound_links(
         // post-URI title (e.g. `[x](uri "title")`) stay byte-stable. The
         // destination comes from the shared writer formatter, with the
         // input's fragment carried through it.
+        let written = out[uri_open..uri_close].to_string();
         let new_uri = crate::link_form::emit(
             emit_source,
             &format!("{new_path}{}", fragment_of(&link.uri)),
         );
+        if new_uri == written {
+            preserved += 1;
+            continue;
+        }
+        relocated += 1;
         out.replace_range(uri_open..uri_close, &new_uri);
     }
     // Wikilinks (right-to-left).
     let wikilinks = parse::extract_wikilinks(&out);
     let wiki_span = managed_span(&out);
     for link in wikilinks.iter().rev() {
-        if in_comments_span(wiki_span, link.start, link.end) {
-            continue;
-        }
         // The class is decided by HOW the target resolves against the
         // pre-move graph, never by the shape of the string: a target that
         // happens to look like a path but binds through the stem tier is
@@ -5703,7 +5885,12 @@ fn rewrite_inbound_links(
         if resolved != old_path {
             continue;
         }
+        if in_comments_span(wiki_span, link.start, link.end) {
+            protected += 1;
+            continue;
+        }
         if class == crate::graph::TargetClass::Id {
+            preserved += 1;
             continue;
         }
         // Locate the target span inside `[[..]]` by scanning for `|`
@@ -5723,11 +5910,35 @@ fn rewrite_inbound_links(
             }
         };
         if replacement == written {
+            preserved += 1;
             continue;
         }
+        relocated += 1;
         out.replace_range(target_open..target_close, &replacement);
     }
-    out
+    BodyRewrite {
+        text: out,
+        relocated,
+        preserved,
+        protected,
+    }
+}
+
+/// The outcome of rewriting one body: the text plus how every reference
+/// the extractor found fell — relocated, kept as written, or protected by
+/// a managed span. The counts are what the move's classification reads;
+/// the text is byte-identical to the input when nothing was relocated.
+struct BodyRewrite {
+    /// The rewritten body.
+    text: String,
+    /// References rewritten to a new address.
+    relocated: usize,
+    /// References already naming the document by an address the move
+    /// keeps, left byte-identical.
+    preserved: usize,
+    /// References inside the managed `## Comments` span, which the rewrite
+    /// never touches.
+    protected: usize,
 }
 
 /// Re-qualify a path-spelled wikilink target to `new_path`, keeping the

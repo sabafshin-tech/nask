@@ -12,7 +12,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 
@@ -1860,7 +1860,14 @@ type MoverOutcome = (&'static str, std::path::PathBuf, Result<(), DocError>);
 
 /// A vault with two mutually linked docs and `linkers` further files that
 /// link to A. Returns the vault and the two docs' source paths.
-fn mutually_linked_move_vault(linkers: usize) -> (Vault, std::path::PathBuf, std::path::PathBuf) {
+fn mutually_linked_move_vault(
+    linkers: usize,
+) -> (
+    Vault,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<std::path::PathBuf>,
+) {
     let root = nask_core::test_support::scratch_path(format!(
         "nask-doc-move-deadlock-{}",
         std::process::id()
@@ -1882,16 +1889,17 @@ fn mutually_linked_move_vault(linkers: usize) -> (Vault, std::path::PathBuf, std
         "cat-z",
         Some("[A](../../deadlock-a.md)"),
     );
+    let mut linker_paths = Vec::with_capacity(linkers);
     for index in 0..linkers {
-        write_doc_at(
+        linker_paths.push(write_doc_at(
             &vault,
             &format!("docs/linker-{index:02}.md"),
             &format!("NASK-dlkl{index:02}"),
             &format!("Linker {index:02}"),
             Some("[A](deadlock-a.md)"),
-        );
+        ));
     }
-    (vault, alpha, bravo)
+    (vault, alpha, bravo, linker_paths)
 }
 
 /// The vault-relative, `/`-separated node path the graph reports for an
@@ -1942,6 +1950,8 @@ fn assert_move_pair_outcome(
     vault: &Vault,
     alpha: &std::path::Path,
     bravo: &std::path::Path,
+    linkers: &[std::path::PathBuf],
+    before: &BTreeMap<std::path::PathBuf, String>,
     outcomes: &[MoverOutcome],
 ) {
     let landed = outcomes
@@ -1955,7 +1965,10 @@ fn assert_move_pair_outcome(
         };
         let loud = matches!(
             error,
-            DocError::NotFound(_) | DocError::Precondition(_) | DocError::Exists(_)
+            DocError::NotFound(_)
+                | DocError::Precondition(_)
+                | DocError::Exists(_)
+                | DocError::InboundIncomplete { .. }
         );
         assert!(loud, "{label} must lose loudly, got {error:?}");
         assert!(
@@ -1978,6 +1991,29 @@ fn assert_move_pair_outcome(
         assert!(!alpha.exists(), "the rename left no copy at the source");
     } else {
         assert!(alpha.is_file(), "the aborted rename kept its source");
+        // The linkers belong to the rename's inbound set alone, so an
+        // aborted rename leaves every one of them byte-identical — the
+        // proof that it wrote nothing before it refused.
+        for linker in linkers {
+            assert_eq!(
+                fs::read_to_string(linker).unwrap(),
+                before[linker],
+                "the aborted rename leaves its inbound files byte-identical: {}",
+                linker.display()
+            );
+        }
+        if !category_landed {
+            assert_eq!(
+                fs::read_to_string(alpha).unwrap(),
+                before[alpha],
+                "the aborted rename wrote nothing to its source"
+            );
+            assert_eq!(
+                fs::read_to_string(bravo).unwrap(),
+                before[bravo],
+                "the aborted rename wrote nothing to the other inbound doc"
+            );
+        }
     }
     if category_landed {
         assert!(
@@ -2028,7 +2064,13 @@ fn concurrent_rename_and_category_on_mutually_linked_docs_do_not_deadlock() {
     use std::thread;
     use std::time::Duration;
 
-    let (vault, alpha, bravo) = mutually_linked_move_vault(32);
+    let (vault, alpha, bravo, linkers) = mutually_linked_move_vault(32);
+    // The pre-move bytes of both docs and every linker: an aborted move
+    // must leave all of them untouched.
+    let mut before: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
+    for path in linkers.iter().chain([&alpha, &bravo]) {
+        before.insert(path.clone(), fs::read_to_string(path).unwrap());
+    }
     let alpha_token = doc::read_doc(&vault, &alpha.display().to_string())
         .unwrap()
         .version();
@@ -2091,7 +2133,7 @@ fn concurrent_rename_and_category_on_mutually_linked_docs_do_not_deadlock() {
     rename.join().expect("rename thread");
     category.join().expect("category thread");
 
-    assert_move_pair_outcome(&vault, &alpha, &bravo, &outcomes);
+    assert_move_pair_outcome(&vault, &alpha, &bravo, &linkers, &before, &outcomes);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -3799,6 +3841,284 @@ fn rename_requalifies_a_path_qualified_wikilink() {
     assert!(
         link_findings(&findings).is_empty(),
         "the rewritten reference lints clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs-tree document whose frontmatter carries an id but none of the
+/// auto fields the graph's span mask keys on: its `## Comments` section is
+/// therefore an ordinary graph edge to the scanner, while the resolver
+/// still serves the file as a managed doc whose span is verbatim. The
+/// disagreement is exactly the class the classification must name rather
+/// than drop.
+fn write_span_referencing_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[span-target]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    fs::write(
+        &path,
+        format!("---\nid: {id}\ntype: doc\ntitle: {title}\n---\n\n# {title}\n\n{section}"),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn inbound_classification_names_every_reported_path() {
+    // Every path the graph reports is classified exactly once: the plan's
+    // covered set plus the named exceptions account for the whole inbound
+    // set, so nothing can leave it silently.
+    let vault = init_vault("inbound-classification");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    // Planned: a stem reference the move relocates.
+    write_doc_at(
+        &vault,
+        "docs/planned-linker.md",
+        "NASK-pln001",
+        "Planned Linker",
+        Some("[[span-target]]"),
+    );
+    // Preserved: an id reference the move leaves alone.
+    let preserved = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl003",
+        "Id Linker",
+        None,
+    );
+    let text = fs::read_to_string(&preserved).unwrap();
+    fs::write(&preserved, format!("{text}- [[NASK-spn001]]\n")).unwrap();
+    // Protected: the only reference sits in a managed comment span.
+    write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl001",
+        "Span Only Linker",
+    );
+    // Archived: a closed record whose body names the document.
+    let archived =
+        nask_core::issue::create_issue(&vault, "Archived linker", Some("[[span-target]]")).unwrap();
+    let mut record = nask_core::issue::read_issue(&vault, &archived.id).unwrap();
+    record.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &record).unwrap();
+    nask_core::archive::archive_closed_issues(&vault, &[], false).unwrap();
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let reported = graph.inbound_files("docs/span-target.md");
+    let classification =
+        doc::inbound_classification_for_test(&vault, "docs/span-target.md", "docs/span-target2.md")
+            .expect("the classification must build");
+
+    assert_eq!(
+        classification
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+        reported,
+        "the classification covers exactly the reported set"
+    );
+    let class_of = |path: &str| {
+        *classification
+            .iter()
+            .find_map(|(reported, class)| (reported == path).then_some(class))
+            .unwrap_or_else(|| panic!("{path} must be classified: {classification:?}"))
+    };
+    assert_eq!(
+        class_of("docs/planned-linker.md"),
+        doc::InboundClass::Planned
+    );
+    assert_eq!(class_of("docs/id-linker.md"), doc::InboundClass::Preserved);
+    assert_eq!(
+        class_of("docs/span-only-linker.md"),
+        doc::InboundClass::Protected
+    );
+    let archived_path = reported
+        .iter()
+        .find(|path| path.contains(".archive/"))
+        .unwrap_or_else(|| panic!("the archived record must be reported: {reported:?}"));
+    assert_eq!(class_of(archived_path), doc::InboundClass::Archived);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_comment_span_reference_is_protected_and_left_byte_identical() {
+    // A managed comment body is verbatim content the rewrite never
+    // touches. A file whose only reference to the moved document sits
+    // inside that span is a named exception, not a dropped entry: the move
+    // lands and every byte of the file survives.
+    let vault = init_vault("rename-span-protected");
+    let target = write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn002",
+        "Span Target",
+        None,
+    );
+    let protected = write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl002",
+        "Span Only Linker",
+    );
+    let before = fs::read_to_string(&protected).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("a protected reference must not block the move");
+
+    assert_eq!(
+        fs::read_to_string(&protected).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert!(
+        new_path.is_file(),
+        "the move landed despite the protected reference"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_vanished_inbound_file_aborts_the_move_before_any_write() {
+    // The plan is built from one graph scan and read file by file. A file
+    // a concurrent move relocated between the two is neither rewritable
+    // nor repairable: dropping it lands the move with a stale link behind
+    // it and two operations reporting success.
+    let vault = init_vault("rename-vanished-inbound");
+    let target = write_doc_at(
+        &vault,
+        "docs/vanish-target.md",
+        "NASK-van001",
+        "Vanish Target",
+        None,
+    );
+    let stayed = write_doc_at(
+        &vault,
+        "docs/stayed-linker.md",
+        "NASK-sty001",
+        "Stayed Linker",
+        Some("[[vanish-target]]"),
+    );
+    let vanished = write_doc_at(
+        &vault,
+        "docs/vanished-linker.md",
+        "NASK-vnl001",
+        "Vanished Linker",
+        Some("[[vanish-target]]"),
+    );
+    let stayed_before = fs::read_to_string(&stayed).unwrap();
+    let destination = vault.docs_dir().join("vanish-target2.md");
+
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "vanish-target2",
+        &file_version(&target),
+        &|| {
+            fs::remove_file(&vanished).expect("the fixture removes the inbound file mid-plan");
+        },
+    )
+    .expect_err("a vanished inbound file must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, .. } if path == "docs/vanished-linker.md"
+        ),
+        "the abort names the vanished file, got: {error:?}"
+    );
+    assert!(target.is_file(), "the document stays at its original path");
+    assert!(!destination.exists(), "no destination is written");
+    assert_eq!(
+        fs::read_to_string(&stayed).unwrap(),
+        stayed_before,
+        "no inbound file is written on abort"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_inbound_file_with_no_matching_reference_aborts_the_move() {
+    // The complement: the file is still there but no longer carries the
+    // reference the graph saw. Writing the move would leave the link stale
+    // and claim success, so the plan refuses to be completed.
+    let vault = init_vault("rename-unmatched-inbound");
+    let target = write_doc_at(
+        &vault,
+        "docs/unmatched-target.md",
+        "NASK-unm001",
+        "Unmatched Target",
+        None,
+    );
+    let stayed = write_doc_at(
+        &vault,
+        "docs/stayed-linker.md",
+        "NASK-sty002",
+        "Stayed Linker",
+        Some("[[unmatched-target]]"),
+    );
+    let drifted = write_doc_at(
+        &vault,
+        "docs/drifted-linker.md",
+        "NASK-dft001",
+        "Drifted Linker",
+        Some("[[unmatched-target]]"),
+    );
+    let stayed_before = fs::read_to_string(&stayed).unwrap();
+    let destination = vault.docs_dir().join("unmatched-target2.md");
+
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "unmatched-target2",
+        &file_version(&target),
+        &|| {
+            let text = fs::read_to_string(&drifted).unwrap();
+            fs::write(
+                &drifted,
+                text.replace("[[unmatched-target]]", "[[somewhere-else]]"),
+            )
+            .unwrap();
+        },
+    )
+    .expect_err("an inbound file with no matching reference must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, .. } if path == "docs/drifted-linker.md"
+        ),
+        "the abort names the file it could not match, got: {error:?}"
+    );
+    assert!(target.is_file(), "the document stays at its original path");
+    assert!(!destination.exists(), "no destination is written");
+    assert_eq!(
+        fs::read_to_string(&stayed).unwrap(),
+        stayed_before,
+        "no inbound file is written on abort"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

@@ -850,6 +850,16 @@ impl Graph {
         self.index
             .resolve_with_class(&self.nodes, &self.archived, target)
     }
+
+    /// Whether `path` names a closed-archived record rather than a file on
+    /// disk. A move's planner takes this as the identity of an inbound
+    /// path it cannot rewrite — the alternative, testing the filesystem,
+    /// cannot tell an archived record from a file a concurrent move
+    /// relocated.
+    #[must_use]
+    pub fn is_archived_path(&self, path: &str) -> bool {
+        self.archived.iter().any(|node| node.path == path)
+    }
 }
 
 /// Which resolution tier bound a link target — the identity class the
