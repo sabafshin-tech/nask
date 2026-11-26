@@ -4809,14 +4809,11 @@ pub fn set_doc_category(
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
     let doc = read_doc(vault, &doc.path.display().to_string())?;
-    // Recompute the category-updated bytes from the re-read: the pass can
-    // wait behind a writer that holds one of the transaction's keys, so
-    // the pre-pass candidate can be stale by the time the key is held.
-    let with_category = parse::set_frontmatter_key(
-        &fs::read_to_string(&doc.path)?,
-        "category",
-        string(category),
-    )?;
+    // Pre-flight against the re-read: the frontmatter render can be
+    // refused (a lossy frontmatter), and a refusal must leave the vault
+    // untouched — no inbound rewrite, no move. The text this arm writes is
+    // derived again from the bytes the batch wrote, below.
+    category_updated_text(&doc.path, category)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
     // an occupied destination from committing rewrites first. The
@@ -4831,7 +4828,13 @@ pub fn set_doc_category(
         return Err(DocError::Exists(target));
     }
     apply_inbound_rewrites_locked(vault, &rewrites)?;
-    // Move next, then write the category-updated candidate through the
+    // The plan may have rewritten the source itself: a document that names
+    // itself is in its own inbound set. The category-updated text is
+    // therefore derived from the bytes the batch just wrote, never from
+    // the pre-batch candidate — that one carries the pre-rewrite body and
+    // would write it back over the rewrite.
+    let with_category = category_updated_text(&doc.path, category)?;
+    // Move next, then write the category-updated text through the
     // lock-held tokenless writer. The exists re-check immediately before
     // the move is the last-moment guard: `fs::rename` replaces an
     // existing destination, and only a writer that bypasses the vault's
@@ -4931,7 +4934,8 @@ fn set_doc_category_checked_inner(
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
     // must leave the vault untouched — no inbound rewrite, no move, no
-    // write. The bytes are the same the post-move read would take.
+    // write. This candidate serves the in-place arm; the move path derives
+    // its text from the bytes the inbound batch wrote.
     let text = fs::read_to_string(&doc.path)?;
     let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
@@ -5015,7 +5019,20 @@ fn set_doc_category_checked_inner(
         return Err(DocError::Exists(target));
     }
     apply_inbound_rewrites_locked(vault, &rewrites)?;
-    // Move next, then write the category-updated candidate through the
+    // The plan may have rewritten the source itself: a document that names
+    // itself is in its own inbound set, so the bytes on disk are no longer
+    // the ones the caller's token describes. The category-updated text and
+    // the token it is checked against are therefore derived from the
+    // post-batch source — the caller's token authorised the move, and the
+    // batch's own bytes are what the final write revises.
+    let rewritten_source = read_doc(vault, &doc.path.display().to_string())?;
+    let with_category = parse::set_frontmatter_key(
+        &rewritten_source.doc.to_markdown(),
+        "category",
+        string(category),
+    )?;
+    let source_version = rewritten_source.version();
+    // Move next, then write the category-updated text through the
     // lock-held checked writer. The exists re-check immediately before
     // the move is the last-moment guard: `fs::rename` replaces an
     // existing destination, and only a writer that bypasses the vault's
@@ -5025,7 +5042,7 @@ fn set_doc_category_checked_inner(
         return Err(DocError::Exists(target));
     }
     fs::rename(&doc.path, &target)?;
-    write_doc_text_with_version_lockheld(vault, &target, Some(expected_version), &with_category)?;
+    write_doc_text_with_version_lockheld(vault, &target, Some(&source_version), &with_category)?;
     Ok(CategoryChange {
         from: doc.path,
         to: target,
@@ -6304,6 +6321,18 @@ fn wikilink_target_span(body: &str, start: usize, end: usize) -> (usize, usize) 
         target_close -= 1;
     }
     (target_open, target_close)
+}
+
+/// The category-updated text of one doc file: the candidate the category
+/// writers persist. It is derived from the file's CURRENT bytes, so a
+/// caller that runs it after the inbound-rewrite batch carries the
+/// rewrites the batch wrote — including a rewrite of the source itself.
+fn category_updated_text(path: &Path, category: &str) -> Result<String, DocError> {
+    Ok(parse::set_frontmatter_key(
+        &fs::read_to_string(path)?,
+        "category",
+        string(category),
+    )?)
 }
 
 /// Whether a string is a safe single `docs/research/<category>/` subdir

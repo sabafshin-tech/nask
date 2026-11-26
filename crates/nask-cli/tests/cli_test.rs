@@ -19341,6 +19341,83 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn doc_category_set_moves_a_self_referencing_note_and_rewrites_its_link() {
+    // The checked category arm must succeed when the moved document is in
+    // its own rewrite set: the final write carries the rewritten body and
+    // the token of the bytes the batch wrote, not the caller's.
+    let dir = temp_dir("doc-category-self-ref");
+    init_ok(&dir);
+    let create = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "research-note",
+            "--title",
+            "Self Note",
+            "--category",
+            "standards",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let source = dir.join("docs/research/standards/self-note.md");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        format!("{text}- [[docs/research/standards/self-note]]\n"),
+    )
+    .unwrap();
+
+    let version = cli_doc_version(&dir, "self-note");
+    let set = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "self-note",
+            "--expect-version",
+            &version,
+            "projects",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set.status.success(),
+        "a self-referencing category move must exit 0: {}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+
+    let moved = dir.join("docs/research/projects/self-note.md");
+    assert!(moved.is_file(), "the document moved");
+    assert!(!source.exists(), "no copy is left at the source");
+    let moved_text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        moved_text.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved_text}"
+    );
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint", "docs"])
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "the move leaves the vault lint-clean: {}{}",
+        String::from_utf8_lossy(&lint.stdout),
+        String::from_utf8_lossy(&lint.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_category_get_and_set_move_the_file() {
     let dir = temp_dir("doc-category-cli");
     init_ok(&dir);

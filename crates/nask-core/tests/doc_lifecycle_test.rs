@@ -3745,6 +3745,162 @@ fn rename_leaves_an_id_form_wikilink_byte_identical() {
 }
 
 #[test]
+fn category_move_rewrites_a_path_form_self_reference_and_lands_the_category() {
+    // The moved document is in its own rewrite set, so the category move's
+    // final write must carry the rewritten body: a final write built from
+    // the pre-rewrite source either loses the rewrite (tokenless) or fails
+    // its own version check after the file has already moved (checked).
+    let vault = init_vault("category-self-path");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf001",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+
+    let change = doc::set_doc_category_checked(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "projects",
+    )
+    .expect("a checked category move of a self-referencing doc must succeed");
+
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/self-note.md")
+    );
+    assert!(change.to.is_file(), "the document moved");
+    assert!(!note.exists(), "no copy is left at the source");
+    assert_eq!(
+        doc::doc_category(&vault, &change.to.display().to_string()).unwrap(),
+        "projects",
+        "the category field landed with the move"
+    );
+    let moved = fs::read_to_string(&change.to).unwrap();
+    assert!(
+        moved.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("docs/research/projects/self-note"),
+        Some("docs/research/projects/self-note.md"),
+        "the rewritten self reference resolves at the destination"
+    );
+    assert!(
+        graph
+            .dangling_links("docs/research/projects/self-note.md")
+            .is_empty(),
+        "no reference in the moved body dangles: {:?}",
+        graph.dangling_links("docs/research/projects/self-note.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn tokenless_category_move_preserves_the_self_rewrite() {
+    // The tokenless arm's contract is last-writer-wins, not
+    // pre-rewrite-wins: its final write must carry the bytes the batch
+    // just wrote, self rewrite included.
+    let vault = init_vault("category-self-tokenless");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf002",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+
+    let change = doc::set_doc_category(&vault, &note.display().to_string(), "projects")
+        .expect("a tokenless category move of a self-referencing doc must succeed");
+
+    let moved = fs::read_to_string(&change.to).unwrap();
+    assert!(
+        moved.contains("[[docs/research/projects/self-note]]"),
+        "the tokenless final write must preserve the self rewrite: {moved}"
+    );
+    assert!(
+        !moved.contains("[[docs/research/tooling/self-note]]"),
+        "the stale self spelling is not written back: {moved}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_with_a_self_reference_aborts_without_touching_the_source() {
+    // The forced failure leaves no partial state: the source is neither
+    // moved nor rewritten, and no inbound file is written.
+    let vault = init_vault("category-self-abort");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf003",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/inbound-note.md",
+        "NASK-inb003",
+        "Inbound Note",
+        Some("[Self Note](docs/research/tooling/self-note.md)"),
+    );
+    let source_before = fs::read_to_string(&note).unwrap();
+    let inbound_before = fs::read_to_string(&inbound).unwrap();
+
+    let plan = doc::plan_inbound_rewrites_for_test(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "docs/research/projects/self-note.md",
+    )
+    .expect("the plan must build");
+    assert!(
+        plan.iter().any(|(address, _, _)| matches!(
+            address,
+            doc::InboundRewrite::Doc(path) if path == &note
+        )),
+        "the self entry must be in the plan"
+    );
+    fs::write(
+        &inbound,
+        inbound_before.replace("Self Note", "Externally edited"),
+    )
+    .unwrap();
+
+    let error = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "projects",
+        plan,
+    )
+    .expect_err("a stale inbound token must abort the move");
+    assert!(
+        matches!(error, DocError::Precondition(_)),
+        "expected the precondition class, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        source_before,
+        "the abort leaves the source byte-identical (self rewrite included)"
+    );
+    assert!(note.is_file(), "the source did not move");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/projects/self-note.md")
+            .exists(),
+        "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn category_move_leaves_an_id_form_wikilink_byte_identical() {
     // The category move keeps the stem, so nothing about an id-spelled
     // reference may change either: the identity class survives a move

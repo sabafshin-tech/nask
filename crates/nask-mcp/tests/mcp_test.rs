@@ -3237,6 +3237,70 @@ async fn doc_rename_aborts_when_inbound_file_is_externally_mutated() -> anyhow::
 }
 
 #[tokio::test]
+async fn edit_category_set_rewrites_a_self_reference_and_lands() -> anyhow::Result<()> {
+    // A research note that names itself by path cannot be moved between
+    // categories unless the final write carries the rewritten body and a
+    // token that matches the bytes the batch just wrote.
+    let vault = Vault::init(&temp_vault("category-self-ref"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "research-note",
+                "title": "Self Note",
+                "category": "standards"
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let id = created.structured_content.expect("structured content")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+    let source = vault.docs_dir().join("research/standards/self-note.md");
+    let text = fs::read_to_string(&source)?;
+    fs::write(
+        &source,
+        format!("{text}- [[docs/research/standards/self-note]]\n"),
+    )?;
+
+    let version = read_version(&client, &id).await?;
+    let set = call_edit_elements(
+        &client,
+        &id,
+        &version,
+        json!([{"op": "category_set", "category": "projects"}]),
+        false,
+    )
+    .await?;
+    assert!(
+        !set.is_error.unwrap_or(false),
+        "a self-referencing category move must land: {}",
+        first_text(&set)
+    );
+
+    let moved = vault.docs_dir().join("research/projects/self-note.md");
+    assert!(moved.is_file(), "the document moved");
+    assert!(!source.exists(), "no copy is left at the source");
+    let moved_text = fs::read_to_string(&moved)?;
+    assert!(
+        moved_text.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved_text}"
+    );
+    assert!(
+        moved_text.contains("category: \"projects\""),
+        "the category field landed with the move: {moved_text}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_category_get_set_roundtrip_moves_the_file() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("category-tool"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
