@@ -1201,6 +1201,41 @@ fn case_variant_entry(directory: &Path, component: &str) -> Option<String> {
     })
 }
 
+/// Refuse a hidden component inside the docs tree.
+///
+/// The content walk treats a dot-name as non-content — the one predicate
+/// the listing, the index and the graph share — so a document created under
+/// one would exist without being content, reachable only by typing its
+/// exact path, and an ADR placed there would sit outside the number ledger.
+/// The register route keeps its own rule: a hidden path outside the content
+/// roots is named explicitly, never walked, and may be registered.
+fn refuse_hidden_docs_component(
+    vault: &Vault,
+    destination: &CreateDestination,
+) -> Result<(), DocError> {
+    let hidden = destination
+        .relative()
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .find(|name| crate::walk::is_hidden_entry(Path::new(name)));
+    let Some(component) = hidden else {
+        return Ok(());
+    };
+    Err(create_refusal(
+        vault,
+        &destination.absolute(vault),
+        format!(
+            "names a hidden component (`{component}`) in the docs tree: the docs tree's \
+             content walk never lists a dot-name, so the document would be reachable only by \
+             its exact path — name a visible path, or create the file outside the docs tree \
+             and register it"
+        ),
+    ))
+}
+
 /// The route a resolved destination selects: the frontmatter route inside
 /// the docs tree, the register route outside both content roots, and a
 /// refusal for the issues tree, nask's storage set, or a path that
@@ -1239,6 +1274,7 @@ fn create_destination_route(
         ));
     }
     if absolute.starts_with(crate::vault::comparison_form(&vault.docs_dir())) {
+        refuse_hidden_docs_component(vault, destination)?;
         return Ok(ImportRoute::Frontmatter);
     }
     if absolute.starts_with(crate::vault::comparison_form(&vault.issues_dir())) {
@@ -1327,6 +1363,25 @@ struct AdrClaim {
     numbers: Vec<u32>,
     /// The title the frontmatter records, when it records one.
     title: Option<String>,
+    /// The type the frontmatter declares, when it declares one.
+    declared_type: Option<String>,
+}
+
+impl AdrClaim {
+    /// Whether the claim belongs to an ADR rather than to another type's
+    /// document.
+    ///
+    /// The number ledger covers every file that claims a number, but the
+    /// duplicate-title rule is the ADR's own: a document of another type
+    /// reserves no title, and its title never refuses an ADR. A file with
+    /// no declared type that spells an ADR number in its name or
+    /// frontmatter still counts, so an untyped legacy ADR keeps the rule.
+    fn is_adr(&self) -> bool {
+        match self.declared_type.as_deref() {
+            Some(declared) => declared == "adr",
+            None => !self.numbers.is_empty(),
+        }
+    }
 }
 
 /// Every ADR claim under the docs root, in path order.
@@ -1348,6 +1403,7 @@ fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
             .into_iter()
             .collect();
         let mut title = None;
+        let mut declared_type = None;
         if let Ok(text) = fs::read_to_string(&path)
             && let Ok(document) = Document::parse(&text)
             && let Some(frontmatter) = document.frontmatter.as_ref()
@@ -1364,12 +1420,17 @@ fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
                 .get(Value::String("title".to_string()))
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            declared_type = frontmatter
+                .get(Value::String("type".to_string()))
+                .and_then(Value::as_str)
+                .map(str::to_string);
         }
         numbers.sort_unstable();
         claims.push(AdrClaim {
             path,
             numbers,
             title,
+            declared_type,
         });
     }
     claims.sort_by(|left, right| left.path.cmp(&right.path));
@@ -1387,7 +1448,7 @@ fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), Do
         .unwrap_or(0);
     let collision = claims
         .into_iter()
-        .find(|claim| claim.title.as_deref() == Some(title))
+        .find(|claim| claim.is_adr() && claim.title.as_deref() == Some(title))
         .map(|claim| claim.path);
     Ok((highest.saturating_add(1), collision))
 }

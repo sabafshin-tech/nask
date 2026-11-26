@@ -186,6 +186,10 @@ fn assert_refusal_reads_as_a_predicate(message: &str) {
         !matches!(first, "a" | "an" | "the"),
         "the reason must be a predicate after the quoted destination, not a noun phrase: {message}"
     );
+    assert!(
+        !message.contains("  "),
+        "a refusal prints one running line, never a run of spaces: {message:?}"
+    );
 }
 
 #[test]
@@ -782,6 +786,150 @@ fn a_dot_slash_destination_names_the_vault_root() {
     assert_eq!(created.key, "here.md");
     assert_eq!(fs::read_to_string(&created.doc.path).unwrap(), "# Here\n");
     assert!(is_registered_relative(&vault, "here.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The ADR title guard and the docs tree's hidden rule.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_adr_may_share_a_title_with_an_ordinary_document() {
+    let vault = init_vault("adr-title-shared-doc");
+
+    let document = create_at(&vault, "doc", "Plan", None).unwrap();
+    assert_eq!(document.key, "docs/plan.md");
+
+    let adr =
+        create_at(&vault, "adr", "Plan", None).expect("the duplicate-title rule is ADR-specific");
+    assert_eq!(
+        adr.doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0001".to_string())),
+        "an ordinary document claims no ADR number"
+    );
+
+    // The reverse order is allowed as well: an ADR title does not reserve
+    // the title for another type.
+    let document = create_at(&vault, "doc", "Another", None).unwrap();
+    assert_eq!(document.key, "docs/another.md");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn two_adrs_with_one_title_still_collide_in_both_orders() {
+    let vault = init_vault("adr-title-duplicate");
+
+    create_at(&vault, "adr", "Shared decision", None).unwrap();
+    let error = create_at(&vault, "adr", "Shared decision", None)
+        .expect_err("a second ADR with one title is the same decision");
+    assert!(
+        matches!(error, DocError::Exists(_)),
+        "the existing ADR is the refusal: {error}"
+    );
+
+    // The named-file order: the number is free but the title is taken.
+    let error = create_at(
+        &vault,
+        "adr",
+        "Shared decision",
+        Some("docs/adr/ADR-0009-x.md"),
+    )
+    .expect_err("a named destination does not lift the title rule");
+    assert!(matches!(error, DocError::Exists(_)), "{error}");
+    assert!(!vault.root.join("docs/adr/ADR-0009-x.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_document_may_be_created_after_an_adr_with_its_title() {
+    let vault = init_vault("adr-title-doc-after");
+
+    create_at(&vault, "adr", "Decision", None).unwrap();
+    let document = create_at(&vault, "doc", "Decision", None)
+        .expect("an ADR's title reserves nothing for another type");
+    assert_eq!(document.key, "docs/decision.md");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_hidden_component_is_refused_inside_the_docs_tree() {
+    let vault = init_vault("docs-hidden");
+
+    let error = create_at(&vault, "doc", "Draft", Some("docs/.draft.md"))
+        .expect_err("the content walk never lists a dot-name");
+    let message = error.to_string();
+    assert!(
+        message.contains("hidden component") && message.contains("never lists"),
+        "the refusal names the rule and the consequence: {message}"
+    );
+    assert!(
+        message.contains("register") || message.contains("visible path"),
+        "the refusal offers a remedy: {message}"
+    );
+    assert!(!vault.root.join("docs/.draft.md").exists());
+
+    let error = create_at(&vault, "doc", "Hidden", Some("docs/.hidden/X.md"))
+        .expect_err("a hidden directory component is refused");
+    assert!(error.to_string().contains("hidden component"), "{error}");
+    assert!(!vault.root.join("docs/.hidden/X.md").exists());
+
+    let error = create_at(&vault, "doc", "Hidden dir", Some("docs/.draft/"))
+        .expect_err("a hidden directory destination is refused");
+    assert!(error.to_string().contains("hidden component"), "{error}");
+    assert!(!vault.root.join("docs/.draft").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_hidden_adr_directory_is_refused_and_leaves_no_number_hole() {
+    let vault = init_vault("adr-hidden");
+
+    let error = create_at(
+        &vault,
+        "adr",
+        "Hidden",
+        Some("docs/.decisions/ADR-0005-h.md"),
+    )
+    .expect_err("a hidden ADR directory would sit outside the content walk");
+    assert!(error.to_string().contains("hidden component"), "{error}");
+    assert!(!vault.root.join("docs/.decisions/ADR-0005-h.md").exists());
+
+    let derived = create_at(&vault, "adr", "Visible", None).unwrap();
+    assert_eq!(
+        derived
+            .doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .unwrap()
+            .get(Value::String("adr".to_string())),
+        Some(&Value::String("ADR-0001".to_string())),
+        "no hidden ADR ever claims a number"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_hidden_path_outside_the_docs_tree_still_registers() {
+    let vault = init_vault("register-hidden");
+
+    let created = create_at(
+        &vault,
+        "raw",
+        "Pull request",
+        Some(".github/PULL_REQUEST_TEMPLATE.md"),
+    )
+    .expect("the register route's hidden-path allowance is a different rule");
+    assert_eq!(created.key, ".github/PULL_REQUEST_TEMPLATE.md");
+    assert!(is_registered_relative(
+        &vault,
+        ".github/PULL_REQUEST_TEMPLATE.md"
+    ));
     fs::remove_dir_all(&vault.root).ok();
 }
 

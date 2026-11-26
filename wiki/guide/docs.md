@@ -63,10 +63,14 @@ directory component, a file already at the leaf, or a registered key — is
 refused before any byte is written. Both routes walk every component of the
 destination — the selected one, not a spelling that resolves elsewhere: a
 symlinked component, a storage-set component, and an ancestor that is not a
-directory are refused by name instead of failing on the write. The in-place
-boundary holds: `raw` is the only type admitted outside the docs tree, and a
-registered file has no frontmatter for `--field` values to land in — or for
-`--category`, which needs frontmatter too.
+directory are refused by name instead of failing on the write. Inside the
+docs tree a hidden component is refused as well: that tree's content walk
+never lists a dot-name, so the document would exist without being content —
+reachable only by typing its exact path. Outside both content roots a hidden
+path is allowed, because a registered path is named explicitly and never
+walked. The in-place boundary holds: `raw` is the only type admitted outside
+the docs tree, and a registered file has no frontmatter for `--field` values
+to land in — or for `--category`, which needs frontmatter too.
 
 Two types carry their own identity rules. An ADR keeps one number space
 across the docs tree: a named destination spells `ADR-NNNN` in its file name,
