@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 77734.0,
+      "measured": 78452.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19434.0,
+      "measured": 19613.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -38,13 +38,13 @@
       "expected_note": "unique winner != expected tool; investigate before folding"
     },
     "p_flag_pairs": {
-      "measured": 2.0,
+      "measured": 1.0,
       "expected_min": null,
       "expected_max": 11.0,
       "expected_note": "conjunction rule (dsim>=0.25 AND nsim>=0.5); corpus sweep pre-fold approx 53, predicted post-fold approx 11"
     },
     "mean_c": {
-      "measured": 0.49067785530236135,
+      "measured": 0.4894544410354688,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "mean of max(nsim, dsim, ssim) over all unordered pairs; non-increasing across stages, with one recorded structural-floor exception: the uniform per-call `full_payload` property text is identical on every tool schema and raises pair-similarity by construction — its contribution is a floor, not a fold regression"
@@ -644,13 +644,6 @@
   },
   "flagged_pairs": [
     {
-      "a": "config",
-      "b": "config_set",
-      "nsim": 1.0,
-      "dsim": 0.25512603917085486,
-      "ssim": 0.5
-    },
-    {
       "a": "issue_create",
       "b": "issue_update",
       "nsim": 0.5,
@@ -665,7 +658,7 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 351538,
+    "served_total_bytes": 355487,
     "entries": [
       {
         "uri": "nask://schema",
@@ -701,7 +694,7 @@
         "uri": "nask://guide/docs",
         "name": "Docs: types, templates, and conformance",
         "description_bytes": 106,
-        "served_bytes": 6536
+        "served_bytes": 10218
       },
       {
         "uri": "nask://guide/editing",
@@ -713,7 +706,7 @@
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4517
+        "served_bytes": 4535
       },
       {
         "uri": "nask://guide/search",
@@ -731,7 +724,7 @@
         "uri": "nask://guide/troubleshooting",
         "name": "Troubleshooting and recovery",
         "description_bytes": 75,
-        "served_bytes": 2664
+        "served_bytes": 2681
       },
       {
         "uri": "nask://guide/scenarios",
@@ -833,7 +826,7 @@
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
         "description_bytes": 81,
-        "served_bytes": 4674
+        "served_bytes": 4906
       },
       {
         "uri": "nask://config/gating",

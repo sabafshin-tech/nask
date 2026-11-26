@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Create a typed doc from its template or an explicit body; conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+  "description": "Create a typed doc from its template or an explicit body, optionally at a vault-root-relative `path`: a value ending in `.md` names the file, one ending in `/` names the directory, and `./` names the vault root. Inside the docs tree the file carries frontmatter; outside both content roots it is registered in nask.yaml without frontmatter. The result names the route, the key and any stem ambiguity the create took on. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
@@ -43,6 +43,13 @@
         "default": false,
         "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
+      },
+      "path": {
+        "description": "Optional destination: a value ending in `.md` names the file, a\nvalue ending in `/` names the directory (the file name derives\nfrom the title). Inside the docs tree the document is a nask doc\nwith frontmatter; outside both content roots it is registered in\n`nask.yaml` and written without frontmatter.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "title": {
         "description": "Doc title (also used for the slugged file name).",

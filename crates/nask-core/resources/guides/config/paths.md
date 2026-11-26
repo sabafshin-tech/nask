@@ -29,7 +29,11 @@ Run `nask config where` to see which layer supplies each root, and
 `managed_paths:` names repository Markdown files that nask manages where they
 already live, outside the content roots: a `README.md` at the repository root,
 a `CONTRIBUTING.md`, a `.github/PULL_REQUEST_TEMPLATE.md`. Each key is the
-file's vault-root-relative path; each value is the doc type declared for it:
+file's vault-root-relative path; each value is the doc type declared for it.
+The register is written by `nask doc import` for a file that already exists
+and by `nask doc create --path` for a new one; both refuse a destination the
+register already declares, and a key that differs only by ASCII case from
+one.
 
 ```yaml
 managed_paths:

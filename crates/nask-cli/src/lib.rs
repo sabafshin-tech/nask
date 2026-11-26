@@ -1044,6 +1044,15 @@ pub enum DocCommands {
         /// Read the body from a file, or `-` for stdin (never argv)
         #[arg(long = "body-file")]
         body_file: Option<String>,
+        /// Destination, vault-root-relative: a value ending in `.md`
+        /// names the file, a value ending in `/` names the directory (the
+        /// file name derives from the title), and `./` names the vault
+        /// root. Omitting it lands the document at the type's place in
+        /// the docs tree. Inside the docs tree the file is a nask doc
+        /// with frontmatter; outside both content roots it is registered
+        /// in `nask.yaml` and written without frontmatter
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
         /// Extra frontmatter field `KEY=VALUE` (repeatable; values parse
         /// as YAML scalars — `sprint=12` is an int; reserved keys are
         /// rejected loudly; wins over template defaults)

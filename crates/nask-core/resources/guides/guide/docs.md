@@ -24,6 +24,80 @@ instead of deleting them, and keep `## Related` as the final section.
 The created document is checked against the type's manifest, and
 conformance findings come back in the create result.
 
+## Create at a destination
+
+`doc create` takes an optional `--path` (the MCP `path`), read as one
+vault-root-relative value — never relative to the current directory, never
+absolute. A value ending in `.md` names the file; a value ending in `/`
+names the directory, and the file name derives from the title as usual. `./`
+names the vault root. The value is taken literally: nask does not trim it
+and does not probe the filesystem to decide what the caller meant. Anything
+else is refused — a value that is empty, absolute, carries `..`, a
+backslash, a control character, a component ending in a dot or a space, an
+ASCII drive prefix, or a component that differs only by ASCII case from an
+existing one. Omitting the destination lands the document at the type's
+place in the docs tree.
+
+Where the destination sits decides how the document is stored, exactly as
+import decides it for an existing file:
+
+- **Inside the docs tree** — a nask doc: frontmatter, the type's template,
+  and no register entry.
+- **Outside both content roots** — a registered file: the body rendered
+  from the type's template, no frontmatter, and a `managed_paths:` entry
+  recording the path and the declared type. The file is written first and
+  the entry second, so a failure between them leaves an unmanaged file —
+  the harmless state, which `doc import` adopts on the next run — never an
+  entry naming a file that does not exist.
+
+```sh
+nask doc create --type raw --title "Agent guide" --path AGENTS.md
+nask doc create --type raw --title "Pull request" --path .github/PULL_REQUEST_TEMPLATE.md
+nask doc create --type doc --title "Plan" --path docs/guides/PLAN.md
+```
+
+A destination that already exists, is a symlink (a dangling one included),
+is already registered, sits in the issues tree or nask's storage set, is
+gitignored, or differs only by ASCII case from an existing entry — a
+directory component, a file already at the leaf, or a registered key — is
+refused before any byte is written. Both routes walk every component of the
+destination — the selected one, not a spelling that resolves elsewhere: a
+symlinked component, a storage-set component, and an ancestor that is not a
+directory are refused by name instead of failing on the write. Inside the
+docs tree a hidden component is refused as well: that tree's content walk
+never lists a dot-name, so the document would exist without being content —
+reachable only by typing its exact path. Outside both content roots a hidden
+path is allowed, because a registered path is named explicitly and never
+walked. The in-place boundary holds: `raw` is the only type admitted outside
+the docs tree, and a registered file has no frontmatter for `--field` values
+to land in — or for `--category`, which needs frontmatter too.
+
+Two types carry their own identity rules. An ADR keeps one number space
+across the docs tree: a named destination spells `ADR-NNNN` in its file name,
+an optional `-slug` may follow, and the number is unique — by file name and
+by frontmatter — wherever the file sits under `docs/`. A directory
+destination, or none at all, derives the next free number and names the file
+after the title. The default destination is `docs/adr/`; a named destination
+elsewhere in the docs tree is allowed and its number still counts, because
+placement is a conformance question and the create never gates on it. A
+research note's destination names the category by its directory:
+`docs/research/<category>/`, which must agree with `--category` when both are
+given.
+
+The body is rendered from the type's template with the create's context,
+and the same preflight guards both routes: a type whose mandatory fields or
+required sections cannot exist in a frontmatter-free file is refused before
+any byte, naming the field or section and both ways out; a body carrying
+its own frontmatter block is refused as well, because the register route
+persists the body alone.
+
+A created file may share its stem with a docs-tree document at any depth, a
+registered path, a live issue id, an archived issue id, or a document whose
+frontmatter id is the stem. The create succeeds on both routes and its
+result reports the consequence: the ambiguous bare spelling, every candidate
+with its class, and the spelling that names each one alone — the same report
+an import gives.
+
 ## The conformance loop
 
 Create → fill → `validate` → fix findings → re-validate clean.
@@ -83,7 +157,9 @@ conformant doc is a no-op (`outcome: already_doc`).
 
 A path outside the docs tree and outside the issues tree is not copied
 and not rewritten: `doc_import` records it in `managed_paths:` in
-`.nask/nask.yaml` and leaves every byte of the file as it is. The
+`.nask/nask.yaml` and leaves every byte of the file as it is. `doc create
+--path` writes such a file too: the body comes from the type's template and
+the entry records the path. The
 result reports the route the file took — `frontmatter` inside the docs
 tree, `register` outside it, with the declared type. A hidden path such
 as `.github/SECURITY.md` is allowed: it is named, never walked, so no

@@ -6520,3 +6520,697 @@ fn an_entry_route_refuses_exactly_the_root_qualified_storage_set() {
     }
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Create with a destination: the destination grammar, the two storage
+// routes, the entry-boundary refusal set on a create destination, the
+// file-then-register order and the ambiguity a created entry reports.
+// ---------------------------------------------------------------------------
+
+/// Create one doc through the destination seam with the known-surface
+/// annotations the register patch validates against.
+fn create_at(
+    vault: &Vault,
+    doc_type: &str,
+    title: &str,
+    destination: Option<&str>,
+) -> Result<doc::CreatedDoc, DocError> {
+    doc::create_doc_with_destination(
+        vault,
+        doc_type,
+        title,
+        None,
+        None,
+        &[],
+        destination,
+        &gating_annotations(),
+    )
+}
+
+/// Whether `relative` is declared by the vault's register.
+fn is_registered_relative(vault: &Vault, relative: &str) -> bool {
+    nask_core::target::register_membership(vault, &vault.root.join(relative))
+        == nask_core::target::RegisterMembership::Registered
+}
+
+#[test]
+fn creating_at_a_repository_root_path_registers_the_file_without_frontmatter() {
+    let vault = init_vault("create-root-path");
+
+    let created = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md")).unwrap();
+
+    assert_eq!(created.route, doc::ImportRoute::Register);
+    assert_eq!(created.declared_type.as_deref(), Some("raw"));
+    assert!(
+        created.collision.is_none(),
+        "a unique stem collides with nothing"
+    );
+    let path = vault.root.join("AGENTS.md");
+    assert_eq!(created.doc.path, path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text, "# Agent guide\n",
+        "the raw template body renders into the file"
+    );
+    assert!(
+        !text.starts_with("---"),
+        "a registered file carries no frontmatter"
+    );
+    assert_eq!(
+        declared_type_of(&vault, "AGENTS.md").as_deref(),
+        Some("raw"),
+        "the create records the declared type in the register"
+    );
+    assert!(is_registered_relative(&vault, "AGENTS.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn creating_in_a_hidden_directory_creates_the_directory_and_registers_the_file() {
+    let vault = init_vault("create-hidden-path");
+
+    let created = create_at(
+        &vault,
+        "raw",
+        "Pull request",
+        Some(".github/PULL_REQUEST_TEMPLATE.md"),
+    )
+    .unwrap();
+
+    assert_eq!(created.route, doc::ImportRoute::Register);
+    let path = vault.root.join(".github/PULL_REQUEST_TEMPLATE.md");
+    assert!(path.is_file(), "the hidden directory is created on demand");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Pull request\n");
+    assert_eq!(
+        declared_type_of(&vault, ".github/PULL_REQUEST_TEMPLATE.md").as_deref(),
+        Some("raw")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_md_destination_names_the_file_and_a_slash_destination_names_the_directory() {
+    let vault = init_vault("create-grammar-legs");
+
+    let file = create_at(&vault, "raw", "Plan", Some("notes/PLAN.md")).unwrap();
+    assert_eq!(file.doc.path, vault.root.join("notes/PLAN.md"));
+    assert_eq!(fs::read_to_string(&file.doc.path).unwrap(), "# Plan\n");
+    assert!(is_registered_relative(&vault, "notes/PLAN.md"));
+
+    let directory = create_at(&vault, "raw", "Roadmap", Some("notes/")).unwrap();
+    assert_eq!(
+        directory.doc.path,
+        vault.root.join("notes/roadmap.md"),
+        "a directory destination derives the file name from the title"
+    );
+    assert!(is_registered_relative(&vault, "notes/roadmap.md"));
+
+    for input in ["notes/PLAN", "notes"] {
+        let error = create_at(&vault, "raw", "Plan", Some(input))
+            .err()
+            .unwrap_or_else(|| panic!("{input:?} names neither a file nor a directory"));
+        let message = error.to_string();
+        assert!(
+            message.contains("`.md`") && message.contains("`/`") && message.contains(input),
+            "{input:?} must be refused by the grammar, naming the value and both spellings: \
+             {message}"
+        );
+    }
+
+    let empty = create_at(&vault, "raw", "Plan", Some(""))
+        .expect_err("an empty destination is refused, not read as the vault root");
+    assert!(
+        empty.to_string().contains("names nothing")
+            && empty.to_string().contains("vault-root-relative"),
+        "an empty value names nothing and the refusal anchors the spelling: {empty}"
+    );
+    assert!(
+        !vault.root.join("notes/PLAN").exists(),
+        "a refused grammar writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_that_traverses_or_leaves_the_root_is_refused() {
+    let vault = init_vault("create-grammar-escape");
+
+    for input in ["../AGENTS.md", "notes/../../AGENTS.md"] {
+        let error = create_at(&vault, "raw", "Agent guide", Some(input))
+            .err()
+            .unwrap_or_else(|| panic!("{input:?} must be refused"));
+        assert!(
+            error.to_string().contains("`..`"),
+            "{input:?} is refused by the traversal clause: {error}"
+        );
+    }
+    let absolute = vault.root.join("AGENTS.md");
+    let error = create_at(
+        &vault,
+        "raw",
+        "Agent guide",
+        Some(&absolute.display().to_string()),
+    )
+    .expect_err("an absolute destination is refused");
+    assert!(
+        error.to_string().contains("vault-root-relative"),
+        "an absolute destination names no vault-root-relative path: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_docs_tree_destination_stays_the_frontmatter_route_with_no_register_entry() {
+    let vault = init_vault("create-docs-path");
+
+    let created = create_at(&vault, "doc", "Plan", Some("docs/guides/PLAN.md")).unwrap();
+
+    assert_eq!(created.route, doc::ImportRoute::Frontmatter);
+    assert!(created.declared_type.is_none());
+    assert!(created.collision.is_none());
+    let path = vault.root.join("docs/guides/PLAN.md");
+    assert_eq!(created.doc.path, path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.starts_with("---\n"),
+        "the frontmatter route writes a nask-authored doc: {text}"
+    );
+    assert!(
+        !config_text(&vault).contains("managed_paths"),
+        "a docs-tree create makes no register entry"
+    );
+
+    let directory = create_at(&vault, "doc", "Release notes", Some("docs/guides/")).unwrap();
+    assert_eq!(
+        directory.doc.path,
+        vault.root.join("docs/guides/release-notes.md"),
+        "a directory destination derives the file name from the title"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_that_already_exists_is_refused_as_exists_and_left_alone() {
+    let vault = init_vault("create-path-exists");
+    let path = write_tree_file(&vault.root, "AGENTS.md", "# Authored\n");
+
+    let error = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md"))
+        .expect_err("an existing destination is refused");
+
+    assert!(
+        matches!(error, DocError::Exists(_)),
+        "the create path's own Exists refusal: {error}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Authored\n");
+    assert!(!is_registered_relative(&vault, "AGENTS.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_destination_is_refused_even_when_it_dangles() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("create-path-symlink");
+    let target = vault.root.join("AGENTS.md");
+
+    symlink(vault.root.join("does-not-exist.md"), &target).unwrap();
+    let error = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md"))
+        .expect_err("a dangling symlink is refused");
+    assert!(
+        error.to_string().contains("symlink"),
+        "a dangling destination is refused as a symlink, not written through: {error}"
+    );
+
+    fs::remove_file(&target).unwrap();
+    let real = write_tree_file(&vault.root, "real.md", "# Real\n");
+    symlink(&real, &target).unwrap();
+    let error = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md"))
+        .expect_err("a symlinked destination is refused");
+    assert!(
+        error.to_string().contains("symlink"),
+        "a symlinked destination is refused: {error}"
+    );
+
+    fs::remove_file(&target).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_directory_below_the_root_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("create-path-symlink-dir");
+    fs::create_dir_all(vault.root.join("real")).unwrap();
+    symlink(vault.root.join("real"), vault.root.join("linked")).unwrap();
+
+    let error = create_at(&vault, "raw", "Agent guide", Some("linked/AGENTS.md"))
+        .expect_err("a symlinked component is refused");
+
+    assert!(
+        error.to_string().contains("symlinked component"),
+        "the refusal names the linked component: {error}"
+    );
+    assert!(!vault.root.join("real/AGENTS.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_already_in_the_register_is_refused_as_already_managed() {
+    let vault = init_vault("create-path-registered");
+    let path = write_tree_file(&vault.root, "README.md", "# Readme\n");
+    register_entry(&vault, "README.md", None, false).unwrap();
+    let config_before = config_text(&vault);
+
+    let error = create_at(&vault, "raw", "Readme", Some("README.md"))
+        .expect_err("a registered destination is refused");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("already managed"),
+        "the refusal is the already-managed class: {message}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Readme\n");
+    assert_eq!(
+        config_text(&vault),
+        config_before,
+        "no second entry is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_inside_the_issues_tree_or_the_storage_set_is_refused() {
+    let vault = init_vault("create-path-boundary");
+
+    for (input, needle) in [
+        ("issues/note.md", "issues tree"),
+        // The storage clause is the root-qualified one and fires first, as
+        // it does on the import route.
+        ("issues/project/.archive/note.md", "`.archive`"),
+        (".nask/note.md", "`.nask`"),
+        (".git/note.md", "`.git`"),
+        ("docs/templates/tpl.md", "`templates`"),
+        ("docs/.trash/old.md", "`.trash`"),
+    ] {
+        let error = create_at(&vault, "raw", "Note", Some(input))
+            .err()
+            .unwrap_or_else(|| panic!("{input:?} must be refused"));
+        let message = error.to_string();
+        assert!(
+            message.contains(needle),
+            "{input:?} must be refused by the boundary rule ({needle}): {message}"
+        );
+        assert!(!vault.root.join(input).exists(), "{input:?} writes nothing");
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_with_a_file_ancestor_or_a_directory_leaf_is_refused() {
+    let vault = init_vault("create-path-shapes");
+    write_tree_file(&vault.root, "notes", "not a directory\n");
+    fs::create_dir_all(vault.root.join("existing.md")).unwrap();
+
+    let error = create_at(&vault, "raw", "Plan", Some("notes/plan.md"))
+        .expect_err("a file ancestor is refused");
+    assert!(
+        error.to_string().contains("ancestor"),
+        "the refusal names the non-directory ancestor: {error}"
+    );
+
+    let error = create_at(&vault, "raw", "Plan", Some("notes/"))
+        .expect_err("a directory destination below a file is refused");
+    assert!(
+        error.to_string().contains("ancestor"),
+        "the directory leg walks the same components: {error}"
+    );
+
+    let error = create_at(&vault, "raw", "Plan", Some("existing.md"))
+        .expect_err("a .md destination that names a directory is refused");
+    assert!(
+        error.to_string().contains("directory"),
+        "the refusal names the directory: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_gitignored_destination_is_refused_at_creation() {
+    if !git_available() {
+        return;
+    }
+    let vault = init_vault("create-path-ignored");
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "AGENTS.md\n").unwrap();
+
+    let error = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md"))
+        .expect_err("a gitignored destination is refused");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("gitignored"),
+        "the refusal names the ignore rule: {message}"
+    );
+    assert!(!vault.root.join("AGENTS.md").exists());
+    assert!(!config_text(&vault).contains("managed_paths"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_differing_only_by_ascii_case_from_a_registered_key_is_refused() {
+    let vault = init_vault("create-path-case");
+    let path = write_tree_file(&vault.root, "README.md", "# Readme\n");
+    register_entry(&vault, "README.md", None, false).unwrap();
+    // A stale key is still a key: the file is gone, the register declares
+    // the path, and a create must not add its case variant.
+    fs::remove_file(&path).unwrap();
+
+    let error = create_at(&vault, "raw", "Readme", Some("readme.md"))
+        .expect_err("a case-only variant is refused");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("only by ASCII case") && message.contains("README.md"),
+        "the refusal names the registered spelling: {message}"
+    );
+    assert!(!vault.root.join("readme.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_type_other_than_the_in_place_boundary_is_refused_on_the_register_route() {
+    let vault = init_vault("create-path-type");
+
+    let error = create_at(&vault, "doc", "Agent guide", Some("AGENTS.md"))
+        .expect_err("a docs-tree type is refused in place");
+    assert!(
+        error.to_string().contains("`raw` only"),
+        "the refusal states the in-place boundary and both remedies: {error}"
+    );
+    assert!(!vault.root.join("AGENTS.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fields_are_refused_on_the_register_route_because_the_file_carries_no_frontmatter() {
+    let vault = init_vault("create-path-fields");
+
+    let error = doc::create_doc_with_destination(
+        &vault,
+        "raw",
+        "Agent guide",
+        None,
+        None,
+        &[("sprint".to_string(), Value::Number(12.into()))],
+        Some("AGENTS.md"),
+        &gating_annotations(),
+    )
+    .expect_err("a field has no frontmatter to land in");
+    assert!(
+        error.to_string().contains("frontmatter"),
+        "the refusal names the missing frontmatter: {error}"
+    );
+    assert!(!vault.root.join("AGENTS.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_body_override_renders_into_the_registered_file() {
+    let vault = init_vault("create-path-body");
+
+    let created = doc::create_doc_with_destination(
+        &vault,
+        "raw",
+        "Agent guide",
+        Some("# Authored body\n\nProse.\n"),
+        None,
+        &[],
+        Some("AGENTS.md"),
+        &gating_annotations(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&created.doc.path).unwrap(),
+        "# Authored body\n\nProse.\n"
+    );
+    assert!(is_registered_relative(&vault, "AGENTS.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_created_entry_reports_a_stem_shared_with_a_docs_tree_document_with_every_escape() {
+    let vault = init_vault("create-path-collision");
+    write_tree_file(&vault.root, "docs/guides/AGENTS.md", "# Guides agents\n");
+
+    let created = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md")).unwrap();
+
+    let collision = created
+        .collision
+        .expect("a create that shares a stem reports the consequence");
+    assert_eq!(collision.stem, "AGENTS");
+    assert_eq!(collision.bare_spelling, doc::BareSpelling::Ambiguous);
+    let register = collision
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == doc::StemCandidateClass::RegisterKey)
+        .expect("the created entry is in its own candidate set");
+    assert_eq!(register.reference, "AGENTS.md");
+    assert_eq!(register.escape, "./AGENTS.md");
+    let docs_tree = collision
+        .candidates
+        .iter()
+        .find(|candidate| candidate.class == doc::StemCandidateClass::DocsTreeDoc)
+        .expect("the docs-tree document is a candidate");
+    assert_eq!(docs_tree.reference, "docs/guides/AGENTS.md");
+    assert_eq!(docs_tree.escape, "docs/guides/AGENTS.md");
+    assert!(
+        vault.root.join("AGENTS.md").is_file(),
+        "the create succeeds; the ambiguity is reported, never refused"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_created_entry_reports_a_live_issue_that_owns_the_bare_spelling() {
+    let vault = init_vault("create-path-live-issue");
+    let issue = nask_core::issue::create_issue(&vault, "Shadow me", Some("body")).unwrap();
+
+    let created = create_at(
+        &vault,
+        "raw",
+        "Issue shadow",
+        Some(&format!("{}.md", issue.id)),
+    )
+    .unwrap();
+
+    let collision = created.collision.expect("the id leg is a candidate class");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(issue.id.clone()),
+        "the bare spelling is the citation, the file is reached by path"
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::LiveIssue
+            && candidate.reference == issue.id),
+        "the live issue is named as a candidate: {collision:?}"
+    );
+    assert!(vault.root.join(format!("{}.md", issue.id)).is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_created_entry_reports_an_archived_issue_that_owns_the_bare_spelling() {
+    let vault = init_vault("create-path-archived-issue");
+    let mut issue = nask_core::issue::create_issue(&vault, "Archive me", Some("body")).unwrap();
+    issue
+        .close("done", "2026-08-04T10:00:00Z", false)
+        .expect("close should succeed");
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let created = create_at(
+        &vault,
+        "raw",
+        "Issue shadow",
+        Some(&format!("{}.md", issue.id)),
+    )
+    .unwrap();
+
+    let collision = created
+        .collision
+        .expect("the archived id leg is a candidate class");
+    assert_eq!(
+        collision.bare_spelling,
+        doc::BareSpelling::ResolvesCitation(issue.id.clone())
+    );
+    assert!(
+        collision.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::ArchivedIssue
+            && candidate.reference == issue.id),
+        "the archived issue is named as a candidate: {collision:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_register_write_leaves_an_unmanaged_file_and_the_import_recovers_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("create-path-crash");
+    let nask_dir = vault.root.join(".nask");
+    // The lock directory stays writable so the create reaches the register
+    // patch; the patch's atomic write needs `.nask/` itself, which is not.
+    fs::create_dir_all(nask_dir.join("locks")).unwrap();
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    // The file write succeeds and the register patch — which needs to write
+    // inside `.nask/` — fails: the state a crash between the two writes
+    // would leave.
+    let error = create_at(&vault, "raw", "Agent guide", Some("AGENTS.md"))
+        .expect_err("the register write cannot succeed in a read-only `.nask/`");
+    assert!(
+        error.to_string().contains("unmanaged"),
+        "the failure names the state it leaves and the recovery: {error}"
+    );
+    let path = vault.root.join("AGENTS.md");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Agent guide\n",
+        "the file was written before the register entry"
+    );
+    assert!(!is_registered_relative(&vault, "AGENTS.md"));
+
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    // The recovery is the idempotent import, which adopts the unmanaged
+    // file without touching a byte.
+    let outcome = register_entry(&vault, "AGENTS.md", Some("raw"), false).unwrap();
+    assert!(
+        matches!(outcome, doc::RegisterImportOutcome::Registered { .. }),
+        "the import registers the unmanaged file: {outcome:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Agent guide\n");
+    assert!(is_registered_relative(&vault, "AGENTS.md"));
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_docs_tree_create_with_a_destination_reports_its_collision() {
+    let vault = init_vault("create-docs-collision");
+    write_tree_file(&vault.root, "docs/guides/PLAN.md", "# Existing plan\n");
+
+    let created = create_at(&vault, "doc", "Plan", Some("docs/other/PLAN.md")).unwrap();
+
+    assert_eq!(created.route, doc::ImportRoute::Frontmatter);
+    assert_eq!(created.key, "docs/other/PLAN.md");
+    let report = created
+        .collision
+        .expect("the ambiguity report is route-independent");
+    assert_eq!(report.stem, "PLAN");
+    assert!(
+        report.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::DocsTreeDoc
+            && candidate.reference == "docs/guides/PLAN.md"),
+        "the docs-tree sibling is the other candidate: {report:?}"
+    );
+    assert!(
+        report.candidates.iter().any(|candidate| candidate.class
+            == doc::StemCandidateClass::DocsTreeDoc
+            && candidate.reference == "docs/other/PLAN.md"),
+        "the created document is a candidate too: {report:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_docs_tree_md_destination_naming_a_directory_is_refused() {
+    let vault = init_vault("create-docs-dir-leaf");
+    fs::create_dir_all(vault.root.join("docs/PLAN.md")).unwrap();
+
+    let error = create_at(&vault, "doc", "Plan", Some("docs/PLAN.md"))
+        .expect_err("a .md destination that names a directory is refused");
+
+    assert!(
+        error.to_string().contains("directory"),
+        "the refusal names the directory, on the frontmatter route too: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_docs_tree_destination_that_is_a_symlink_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("create-docs-symlink");
+    let real = write_tree_file(&vault.root, "docs/real.md", "# Real\n");
+    symlink(&real, vault.root.join("docs/PLAN.md")).unwrap();
+
+    let error = create_at(&vault, "doc", "Plan", Some("docs/PLAN.md"))
+        .expect_err("a symlinked destination is refused on the frontmatter route too");
+
+    assert!(
+        error.to_string().contains("symlink"),
+        "the refusal names the link: {error}"
+    );
+    assert_eq!(fs::read_to_string(&real).unwrap(), "# Real\n");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_outside_the_literal_grammar_is_refused_before_any_write() {
+    let vault = init_vault("create-path-key-shape");
+
+    for (input, clause) in [
+        ("notes\\PLAN.md", "backslash"),
+        ("notes/\u{0}PLAN.md", "control character"),
+        ("notes /PLAN.md", "space"),
+        ("notes./PLAN.md", "trailing dot"),
+    ] {
+        let error = create_at(&vault, "raw", "Plan", Some(input))
+            .expect_err("a destination the grammar cannot hold is refused");
+        let message = error.to_string();
+        assert!(
+            message.contains(clause),
+            "{input:?} must be refused by the grammar, naming the {clause}: {message}"
+        );
+    }
+    assert!(
+        !vault.root.join("notes\\PLAN.md").exists() && !vault.root.join("notes /PLAN.md").exists(),
+        "a refused destination writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_destination_that_names_a_taken_number_is_refused() {
+    let vault = init_vault("create-adr-number");
+    let first = create_at(&vault, "adr", "First", None).unwrap();
+    assert_eq!(
+        first
+            .doc
+            .doc
+            .frontmatter
+            .as_ref()
+            .and_then(|fm| fm.get(Value::String("adr".to_string()))),
+        Some(&Value::String("ADR-0001".to_string()))
+    );
+
+    let error = create_at(&vault, "adr", "Second", Some("docs/adr/ADR-0001-second.md"))
+        .expect_err("a taken ADR number is refused");
+
+    assert!(
+        matches!(error, DocError::Exists(_)),
+        "the existing ADR is the refusal: {error}"
+    );
+    assert!(!vault.root.join("docs/adr/ADR-0001-second.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}

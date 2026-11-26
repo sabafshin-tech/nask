@@ -21657,3 +21657,264 @@ async fn element_listings_report_the_register_entry_not_the_stale_block() -> any
     teardown(server_handle, client).await;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// `doc_create` with a destination: the two routes, the boundary refusals
+// and the ambiguity report on the wire.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn doc_create_path_registers_a_root_file_and_reports_the_route() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-path");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "raw",
+                "title": "Agent guide",
+                "path": "AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let created_json = created.structured_content.expect("structured content");
+    assert_eq!(created_json["route"], "register");
+    assert_eq!(created_json["doc_type"], "raw");
+    assert_eq!(created_json["id"], "", "a register entry mints no id");
+    assert_eq!(
+        created_json["path"].as_str().unwrap_or_default(),
+        root.join("AGENTS.md").display().to_string()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("AGENTS.md"))?,
+        "# Agent guide\n"
+    );
+    let config = fs::read_to_string(root.join(".nask/nask.yaml"))?;
+    assert!(config.contains("AGENTS.md: raw"), "{config}");
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_create_body_with_a_frontmatter_block_is_refused_on_the_wire() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-body-smuggle");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "raw",
+                "title": "Smuggle",
+                "path": "SMUGGLE.md",
+                "body": "---\ntitle: \"Smuggled\"\n---\n\n# Body\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "a body beginning with frontmatter is a second identity"
+    );
+    let message = first_text(&refused);
+    assert!(
+        message.contains("frontmatter") && message.contains("`title`"),
+        "the refusal names the block's first key: {message}"
+    );
+    assert!(!root.join("SMUGGLE.md").exists());
+    assert!(
+        !fs::read_to_string(root.join(".nask/nask.yaml"))?.contains("SMUGGLE.md"),
+        "a refused create writes no register entry"
+    );
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_create_path_inside_the_docs_tree_reports_the_frontmatter_route() -> anyhow::Result<()>
+{
+    let root = temp_vault("doc-create-path-docs");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Plan",
+                "path": "docs/guides/PLAN.md",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let created_json = created.structured_content.expect("structured content");
+    assert_eq!(created_json["route"], "frontmatter");
+    assert!(
+        created_json["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("TEST-")),
+        "the frontmatter route mints an id: {created_json:?}"
+    );
+    let text = fs::read_to_string(root.join("docs/guides/PLAN.md"))?;
+    assert!(text.starts_with("---\n"), "{text}");
+    let config = fs::read_to_string(root.join(".nask/nask.yaml"))?;
+    assert!(!config.contains("managed_paths"), "{config}");
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_create_path_reports_the_ambiguity_it_creates() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-path-collision");
+    fs::create_dir_all(root.join("docs/guides"))?;
+    fs::write(root.join("docs/guides/AGENTS.md"), "# Guides agents\n")?;
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "raw",
+                "title": "Agent guide",
+                "path": "AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "the ambiguity is reported, never refused: {}",
+        first_text(&created)
+    );
+    let created_json = created.structured_content.expect("structured content");
+    let collision = &created_json["collision"];
+    assert_eq!(collision["stem"], "AGENTS");
+    assert!(
+        collision["resolves_citation"].is_null(),
+        "no id owns the stem, so the bare name is ambiguous: {collision:?}"
+    );
+    let candidates = collision["candidates"].as_array().expect("candidate list");
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "register_key"
+                && candidate["reference"] == "AGENTS.md"
+                && candidate["escape"] == "./AGENTS.md"
+        }),
+        "the created entry is in its own candidate set: {candidates:?}"
+    );
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "docs_tree" && candidate["reference"] == "docs/guides/AGENTS.md"
+        }),
+        "the docs-tree document is a candidate: {candidates:?}"
+    );
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_create_path_refusals_reach_the_wire() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-path-refusals");
+    fs::write(root.join("AGENTS.md"), "# Authored\n")?;
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    for (arguments, needle) in [
+        (
+            json!({"doc_type": "raw", "title": "Agent guide", "path": "AGENTS.md"}),
+            "already exists",
+        ),
+        (
+            json!({"doc_type": "raw", "title": "Note", "path": "issues/note.md"}),
+            "issues tree",
+        ),
+        (
+            json!({"doc_type": "raw", "title": "Plan", "path": "notes/PLAN"}),
+            "`.md`",
+        ),
+        (
+            json!({"doc_type": "doc", "title": "Agent guide", "path": "GUIDE.md"}),
+            "`raw` only",
+        ),
+    ] {
+        let refused = client
+            .call_tool(CallToolRequestParams::new("doc_create").with_arguments(args(&arguments)))
+            .await?;
+        assert!(
+            refused.is_error.unwrap_or(false),
+            "{arguments} must be refused"
+        );
+        let message = first_text(&refused);
+        assert!(
+            message.contains(needle),
+            "{arguments} must name the reason ({needle}): {message}"
+        );
+    }
+    assert_eq!(fs::read_to_string(root.join("AGENTS.md"))?, "# Authored\n");
+    assert!(!root.join("GUIDE.md").exists());
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_create_path_reports_a_docs_tree_collision_on_the_wire() -> anyhow::Result<()> {
+    let root = temp_vault("doc-create-docs-collision");
+    let (server_handle, client) = spawn_server(Vault::discover(&root)?).await;
+
+    let first = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Root agents",
+                "path": "docs/AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(!first.is_error.unwrap_or(false), "{}", first_text(&first));
+    let first_json = first.structured_content.expect("structured content");
+    assert_eq!(first_json["route"], "frontmatter");
+    assert_eq!(first_json["key"], "docs/AGENTS.md");
+
+    let second = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Guides agents",
+                "path": "docs/guides/AGENTS.md",
+            }))),
+        )
+        .await?;
+    assert!(
+        !second.is_error.unwrap_or(false),
+        "the ambiguity is reported, never refused: {}",
+        first_text(&second)
+    );
+    let second_json = second.structured_content.expect("structured content");
+    assert_eq!(second_json["key"], "docs/guides/AGENTS.md");
+    let collision = &second_json["collision"];
+    assert_eq!(collision["stem"], "AGENTS");
+    let candidates = collision["candidates"].as_array().expect("candidate list");
+    assert!(
+        candidates.iter().any(|candidate| {
+            candidate["class"] == "docs_tree" && candidate["reference"] == "docs/AGENTS.md"
+        }),
+        "{candidates:?}"
+    );
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}

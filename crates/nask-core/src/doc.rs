@@ -146,6 +146,20 @@ pub enum DocError {
     /// remedies; it carries no development vocabulary.
     #[error("{0}")]
     RegisterType(String),
+    /// A created file is on disk, but the register entry that would manage
+    /// it was not written. The file is an unmanaged plain-Markdown file —
+    /// the harmless state — and the recovery is the idempotent import,
+    /// which adopts it without touching a byte.
+    #[error(
+        "could not record `{key}` in the managed_paths register ({reason}); the file was written \
+         and is unmanaged — `doc import {key}` manages it"
+    )]
+    RegisterIncomplete {
+        /// The register key the entry would have declared.
+        key: String,
+        /// Why the register patch failed.
+        reason: String,
+    },
     /// A declared type was supplied for a file the docs-tree route imports.
     /// That route takes the type from the file's own frontmatter (or the
     /// `raw` caliber), so the argument would be accepted and ignored. The
@@ -251,6 +265,183 @@ pub enum DocError {
     },
 }
 
+/// The destination a create was given, after the grammar.
+///
+/// The value is one path and the spelling decides its meaning: a `.md`
+/// value names the file, a `/` value names the directory. Nothing probes
+/// the filesystem to guess which the caller meant, and the value is read
+/// literally: it is never trimmed, and only `.` components are dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CreateDestination {
+    /// A `.md` value: the file is named, vault-root-relative.
+    File(PathBuf),
+    /// A `/` value: the directory is named and the file name derives from
+    /// the title, vault-root-relative. The empty path is the vault root.
+    Directory(PathBuf),
+}
+
+impl CreateDestination {
+    /// The named path: the file, or the directory.
+    fn relative(&self) -> &Path {
+        match self {
+            Self::File(path) | Self::Directory(path) => path,
+        }
+    }
+
+    /// The file name the caller fixed, when the value named the file.
+    fn fixed_file_name(&self) -> Option<&str> {
+        match self {
+            Self::File(path) => path.file_name().and_then(OsStr::to_str),
+            Self::Directory(_) => None,
+        }
+    }
+
+    /// The absolute path the value names, before resolution.
+    fn absolute(&self, vault: &Vault) -> PathBuf {
+        vault.root.join(self.relative())
+    }
+}
+
+/// One created document, with the storage route its destination selected.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::module_name_repetitions)]
+pub struct CreatedDoc {
+    /// The created document as the file on disk reads.
+    pub doc: Doc,
+    /// The storage route the destination selected.
+    pub route: ImportRoute,
+    /// The vault-root-relative spelling the create named: the register key
+    /// on the register route, the file's vault-relative path on the
+    /// frontmatter route.
+    pub key: String,
+    /// The declared type of a register entry, on the register route only;
+    /// a frontmatter-route file carries its own `type`.
+    pub declared_type: Option<String>,
+    /// The candidates the created document's stem shares, when it has any.
+    /// Computed after the write, so the created file is in its own
+    /// candidate set, and reported identically on both routes.
+    pub collision: Option<StemCollision>,
+    /// Why the collision report could not be computed, when it could not.
+    /// The create is complete either way: the report is an adjunct to a
+    /// write that has already happened, so its failure is stated rather
+    /// than rendered as a failed create.
+    pub collision_error: Option<String>,
+}
+
+/// Parse a create destination value: a `.md` value names the file, a `/`
+/// value names the directory, and anything else is a loud error — no
+/// filesystem probing decides what the caller meant.
+///
+/// The value is read literally: it is never trimmed, so a leading or
+/// trailing space is part of the name (and a component ending in a space
+/// or dot is refused, because some filesystems strip it). The value is one
+/// vault-root-relative path; a leading `./` is the explicit-path qualifier
+/// and is dropped, and `./` alone names the vault root directory. An
+/// absolute value, a drive prefix, a backslash, a control character and a
+/// `..` component are refused.
+///
+/// # Errors
+///
+/// [`DocError::EntryPath`] for a value the grammar refuses.
+fn parse_create_destination(input: &str) -> Result<CreateDestination, DocError> {
+    // A create's error is printed without an input wrapper, so the reason
+    // names the destination itself.
+    let refusal = |reason: &str| DocError::EntryPath {
+        path: input.to_string(),
+        reason: format!("destination `{input}` {reason}"),
+    };
+    if input.is_empty() {
+        return Err(refusal(
+            "names nothing: a destination is one vault-root-relative path",
+        ));
+    }
+    if has_drive_prefix(input) {
+        return Err(refusal(
+            "starts with a drive prefix: a destination is one vault-root-relative path, never a \
+             `C:` form",
+        ));
+    }
+    if input.contains('\\') {
+        return Err(refusal(
+            "carries a backslash: a destination is one `/`-separated vault-root-relative path",
+        ));
+    }
+    if input.chars().any(char::is_control) {
+        return Err(refusal(
+            "carries a control character: a destination is one vault-root-relative path",
+        ));
+    }
+    if Path::new(input).is_absolute() {
+        return Err(refusal(
+            "is absolute: a destination is one vault-root-relative path",
+        ));
+    }
+    let relative = input.strip_prefix("./").unwrap_or(input);
+    if relative.is_empty() {
+        return Ok(CreateDestination::Directory(PathBuf::new()));
+    }
+    let (file_leg, body) = if let Some(file) = relative.strip_suffix(".md") {
+        if file.is_empty() {
+            return Err(refusal(
+                "names no file: a `.md` destination names the file, not the suffix",
+            ));
+        }
+        (true, relative)
+    } else if let Some(directory) = relative.strip_suffix('/') {
+        (false, directory.trim_end_matches('/'))
+    } else {
+        return Err(refusal(
+            "names neither a file nor a directory: a destination ends in `.md` (a file) or `/` (a \
+             directory)",
+        ));
+    };
+    let normalised = normalise_destination_components(body).map_err(|reason| refusal(&reason))?;
+    if file_leg {
+        Ok(CreateDestination::File(normalised))
+    } else {
+        Ok(CreateDestination::Directory(normalised))
+    }
+}
+
+/// One destination path with its `.` components dropped and every
+/// unacceptable component refused. Empty components (a doubled separator)
+/// are dropped as `.` is: they name no path segment.
+fn normalise_destination_components(relative: &str) -> Result<PathBuf, String> {
+    let mut normalised = PathBuf::new();
+    for component in relative.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                return Err(
+                    "names a `..` component: a destination is one vault-root-relative path"
+                        .to_string(),
+                );
+            }
+            name if name.ends_with('.') => {
+                return Err(format!(
+                    "has a component ending in `.` (`{name}`): some filesystems strip a trailing \
+                     dot, so it names no stable path"
+                ));
+            }
+            name if name.ends_with(' ') => {
+                return Err(format!(
+                    "has a component ending in a space (`{name}`): some filesystems strip a \
+                     trailing space, so it names no stable path"
+                ));
+            }
+            name => normalised.push(name),
+        }
+    }
+    Ok(normalised)
+}
+
+/// Whether a destination starts with a Windows drive prefix (`C:`), which
+/// names no vault-root-relative path on any platform.
+const fn has_drive_prefix(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Create a typed doc from a template (or `body_override`) and write it.
 ///
 /// See [`create_doc_with`] for the full contract; this is the no-category
@@ -289,6 +480,36 @@ pub fn create_doc_with(
 /// Create a typed doc from a template (or `body_override`) with `--field`
 /// values and write it.
 ///
+/// See [`create_doc_with_destination`] for the full contract; this is the
+/// no-destination wrapper.
+///
+/// # Errors
+///
+/// Same as [`create_doc_with_destination`].
+pub fn create_doc_with_fields(
+    vault: &Vault,
+    doc_type: &str,
+    title: &str,
+    body_override: Option<&str>,
+    category: Option<&str>,
+    fields: &[(String, serde_yaml::Value)],
+) -> Result<Doc, DocError> {
+    create_doc_with_destination(
+        vault,
+        doc_type,
+        title,
+        body_override,
+        category,
+        fields,
+        None,
+        &[],
+    )
+    .map(|created| created.doc)
+}
+
+/// Create a typed doc from a template (or `body_override`) with `--field`
+/// values, optionally at a named destination, and write it.
+///
 /// The doc type must be declared in the effective schema (a built-in
 /// type, or a NEW type registered via `doc_types:` in nask.yaml);
 /// `title` is mandatory. Mandatory fields the user did
@@ -325,14 +546,31 @@ pub fn create_doc_with(
 /// number is the max existing ADR number + 1 (first is 0001), the slug
 /// derives from the title, and the doc frontmatter carries
 /// `adr: "ADR-NNNN"`. A second ADR with the same title errors with
-/// [`DocError::Exists`].
+/// [`DocError::Exists`]. A destination that names the file keeps the
+/// caller's spelling; the number comes from the file name when it
+/// carries one, else from the sequence.
 ///
 /// Research-note docs follow the category convention: they land at
 /// `docs/research/<category>/<slug>.md` with the frontmatter `category:`
-/// set to the subdir. `category` (the explicit value, or `projects` when
-/// absent) is derived from the target subdir — the `--category` flag's
-/// fallback. Other doc types ignore `category` and keep the flat `docs/`
-/// layout.
+/// set to the subdir. `category` (the explicit value, or the destination
+/// subdir under `docs/research/`, or `projects` when neither exists) is
+/// the `--category` flag's fallback. Other doc types ignore `category`
+/// and keep the flat `docs/` layout.
+///
+/// **The destination decides the storage route.** A `.md` destination
+/// names the file and a `/` destination names the directory (the file
+/// name derives from the title); anything else is a loud error. Inside
+/// the docs tree the create is the frontmatter route: a nask-authored
+/// file with frontmatter and no register entry. Outside both content
+/// roots it is the register route: the file is written with no
+/// frontmatter, the body rendered from the type's template, and then the
+/// `managed_paths:` entry is added — file first, entry second, so a
+/// failure between them leaves an unmanaged file (the harmless state,
+/// recoverable with the idempotent import) and never a stale entry. A
+/// destination inside the issues tree or nask's storage set is refused.
+/// A created entry that shares its stem with another document reports
+/// the candidates and the spellings that name each one; the create
+/// succeeds.
 ///
 /// # Errors
 ///
@@ -344,7 +582,15 @@ pub fn create_doc_with(
 ///   custom-registered type the error names the template to create and
 ///   the `--body-file` escape hatch), the render fails, or the template
 ///   frontmatter is malformed.
-/// - [`DocError::Exists`] when the slugged target path already exists.
+/// - [`DocError::Exists`] when the named destination, or the slugged
+///   target path, already exists.
+/// - [`DocError::EntryPath`] for a destination the grammar refuses and
+///   for one that fails the entry boundary (a symlink, a directory, a
+///   `..`, the issues tree, nask's storage, a gitignored path, or a key
+///   differing only by ASCII case from a registered one).
+/// - [`DocError::RegisterType`] for a type outside the release's in-place
+///   typing boundary, [`DocError::RegisterIncomplete`] when the file was
+///   written and the register patch failed.
 /// - [`DocError::IdGeneration`] when no collision-free id could be
 ///   derived.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
@@ -352,17 +598,23 @@ pub fn create_doc_with(
 ///   of a canonical render the parser refuses: a refused create writes
 ///   nothing.
 #[expect(
+    clippy::too_many_arguments,
+    reason = "the create request's fields are the arguments; bundling them in a struct would churn every call site for no invariant gain"
+)]
+#[expect(
     clippy::too_many_lines,
     reason = "create pipeline (template render, field merge, id derivation, write) reads as one narrative; splitting would scatter the invariants"
 )]
-pub fn create_doc_with_fields(
+pub fn create_doc_with_destination(
     vault: &Vault,
     doc_type: &str,
     title: &str,
     body_override: Option<&str>,
     category: Option<&str>,
     fields: &[(String, serde_yaml::Value)],
-) -> Result<Doc, DocError> {
+    destination: Option<&str>,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<CreatedDoc, DocError> {
     if title.is_empty() {
         return Err(DocError::Schema(SchemaError::MissingMandatory(
             "title".to_string(),
@@ -418,31 +670,82 @@ pub fn create_doc_with_fields(
         user_fields.insert(Value::String(name.clone()), value.clone());
     }
 
+    // The destination grammar and resolution run before any id is minted:
+    // a register entry has no id at all, and the route its resolved
+    // location selects decides which pipeline runs.
+    let destination = destination.map(parse_create_destination).transpose()?;
+    let resolved = destination
+        .as_ref()
+        .map(|destination| resolve_create_destination(vault, destination))
+        .transpose()?;
+    if let Some(resolved) = &resolved
+        && resolved.route == ImportRoute::Register
+    {
+        return create_register_entry(
+            vault,
+            &RegisterCreate {
+                doc_type,
+                title,
+                body_override,
+                category,
+                fields,
+                schema_type,
+                annotations,
+            },
+            resolved,
+        );
+    }
+
     let now = issue::now_rfc3339();
     let id = crate::ids::generate_unique_id(
         vault,
         &format!("{doc_type}:{title}:{now}:{}", crate::ids::fresh_salt()),
     )?;
     let mut base_ctx = template::ctx_for(title, &id, &now);
-    // Research-note docs follow the category convention: the explicit
-    // `category` parameter wins, an explicit `fields.category` value is
-    // the equivalent alternative (user intent), and `projects` is the
-    // fallback subdir. The effective value renders the template's
-    // `category: "{{ category }}"` frontmatter AND satisfies the
-    // mandatory field on every route — including the body-override
-    // route, where template resolution (and with it the rendered
-    // frontmatter) is skipped.
-    // The category runs the same loud validation as
-    // `doc category set` — an unsafe name never reaches the filesystem.
+    // Research-note docs follow the category convention: the category names
+    // the `docs/research/<category>/` subdirectory. A destination must
+    // therefore sit under one, and an explicit category must agree with it —
+    // the field never names a directory the file is not in. With no
+    // destination, the explicit value (or `projects`) picks the directory.
+    // The category runs the same loud validation as `doc category set` — an
+    // unsafe name never reaches the filesystem.
     let research_category = if doc_type == "research-note" {
         let explicit_field = user_fields
             .get(string("category"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let category = category
-            .map(str::to_string)
-            .or(explicit_field)
-            .unwrap_or_else(|| "projects".to_string());
+        let explicit = category.map(str::to_string).or(explicit_field);
+        let from_destination = resolved
+            .as_ref()
+            .and_then(|resolved| research_category_segment(vault, &resolved.directory));
+        let refusal_path = resolved
+            .as_ref()
+            .map_or_else(|| vault.root.clone(), |resolved| resolved.absolute.clone());
+        let category = match (explicit.as_deref(), from_destination.as_deref()) {
+            (Some(explicit), Some(segment)) if explicit != segment => {
+                return Err(create_refusal(
+                    vault,
+                    &refusal_path,
+                    format!(
+                        "names the category `{segment}` but the category argument names \
+                         `{explicit}`: a research-note's category is its `docs/research/` \
+                         subdirectory"
+                    ),
+                ));
+            }
+            (Some(explicit), _) => explicit.to_string(),
+            (None, Some(segment)) => segment.to_string(),
+            (None, None) if resolved.is_some() => {
+                return Err(create_refusal(
+                    vault,
+                    &refusal_path,
+                    "is not under a category directory: a research-note lives under \
+                     `docs/research/<category>/` — name a destination there, or omit the \
+                     destination to use the category's directory",
+                ));
+            }
+            (None, None) => "projects".to_string(),
+        };
         validate_category(&category)?;
         Some(category)
     } else {
@@ -460,141 +763,81 @@ pub fn create_doc_with_fields(
     // this file or waits for it. A same-title loser still fails loudly
     // with `Exists`, and its read-back can no longer describe the
     // survivor.
-    let target_dir = if doc_type == "adr" {
-        vault.docs_dir().join("adr")
-    } else if let Some(category) = &research_category {
-        vault.docs_dir().join("research").join(category)
-    } else {
-        vault.docs_dir()
+    let target_dir = match &resolved {
+        Some(resolved) => resolved.directory.clone(),
+        None if doc_type == "adr" => vault.docs_dir().join("adr"),
+        None => match &research_category {
+            Some(category) => vault.docs_dir().join("research").join(category),
+            None => vault.docs_dir(),
+        },
     };
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
     // number from the existing `docs/adr/ADR-NNNN-*` files and reject
     // duplicate titles. The number is exposed to the template as `adr` so
     // the bundled template's `adr: "{{ adr }}"` frontmatter renders the
-    // real value.
+    // real value. A destination that names the file keeps the caller's
+    // spelling: the number comes from the file name when it carries one,
+    // else from the sequence.
     let adr_number = if doc_type == "adr" {
+        // One number space, wherever the file lands: the ledger covers the
+        // whole docs tree, so a named destination outside the ADR directory
+        // still advances the sequence the next derived create reads. The
+        // placement itself is a conformance question, never a create gate.
         let (next, collision) = adr_sequence(vault, title)?;
         if let Some(existing) = collision {
             return Err(DocError::Exists(existing));
         }
-        let number = format!("ADR-{next:04}");
+        // A named file fixes the number: the one it spells, or the create
+        // refuses rather than recording a number the name does not carry.
+        // A named directory keeps the derived name and number.
+        let number = match destination
+            .as_ref()
+            .and_then(CreateDestination::fixed_file_name)
+        {
+            Some(name) => {
+                let number = adr_number_from_file_name(name).ok_or_else(|| {
+                    create_refusal(
+                        vault,
+                        &resolved.as_ref().map_or_else(
+                            || vault.root.clone(),
+                            |resolved| resolved.absolute.clone(),
+                        ),
+                        "carries no ADR number in its file name: name it \
+                         `ADR-NNNN-<slug>.md`, or name a directory destination and the number is \
+                         derived",
+                    )
+                })?;
+                if let Some(existing) = adr_number_collision(vault, &number)? {
+                    return Err(DocError::Exists(existing));
+                }
+                number
+            }
+            None => format!("ADR-{next:04}"),
+        };
         base_ctx.insert(string("adr"), string(&number));
         Some(number)
     } else {
         None
     };
 
-    // Resolve the template: its frontmatter block (rendered with the base
-    // context, then parsed as YAML) supplies default values for mandatory
-    // fields. A missing template is deferred so that a missing-mandatory
-    // error wins when no template could have supplied values anyway. For
-    // a custom-registered doc type the template is
-    // MANDATORY: a NotFound becomes a loud, actionable error naming the
-    // template to create (or the `--body-file` escape hatch); built-in
-    // types keep the plain template-not-found message (a disabled
-    // template is a different failure).
-    let mut template_fm: Mapping = Mapping::new();
-    let mut template_body = String::new();
-    let mut template_error: Option<TemplateError> = None;
-    if body_override.is_none() {
-        match template::resolve_template(vault, doc_type) {
-            Ok(source) => {
-                let (fm_source, body_source) = match template::split_frontmatter(&source)? {
-                    Some((fm, body)) => (fm.to_string(), body.to_string()),
-                    None => (String::new(), source),
-                };
-                if !fm_source.trim().is_empty() {
-                    let rendered = template::render(&fm_source, &base_ctx)?;
-                    template_fm = if rendered.trim().is_empty() {
-                        Mapping::new()
-                    } else {
-                        serde_yaml::from_str(&rendered)
-                            .map_err(TemplateError::InvalidFrontmatter)?
-                    };
-                }
-                template_body = body_source;
-            }
-            Err(TemplateError::NotFound(name))
-                if !crate::schema::builtin_schema()
-                    .doc_types
-                    .contains_key(doc_type) =>
-            {
-                template_error = Some(TemplateError::MissingTemplateForCustomType { name });
-            }
-            Err(error) => template_error = Some(error),
-        }
-    }
-    // Template placeholders are never persisted in the doc's
-    // frontmatter. A value the context substituted is real; anything
-    // still placeholder-shaped (angle-bracket tokens, pipe-separated
-    // choice lists) is dropped here — before the mandatory-field chain,
-    // so a mandatory field whose only default is a placeholder errors
-    // loudly instead of writing a non-conformant doc. User `--field`
-    // values are merged later and always persist (intent-respecting).
-    // The PRE-strip values stay in the body context: body placeholders
-    // are the user-fillable scaffold (they keep rendering).
-    let template_fm_for_body = template_fm.clone();
-    strip_frontmatter_placeholders(&mut template_fm);
-
-    // Mandatory fields the user did not provide: `--field` values win
-    // (user intent beats the template), then template frontmatter, then
-    // built-in defaults, then a loud error listing everything that is
-    // still missing.
-    let mut defaults: Mapping = Mapping::new();
-    let mut missing: Vec<String> = Vec::new();
-    for (name, spec) in &schema_type.fields {
-        if spec.kind != FieldKind::Mandatory
-            || AUTO_FIELDS.contains(&name.as_str())
-            || name == "title"
-        {
-            continue;
-        }
-        let key = Value::String(name.clone());
-        if let Some(value) = user_fields.get(&key) {
-            defaults.insert(key, value.clone());
-        } else if let Some(value) = template_fm.get(&key) {
-            defaults.insert(key, value.clone());
-        } else if name == "category"
-            && let Some(category) = &research_category
-        {
-            // The derived category (param or explicit
-            // field, defaulted to `projects`) is a real value — on the
-            // body-override route the template cannot supply it.
-            defaults.insert(key, string(category));
-        } else if let Some(value) = default_field_value(name) {
-            defaults.insert(key, Value::String(value.to_string()));
-        } else {
-            missing.push(name.clone());
-        }
-    }
-    if !missing.is_empty() {
-        return Err(DocError::Schema(SchemaError::MissingMandatory(
-            missing.join(", "),
-        )));
-    }
-    if let Some(error) = template_error {
-        return Err(DocError::Template(error));
-    }
-
-    // Render the body with the full context: auto fields plus any template
-    // frontmatter values and `--field` values, so bodies can reference
-    // them too.
-    let mut body = if let Some(text) = body_override {
-        normalize_body(text)
-    } else {
-        let mut body_ctx = base_ctx.clone();
-        // The pre-strip template values feed the body render: body
-        // placeholders are the user-fillable scaffold.
-        for (key, value) in template_fm_for_body
-            .iter()
-            .chain(defaults.iter())
-            .chain(user_fields.iter())
-        {
-            body_ctx.insert(key.clone(), value.clone());
-        }
-        normalize_body(&template::render(&template_body, &body_ctx)?)
-    };
+    // One render seam for both storage routes: the template's rendered
+    // frontmatter, the mandatory-field values it and `--field` left to the
+    // defaults, and the body rendered with the same context. The register
+    // route persists only the body; this route persists all three.
+    let RenderedCreate {
+        template_frontmatter: template_fm,
+        defaults,
+        mut body,
+    } = render_create_content(
+        vault,
+        doc_type,
+        body_override,
+        &base_ctx,
+        schema_type,
+        &user_fields,
+        research_category.as_deref(),
+    )?;
 
     // Auto-managed `## History` (fixed at END, mirroring the issue
     // History convention `- <ts> <description>`): appended when the
@@ -653,10 +896,39 @@ pub fn create_doc_with_fields(
     } else {
         slug.as_str()
     };
-    let mut path = match &adr_number {
-        Some(number) => target_dir.join(format!("{number}-{file_stem}.md")),
-        None => target_dir.join(format!("{file_stem}.md")),
+    let fixed_name = destination
+        .as_ref()
+        .and_then(CreateDestination::fixed_file_name);
+    let mut path = match fixed_name {
+        // A `.md` destination names the file: the caller's spelling is
+        // kept, with no number prefix and no id fallback.
+        Some(name) => target_dir.join(name),
+        None => match &adr_number {
+            Some(number) => target_dir.join(format!("{number}-{file_stem}.md")),
+            None => target_dir.join(format!("{file_stem}.md")),
+        },
     };
+    // A named destination's file key is held from its first check to the
+    // write, on the resolved path, so two spellings of one destination
+    // serialise on one key. A derived name's key is taken once its name
+    // is final.
+    let _destination_lock = match (&resolved, fixed_name) {
+        (Some(_), Some(_)) => Some(crate::edit_batch::lock_target_path(vault, &path)?),
+        _ => None,
+    };
+    // A named file's existing leaf is the destination's state, never a
+    // reason to pick another name; a derived name refuses a symlink at
+    // the same place (the write would replace the link) and keeps the
+    // slug-collision fallback below.
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if fixed_name.is_some() || metadata.file_type().is_symlink() => {
+            refuse_occupied_create_path(vault, &path, &metadata)?;
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(DocError::Io(error));
+        }
+        _ => {}
+    }
     if path.exists() {
         // A slug collision with a DIFFERENT title must not be reported as a
         // duplicate (e.g. "hello world" vs "hello 中文 world"): fall back to
@@ -684,6 +956,10 @@ pub fn create_doc_with_fields(
             return Err(DocError::Exists(path));
         }
     }
+    let _derived_destination_lock = match (&resolved, fixed_name) {
+        (Some(_), None) => Some(crate::edit_batch::lock_target_path(vault, &path)?),
+        _ => None,
+    };
     // The render gate runs before the layout is scaffolded and before any
     // byte lands: a refused create leaves the vault untouched. The gate
     // is parseability PLUS the equality contract — on the create path the
@@ -703,7 +979,984 @@ pub fn create_doc_with_fields(
     // The post-write read-back is the round-trip assertion: the bytes on
     // disk parse back to the doc just rendered.
     let doc = Document::parse(&fs::read_to_string(&path)?)?;
-    Ok(Doc { path, doc })
+    let key = vault_key_from_absolute(vault, &path).ok_or_else(|| {
+        create_refusal(
+            vault,
+            &path,
+            format!(
+                "does not resolve inside the vault root {}",
+                vault.root.display()
+            ),
+        )
+    })?;
+    // The ambiguity report belongs to the candidate set, not to one route:
+    // a docs-tree create can share a stem exactly as a register entry can.
+    let (collision, collision_error) = create_collision_report(vault, &key);
+    Ok(CreatedDoc {
+        doc: Doc { path, doc },
+        route: ImportRoute::Frontmatter,
+        key,
+        declared_type: None,
+        collision,
+        collision_error,
+    })
+}
+
+/// A create-destination refusal: the message names the destination and the
+/// clause, because a create's error is printed without an input wrapper.
+fn create_refusal(vault: &Vault, path: &Path, reason: impl Into<String>) -> DocError {
+    let display = vault_relative_display(vault, path);
+    DocError::EntryPath {
+        path: display.clone(),
+        reason: format!("destination `{display}` {}", reason.into()),
+    }
+}
+
+/// The comparison form of a path that need not exist: the deepest
+/// existing ancestor canonicalised, the remaining components appended
+/// literally.
+fn resolved_form(path: &Path) -> PathBuf {
+    resolve_existing_prefix(path).unwrap_or_else(|| crate::vault::comparison_form(path))
+}
+
+/// The one destination form route selection, the checks, the locks and the
+/// write share: the caller's path with `.` components dropped, every
+/// existing ancestor canonicalised, and the route the resolved location
+/// selects.
+///
+/// Nothing downstream re-derives a spelling: a case-normalised, aliased or
+/// symlinked spelling that resolves elsewhere is refused at resolution, so
+/// the route, the key, the lock keys and the written path are one value.
+struct ResolvedDestination {
+    /// The absolute path the value names: the file, or the directory.
+    absolute: PathBuf,
+    /// The absolute directory the created file lands in.
+    directory: PathBuf,
+    /// The route the resolved location selects.
+    route: ImportRoute,
+    /// Whether the value named the file (false for a directory value).
+    named_file: bool,
+}
+
+impl ResolvedDestination {
+    /// Whether the caller named the file rather than the directory.
+    const fn named_file(&self) -> bool {
+        self.named_file
+    }
+
+    /// The file a directory destination would create under `name`.
+    fn file_path(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+}
+
+/// Resolve one destination: walk its existing directory components, then
+/// take the canonical form that route selection, the locks and the write
+/// all use.
+///
+/// Every existing component must be a real directory — never a symlink —
+/// and a component that does not exist must not be an ASCII-case variant of
+/// an existing entry, because a case-insensitive filesystem would resolve
+/// it there. The vault root is the canonical root; the leaf is literal.
+fn resolve_create_destination(
+    vault: &Vault,
+    destination: &CreateDestination,
+) -> Result<ResolvedDestination, DocError> {
+    let relative_dir = match destination {
+        CreateDestination::File(path) => path.parent().map_or_else(PathBuf::new, Path::to_path_buf),
+        CreateDestination::Directory(path) => path.clone(),
+    };
+    walk_create_destination_components(vault, destination, &relative_dir)?;
+    let canonical_root = fs::canonicalize(&vault.root)?;
+    let label = destination.absolute(vault);
+    let resolved_dir =
+        resolve_existing_prefix(&vault.root.join(&relative_dir)).ok_or_else(|| {
+            create_refusal(
+                vault,
+                &label,
+                format!(
+                    "does not resolve inside the vault root {}",
+                    vault.root.display()
+                ),
+            )
+        })?;
+    if !resolved_dir.starts_with(&canonical_root) {
+        return Err(create_refusal(
+            vault,
+            &label,
+            format!(
+                "resolves outside the vault root {} (`{}`)",
+                vault.root.display(),
+                resolved_dir.display()
+            ),
+        ));
+    }
+    let absolute = match destination {
+        CreateDestination::File(path) => {
+            let name = path.file_name().and_then(OsStr::to_str).ok_or_else(|| {
+                create_refusal(
+                    vault,
+                    &label,
+                    "names no file: a destination is one vault-root-relative path",
+                )
+            })?;
+            // The leaf is held to the same rule as a directory component: a
+            // name that differs only by ASCII case from an entry already in
+            // its directory names no new path, because a case-insensitive
+            // filesystem would resolve it there.
+            if fs::symlink_metadata(resolved_dir.join(name)).is_err()
+                && let Some(existing) = case_variant_entry(&resolved_dir, name)
+            {
+                return Err(create_refusal(
+                    vault,
+                    &label,
+                    format!(
+                        "differs only by ASCII case from the existing `{existing}`: a \
+                         case-insensitive filesystem would resolve it there, so it names no new \
+                         path"
+                    ),
+                ));
+            }
+            resolved_dir.join(name)
+        }
+        CreateDestination::Directory(_) => resolved_dir.clone(),
+    };
+    let route = create_destination_route(vault, &absolute, destination)?;
+    Ok(ResolvedDestination {
+        absolute,
+        directory: resolved_dir,
+        route,
+        named_file: destination.fixed_file_name().is_some(),
+    })
+}
+
+/// Walk every existing directory component of a destination below the
+/// vault root: each one must be real (`symlink_metadata`) and a directory.
+/// A missing component must not be an ASCII-case variant of an existing
+/// entry — a case-insensitive filesystem would resolve it there, so the
+/// create would land somewhere it did not name.
+fn walk_create_destination_components(
+    vault: &Vault,
+    destination: &CreateDestination,
+    relative_dir: &Path,
+) -> Result<(), DocError> {
+    let label = destination.absolute(vault);
+    let components: Vec<String> = relative_dir
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    let mut current = vault.root.clone();
+    for component in &components {
+        let exact = current.join(component);
+        match fs::symlink_metadata(&exact) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(create_refusal(
+                    vault,
+                    &label,
+                    format!(
+                        "has a symlinked component below the vault root (`{component}`): every \
+                         directory between the file and the root must be real"
+                    ),
+                ));
+            }
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(create_refusal(
+                    vault,
+                    &label,
+                    format!("has an ancestor that is not a directory (`{component}`)"),
+                ));
+            }
+            Ok(_) => current = exact,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(existing) = case_variant_entry(&current, component) {
+                    return Err(create_refusal(
+                        vault,
+                        &label,
+                        format!(
+                            "differs only by ASCII case from the existing `{existing}`: a \
+                             case-insensitive filesystem would resolve it there, so it names no \
+                             new path"
+                        ),
+                    ));
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(DocError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+/// The entry in `directory` whose name differs from `component` only by
+/// ASCII case, when one exists.
+fn case_variant_entry(directory: &Path, component: &str) -> Option<String> {
+    let entries = fs::read_dir(directory).ok()?;
+    entries.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        (name != component && name.eq_ignore_ascii_case(component)).then(|| name.to_string())
+    })
+}
+
+/// Refuse a hidden component inside the docs tree.
+///
+/// The content walk treats a dot-name as non-content — the one predicate
+/// the listing, the index and the graph share — so a document created under
+/// one would exist without being content, reachable only by typing its
+/// exact path, and an ADR placed there would sit outside the number ledger.
+/// The register route keeps its own rule: a hidden path outside the content
+/// roots is named explicitly, never walked, and may be registered.
+fn refuse_hidden_docs_component(
+    vault: &Vault,
+    destination: &CreateDestination,
+) -> Result<(), DocError> {
+    let hidden = destination
+        .relative()
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .find(|name| crate::walk::is_hidden_entry(Path::new(name)));
+    let Some(component) = hidden else {
+        return Ok(());
+    };
+    Err(create_refusal(
+        vault,
+        &destination.absolute(vault),
+        format!(
+            "names a hidden component (`{component}`) in the docs tree: the docs tree's \
+             content walk never lists a dot-name, so the document would be reachable only by \
+             its exact path — name a visible path, or create the file outside the docs tree \
+             and register it"
+        ),
+    ))
+}
+
+/// The route a resolved destination selects: the frontmatter route inside
+/// the docs tree, the register route outside both content roots, and a
+/// refusal for the issues tree, nask's storage set, or a path that
+/// resolves outside the vault root.
+///
+/// The same route vocabulary import reports: where the destination sits
+/// decides how the document is stored, and the caller never has to know
+/// which storage applies before naming the operation. The input is the
+/// resolved path, never the caller's spelling.
+fn create_destination_route(
+    vault: &Vault,
+    absolute: &Path,
+    destination: &CreateDestination,
+) -> Result<ImportRoute, DocError> {
+    let label = destination.absolute(vault);
+    let canonical_root = fs::canonicalize(&vault.root)?;
+    if !absolute.starts_with(&canonical_root) {
+        return Err(create_refusal(
+            vault,
+            &label,
+            format!(
+                "resolves outside the vault root {} (`{}`)",
+                vault.root.display(),
+                absolute.display()
+            ),
+        ));
+    }
+    if let Some(tree) = StorageTree::containing(vault, absolute) {
+        let component = tree.component(vault, absolute);
+        return Err(create_refusal(
+            vault,
+            &label,
+            format!(
+                "is inside nask's own storage (`{component}`): a storage path is never a document"
+            ),
+        ));
+    }
+    if absolute.starts_with(crate::vault::comparison_form(&vault.docs_dir())) {
+        refuse_hidden_docs_component(vault, destination)?;
+        return Ok(ImportRoute::Frontmatter);
+    }
+    if absolute.starts_with(crate::vault::comparison_form(&vault.issues_dir())) {
+        return Err(create_refusal(
+            vault,
+            &label,
+            "is inside the issues tree: an issue is an issue record, not a document created here"
+                .to_string(),
+        ));
+    }
+    Ok(ImportRoute::Register)
+}
+
+/// The vault-root-relative, `/`-separated key of an absolute path under
+/// the canonical vault root.
+fn vault_key_from_absolute(vault: &Vault, absolute: &Path) -> Option<String> {
+    let canonical_root = fs::canonicalize(&vault.root).ok()?;
+    let relative = absolute.strip_prefix(&canonical_root).ok()?;
+    let components: Vec<&str> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    if components.is_empty() {
+        None
+    } else {
+        Some(components.join("/"))
+    }
+}
+
+/// The `docs/research/<category>/` segment a destination directory names,
+/// when it lies under one — the category a research-note destination
+/// fixes.
+fn research_category_segment(vault: &Vault, directory: &Path) -> Option<String> {
+    let research = resolved_form(&vault.docs_dir().join("research"));
+    let directory = resolved_form(directory);
+    let relative = directory.strip_prefix(&research).ok()?;
+    match relative.components().next()? {
+        Component::Normal(name) => name.to_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Refuse a create whose destination's last component already exists: a
+/// symlink (a dangling one included — `exists` reports it absent, the link
+/// itself does not), a directory, or a file, which is the create path's
+/// own [`DocError::Exists`].
+fn refuse_occupied_create_path(
+    vault: &Vault,
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), DocError> {
+    if metadata.file_type().is_symlink() {
+        return Err(create_refusal(
+            vault,
+            path,
+            "is a symlink: a document is a regular file, never a link".to_string(),
+        ));
+    }
+    if metadata.file_type().is_dir() {
+        return Err(create_refusal(
+            vault,
+            path,
+            "names a directory, not a document".to_string(),
+        ));
+    }
+    if metadata.file_type().is_file() {
+        return Err(DocError::Exists(path.to_path_buf()));
+    }
+    Err(create_refusal(
+        vault,
+        path,
+        "is not a regular file".to_string(),
+    ))
+}
+
+/// One ADR the docs tree already carries: the numbers its file name and
+/// its frontmatter claim, and the title it records.
+struct AdrClaim {
+    /// The file that carries the claim.
+    path: PathBuf,
+    /// Every number the file claims — the name's and the frontmatter's,
+    /// which a hand-written mismatch can split.
+    numbers: Vec<u32>,
+    /// The title the frontmatter records, when it records one.
+    title: Option<String>,
+    /// The type the frontmatter declares, when it declares one.
+    declared_type: Option<String>,
+}
+
+impl AdrClaim {
+    /// Whether the claim belongs to an ADR rather than to another type's
+    /// document.
+    ///
+    /// The number ledger covers every file that claims a number, but the
+    /// duplicate-title rule is the ADR's own: a document of another type
+    /// reserves no title, and its title never refuses an ADR. A file with
+    /// no declared type that spells an ADR number in its name or
+    /// frontmatter still counts, so an untyped legacy ADR keeps the rule.
+    fn is_adr(&self) -> bool {
+        match self.declared_type.as_deref() {
+            Some(declared) => declared == "adr",
+            None => !self.numbers.is_empty(),
+        }
+    }
+}
+
+/// Every ADR claim under the docs root, in path order.
+///
+/// The docs tree is the whole scope, not one directory: a named destination
+/// may place an ADR anywhere the docs tree reaches, and a number claimed
+/// anywhere must advance the sequence, or the next derived create reuses
+/// it.
+fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
+    let mut claims: Vec<AdrClaim> = Vec::new();
+    for path in crate::walk::collect_markdown(vault, &vault.docs_dir())
+        .map_err(|error| DocError::Io(error.into_io()))?
+    {
+        let mut numbers: Vec<u32> = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(adr_number_from_file_name)
+            .and_then(|number| adr_number_value(&number))
+            .into_iter()
+            .collect();
+        let mut title = None;
+        let mut declared_type = None;
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Ok(document) = Document::parse(&text)
+            && let Some(frontmatter) = document.frontmatter.as_ref()
+        {
+            if let Some(number) = frontmatter
+                .get(Value::String("adr".to_string()))
+                .and_then(Value::as_str)
+                .and_then(adr_number_value)
+                && !numbers.contains(&number)
+            {
+                numbers.push(number);
+            }
+            title = frontmatter
+                .get(Value::String("title".to_string()))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            declared_type = frontmatter
+                .get(Value::String("type".to_string()))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+        numbers.sort_unstable();
+        claims.push(AdrClaim {
+            path,
+            numbers,
+            title,
+            declared_type,
+        });
+    }
+    claims.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(claims)
+}
+
+/// The next free ADR number and the ADR that already carries `title`, when
+/// one does.
+fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), DocError> {
+    let claims = adr_claims(vault)?;
+    let highest = claims
+        .iter()
+        .flat_map(|claim| claim.numbers.iter().copied())
+        .max()
+        .unwrap_or(0);
+    let collision = claims
+        .into_iter()
+        .find(|claim| claim.is_adr() && claim.title.as_deref() == Some(title))
+        .map(|claim| claim.path);
+    Ok((highest.saturating_add(1), collision))
+}
+
+/// The ADR that already claims `number`, by file name or frontmatter.
+fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, DocError> {
+    let Some(value) = adr_number_value(number) else {
+        return Ok(None);
+    };
+    Ok(adr_claims(vault)?
+        .into_iter()
+        .find(|claim| claim.numbers.contains(&value))
+        .map(|claim| claim.path))
+}
+
+/// The numeric value a canonical `ADR-NNNN` number spells.
+fn adr_number_value(number: &str) -> Option<u32> {
+    number
+        .strip_prefix("ADR-")
+        .and_then(|digits| digits.parse::<u32>().ok())
+}
+
+/// The ADR number a file name spells: `ADR-NNNN` with an optional
+/// `-<slug>` suffix and the `.md` extension. A name that spells none is
+/// `None`.
+fn adr_number_from_file_name(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".md")?;
+    let rest = stem.strip_prefix("ADR-")?;
+    let (digits, tail) = rest.split_at_checked(4)?;
+    if digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (tail.is_empty() || tail.starts_with('-'))
+    {
+        Some(format!("ADR-{digits}"))
+    } else {
+        None
+    }
+}
+
+/// The template-derived pieces of one create.
+struct RenderedCreate {
+    /// The template's rendered frontmatter with placeholder values dropped
+    /// — what a frontmatter-route create persists when `--field` and the
+    /// mandatory chain add nothing.
+    template_frontmatter: Mapping,
+    /// Values the mandatory-field chain supplied for fields the user and
+    /// the template left empty.
+    defaults: Mapping,
+    /// The rendered body, before the managed tail.
+    body: String,
+}
+
+/// Render one create's frontmatter defaults and body from the type's
+/// template with the create context — the ONE render seam both storage
+/// routes use.
+///
+/// The template's own frontmatter block is rendered with `base_ctx`,
+/// parsed as YAML, and its values feed the mandatory-field chain and the
+/// body context exactly as an in-tree create renders them; placeholder
+/// values are dropped from the persisted set and kept for the body
+/// scaffold. A body override replaces the body and skips template
+/// resolution. The caller decides what to persist: the frontmatter route
+/// persists the frontmatter, the defaults and the body; the register route
+/// persists the body alone.
+///
+/// # Errors
+///
+/// [`DocError::Schema`] when a mandatory field has no value anywhere,
+/// [`DocError::Template`] when the template cannot be resolved, rendered
+/// or parsed, and [`DocError::Config`] on a doc-sections read failure.
+fn render_create_content(
+    vault: &Vault,
+    doc_type: &str,
+    body_override: Option<&str>,
+    base_ctx: &Mapping,
+    schema_type: &crate::schema::DocType,
+    user_fields: &Mapping,
+    research_category: Option<&str>,
+) -> Result<RenderedCreate, DocError> {
+    // Resolve the template: its frontmatter block (rendered with the base
+    // context, then parsed as YAML) supplies default values for mandatory
+    // fields. A missing template is deferred so that a missing-mandatory
+    // error wins when no template could have supplied values anyway. For a
+    // custom-registered doc type the template is MANDATORY: a NotFound
+    // becomes a loud, actionable error naming the template to create (or
+    // the `--body-file` escape hatch); built-in types keep the plain
+    // template-not-found message.
+    let mut template_fm: Mapping = Mapping::new();
+    let mut template_body = String::new();
+    let mut template_error: Option<TemplateError> = None;
+    if body_override.is_none() {
+        match template::resolve_template(vault, doc_type) {
+            Ok(source) => {
+                let (fm_source, body_source) = match template::split_frontmatter(&source)? {
+                    Some((fm, body)) => (fm.to_string(), body.to_string()),
+                    None => (String::new(), source),
+                };
+                if !fm_source.trim().is_empty() {
+                    let rendered = template::render(&fm_source, base_ctx)?;
+                    template_fm = if rendered.trim().is_empty() {
+                        Mapping::new()
+                    } else {
+                        serde_yaml::from_str(&rendered)
+                            .map_err(TemplateError::InvalidFrontmatter)?
+                    };
+                }
+                template_body = body_source;
+            }
+            Err(TemplateError::NotFound(name))
+                if !crate::schema::builtin_schema()
+                    .doc_types
+                    .contains_key(doc_type) =>
+            {
+                template_error = Some(TemplateError::MissingTemplateForCustomType { name });
+            }
+            Err(error) => template_error = Some(error),
+        }
+    }
+    // Template placeholders are never persisted in the doc's frontmatter. A
+    // value the context substituted is real; anything still
+    // placeholder-shaped (angle-bracket tokens, pipe-separated choice lists)
+    // is dropped here — before the mandatory-field chain, so a mandatory
+    // field whose only default is a placeholder errors loudly instead of
+    // writing a non-conformant doc. User `--field` values are merged later
+    // and always persist (intent-respecting). The PRE-strip values stay in
+    // the body context: body placeholders are the user-fillable scaffold.
+    let template_fm_for_body = template_fm.clone();
+    strip_frontmatter_placeholders(&mut template_fm);
+
+    // Mandatory fields the user did not provide: `--field` values win (user
+    // intent beats the template), then template frontmatter, then built-in
+    // defaults, then a loud error listing everything that is still missing.
+    let mut defaults: Mapping = Mapping::new();
+    let mut missing: Vec<String> = Vec::new();
+    for (name, spec) in &schema_type.fields {
+        if spec.kind != FieldKind::Mandatory
+            || AUTO_FIELDS.contains(&name.as_str())
+            || name == "title"
+        {
+            continue;
+        }
+        let key = Value::String(name.clone());
+        if let Some(value) = user_fields.get(&key) {
+            defaults.insert(key, value.clone());
+        } else if let Some(value) = template_fm.get(&key) {
+            defaults.insert(key, value.clone());
+        } else if name == "category"
+            && let Some(category) = research_category
+        {
+            // The derived category (param or explicit field, defaulted to
+            // `projects`) is a real value — on the body-override route the
+            // template cannot supply it.
+            defaults.insert(key, string(category));
+        } else if let Some(value) = default_field_value(name) {
+            defaults.insert(key, Value::String(value.to_string()));
+        } else {
+            missing.push(name.clone());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(DocError::Schema(SchemaError::MissingMandatory(
+            missing.join(", "),
+        )));
+    }
+    if let Some(error) = template_error {
+        return Err(DocError::Template(error));
+    }
+
+    // Render the body with the full context: auto fields plus any template
+    // frontmatter values and `--field` values, so bodies can reference them
+    // too. The single leading newline the template's fence contributes is
+    // the serializer's, never the body's.
+    let body = if let Some(text) = body_override {
+        normalize_body(text.strip_prefix('\n').unwrap_or(text))
+    } else {
+        let mut body_ctx = base_ctx.clone();
+        for (key, value) in template_fm_for_body
+            .iter()
+            .chain(defaults.iter())
+            .chain(user_fields.iter())
+        {
+            body_ctx.insert(key.clone(), value.clone());
+        }
+        let rendered = template::render(&template_body, &body_ctx)?;
+        normalize_body(rendered.strip_prefix('\n').unwrap_or(&rendered))
+    };
+    Ok(RenderedCreate {
+        template_frontmatter: template_fm,
+        defaults,
+        body,
+    })
+}
+
+/// Refuse a register-route create whose effective manifest declares a
+/// mandatory field a frontmatter-free file cannot carry.
+///
+/// The derived set a registered file can satisfy is `{type, title}` plus
+/// the tool-maintained auto fields, which the register itself supplies. Any
+/// other mandatory field has no storage in such a file, so the create
+/// refuses before any byte lands, naming the field and both remedies.
+fn refuse_unrepresentable_fields(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    schema_type: &crate::schema::DocType,
+) -> Result<(), DocError> {
+    let mut fields: Vec<String> = schema_type
+        .fields
+        .iter()
+        .filter(|(name, spec)| {
+            spec.kind == FieldKind::Mandatory
+                && !AUTO_FIELDS.contains(&name.as_str())
+                && name.as_str() != "title"
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    fields.sort();
+    if fields.is_empty() {
+        return Ok(());
+    }
+    Err(create_refusal(
+        vault,
+        path,
+        format!(
+            "cannot carry the effective `{doc_type}` manifest's mandatory field(s) `{}`: a \
+             registered file has no frontmatter to store them — create the document in the docs \
+             tree, or choose a type whose only mandatory fields are its title",
+            fields.join("`, `")
+        ),
+    ))
+}
+
+/// The caller's create inputs, as the register route consumes them: the
+/// same values the in-tree path reads, gathered so the route signature
+/// names what it needs instead of listing nine positional arguments.
+struct RegisterCreate<'a> {
+    /// The doc type name the caller asked for.
+    doc_type: &'a str,
+    /// The document title.
+    title: &'a str,
+    /// A caller-supplied body, rendered instead of the type's template.
+    body_override: Option<&'a str>,
+    /// A research-note category, refused on this route.
+    category: Option<&'a str>,
+    /// Caller-supplied frontmatter fields, refused on this route.
+    fields: &'a [(String, serde_yaml::Value)],
+    /// The effective type manifest.
+    schema_type: &'a crate::schema::DocType,
+    /// Tool annotations for the section toggles.
+    annotations: &'a [crate::tool_filter::ToolAnnotation],
+}
+
+/// Create one document on the register route: the file first, the
+/// `managed_paths:` entry second.
+///
+/// The file is nask-authored, so the body is rendered from the type's
+/// template with the same context an in-tree create uses — minus the
+/// frontmatter block, which a repository front door does not carry. No id
+/// is minted: the register key is the document's identity. The order is
+/// the failure contract: a crash between the two writes leaves an
+/// unmanaged file, the pre-existing state of the world, and never a
+/// register entry naming a file that does not exist.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the register-route create reads as one ordered narrative (validate, render, write, register, report); splitting would scatter the ordering invariants"
+)]
+fn create_register_entry(
+    vault: &Vault,
+    request: &RegisterCreate<'_>,
+    resolved: &ResolvedDestination,
+) -> Result<CreatedDoc, DocError> {
+    let RegisterCreate {
+        doc_type,
+        title,
+        body_override,
+        category,
+        fields,
+        schema_type,
+        annotations,
+    } = *request;
+    if !fields.is_empty() {
+        return Err(create_refusal(
+            vault,
+            &resolved.absolute,
+            "carries no frontmatter, so it has nowhere to store a field — drop the fields, or \
+             create the document in the docs tree",
+        ));
+    }
+    if category.is_some() {
+        return Err(create_refusal(
+            vault,
+            &resolved.absolute,
+            "carries no frontmatter, so it has nowhere to store a category — drop the category, \
+             or create the document in the docs tree",
+        ));
+    }
+    let path = if resolved.named_file() {
+        // A named file: the destination is the file the caller named.
+        resolved.absolute.clone()
+    } else {
+        let slug = slugify(title);
+        if slug.is_empty() {
+            return Err(create_refusal(
+                vault,
+                &resolved.absolute,
+                "derives no file name from the title — name the file with a destination ending \
+                 in `.md`, or choose a title with ASCII letters or digits",
+            ));
+        }
+        resolved.file_path(&format!("{slug}.md"))
+    };
+    let key = vault_key_from_absolute(vault, &path).ok_or_else(|| {
+        create_refusal(
+            vault,
+            &resolved.absolute,
+            format!(
+                "does not resolve inside the vault root {}",
+                vault.root.display()
+            ),
+        )
+    })?;
+    // The destination-directory key first, then the one canonical
+    // destination file key, held through the checks, the write and the
+    // register patch. Two spellings of one destination share both keys.
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, &resolved.directory)?;
+    let _file_lock = crate::edit_batch::lock_target_path(vault, &path)?;
+    let text =
+        crate::config::read_text(vault).map_err(|error| DocError::Config(error.to_string()))?;
+    let register = crate::config::managed_paths_register(&text);
+    // A registered destination is the more specific state and is reported
+    // before the typing boundary: the caller's remedy is to unmanage it or
+    // choose another destination, which the boundary's remedies cannot fix.
+    if let Some(entry) = register.get(&key) {
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!(
+                "is already managed: the managed_paths register declares `{key}` as type `{}` — \
+                 choose another destination, or remove the entry first",
+                entry.declared_type
+            ),
+        ));
+    }
+    if let Some(existing) = register
+        .keys()
+        .find(|existing| existing.eq_ignore_ascii_case(&key))
+    {
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!(
+                "differs only by ASCII case from the registered key `{existing}`: two keys that \
+                 differ only by ASCII case cannot both be registered"
+            ),
+        ));
+    }
+    if doc_type != crate::config::REGISTER_RELEASE_TYPE {
+        return Err(DocError::RegisterType(create_raw_only_message(
+            &key, doc_type,
+        )));
+    }
+    // The effective manifest is the next question: only a type the route
+    // admits can have a body written, so a refusal here never points at a
+    // remedy the boundary has already ruled out.
+    refuse_unrepresentable_fields(vault, &resolved.absolute, doc_type, schema_type)?;
+    // The invariant the write surface shares with the read surface: a
+    // registered file is a regular file that does not exist yet.
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => refuse_occupied_create_path(vault, &path, &metadata)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(DocError::Io(error)),
+    }
+    if let Some(reason) = entry_gitignored_reason(vault, &key) {
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!(
+                "is gitignored ({reason}); the register is committed and the file is not — track \
+                 the file, or choose another destination"
+            ),
+        ));
+    }
+    let now = issue::now_rfc3339();
+    // A register entry mints no id, so the template's `{{ id }}` renders
+    // empty; the title, the stamp and the template's own frontmatter values
+    // are the create context it sees.
+    let base_ctx = template::ctx_for(title, "", &now);
+    let no_fields = Mapping::new();
+    let rendered = render_create_content(
+        vault,
+        doc_type,
+        body_override,
+        &base_ctx,
+        schema_type,
+        &no_fields,
+        None,
+    )?;
+    let mut body = rendered.body;
+    // The opt-in doc-format toggles reshape the body as content, exactly as
+    // an in-tree create renders them. The managed tail does not apply: a
+    // registered file's `## History`, `## Comments` and `## Related`
+    // headings are authored prose, so nothing is appended or folded.
+    let doc_sections = vault
+        .doc_sections_config()
+        .map_err(|error| DocError::Config(error.to_string()))?;
+    if doc_sections.numbering_enabled(doc_type) {
+        body = crate::heading::renumber_headings(&body);
+    }
+    if doc_sections.enabled(doc_type, crate::doc_sections::Section::Toc)
+        && let Some(with_toc) = crate::heading::insert_toc(&body)
+    {
+        body = with_toc;
+    }
+    if let Err(error) = Document::parse(&body) {
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!("would not read as a document ({error}) — the template's body is not writable"),
+        ));
+    }
+    // A frontmatter-free file is the whole document, so a block at byte 0 is
+    // a second identity the read surface reports as a finding: the write
+    // refuses what the read would flag. The check is position-aware — a
+    // `---` fence later in the body is authored content.
+    if let Some(first_key) = frontmatter_block_key_of_text(&body)? {
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!(
+                "carries a frontmatter block at byte 0 (`{first_key}`): two identities in one \
+                 file — remove the block from the body, or create the document in the docs tree"
+            ),
+        ));
+    }
+    // A registered file's sections are authored prose and nask never
+    // backfills them, so a required section that the body the create writes
+    // does not carry can never be satisfied in place. The diagnosis and the
+    // remedy name the source the body came from: the caller's own text when
+    // it supplied one, the type's template otherwise.
+    let missing = conformance::missing_required_sections(schema_type, &body);
+    if !missing.is_empty() {
+        let (source, remedy) = if body_override.is_some() {
+            (
+                "the body does not carry them",
+                "add the section(s) to the body, or create the document in the docs tree",
+            )
+        } else {
+            (
+                "the rendered template does not carry them",
+                "render the section(s) from the type's template, or create the document in the \
+                 docs tree",
+            )
+        };
+        return Err(create_refusal(
+            vault,
+            &path,
+            format!(
+                "cannot satisfy the effective `{doc_type}` manifest's required section(s) `{}`: \
+                 {source}, and a registered file's sections are only what the create writes — \
+                 {remedy}",
+                missing.join("`, `")
+            ),
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // The file first, the register entry second: a crash between them
+    // leaves an unmanaged file, never a stale entry.
+    crate::edit_batch::write_atomic(&path, &body)?;
+    crate::config_edit::set_managed_path(
+        vault,
+        &key,
+        crate::config::REGISTER_RELEASE_TYPE,
+        annotations,
+    )
+    .map_err(|error| DocError::RegisterIncomplete {
+        key: key.clone(),
+        reason: error.to_string(),
+    })?;
+    let (collision, collision_error) = create_collision_report(vault, &key);
+    let doc = Document::parse(&fs::read_to_string(&path)?)?;
+    Ok(CreatedDoc {
+        doc: Doc { path, doc },
+        route: ImportRoute::Register,
+        key,
+        declared_type: Some(crate::config::REGISTER_RELEASE_TYPE.to_string()),
+        collision,
+        collision_error,
+    })
+}
+
+/// The ambiguity a created document's stem creates, computed after the
+/// write so the created file is in its own candidate set. A report failure
+/// is stated, never rendered as a failed create.
+fn create_collision_report(vault: &Vault, key: &str) -> (Option<StemCollision>, Option<String>) {
+    match stem_collision(vault, key, false) {
+        Ok(collision) => (collision, None),
+        Err(error) => (None, Some(error.to_string())),
+    }
+}
+
+/// The in-place typing boundary as a create states it: the same boundary
+/// and remedies, plus the anchoring fact a create destination needs.
+fn create_raw_only_message(key: &str, requested: &str) -> String {
+    format!(
+        "{} (a destination is vault-root-relative: a docs-tree file is named `docs/…`)",
+        raw_only_message(key, requested, None)
+    )
 }
 
 impl From<crate::target::TargetError> for DocError {
@@ -3172,11 +4425,14 @@ pub fn import_register_entry(
 /// byte 0. An opener that never closes is the unterminated class: the file
 /// would not read as a document anywhere, and the caller refuses it.
 fn frontmatter_block_key(path: &Path) -> Result<Option<String>, DocError> {
-    let text = fs::read_to_string(path)?;
-    let (raw, _) = match crate::parse::split_frontmatter_raw(&text) {
-        Ok(split) => split,
-        Err(error) => return Err(DocError::Parse(error)),
-    };
+    Ok(frontmatter_block_key_of_text(&fs::read_to_string(path)?)?)
+}
+
+/// The first key of the frontmatter block at byte 0 of `text`, when it has
+/// one. The check is position-aware — a `---` block anywhere else is body
+/// content.
+fn frontmatter_block_key_of_text(text: &str) -> Result<Option<String>, ParseError> {
+    let (raw, _) = crate::parse::split_frontmatter_raw(text)?;
     Ok(raw.map(|block| {
         block
             .lines()
@@ -5279,50 +6535,6 @@ fn id_format_error(vault: &Vault, value: &Value) -> DocError {
 /// Scan `docs/adr/` for the next ADR number and for an existing ADR that
 /// already carries `title`.
 ///
-/// Numbering follows the bundled adr template's convention
-/// (`docs/adr/ADR-NNNN-kebab-case-title.md`): sequential, never reused,
-/// first ADR is 0001 — the next number is the max existing `ADR-NNNN-*`
-/// number + 1. Files that do not match `ADR-<4 digits>-*.md` are ignored,
-/// so an index README can live next to the ADRs. Returns
-/// `(next_number, collision)` where `collision` is the path of an existing
-/// ADR doc with the same title, if any.
-fn adr_sequence(vault: &Vault, title: &str) -> Result<(u32, Option<PathBuf>), DocError> {
-    let dir = vault.docs_dir().join("adr");
-    let mut max: u32 = 0;
-    let mut collision: Option<PathBuf> = None;
-    if dir.is_dir() {
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|ext| ext != "md") {
-                continue;
-            }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                && let Some(rest) = name.strip_prefix("ADR-")
-                && let Some((digits, _)) = rest.split_once('-')
-                && digits.len() == 4
-                && let Ok(num) = digits.parse::<u32>()
-            {
-                max = max.max(num);
-            }
-            if collision.is_none()
-                && let Ok(text) = fs::read_to_string(&path)
-                && let Ok(doc) = Document::parse(&text)
-            {
-                let same = doc
-                    .frontmatter
-                    .as_ref()
-                    .and_then(|fm| fm.get(Value::String("title".to_string())))
-                    .and_then(Value::as_str)
-                    .is_some_and(|existing| existing == title);
-                if same {
-                    collision = Some(path);
-                }
-            }
-        }
-    }
-    Ok((max + 1, collision))
-}
-
 /// Slugify a title: lowercase ASCII alphanumerics, everything else a
 /// dash, consecutive dashes collapsed, leading/trailing dashes trimmed,
 /// and a stem that folds to a Windows-reserved device name guarded with
@@ -6473,5 +7685,36 @@ mod listing_paths_tests {
             "a stale key joins no enumeration: {listing:?}"
         );
         fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[cfg(test)]
+mod create_message_tests {
+    use super::parse_create_destination;
+
+    /// A refusal prints one running line: a broken string continuation
+    /// must never leave a run of spaces in text a user reads.
+    #[test]
+    fn every_destination_refusal_prints_one_running_line() {
+        for input in [
+            "",
+            "notes\\K.md",
+            "notes/K\u{0}.md",
+            "C:K.md",
+            "notes /K.md",
+            "notes./K.md",
+            "/abs/K.md",
+            "../K.md",
+            "notes/K",
+        ] {
+            let Err(error) = parse_create_destination(input) else {
+                panic!("{input:?} names no destination this vault can hold");
+            };
+            let message = error.to_string();
+            assert!(
+                !message.contains("  "),
+                "{input:?} must print one running line: {message:?}"
+            );
+        }
     }
 }

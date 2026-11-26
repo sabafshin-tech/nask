@@ -404,6 +404,54 @@ async fn doc_create_is_byte_identical_across_transports() {
 }
 
 #[tokio::test]
+async fn doc_create_path_is_byte_identical_across_transports() {
+    let pair = Pair::new("doc-create-path");
+
+    run_cli(
+        &pair.cli_vault,
+        &[
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Agent guide",
+            "--path",
+            "AGENTS.md",
+        ],
+        None,
+    );
+
+    let (server_handle, client) = spawn(Vault::discover(&pair.mcp_vault).expect("discover")).await;
+    call_ok(
+        "doc_create_path",
+        &client,
+        "doc_create",
+        json!({"doc_type": "raw", "title": "Agent guide", "path": "AGENTS.md"}),
+    )
+    .await
+    .expect("mcp doc_create");
+    teardown(server_handle, client).await;
+
+    assert_trees_equivalent(&pair, "doc_create path");
+
+    // The destination and the register record sit outside the content
+    // trees, so the tree comparison never sees them.
+    let cli_file = fs::read_to_string(pair.cli_vault.join("AGENTS.md")).expect("cli destination");
+    let mcp_file = fs::read_to_string(pair.mcp_vault.join("AGENTS.md")).expect("mcp destination");
+    assert_eq!(cli_file, mcp_file, "the registered file is byte-identical");
+
+    let cli_config =
+        fs::read_to_string(pair.cli_vault.join(".nask/nask.yaml")).expect("cli config");
+    let mcp_config =
+        fs::read_to_string(pair.mcp_vault.join(".nask/nask.yaml")).expect("mcp config");
+    assert_eq!(
+        cli_config, mcp_config,
+        "the register record is byte-identical"
+    );
+}
+
+#[tokio::test]
 async fn issue_create_is_byte_identical_across_transports() {
     let pair = Pair::new("issue-create");
 

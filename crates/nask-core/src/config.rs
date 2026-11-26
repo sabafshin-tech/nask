@@ -2112,7 +2112,7 @@ pub fn registered_declared_type(vault: &Vault, path: &Path) -> Option<String> {
     reason = "the key rule names `.md` exactly: `README.MD` is refused, so a \
               case-insensitive extension match would admit a key the shape rule rejects"
 )]
-fn is_register_key(key: &str) -> bool {
+pub(crate) fn is_register_key(key: &str) -> bool {
     let drive_prefix = key.split('/').next().is_some_and(|first| {
         first.len() == 2 && first.ends_with(':') && first.as_bytes()[0].is_ascii_alphabetic()
     });

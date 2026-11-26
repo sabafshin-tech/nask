@@ -139,6 +139,36 @@ pub struct DocListResult {
     pub errors: Vec<DocListError>,
 }
 
+/// Result of `doc_create`.
+///
+/// The summary is flattened, so the payload stays a superset of the
+/// listing row: the create result is the doc summary plus the route its
+/// destination selected and the ambiguity a created entry reports.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct DocCreateResult {
+    /// The created doc's summary (id, path, type, title, warnings).
+    #[serde(flatten)]
+    pub doc: DocSummary,
+    /// How the document is stored: `frontmatter` inside the docs tree,
+    /// `register` outside the content roots.
+    pub route: String,
+    /// The vault-root-relative key of the created file, on both routes: a
+    /// register key outside the content roots, a docs-tree path inside
+    /// them. The create always writes a file, so the key is always present.
+    pub key: String,
+    /// The ambiguity the created stem took on: every candidate the bare
+    /// spelling now reaches, the consequence, the class each candidate
+    /// belongs to, and the spelling that names each one. Reported on both
+    /// routes; omitted when the stem is unique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<DocStemCollision>,
+    /// Why the collision report could not be computed, when it could not.
+    /// The create is complete either way; the report is an adjunct to a
+    /// write that has already happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_error: Option<String>,
+}
+
 /// One per-file result of `doc_import`. Paths are independent: a
 /// failing file carries `outcome: "error"` and the other paths still
 /// convert.
