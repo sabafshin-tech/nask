@@ -19842,8 +19842,10 @@ fn doc_rename_prints_verification_report() {
         "report shows the link verification: {stdout}"
     );
     assert!(
-        stdout.contains("lint: 0 new findings"),
-        "report shows the lint verification: {stdout}"
+        stdout
+            .lines()
+            .any(|line| line == "markdown lint: 0 new findings"),
+        "report shows the lint verification under its markdown lint label: {stdout}"
     );
     assert!(
         stdout.contains("version: sha256:"),
