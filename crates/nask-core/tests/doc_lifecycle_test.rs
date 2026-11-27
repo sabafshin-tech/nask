@@ -4139,6 +4139,343 @@ fn write_span_referencing_doc(
     path
 }
 
+/// Rename `docs/span-target.md` to `span-target2` and return the report the
+/// CLI and MCP transports build, over the plan's own account.
+fn span_target_report(vault: &Vault) -> nask_core::graph::RenameReport {
+    let target = vault.root.join("docs/span-target.md");
+    let pre_text = doc::read_doc(vault, &target.display().to_string())
+        .unwrap()
+        .doc
+        .to_markdown();
+    let outcome = doc::doc_rename_checked_reporting(
+        vault,
+        "docs/span-target.md",
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("the move must land");
+    nask_core::graph::rename_report(
+        vault,
+        &target,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+        },
+        &pre_text,
+    )
+}
+
+/// A marker-complete docs-tree doc whose managed `## Comments` span carries
+/// `reference` verbatim.
+fn write_comments_span_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    reference: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: Comments Span\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# Comments Span\n\n## Summary\n\ns\n\n\
+             ## Context\n\nc\n\n## Details\n\nd\n\n{section}"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn an_id_reference_inside_a_masked_comment_span_is_preserved() {
+    // The class decides before the span: an id-spelled reference needs no
+    // rewrite, so a managed span cannot turn it into a stale reference.
+    // The graph masks the span, so such a link is neither planned nor
+    // counted — 0/0 with every byte intact.
+    let vault = init_vault("id-in-masked-span");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let linker = write_comments_span_doc(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl001",
+        "See [[NASK-spn001]] here.",
+    );
+    let before = fs::read(&linker).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id in a masked span is neither resolved nor unresolved: {report:?}"
+    );
+    assert!(report.all_resolved, "the move is clean: {report:?}");
+    assert_eq!(
+        fs::read(&linker).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    let moved = doc::read_doc(&vault, "NASK-spn001").expect("the id resolves after the move");
+    assert_eq!(
+        moved.path,
+        vault.docs_dir().join("span-target2.md"),
+        "the id is the durable address"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_id_reference_inside_an_authored_comments_section_is_preserved() {
+    // A registered file owns no managed span, so its `## Comments` is
+    // ordinary content and its links are graph edges. The id class still
+    // decides: the reference is preserved, not rewritten.
+    let vault = init_vault("id-in-authored-comments");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n## Comments\n\nSee [[NASK-spn001]] here.\n",
+    )
+    .unwrap();
+    let before = fs::read(&agents).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id in authored comments is preserved: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_eq!(
+        fs::read(&agents).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_registered_files_authored_comments_reference_is_rewritten_while_a_managed_span_is_not() {
+    // The same rule from the other side: a relocatable reference in a
+    // registered file's authored `## Comments` IS rewritten (its span is
+    // unowned), while a docs-tree doc's managed span keeps the old
+    // spelling and is reported unresolved.
+    let vault = init_vault("register-authored-comments");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n## Comments\n\nSee [[docs/span-target]] here.\n",
+    )
+    .unwrap();
+    let managed = write_comments_span_doc(
+        &vault,
+        "docs/span-linker.md",
+        "NASK-spl001",
+        "See [[span-target]] here.",
+    );
+
+    let report = span_target_report(&vault);
+
+    let agents_text = fs::read_to_string(&agents).unwrap();
+    assert!(
+        agents_text.contains("[[docs/span-target2]]"),
+        "the registered file's authored comment is rewritten: {agents_text}"
+    );
+    assert!(
+        fs::read_to_string(&managed)
+            .unwrap()
+            .contains("[[span-target]]"),
+        "the docs-tree managed span is never rewritten"
+    );
+    assert_eq!(
+        report.files_resolved, 1,
+        "the registered file resolves: {report:?}"
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the managed span is reported: {report:?}"
+    );
+    assert!(
+        !report.all_resolved,
+        "a stale protected reference fails the report"
+    );
+    assert_eq!(report.unresolved, vec!["docs/span-linker.md".to_string()]);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A live issue whose Description carries `body` and whose managed comment
+/// thread carries `comment`.
+fn write_issue_with_comment(
+    vault: &Vault,
+    title: &str,
+    body: Option<&str>,
+    comment: Option<&str>,
+) -> std::path::PathBuf {
+    let mut issue = nask_core::issue::create_issue(vault, title, body).unwrap();
+    if let Some(comment) = comment {
+        issue
+            .add_comment(comment, "alice", "2026-10-12T20:13:32Z", None)
+            .unwrap();
+    }
+    nask_core::issue::write_issue(vault, &issue).unwrap()
+}
+
+#[test]
+fn an_issue_comment_reference_is_seen_and_reported_unresolved() {
+    // The issue writer replaces the Description body alone, so a reference
+    // in the managed comment thread can never be rewritten. The probe must
+    // still SEE it: the report names the issue and the move fails its own
+    // link check, with the comment left byte-identical.
+    let vault = init_vault("issue-comment-only");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let issue_path = write_issue_with_comment(
+        &vault,
+        "Comment linker",
+        None,
+        Some("See [[span-target]] in the thread."),
+    );
+    let before = fs::read(&issue_path).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 1),
+        "the issue comment is one unresolved file: {report:?}"
+    );
+    assert!(!report.all_resolved, "the move fails its link check");
+    assert_eq!(report.unresolved.len(), 1);
+    assert!(
+        report.unresolved[0].starts_with("issues/"),
+        "the unresolved file is the issue: {report:?}"
+    );
+    assert_eq!(
+        fs::read(&issue_path).unwrap(),
+        before,
+        "the comment is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_mixed_issue_reports_one_resolved_and_one_unresolved() {
+    // The non-exclusive account: the issue's Description reference is
+    // rewritten (resolved) and its comment reference is protected
+    // (unresolved) — the same file is in both lists.
+    let vault = init_vault("issue-mixed");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    write_issue_with_comment(
+        &vault,
+        "Mixed linker",
+        Some("See [[span-target]] in the description."),
+        Some("See [[span-target]] in the thread."),
+    );
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (1, 1),
+        "one file, both lists: {report:?}"
+    );
+    assert!(!report.all_resolved);
+    assert!(
+        report.unresolved[0].starts_with("issues/"),
+        "the mixed issue is named once: {report:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_id_spelled_issue_comment_is_not_reported() {
+    // The id class decides before the span: a comment naming the document
+    // by id needs no rewrite, so it is neither planned nor unresolved.
+    let vault = init_vault("issue-id-comment");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let issue_path = write_issue_with_comment(
+        &vault,
+        "Id commenter",
+        None,
+        Some("See [[NASK-spn001]] in the thread."),
+    );
+    let before = fs::read(&issue_path).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id comment is in neither list: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_eq!(fs::read(&issue_path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn a_preserved_reference_decides_the_class_over_a_comment_span_one() {
     // One file, two references: an id-spelled one the move keeps, and one

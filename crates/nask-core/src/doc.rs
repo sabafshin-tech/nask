@@ -520,8 +520,9 @@ fn inbound_batch_error(
     match error {
         // A write-phase failure that committed nothing is an ordinary
         // error: no observed write, no partial marker.
-        InboundBatchError::Preflight(cause)
-        | InboundBatchError::Partial { written: 0, cause } => cause,
+        InboundBatchError::Preflight(cause) | InboundBatchError::Partial { written: 0, cause } => {
+            cause
+        }
         InboundBatchError::Partial { written, cause } => partial_move_error(
             vault,
             from,
@@ -6194,6 +6195,10 @@ fn plan_inbound_rewrites(
 /// [`plan_inbound_rewrites`] with a hook run after the graph scan and
 /// before the first file is read — the seam a test uses to relocate a file
 /// between the two, which is the state a concurrent move produces.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear plan: scan, classify, rewrite, probe the masked spans"
+)]
 fn plan_inbound_rewrites_with(
     vault: &Vault,
     old_rel: &str,
@@ -6204,10 +6209,6 @@ fn plan_inbound_rewrites_with(
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
     let reported = graph.inbound_files(old_rel);
     let reported_len = reported.len();
-    // The graph masks a managed `## Comments` span, so a reference inside
-    // one never appears in `inbound_files`. The probe below needs the
-    // reported set after the classification loop consumes it.
-    let reported_paths: std::collections::BTreeSet<String> = reported.iter().cloned().collect();
     after_scan();
     let mut classification: Vec<(String, InboundClass)> = Vec::with_capacity(reported.len());
     let mut rewrites: InboundPlan = Vec::new();
@@ -6253,7 +6254,21 @@ fn plan_inbound_rewrites_with(
         // when the rewrite must be written back whole: the doc writer would
         // recompute auto fields, fold the tail and append a managed History
         // entry, injecting managed blocks into a file nask does not own.
-        let inbound = read_inbound_source(vault, &source_os, resolved.as_ref().ok(), span)?;
+        let inbound = match read_inbound_source(vault, &source_os, resolved.as_ref().ok(), span) {
+            Ok(inbound) => inbound,
+            // A planned inbound file that vanished between the planning
+            // read and this one is the completeness failure, not a parse
+            // error: name it as the vanished file it is.
+            Err(_vanished) if !source_os.is_file() => {
+                return Err(DocError::InboundIncomplete {
+                    path: source_rel,
+                    moved: old_rel.to_string(),
+                    class: InboundClass::Vanished,
+                    problem: "vanished before its rewrite could be planned",
+                });
+            }
+            Err(cause) => return Err(cause),
+        };
         let rewritten = rewrite_inbound_links(
             &inbound.body,
             &source_rel,
@@ -6316,8 +6331,7 @@ fn plan_inbound_rewrites_with(
         let after = graph.relocated(old_rel, new_rel);
         verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
     }
-    let protected_probe =
-        probe_protected_references(vault, &graph, old_rel, new_rel, &reported_paths);
+    let protected_probe = probe_protected_references(vault, &graph, old_rel, new_rel);
     Ok(MovePlan {
         classification,
         rewrites,
@@ -6339,13 +6353,14 @@ fn probe_protected_references(
     graph: &crate::graph::Graph,
     old_rel: &str,
     new_rel: &str,
-    reported_paths: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
     let mut protected: Vec<String> = Vec::new();
+    // Every live node, reported or not: a file can carry a rewritten
+    // reference AND a verbatim one inside its managed span, and the
+    // account is per file, non-exclusive — such a file is resolved and
+    // unresolved at once. Skipping the reported set would hide exactly
+    // that case.
     for node in graph.nodes() {
-        if reported_paths.contains(node.path.as_str()) {
-            continue;
-        }
         let source_os = vault
             .root
             .join(node.path.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -6359,18 +6374,25 @@ fn probe_protected_references(
         if span == SpanOwnership::Unowned {
             continue;
         }
-        let Ok(inbound) = read_inbound_source(vault, &source_os, Some(&target), span) else {
-            continue;
+        // A live issue's managed `## Comments` span is masked out of the
+        // graph — its comment content is never a graph edge — and the issue
+        // writer replaces the Description body alone, so a comment
+        // reference can never be rewritten. Probing `issue.body` would
+        // therefore never see it; the span is what makes such a reference
+        // protected, so the probe reads the issue's whole file.
+        let body = if target.kind() == crate::target::TargetKind::LiveIssue {
+            match fs::read_to_string(target.path()) {
+                Ok(text) => text,
+                Err(_) => continue,
+            }
+        } else {
+            let Ok(inbound) = read_inbound_source(vault, &source_os, Some(&target), span) else {
+                continue;
+            };
+            inbound.body
         };
-        let probe = rewrite_inbound_links(
-            &inbound.body,
-            &node.path,
-            &node.path,
-            old_rel,
-            new_rel,
-            graph,
-            span,
-        );
+        let probe =
+            rewrite_inbound_links(&body, &node.path, &node.path, old_rel, new_rel, graph, span);
         if probe.protected > 0 {
             protected.push(node.path.clone());
         }
@@ -6820,12 +6842,17 @@ fn rewrite_inbound_links(
         if resolved != old_path {
             continue;
         }
-        if in_comments_span(wiki_span, link.start, link.end) {
-            protected += 1;
-            continue;
-        }
+        // The address class decides BEFORE the span does: an id-spelled
+        // target needs no rewrite at all — its id is the document's durable
+        // address across the move — so a managed `## Comments` span cannot
+        // make it a stale reference. Only a reference the move would
+        // otherwise relocate is protected by the span.
         if class == crate::graph::TargetClass::Id {
             preserved += 1;
+            continue;
+        }
+        if in_comments_span(wiki_span, link.start, link.end) {
+            protected += 1;
             continue;
         }
         // Locate the target span inside `[[..]]` by scanning for `|`
