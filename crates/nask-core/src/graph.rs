@@ -1855,17 +1855,19 @@ impl<'a> RenameCoverage<'a> {
     }
 }
 
-/// Build the post-rename verification report. Call AFTER
-/// [`crate::doc::doc_rename_checked_reporting`] succeeds: `from`/`to` are
-/// the pre/post paths, `coverage` is the transaction's own account of what
-/// it rewrote and what it deliberately left as written (the plan's
-/// protected class), taken from the transaction itself rather than from a
-/// second graph snapshot, and `pre_text` is the renamed doc's text BEFORE
-/// the move (the caller captures it when it reads the doc to resolve
+/// Build the post-move verification report. Both moves route through it —
+/// the rename ([`crate::doc::doc_rename_checked_reporting`]) and the
+/// category relocation (the element pipeline's `category_set`). Call
+/// AFTER the move seam returns: `from`/`to` are the pre/post paths,
+/// `coverage` is the transaction's own account of what it rewrote and
+/// what it deliberately left as written (the plan's protected class),
+/// taken from the transaction itself rather than from a second graph
+/// snapshot, and `pre_text` is the moved document's text BEFORE the move
+/// (the caller captures it when it reads the doc to resolve
 /// `from`/validate the version) — the lint figure is its true-delta
 /// baseline.
 ///
-/// The renamed document is never counted as its own rewritten inbound
+/// The moved document is never counted as its own rewritten inbound
 /// file, in either spelling: a self-linking document is part of the plan's
 /// covered set, and the pre-commit coverage check is where that entry is
 /// proven. A skipped (protected) path IS counted among the unresolved
@@ -1875,13 +1877,10 @@ impl<'a> RenameCoverage<'a> {
 /// The link check uses a FRESH graph (never the cache — post-mutation
 /// state). Archived nodes' links are frozen records and are never
 /// part of the rewritten set, so unresolved links of archived records
-/// do not fail the report (a rename cannot repair history).
+/// do not fail the report (a move cannot repair history).
 ///
-/// # Errors
-///
-/// [`GraphError::Io`] when the renamed doc cannot be read or the vault
-/// scan fails; [`GraphError::NotUtf8`] naming a non-UTF-8 file;
-/// [`GraphError::Archive`] when the archive records cannot be read.
+/// The report is total: a step that cannot complete degrades it through
+/// `verification_incomplete` instead of failing a move that committed.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -2054,11 +2053,26 @@ pub fn rename_report(
 /// document's post-rename path.
 #[must_use]
 pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
+    verification_notice("rename", to, report)
+}
+
+/// [`rename_verification_notice`] for a category relocation: the same
+/// contract and the same account, with the move named as what the caller
+/// ran.
+#[must_use]
+pub fn move_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
+    verification_notice("move", to, report)
+}
+
+/// The post-commit notice for a report that failed its link check, or
+/// `None` when every planned inbound file resolves. `verb` names the move
+/// the caller ran.
+fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<String> {
     if report.all_resolved {
         return None;
     }
     Some(format!(
-        "the rename committed: the document is at {}; these inbound files still reference its \
+        "the {verb} committed: the document is at {}; these inbound files still reference its \
          previous path: {}",
         to.display(),
         report.unresolved.join(", ")

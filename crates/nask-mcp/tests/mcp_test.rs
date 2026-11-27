@@ -3300,6 +3300,202 @@ async fn edit_category_set_rewrites_a_self_reference_and_lands() -> anyhow::Resu
     Ok(())
 }
 
+/// A docs-tree doc whose managed `## Comments` span carries `reference`
+/// verbatim — the shape whose link the move may never rewrite.
+fn write_comment_span_linker(vault: &Vault, rel: &str, id: &str, reference: &str) {
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .expect("build the comment section")
+    .text;
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+    fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: Comment Span\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# Comment Span\n\n## Summary\n\ns\n\n{section}"
+        ),
+    )
+    .expect("write the linker");
+}
+
+#[tokio::test]
+async fn edit_category_set_reports_the_reference_states_non_exclusively() -> anyhow::Result<()> {
+    // The category move carries the same non-exclusive account the rename
+    // does, on the same wire object: `structuredContent.verification`.
+    // Table-driven over the reachable states; a failed link check is an
+    // `isError` result carrying the payload, never the `applied:false`
+    // envelope.
+    let rows = [
+        ("protected-only", 0usize, 1usize),
+        ("mixed doc", 1, 1),
+        ("id-only", 0, 0),
+    ];
+    for (name, resolved, unresolved) in rows {
+        let vault = Vault::init(
+            &temp_vault(&format!("category-report-{}", name.replace(' ', "-"))),
+            "TEST",
+        )?;
+        let note = doc::create_doc_with(
+            &vault,
+            "research-note",
+            "Span Target",
+            None,
+            Some("tooling"),
+        )?;
+        let note_id = note.field_str("id").expect("the note carries an id");
+        let span_linker = vault.root.join("docs/span-only-linker.md");
+        let span_before = match name {
+            "protected-only" => {
+                write_comment_span_linker(
+                    &vault,
+                    "docs/span-only-linker.md",
+                    "TEST-mcp001",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                Some(fs::read(&span_linker)?)
+            }
+            "mixed doc" => {
+                doc::create_doc_with(
+                    &vault,
+                    "doc",
+                    "Planned Linker",
+                    Some(
+                        "# Planned Linker\n\n- [Span Target](docs/research/tooling/span-target.md)\n",
+                    ),
+                    None::<&str>,
+                )?;
+                write_comment_span_linker(
+                    &vault,
+                    "docs/span-only-linker.md",
+                    "TEST-mcp002",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                Some(fs::read(&span_linker)?)
+            }
+            _ => {
+                doc::create_doc_with(
+                    &vault,
+                    "doc",
+                    "Id Linker",
+                    Some(&format!("# Id Linker\n\n- [[{note_id}]]\n")),
+                    None::<&str>,
+                )?;
+                None
+            }
+        };
+
+        let (server_handle, client) = spawn_server(vault.clone()).await;
+        let version = read_version(&client, &note_id).await?;
+        let set = call_edit_elements(
+            &client,
+            &note_id,
+            &version,
+            json!([{"op": "category_set", "category": "projects"}]),
+            false,
+        )
+        .await?;
+
+        assert_eq!(
+            set.is_error,
+            Some(unresolved > 0),
+            "{name}: a failed link check is an error result: {}",
+            first_text(&set)
+        );
+        let payload = set
+            .structured_content
+            .as_ref()
+            .expect("the move carries its payload");
+        assert!(
+            payload.get("elements").is_some() && payload.get("version").is_some(),
+            "{name}: the unified result fields keep their shape: {payload}"
+        );
+        let report = payload
+            .get("verification")
+            .unwrap_or_else(|| panic!("{name}: the move carries its report: {payload}"));
+        assert_eq!(
+            report["files_resolved"],
+            json!(resolved),
+            "{name}: {report}"
+        );
+        assert_eq!(
+            report["files_unresolved"],
+            json!(unresolved),
+            "{name}: {report}"
+        );
+        let incomplete = report.get("verification_incomplete").is_some();
+        assert_eq!(
+            report["all_resolved"],
+            json!(unresolved == 0 && !incomplete),
+            "{name}: all_resolved mirrors the account: {report}"
+        );
+        // The wire object is the report itself — the same shape the rename
+        // surface returns, never a bespoke summary.
+        let keys: std::collections::BTreeSet<&str> = report
+            .as_object()
+            .expect("the report is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for key in [
+            "changed",
+            "touched",
+            "reparse_ok",
+            "new_lint_findings",
+            "files_resolved",
+            "files_unresolved",
+            "unresolved",
+            "all_resolved",
+            "protected_touched",
+            "history_appended",
+        ] {
+            assert!(
+                keys.contains(key),
+                "{name}: the report carries {key}: {report}"
+            );
+        }
+        if let Some(before) = span_before {
+            assert_eq!(
+                fs::read(&span_linker)?,
+                before,
+                "{name}: the managed span stays byte-identical"
+            );
+            assert!(
+                report["unresolved"]
+                    .as_array()
+                    .is_some_and(|files| files.contains(&json!("docs/span-only-linker.md"))),
+                "{name}: the report names the protected file: {report}"
+            );
+            assert!(
+                first_text(&set).contains("the move committed")
+                    && first_text(&set).contains("docs/span-only-linker.md"),
+                "{name}: the notice states the committed move and names the file: {}",
+                first_text(&set)
+            );
+        } else {
+            assert_eq!(
+                report["unresolved"],
+                json!([]),
+                "{name}: an id reference appears in neither list: {report}"
+            );
+        }
+        assert!(
+            vault
+                .docs_dir()
+                .join("research/projects/span-target.md")
+                .is_file(),
+            "{name}: the move landed"
+        );
+        teardown(server_handle, client).await;
+    }
+    Ok(())
+}
+
 /// Break one planned inbound file the moment the rename's destination
 /// appears: the post-move report then sees a committed rename whose
 /// planned file no longer resolves — the contract violation the notice

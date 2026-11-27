@@ -2964,6 +2964,19 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         &pre_text,
     );
     println!("renamed -> {}", new_path.display());
+    print_move_report(&report, &new_version);
+    // A failed link check here is a contract violation, not a partial
+    // rename: the plan proved its coverage and destinations before the
+    // move committed. The notice says so and names what to look at.
+    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
+        anyhow::bail!("{notice}");
+    }
+    Ok(())
+}
+
+/// Print the verification report of a move — the same lines for the rename
+/// and the category relocation, so the two surfaces cannot drift.
+fn print_move_report(report: &nask_core::graph::RenameReport, version: &str) {
     // Verification report: the agent always sees that the bookkeeping
     // edit "compiled".
     println!(
@@ -2984,18 +2997,11 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         "files: {} resolved, {} unresolved",
         report.files_resolved, report.files_unresolved
     );
-    println!("version: {new_version}");
+    println!("version: {version}");
     if let Some(reason) = &report.verification_incomplete {
         println!("verification: incomplete");
         println!("verification detail: {reason}");
     }
-    // A failed link check here is a contract violation, not a partial
-    // rename: the plan proved its coverage and destinations before the
-    // move committed. The notice says so and names what to look at.
-    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
-        anyhow::bail!("{notice}");
-    }
-    Ok(())
 }
 
 /// Print the machine-readable half of a partial move on stdout: both
@@ -3057,6 +3063,17 @@ fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
             let outcome = element_edit(&vault, &id, &expect_version, &[op])?;
             for line in &outcome.result.elements[0].details {
                 println!("{line}");
+            }
+            // The move reports the same account the rename does: the
+            // transaction's touched files, parse/lint state, and the
+            // inbound files that still name its previous path.
+            if let Some(report) = &outcome.verification {
+                print_move_report(report, &outcome.result.version);
+                if let Some(notice) =
+                    nask_core::graph::move_verification_notice(&outcome.path, report)
+                {
+                    anyhow::bail!("{notice}");
+                }
             }
             Ok(())
         }

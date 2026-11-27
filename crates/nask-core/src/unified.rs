@@ -3088,6 +3088,11 @@ pub struct ElementEditOutcome {
     pub result: UnifiedEditResult,
     /// The doc's canonical path after any category move.
     pub path: std::path::PathBuf,
+    /// The category move's verification report: the same account the
+    /// rename arm produces (`rename_report`), assembled after every lock
+    /// the move held is released. `None` for every other element batch —
+    /// only a delegated move has inbound files to account for.
+    pub verification: Option<crate::graph::RenameReport>,
 }
 
 /// Apply a batch of folded element operations ([`ElementOp`]) — the
@@ -3530,6 +3535,7 @@ fn edit_elements_pipeline(
     // resolves against a fresh snapshot and persists through the
     // unified line seam. Everything else persists
     // through the checked text write.
+    let mut verification: Option<crate::graph::RenameReport> = None;
     let (final_text, final_version, post_move_path) = match (category_op, supersedes_op, line_op) {
         (Some((index, _cat)), _, _) if dry_run => {
             if let Some(slot) = &mut slots[index] {
@@ -3546,6 +3552,21 @@ fn edit_elements_pipeline(
                 &cat.category,
                 after_move,
             )?;
+            // The account is the transaction's own coverage, assembled by
+            // the ONE report builder the rename arm uses. The move's
+            // locks are released by the time it returns, so no account
+            // work runs under the directory key.
+            verification = Some(crate::graph::rename_report(
+                vault,
+                &change.from,
+                &change.to,
+                crate::graph::RenameCoverage {
+                    rewritten: &change.rewritten,
+                    skipped: &change.skipped,
+                    managed_write: change.managed_write,
+                },
+                &text,
+            ));
             let (_, phrase) = category_details(&change.from, &change.to);
             slots[index] = Some(ElementOpReport {
                 op: "category_set".to_string(),
@@ -3656,6 +3677,7 @@ fn edit_elements_pipeline(
                     ..line_result
                 },
                 path,
+                verification: None,
             });
         }
         (None, None, None) if dry_run => (text, current_version, None),
@@ -3724,6 +3746,7 @@ fn edit_elements_pipeline(
         )
         .apply_text_policy(include_text),
         path: final_path,
+        verification,
     })
 }
 
@@ -4344,6 +4367,7 @@ fn edit_elements_issue(
                     ..line_result
                 },
                 path,
+                verification: None,
             });
         }
     }
@@ -4471,6 +4495,7 @@ fn edit_elements_issue(
         )
         .apply_text_policy(include_text),
         path: final_path,
+        verification: None,
     })
 }
 

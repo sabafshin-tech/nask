@@ -19417,6 +19417,226 @@ fn doc_category_set_moves_a_self_referencing_note_and_rewrites_its_link() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Create a research note at `docs/research/tooling/span-target.md` and
+/// return the vault-relative path the category matrix moves.
+fn create_category_matrix_target(dir: &std::path::Path) -> std::path::PathBuf {
+    let create = nask()
+        .current_dir(dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "research-note",
+            "--title",
+            "Span Target",
+            "--category",
+            "tooling",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create the moved note: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    dir.join("docs/research/tooling/span-target.md")
+}
+
+/// A docs-tree doc whose managed comment thread carries `reference`.
+fn create_comment_span_linker(dir: &std::path::Path, title: &str, reference: &str) {
+    let create = nask()
+        .current_dir(dir)
+        .args(["doc", "create", "--type", "doc", "--title", title])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create the linker: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let stem = title.to_lowercase().replace(' ', "-");
+    let comment = nask()
+        .current_dir(dir)
+        .args(["doc", "comment", "add", &stem, "--body", reference])
+        .output()
+        .unwrap();
+    assert!(
+        comment.status.success(),
+        "add the comment: {}",
+        String::from_utf8_lossy(&comment.stderr)
+    );
+}
+
+/// Run `doc category set` for the matrix target and return
+/// `(exit code, stdout, stderr)`.
+fn run_category_move(dir: &std::path::Path) -> (Option<i32>, String, String) {
+    let version = cli_doc_version(dir, "span-target");
+    let out = nask()
+        .current_dir(dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "span-target",
+            "projects",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn doc_category_set_reports_the_reference_states_non_exclusively() {
+    // The category move reports the same account the rename does: touched
+    // files, parse and lint state, and the inbound files that still name
+    // its previous path. Table-driven over the reachable states.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path),
+        resolved: usize,
+        unresolved: usize,
+        exit: i32,
+    }
+    let rows = [
+        Row {
+            name: "protected-only",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 0,
+            unresolved: 1,
+            exit: 2,
+        },
+        Row {
+            name: "mixed doc",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Planned Linker",
+                    "# Planned Linker\n\n- [Span Target](docs/research/tooling/span-target.md)\n",
+                );
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 1,
+            unresolved: 1,
+            exit: 2,
+        },
+        Row {
+            name: "id-only",
+            build: |dir| {
+                let note = create_category_matrix_target(dir);
+                let text = fs::read_to_string(&note).unwrap();
+                let id = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("id: "))
+                    .map(|id| id.trim().trim_matches('"').to_string())
+                    .expect("the note carries an id");
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Id Linker",
+                    &format!("# Id Linker\n\n- [[{id}]]\n"),
+                );
+            },
+            resolved: 0,
+            unresolved: 0,
+            exit: 0,
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-category-matrix-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        (row.build)(&dir);
+
+        let (code, stdout, stderr) = run_category_move(&dir);
+
+        assert_eq!(
+            code,
+            Some(row.exit),
+            "{}: stdout {stdout} stderr {stderr}",
+            row.name
+        );
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        // The observable invariant: a clean account exits 0, and an
+        // incomplete verification never does.
+        let incomplete = stdout.contains("verification: incomplete");
+        assert_eq!(
+            code == Some(0),
+            row.unresolved == 0 && !incomplete,
+            "{}: all_resolved mirrors the account: {stdout}",
+            row.name
+        );
+        assert!(
+            dir.join("docs/research/projects/span-target.md").is_file(),
+            "{}: the move landed",
+            row.name
+        );
+        if row.unresolved > 0 {
+            assert!(
+                stderr.contains("the move committed")
+                    && stderr.contains("docs/span-only-linker.md"),
+                "{}: the notice states the committed move and names the file: {stderr}",
+                row.name
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn doc_category_set_leaves_a_protected_reference_byte_identical() {
+    // The report names the file; the file itself is not touched: a
+    // managed comment span is verbatim content the move may never rewrite.
+    let dir = temp_dir("doc-category-protected-bytes");
+    init_ok(&dir);
+    create_category_matrix_target(&dir);
+    create_comment_span_linker(
+        &dir,
+        "Span Only Linker",
+        "See [[docs/research/tooling/span-target]] for details.",
+    );
+    let linker = dir.join("docs/span-only-linker.md");
+    let before = fs::read(&linker).unwrap();
+
+    let (code, stdout, _stderr) = run_category_move(&dir);
+
+    assert_eq!(code, Some(2), "the report fails the link check: {stdout}");
+    assert_eq!(
+        fs::read(&linker).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn doc_category_get_and_set_move_the_file() {
     let dir = temp_dir("doc-category-cli");

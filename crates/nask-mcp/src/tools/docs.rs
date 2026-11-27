@@ -20,6 +20,47 @@ use serde::Deserialize;
 
 use crate::{NaskServer, field_args};
 
+/// The `edit` response: the unified result's fields at the top level plus,
+/// for a delegated category move, the verification report the rename
+/// surface also returns. The report is the same object on both transports;
+/// it is absent from every other batch.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct EditResultPayload {
+    /// The unified edit result, flattened so the payload keeps its shape.
+    #[serde(flatten)]
+    pub(crate) result: UnifiedEditResult,
+    /// The category move's verification report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verification: Option<nask_core::graph::RenameReport>,
+}
+
+/// Assemble the `edit` tool's success result. A move that committed with
+/// unresolved references is an `isError` carrying the report's notice and
+/// the structured payload — never the `applied:false` envelope, which would
+/// claim nothing was written.
+fn edit_success(
+    result: UnifiedEditResult,
+    move_report: Option<(std::path::PathBuf, nask_core::graph::RenameReport)>,
+) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
+    let notice = move_report
+        .as_ref()
+        .and_then(|(path, report)| nask_core::graph::move_verification_notice(path, report));
+    let payload = EditResultPayload {
+        result,
+        verification: move_report.map(|(_, report)| report),
+    };
+    let value = serde_json::to_value(&payload).map_err(|error| {
+        crate::tools::ToolError::Protocol(rmcp::ErrorData::internal_error(
+            format!("edit result could not be serialized: {error}"),
+            None,
+        ))
+    })?;
+    Ok(match notice {
+        Some(notice) => crate::tools::committed_with_findings(&notice, value),
+        None => rmcp::model::CallToolResult::structured(value),
+    })
+}
+
 // The `#[tool]`/`#[tool_router]` macros generate a public surface (router
 // module + per-tool fns) that cannot carry rustdoc; the MCP-facing doc
 // surface is the `#[tool(description = ...)]` strings instead.
@@ -137,7 +178,7 @@ impl NaskServer {
     async fn edit(
         &self,
         Parameters(args): Parameters<EditArgs>,
-    ) -> Result<Json<UnifiedEditResult>, crate::tools::ToolError> {
+    ) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
         // Classify each raw operation by KEY PRESENCE
         // (`op` wins, then `kind`) BEFORE any conversion — the
         // mixed-batch routing rule re-derives membership per raw value,
@@ -269,7 +310,7 @@ impl NaskServer {
                     &args_.content,
                     args.include_text,
                 ) {
-                    Ok(result) => Ok(Json(result)),
+                    Ok(result) => edit_success(result, None),
                     Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                         rejection_of(error),
                         &self.vault,
@@ -316,7 +357,7 @@ impl NaskServer {
                 &args_.content,
                 args.include_text,
             ) {
-                Ok(result) => Ok(Json(result)),
+                Ok(result) => edit_success(result, None),
                 Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                     rejection_of(error),
                     &self.vault,
@@ -341,7 +382,14 @@ impl NaskServer {
                 args.dry_run,
                 args.include_text,
             ) {
-                Ok(outcome) => Ok(Json(outcome.result)),
+                Ok(outcome) => {
+                    let nask_core::unified::ElementEditOutcome {
+                        result,
+                        path,
+                        verification,
+                    } = outcome;
+                    edit_success(result, verification.map(|report| (path, report)))
+                }
                 // A committed-but-incomplete move is a partial effect: its
                 // typed payload rides an `isError` result, never the
                 // `applied:false` envelope (which would claim nothing was
@@ -377,7 +425,7 @@ impl NaskServer {
             include_text: args.include_text,
         };
         match nask_core::unified::edit(&self.vault, &request) {
-            Ok(result) => Ok(Json(result)),
+            Ok(result) => edit_success(result, None),
             // ONE envelope for every tool-level edit failure — the
             // error text is the structured rejection JSON
             // (applied:false + per-op verdicts + snapshot version),

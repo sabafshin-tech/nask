@@ -4917,6 +4917,21 @@ pub struct CategoryChange {
     pub text: String,
     /// The landed document's version token — the retry token.
     pub version: String,
+    /// The vault-relative, `/`-separated paths the inbound plan rewrote.
+    /// The verification report is built from this set — the transaction's
+    /// own coverage, not a second graph snapshot. Empty on the in-place
+    /// arms, which repoint nothing.
+    pub rewritten: Vec<String>,
+    /// The plan's protected class: the vault-relative paths whose only
+    /// references to the moved document sit inside a managed `## Comments`
+    /// span. They are never rewritten, so the report counts them among the
+    /// unresolved files.
+    pub skipped: Vec<String>,
+    /// Whether any rewrite ran through the managed writer — a nask doc or
+    /// a live issue, whose auto-managed frontmatter fields and History the
+    /// writer owns. A plan that touches plain Markdown only reports
+    /// `false`: those rewrites change link bytes alone.
+    pub managed_write: bool,
 }
 
 /// Read the frontmatter `category` of a research-note doc.
@@ -5034,6 +5049,9 @@ pub fn set_doc_category(
                 to: doc.path,
                 text,
                 version,
+                rewritten: Vec::new(),
+                skipped: Vec::new(),
+                managed_write: false,
             });
         }
         drop(dir_lock);
@@ -5043,6 +5061,9 @@ pub fn set_doc_category(
             to: doc.path,
             text: landed.doc.to_markdown(),
             version: landed.version(),
+            rewritten: Vec::new(),
+            skipped: Vec::new(),
+            managed_write: false,
         });
     }
     if target.exists() {
@@ -5057,12 +5078,15 @@ pub fn set_doc_category(
     // own relative destination. A stale inbound token blocks the move
     // with nothing written, so the doc never relocates with a stale
     // inbound link behind it.
-    let rewrites = plan_inbound_rewrites(
+    let plan = plan_inbound_rewrites(
         vault,
         &graph_normalize_path(vault, &doc.path),
         &graph_normalize_path(vault, &target),
-    )?
-    .rewrites;
+    )?;
+    let rewritten = plan.planned();
+    let skipped = plan.skipped();
+    let managed_write = plan.managed_write();
+    let rewrites = plan.rewrites;
     // Acquire the transaction's whole file-key set in ONE ascending,
     // deduplicated pass — the source file, the destination file, and
     // every planned inbound doc or plain-Markdown target — and hold it
@@ -5166,6 +5190,9 @@ pub fn set_doc_category(
         to: target,
         text: landed.doc.to_markdown(),
         version: landed.version(),
+        rewritten,
+        skipped,
+        managed_write,
     })
 }
 
@@ -5232,14 +5259,15 @@ pub(crate) fn set_doc_category_checked_with_move_hook(
 /// Test-only seam for the category move's abort contract: runs the real
 /// move with a caller-supplied inbound plan, so a stale inbound token can
 /// be injected against the seam's own ordering (the plan is otherwise
-/// built internally from a fresh graph).
+/// built internally from a fresh graph). The plan is the classified form
+/// because the change carries the plan's own coverage out.
 #[doc(hidden)]
 pub fn set_doc_category_checked_with_plan_for_test(
     vault: &Vault,
     id_or_path: &str,
     expected_version: &str,
     category: &str,
-    plan: InboundPlan,
+    plan: MovePlan,
 ) -> Result<CategoryChange, DocError> {
     set_doc_category_checked_inner(
         vault,
@@ -5277,7 +5305,7 @@ fn set_doc_category_checked_inner(
     id_or_path: &str,
     expected_version: &str,
     category: &str,
-    plan: Option<InboundPlan>,
+    plan: Option<MovePlan>,
     after_move: &dyn Fn(MovePhase, &Path),
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
@@ -5328,6 +5356,9 @@ fn set_doc_category_checked_inner(
                 to: doc.path,
                 text,
                 version,
+                rewritten: Vec::new(),
+                skipped: Vec::new(),
+                managed_write: false,
             });
         }
         drop(dir_lock);
@@ -5342,6 +5373,9 @@ fn set_doc_category_checked_inner(
             to: doc.path,
             text: landed.doc.to_markdown(),
             version: landed.version(),
+            rewritten: Vec::new(),
+            skipped: Vec::new(),
+            managed_write: false,
         });
     }
     if target.exists() {
@@ -5354,17 +5388,18 @@ fn set_doc_category_checked_inner(
     // cycle the rename uses: every file that names the old path (in any
     // accepted form) is repointed at the moved file's own relative
     // destination, so the move never leaves a stale inbound link behind.
-    let rewrites = match plan {
+    let plan = match plan {
         Some(plan) => plan,
-        None => {
-            plan_inbound_rewrites(
-                vault,
-                &graph_normalize_path(vault, &doc.path),
-                &graph_normalize_path(vault, &target),
-            )?
-            .rewrites
-        }
+        None => plan_inbound_rewrites(
+            vault,
+            &graph_normalize_path(vault, &doc.path),
+            &graph_normalize_path(vault, &target),
+        )?,
     };
+    let rewritten = plan.planned();
+    let skipped = plan.skipped();
+    let managed_write = plan.managed_write();
+    let rewrites = plan.rewrites;
     // Acquire the transaction's whole file-key set in ONE ascending,
     // deduplicated pass — the source file, the destination file, and
     // every planned inbound doc or plain-Markdown target — and hold it
@@ -5413,6 +5448,9 @@ fn set_doc_category_checked_inner(
         to: target,
         text: landed.doc.to_markdown(),
         version: landed.version(),
+        rewritten,
+        skipped,
+        managed_write,
     })
 }
 
@@ -6697,6 +6735,18 @@ pub fn plan_inbound_rewrites_for_test(
     new_rel: &str,
 ) -> Result<InboundPlan, DocError> {
     Ok(plan_inbound_rewrites(vault, old_rel, new_rel)?.rewrites)
+}
+
+/// Test-only seam exposing the classified move plan — the form the
+/// category arm carries, so a test can inject a plan and read the account
+/// it declares.
+#[doc(hidden)]
+pub fn move_plan_for_test(
+    vault: &Vault,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<MovePlan, DocError> {
+    plan_inbound_rewrites(vault, old_rel, new_rel)
 }
 
 /// Test-only seam exposing the classified inbound plan: every path the
