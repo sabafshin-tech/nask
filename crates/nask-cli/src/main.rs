@@ -2947,22 +2947,11 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         Err(error) => return Err(error.into()),
     };
     let new_path = outcome.path;
-    // Everything after the transaction has committed is also a partial
-    // effect if it fails: the move landed and only the report is missing.
-    let after_commit = |cause: doc::DocError| {
-        let partial = doc::PartialMove::new(
-            &vault,
-            old_path.clone(),
-            new_path.clone(),
-            vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
-            cause,
-        );
-        print_partial_move(&partial);
-        anyhow::anyhow!("{}", partial.notice())
-    };
+    let new_version = outcome.version;
     // The post-rename lint figure is the delta vs the pre-rename text
     // the caller just read — a rename does not touch the body of an
-    // inbound file it only repoints.
+    // inbound file it only repoints. A report that cannot finish its own
+    // verification comes back degraded, never as a failed move.
     let report = nask_core::graph::rename_report(
         &vault,
         &old_path,
@@ -2973,8 +2962,7 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
             managed_write: outcome.managed_write,
         },
         &pre_text,
-    )
-    .map_err(|error| after_commit(doc::DocError::Io(std::io::Error::other(error.to_string()))))?;
+    );
     println!("renamed -> {}", new_path.display());
     // Verification report: the agent always sees that the bookkeeping
     // edit "compiled".
@@ -2996,8 +2984,11 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         "files: {} resolved, {} unresolved",
         report.files_resolved, report.files_unresolved
     );
-    let after = doc::read_doc(&vault, &new_path.display().to_string()).map_err(after_commit)?;
-    println!("version: {}", after.version());
+    println!("version: {new_version}");
+    if let Some(reason) = &report.verification_incomplete {
+        println!("verification: incomplete");
+        println!("verification detail: {reason}");
+    }
     // A failed link check here is a contract violation, not a partial
     // rename: the plan proved its coverage and destinations before the
     // move committed. The notice says so and names what to look at.
@@ -3024,6 +3015,10 @@ fn print_partial_move(partial: &doc::PartialMove) {
             .join(", ")
     };
     println!("completed: {completed}");
+    println!(
+        "inbound rewrites: {} of {}",
+        partial.inbound.written, partial.inbound.planned
+    );
     match &partial.version {
         Some(version) => println!("version: {version}"),
         None => println!("version: unreadable"),
@@ -4241,11 +4236,19 @@ fn element_edit(
     // document — the response text policy stays at its MCP default
     // (`include_text: false`).
     nask_core::unified::edit_elements(vault, reference, &expect_version, ops, false, false).map_err(
-        |error| match error {
-            nask_core::unified::UnifiedEditError::Rejected(rejection) => {
-                anyhow::anyhow!("{}", rejection.error)
+        |error| {
+            // A move that wrote before it failed is a partial effect, in
+            // the same porcelain the rename face uses: never a rejection.
+            if let Some(partial) = partial_move_of(&error) {
+                print_partial_move(partial);
+                return anyhow::anyhow!("{}", partial.notice());
             }
-            other => anyhow::anyhow!("{other}"),
+            match error {
+                nask_core::unified::UnifiedEditError::Rejected(rejection) => {
+                    anyhow::anyhow!("{}", rejection.error)
+                }
+                other => anyhow::anyhow!("{other}"),
+            }
         },
     )
 }

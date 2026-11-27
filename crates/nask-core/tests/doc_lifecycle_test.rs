@@ -4379,8 +4379,7 @@ fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
             managed_write: outcome.managed_write,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert_eq!(
         report.files_resolved, 0,
         "the protected file does not resolve back"
@@ -4457,8 +4456,7 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
             managed_write: outcome.managed_write,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert_eq!(
         report.files_unresolved, 1,
         "the masked reference is counted among the unresolved files"
@@ -4530,16 +4528,24 @@ fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
     );
     assert_eq!(
         partial.completed,
-        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
-        "the inbound rewrite and the move completed"
+        vec![
+            doc::MovePhase::InboundRewrites,
+            doc::MovePhase::Moved,
+            doc::MovePhase::DestinationWritten,
+        ],
+        "the inbound rewrite, the move and the destination write completed"
     );
     assert!(
         partial.version.is_none(),
         "an unreadable destination yields no retry token"
     );
+    assert!(
+        partial.committed(),
+        "the move committed: the file is at its new path"
+    );
     let notice = partial.notice();
     assert!(
-        notice.contains("completed: inbound_rewrites, moved"),
+        notice.contains("completed: inbound_rewrites, moved, destination_written"),
         "the notice names the completed phases: {notice}"
     );
     assert!(
@@ -4549,6 +4555,288 @@ fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
     let report = partial.report();
     assert!(report.committed && !report.complete);
     assert_eq!(report.completed, partial.completed);
+    assert_eq!(
+        report.inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the batch's observed progress is carried"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_category_move_succeeds_when_its_destination_becomes_unreadable_after_the_write() {
+    // The transaction's last fallible step is the final write. Once it has
+    // committed, the move is complete: the landed text and token travel
+    // with the change, so a destination another process makes unreadable
+    // afterwards cannot turn a finished move into a reported failure.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-landed-unreadable");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Landed Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let version = note.version();
+    let ops = [nask_core::element_ops::ElementOp::CategorySet(
+        nask_core::element_ops::CategorySetOp {
+            category: "tooling".to_string(),
+        },
+    )];
+    let outcome = nask_core::unified::edit_elements_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &version,
+        &ops,
+        &|phase, landed| {
+            if phase == doc::MovePhase::DestinationWritten {
+                let mut permissions = fs::metadata(landed).unwrap().permissions();
+                permissions.set_mode(0o000);
+                fs::set_permissions(landed, permissions).unwrap();
+            }
+        },
+    )
+    .expect("a landed move must not fail because its destination became unreadable");
+
+    let landed = vault.docs_dir().join("research/tooling/landed-note.md");
+    assert!(landed.is_file(), "the move landed");
+    assert!(!note.path.exists(), "the source is gone");
+    let mut permissions = fs::metadata(&landed).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&landed, permissions).unwrap();
+    assert_eq!(
+        doc::doc_category(&vault, &landed.display().to_string())
+            .expect("the destination carries the category the move wrote"),
+        "tooling"
+    );
+    let reread = doc::read_doc(&vault, &landed.display().to_string()).unwrap();
+    assert_eq!(
+        outcome.result.version,
+        reread.version(),
+        "the carried token is the landed token, computed without a post-commit read"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_batch_failure_before_any_write_is_an_ordinary_rejection() {
+    // The write phase's first file fails: nothing was rewritten, both files
+    // are byte-identical to their pre-move text, and the failure is a
+    // rejection — not a partial, because no write committed.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-batch-first-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "First Write",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let inbound = write_doc_at(
+        &vault,
+        "docs/zz-inbound/inbound.md",
+        "NASK-fw0001",
+        "Inbound",
+        Some("[note](../research/projects/first-write.md)"),
+    );
+    let before_doc = fs::read_to_string(&note.path).unwrap();
+    let before_inbound = fs::read_to_string(&inbound).unwrap();
+    let notes_dir = inbound.parent().unwrap().to_path_buf();
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the inbound write cannot land in a read-only directory");
+
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    assert!(
+        !matches!(error, DocError::PartialMove(_)),
+        "no write committed, so the failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before_doc,
+        "the document did not move"
+    );
+    assert_eq!(
+        fs::read_to_string(&inbound).unwrap(),
+        before_inbound,
+        "the inbound file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_batch_failure_after_one_write_carries_the_observed_progress() {
+    // The second file's write fails: the first file is really rewritten on
+    // disk, so the failure is a partial whose `written` count is the
+    // observed one, with no completed phase (no commit point was reached).
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-batch-second-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Second Write",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let first = write_doc_at(
+        &vault,
+        "docs/a-inbound.md",
+        "NASK-sw0001",
+        "A Inbound",
+        Some("[note](research/projects/second-write.md)"),
+    );
+    let second = write_doc_at(
+        &vault,
+        "docs/zz-inbound/z-inbound.md",
+        "NASK-sw0002",
+        "Z Inbound",
+        Some("[note](../research/projects/second-write.md)"),
+    );
+    let before_doc = fs::read_to_string(&note.path).unwrap();
+    let before_second = fs::read_to_string(&second).unwrap();
+    let notes_dir = second.parent().unwrap().to_path_buf();
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the second inbound write cannot land in a read-only directory");
+
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("one committed write makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 2
+        },
+        "the observed write count is carried"
+    );
+    assert!(
+        partial.completed.is_empty(),
+        "no phase committed: the move never started"
+    );
+    assert!(
+        partial.committed(),
+        "a committed inbound write is an effect"
+    );
+    let rewritten_first = fs::read_to_string(&first).unwrap();
+    assert!(
+        !rewritten_first.contains("[[second-write]]")
+            && !rewritten_first.contains("research/projects/second-write.md"),
+        "the first inbound file really was rewritten: {rewritten_first}"
+    );
+    assert_eq!(
+        fs::read_to_string(&second).unwrap(),
+        before_second,
+        "the failed file is byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before_doc,
+        "the document did not move"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_category_move_whose_destination_directory_cannot_be_created_reports_the_batch() {
+    // The batch committed, then the destination directory could not be
+    // created: the inbound rewrite is a real effect and the reported phase
+    // list says exactly that.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-landing-dir");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Landing Dir",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let inbound = write_doc_at(
+        &vault,
+        "docs/zz-inbound/inbound.md",
+        "NASK-ld0001",
+        "Inbound",
+        Some("[note](../research/projects/landing-dir.md)"),
+    );
+    let research = vault.docs_dir().join("research");
+    let mut permissions = fs::metadata(&research).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&research, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the category directory cannot be created under a read-only parent");
+
+    let mut permissions = fs::metadata(&research).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&research, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites],
+        "the batch committed; the move never ran"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the whole batch committed"
+    );
+    assert!(
+        !fs::read_to_string(&inbound)
+            .unwrap()
+            .contains("research/projects/landing-dir.md"),
+        "the inbound rewrite is a real effect"
+    );
+    assert!(note.path.is_file(), "the document did not move");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -4572,7 +4860,8 @@ fn a_category_move_whose_final_write_is_refused_reports_the_partial_move() {
         &note.path.display().to_string(),
         &note.version(),
         "tooling",
-        &|landed| {
+        &|phase, landed| {
+            assert_eq!(phase, doc::MovePhase::Moved, "the hook runs at the move");
             // A writer that bypasses the vault's locks changes the landed
             // bytes between the move and the checked write: the write's
             // version check must refuse, after the move. The replacement
@@ -4594,8 +4883,16 @@ fn a_category_move_whose_final_write_is_refused_reports_the_partial_move() {
     );
     assert_eq!(
         partial.completed,
-        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
-        "the move completed; the destination write did not"
+        vec![doc::MovePhase::Moved],
+        "the move completed; no rewrite ran and the destination write did not"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 0,
+            planned: 0
+        },
+        "a move with no inbound files reports an empty batch"
     );
     assert!(
         partial.to.is_file(),
@@ -4607,7 +4904,7 @@ fn a_category_move_whose_final_write_is_refused_reports_the_partial_move() {
     );
     let notice = partial.notice();
     assert!(
-        notice.contains("completed: inbound_rewrites, moved"),
+        notice.contains("completed: moved"),
         "the notice names the completed phases: {notice}"
     );
     assert!(
@@ -5078,8 +5375,7 @@ fn rename_rewrites_inbound_links_under_a_custom_layout() {
             "notes/inbound-b.md".to_string(),
         ]),
         &pre_text,
-    )
-    .expect("the rename report must build");
+    );
     assert!(
         report.reparse_ok,
         "the renamed doc must re-parse under a custom layout: {report:?}"

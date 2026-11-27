@@ -3627,6 +3627,11 @@ async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be
     assert_eq!(payload["complete"], json!(false));
     assert_eq!(payload["completed"], json!(["inbound_rewrites"]));
     assert_eq!(
+        payload["inbound"],
+        json!({"written": 1, "planned": 1}),
+        "the batch's observed progress is on the wire"
+    );
+    assert_eq!(
         payload["from"],
         json!(
             vault

@@ -1809,6 +1809,19 @@ pub struct RenameReport {
     /// document's type manages the section — an ordinary inbound-only
     /// rename and a history-disabled type both report `false`.
     pub history_appended: bool,
+    /// Why the report's own verification could not be completed, when it
+    /// could not: the renamed document was unreadable, or the vault graph
+    /// could not be built. The move itself is unaffected — it committed
+    /// before this report was assembled — so the report is still returned,
+    /// degraded, and `all_resolved` is `false`.
+    ///
+    /// When this is `Some`, `reparse_ok`, `new_lint_findings` and
+    /// `history_appended` carry their neutral values (respectively `false`,
+    /// `0`, `false`) rather than observations, and `files_resolved` counts
+    /// nothing: a file the report could not check is never reported as
+    /// verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_incomplete: Option<String>,
 }
 
 /// The transaction's own account of a move, as the report reads it.
@@ -1869,13 +1882,19 @@ impl<'a> RenameCoverage<'a> {
 /// [`GraphError::Io`] when the renamed doc cannot be read or the vault
 /// scan fails; [`GraphError::NotUtf8`] naming a non-UTF-8 file;
 /// [`GraphError::Archive`] when the archive records cannot be read.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear assembly: coverage, lint delta, link account, invariant"
+)]
 pub fn rename_report(
     vault: &Vault,
     from: &Path,
     to: &Path,
     coverage: RenameCoverage<'_>,
     pre_text: &str,
-) -> Result<RenameReport, GraphError> {
+) -> RenameReport {
+    let mut incomplete: Option<String> = None;
     let from_rel = vault_relative_path(vault, from);
     let to_rel = vault_relative_path(vault, to);
     let changed = from_rel != to_rel;
@@ -1899,15 +1918,37 @@ pub fn rename_report(
     // shape the unified seam uses) — a rename never edits the
     // body, so a pre-dirty doc's PRE-EXISTING findings are never
     // relabeled "new". `pre_text` is the doc's text before the move.
-    let text = fs::read_to_string(to).map_err(GraphError::Io)?;
-    // Resolve through the path the caller holds (the absolute `to`), not
-    // the vault-relative key: under a custom `paths.docs` the relative
-    // key is re-joined onto the docs root and never resolves.
-    let reparse_ok = crate::doc::read_doc(vault, &to.display().to_string()).is_ok();
-    let rules = crate::lint::MarkdownRules::default();
-    let baseline = crate::lint::lint_markdown(pre_text, &rules);
-    let findings = crate::lint::lint_markdown(&text, &rules);
-    let new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
+    // The report's own enrichment is best effort: a document that landed
+    // but cannot be read, or a graph that cannot be built, degrades the
+    // report through `verification_incomplete` instead of failing an
+    // operation that already committed.
+    let text = match fs::read_to_string(to) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            incomplete = Some(format!(
+                "the renamed document could not be read for verification: {error}"
+            ));
+            None
+        }
+    };
+    let (reparse_ok, new_lint_findings, history_appended) = match &text {
+        Some(text) => {
+            // Resolve through the path the caller holds (the absolute
+            // `to`), not the vault-relative key: under a custom
+            // `paths.docs` the relative key is re-joined onto the docs
+            // root and never resolves.
+            let reparse_ok = crate::doc::read_doc(vault, &to.display().to_string()).is_ok();
+            let rules = crate::lint::MarkdownRules::default();
+            let baseline = crate::lint::lint_markdown(pre_text, &rules);
+            let findings = crate::lint::lint_markdown(text, &rules);
+            let new_lint_findings =
+                crate::edit_batch::new_lint_findings(&baseline, &findings).len();
+            let history_appended = crate::edit_batch::history_entry_count(text)
+                > crate::edit_batch::history_entry_count(pre_text);
+            (reparse_ok, new_lint_findings, history_appended)
+        }
+        None => (false, 0, false),
+    };
 
     // Link verification of the RENAME: every live inbound file must
     // resolve back to the renamed doc after the rewrite. The renamed
@@ -1915,31 +1956,57 @@ pub fn rename_report(
     // `new_lint_findings`/link-integrity surfaces), not a rename
     // failure — the fail condition is the AC's "unresolved INBOUND
     // references".
-    let graph = build_vault_graph(vault)?;
-    let live_nodes: std::collections::BTreeSet<&str> =
-        graph.nodes.iter().map(|node| node.path.as_str()).collect();
-    let backlinks = graph.backlinks(&to_rel);
+    let graph = match build_vault_graph(vault) {
+        Ok(graph) => Some(graph),
+        Err(error) => {
+            let reason = format!(
+                "the vault graph could not be built, so the inbound files were not verified: {error}"
+            );
+            incomplete = Some(match incomplete {
+                Some(previous) => format!("{previous}; {reason}"),
+                None => reason,
+            });
+            None
+        }
+    };
     let mut files_resolved = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
-    for path in coverage.rewritten {
-        if *path == to_rel || *path == from_rel {
-            // The reporting rule: the renamed document is not its own
-            // inbound file, in either spelling. Its body may carry the
-            // move's rewrite (the planner includes a live self-edge), and
-            // the pre-commit coverage check is where that entry is proven
-            // — never this backlink count, which excludes the self-edge
-            // by design.
-            continue;
+    match &graph {
+        Some(graph) => {
+            let live_nodes: std::collections::BTreeSet<&str> =
+                graph.nodes.iter().map(|node| node.path.as_str()).collect();
+            let backlinks = graph.backlinks(&to_rel);
+            for path in coverage.rewritten {
+                if *path == to_rel || *path == from_rel {
+                    // The reporting rule: the renamed document is not its
+                    // own inbound file, in either spelling. Its body may
+                    // carry the move's rewrite (the planner includes a live
+                    // self-edge), and the pre-commit coverage check is
+                    // where that entry is proven — never this backlink
+                    // count, which excludes the self-edge by design.
+                    continue;
+                }
+                if !live_nodes.contains(path.as_str()) {
+                    // Archived or vanished files were not (or cannot be)
+                    // rewritten; they are history, not a repair.
+                    continue;
+                }
+                if backlinks.contains(path) {
+                    files_resolved += 1;
+                } else {
+                    unresolved.push(path.clone());
+                }
+            }
         }
-        if !live_nodes.contains(path.as_str()) {
-            // Archived or vanished files were not (or cannot be)
-            // rewritten; they are history, not a repair.
-            continue;
-        }
-        if backlinks.contains(path) {
-            files_resolved += 1;
-        } else {
-            unresolved.push(path.clone());
+        None => {
+            // Nothing could be verified: every planned file is reported as
+            // not verified, never as resolved.
+            for path in coverage.rewritten {
+                if *path == to_rel || *path == from_rel {
+                    continue;
+                }
+                unresolved.push(path.clone());
+            }
         }
     }
     // The plan's protected class: a reference inside a managed
@@ -1957,9 +2024,11 @@ pub fn rename_report(
     }
     unresolved.sort();
     let files_unresolved = unresolved.len();
-    let all_resolved = files_unresolved == 0;
+    // The invariant: a report that could not finish its own verification
+    // never claims the inbound references resolved.
+    let all_resolved = files_unresolved == 0 && incomplete.is_none();
 
-    Ok(RenameReport {
+    RenameReport {
         changed,
         touched,
         reparse_ok,
@@ -1969,9 +2038,9 @@ pub fn rename_report(
         unresolved,
         all_resolved,
         protected_touched: coverage.managed_write,
-        history_appended: crate::edit_batch::history_entry_count(&text)
-            > crate::edit_batch::history_entry_count(pre_text),
-    })
+        history_appended,
+        verification_incomplete: incomplete,
+    }
 }
 
 /// The post-commit notice for a report that failed its link check, or

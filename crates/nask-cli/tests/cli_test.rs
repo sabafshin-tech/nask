@@ -20044,8 +20044,17 @@ fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_create
         .output()
         .unwrap();
 
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stdout.contains("move: partial")
+            && stdout.contains("completed: inbound_rewrites")
+            && stdout.contains("inbound rewrites: 1 of 1")
+            && stdout.contains("version: sha256:"),
+        "the porcelain carries the partial state, the phases, the batch progress and the \
+         retry token: {stdout}"
+    );
     assert!(
         stderr.contains("the move did not complete")
             && stderr.contains("completed: inbound_rewrites")

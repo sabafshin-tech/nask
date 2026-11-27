@@ -554,6 +554,7 @@ impl NaskServer {
         let doc = doc::read_doc(&self.vault, &args.id)
             // ONE envelope on the issue/doc mutation family.
             .map_err(crate::tools::ToolError::rejection)?;
+        let doc_id = doc.field_str("id").unwrap_or_default();
         let old_path = doc.path;
         let pre_text = doc.doc.to_markdown();
         // The rewritten set comes from the transaction itself: a second
@@ -575,24 +576,11 @@ impl NaskServer {
             Err(error) => return Err(crate::tools::ToolError::rejection(error)),
         };
         let new_path = outcome.path;
-        // Everything after the transaction has committed is also a partial
-        // effect if it fails: the move landed and only the report is
-        // missing.
-        let after_commit = |cause: doc::DocError| {
-            let partial = doc::PartialMove::new(
-                &self.vault,
-                old_path.clone(),
-                new_path.clone(),
-                vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
-                cause,
-            );
-            crate::tools::partial_move_result(&partial)
-        };
-        let after = match doc::read_doc(&self.vault, &new_path.display().to_string()) {
-            Ok(after) => after,
-            Err(error) => return Ok(after_commit(error)),
-        };
-        let verification = match nask_core::graph::rename_report(
+        let new_version = outcome.version;
+        // The report is total: an enrichment that cannot finish degrades
+        // through `verification_incomplete`, so a move that committed can
+        // never come back as an unapplied envelope here.
+        let verification = nask_core::graph::rename_report(
             &self.vault,
             &old_path,
             &new_path,
@@ -602,20 +590,13 @@ impl NaskServer {
                 managed_write: outcome.managed_write,
             },
             &pre_text,
-        ) {
-            Ok(verification) => verification,
-            Err(error) => {
-                return Ok(after_commit(doc::DocError::Io(std::io::Error::other(
-                    error.to_string(),
-                ))));
-            }
-        };
+        );
         let result = DocRenameResult {
-            id: after.field_str("id").unwrap_or_default(),
+            id: doc_id,
             from: old_path.display().to_string(),
             to: new_path.display().to_string(),
             changed: old_path != new_path,
-            version: after.version(),
+            version: new_version,
             verification,
         };
         // The payload is plain data (strings, bools, counts), so a

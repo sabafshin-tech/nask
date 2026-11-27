@@ -3406,8 +3406,7 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
             managed_write: true,
         },
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(report.changed, "the rename moved the file");
     assert!(report.reparse_ok, "re-parse of the renamed doc must pass");
     assert_eq!(
@@ -3519,8 +3518,7 @@ fn rename_report_reports_zero_new_lint_findings_on_a_predirty_doc() {
         &new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert!(report.changed);
     assert!(report.reparse_ok, "the body still parses");
     assert_eq!(
@@ -3536,6 +3534,71 @@ fn rename_report_reports_zero_new_lint_findings_on_a_predirty_doc() {
         0,
         "the body is untouched by a rename, so a pre-dirty doc reports 0 NEW findings (delta), not its absolute count {}",
         post_lint.len()
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_whose_destination_is_unreadable_degrades_and_never_claims_clean_links() {
+    // The report's own enrichment is best effort. A destination that landed
+    // but cannot be read degrades the report through
+    // `verification_incomplete`: the move committed, so the report is still
+    // returned — and it never reports the inbound files as verified.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("rename-report-unreadable-destination");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Unreadable Anchor",
+        Some("# Unreadable Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "unreadable-anchor-moved",
+        &file_version(&anchor.path),
+    )
+    .expect("rename must land");
+
+    let mut permissions = fs::metadata(&new_path).unwrap().permissions();
+    permissions.set_mode(0o000);
+    fs::set_permissions(&new_path, permissions).unwrap();
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &new_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &pre_text,
+    );
+
+    let mut permissions = fs::metadata(&new_path).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&new_path, permissions).unwrap();
+
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the unreadable destination is reported as incomplete verification: {report:?}"
+    );
+    assert!(
+        !report.reparse_ok && report.new_lint_findings == 0 && !report.history_appended,
+        "degraded enrichment fields carry their neutral values"
+    );
+    assert_eq!(report.files_resolved, 0, "nothing was verified");
+    assert!(
+        !report.all_resolved,
+        "a degraded report never claims a clean move"
+    );
+    assert_eq!(
+        report.all_resolved,
+        report.files_unresolved == 0 && report.verification_incomplete.is_none(),
+        "the invariant holds: all_resolved is exactly the verified-and-clean case"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -3570,8 +3633,7 @@ fn rename_report_noop_when_path_unchanged() {
         &new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(!report.changed, "same-path rename is a no-op");
     assert!(!report.touched.is_empty(), "report names the target doc");
     assert!(report.all_resolved);
@@ -3615,8 +3677,7 @@ fn rename_report_counts_broken_inbound_links() {
         &new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&["docs/phantom.md".to_string()]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert_eq!(
         report.files_unresolved, 1,
         "the phantom inbound file must count as an unresolved file"
@@ -3663,8 +3724,7 @@ fn rename_report_flags_a_self_referencing_documents_body_revision() {
             managed_write: true,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert!(
         report.history_appended,
         "the moved body was revised through the managed write path"
@@ -3742,8 +3802,7 @@ fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
             managed_write: true,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert!(
         !report.history_appended,
         "a type that manages no history section gained no entry"
@@ -3805,8 +3864,7 @@ fn rename_report_counts_inbound_files_not_references() {
             managed_write: true,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert_eq!(
         report.files_resolved, 1,
         "one linker is one resolved file, however many references it carries"
@@ -3855,8 +3913,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
             managed_write: false,
         },
         &pre_text,
-    )
-    .expect("report must build");
+    );
     assert_eq!(
         report.files_unresolved, 1,
         "the skipped file is counted among the unresolved ones"
@@ -3910,8 +3967,7 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
         &new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&["docs/phantom.md".to_string()]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(!report.all_resolved, "the fixture must fail the link check");
     assert_eq!(
         report.unresolved,
@@ -3958,8 +4014,7 @@ fn rename_verification_notice_is_absent_when_clean(
         new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     report.all_resolved && nask_core::graph::rename_verification_notice(new_path, &report).is_none()
 }
 
@@ -4037,8 +4092,7 @@ fn rename_with_issue_backlinker_is_rewritten_and_reported() {
             issue.status, issue.id
         )]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert_eq!(report.files_unresolved, 0, "rewritten issue link resolves");
     fs::remove_dir_all(&dir).ok();
 }
@@ -4094,8 +4148,7 @@ fn rename_with_plain_markdown_backlinker_is_rewritten_and_reported() {
         &new_path,
         nask_core::graph::RenameCoverage::rewritten_only(&[plain_rel.to_string()]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(
         report.touched.contains(&plain_rel.to_string()),
         "report must name the plain inbound file"
