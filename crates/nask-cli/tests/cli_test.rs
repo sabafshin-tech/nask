@@ -20235,10 +20235,7 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
             dir.join("docs/anchor-new.md").is_file(),
             "the rename stays committed"
         );
-        assert!(
-            !dir.join("docs/anchor.md").exists(),
-            "the old path is gone"
-        );
+        assert!(!dir.join("docs/anchor.md").exists(), "the old path is gone");
         fs::remove_dir_all(&dir).ok();
         return;
     }

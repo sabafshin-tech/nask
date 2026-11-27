@@ -3325,15 +3325,21 @@ fn break_a_planned_linker_when_the_destination_appears(
 }
 
 #[tokio::test]
-async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() -> anyhow::Result<()>
-{
+async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved()
+-> anyhow::Result<()> {
     // The rename commits, then one planned inbound file stops resolving.
     // The result must say the rename committed, carry the structured
     // verification with the unresolved file, and never claim the mutation
     // was not applied.
     for attempt in 0..3 {
         let vault = Vault::init(&temp_vault(&format!("rename-committed-{attempt}")), "TEST")?;
-        doc::create_doc_with(&vault, "doc", "Anchor", Some("# Anchor\n\nbody\n"), None::<&str>)?;
+        doc::create_doc_with(
+            &vault,
+            "doc",
+            "Anchor",
+            Some("# Anchor\n\nbody\n"),
+            None::<&str>,
+        )?;
         for index in 0..120 {
             doc::create_doc_with(
                 &vault,
@@ -3411,14 +3417,15 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
             json!(true),
             "the structured result reports the committed rename: {renamed_json:?}"
         );
-        assert_eq!(renamed_json["to"], json!(vault.docs_dir().join("anchor-new.md").display().to_string()));
+        assert_eq!(
+            renamed_json["to"],
+            json!(vault.docs_dir().join("anchor-new.md").display().to_string())
+        );
         let unresolved = renamed_json["verification"]["unresolved"]
             .as_array()
             .expect("the verification names the unresolved files");
         assert!(
-            unresolved
-                .iter()
-                .any(|path| path == "docs/linker-000.md"),
+            unresolved.iter().any(|path| path == "docs/linker-000.md"),
             "the verification carries the unresolved file: {unresolved:?}"
         );
         teardown(server_handle, client).await;
