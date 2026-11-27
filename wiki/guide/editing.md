@@ -158,12 +158,15 @@ names the file.
 The multi-file operation is not atomic. It rewrites the inbound files and
 then moves the document, so an I/O failure or a crash between the two
 leaves the document at its previous path with its references already
-pointing at the new one; re-running the same rename completes it. One
+pointing at the new one; re-running the same rename completes it. A move
+that fails after its first write reports that state as a partial move —
+both paths, the phases that completed, and the version token to retry
+with — and never as a rejection that claims nothing was written. One
 class of reference is never rewritten: content inside a managed
 `## Comments` span is verbatim, so a reference there survives the move
-even when it names the old stem. The report counts such a file among the
-unresolved ones, and the rename exits non-zero rather than claiming a
-clean move.
+even when it names the old stem. The report finds such a reference even
+when the graph masks the span, counts the file among the unresolved ones,
+and the rename exits non-zero rather than claiming a clean move.
 
 ## Delete and restore
 
