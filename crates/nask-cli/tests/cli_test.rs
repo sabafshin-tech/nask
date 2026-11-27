@@ -19637,6 +19637,308 @@ fn doc_category_set_leaves_a_protected_reference_byte_identical() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// The `id:` a created doc carries, read from its file.
+fn cli_doc_id(dir: &std::path::Path, rel: &str) -> String {
+    let text = fs::read_to_string(dir.join(rel)).unwrap();
+    text.lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .map(|id| id.trim().trim_matches('"').to_string())
+        .expect("the doc carries an id")
+}
+
+/// Add `reference` as a managed comment to an existing doc through the CLI.
+fn add_doc_comment(dir: &std::path::Path, stem: &str, reference: &str) {
+    let comment = nask()
+        .current_dir(dir)
+        .args(["doc", "comment", "add", stem, "--body", reference])
+        .output()
+        .unwrap();
+    assert!(
+        comment.status.success(),
+        "add the comment: {}",
+        String::from_utf8_lossy(&comment.stderr)
+    );
+}
+
+#[test]
+fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
+    // Written form first: on a category move the stem never changes and
+    // the moved document's own relative spelling keeps naming it, so a
+    // reference whose post-move form is byte-identical is preserved —
+    // inside a managed span or not. The account carries no unresolved
+    // file and the command exits 0.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path) -> Option<std::path::PathBuf>,
+        resolved: usize,
+        unresolved: usize,
+        probe: Option<(&'static str, &'static str)>,
+        links: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "stem in a managed span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(dir, "Span Only Linker", "See [[span-target]] here.");
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: Some("docs/span-only-linker.md"),
+        },
+        Row {
+            name: "id in a managed span",
+            build: |dir| {
+                let note = create_category_matrix_target(dir);
+                let id = cli_doc_id(dir, "docs/research/tooling/span-target.md");
+                assert!(note.is_file(), "the note exists");
+                create_comment_span_linker(dir, "Span Only Linker", &format!("See [[{id}]] here."));
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: Some("docs/span-only-linker.md"),
+        },
+        Row {
+            name: "external URL in a managed span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "[Example](https://example.com/span-target)",
+                );
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: None,
+        },
+        Row {
+            name: "body path link and a span stem link",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Mixed Linker",
+                    "# Mixed Linker\n\n- [[docs/research/tooling/span-target]]\n",
+                );
+                add_doc_comment(dir, "mixed-linker", "See [[span-target]] here.");
+                None
+            },
+            resolved: 1,
+            unresolved: 0,
+            probe: Some(("docs/mixed-linker.md", "[[span-target]]")),
+            links: Some("docs/mixed-linker.md"),
+        },
+        Row {
+            name: "self stem in the moved document's own span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                add_doc_comment(dir, "span-target", "See [[span-target]] for details.");
+                None
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: Some((
+                "docs/research/projects/span-target.md",
+                "See [[span-target]] for details.",
+            )),
+            links: None,
+        },
+        Row {
+            name: "span reference already in its post-move written form",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                add_doc_comment(dir, "span-target", "[Self](./span-target.md)");
+                None
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: Some((
+                "docs/research/projects/span-target.md",
+                "[Self](./span-target.md)",
+            )),
+            links: None,
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-category-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        let snapshot = (row.build)(&dir).map(|path| (path.clone(), fs::read(&path).unwrap()));
+
+        let (code, stdout, stderr) = run_category_move(&dir);
+
+        assert_eq!(code, Some(0), "{}: {stdout}{stderr}", row.name);
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        assert_eq!(
+            code == Some(0),
+            row.unresolved == 0 && !stdout.contains("verification: incomplete"),
+            "{}: all_resolved mirrors the account: {stdout}",
+            row.name
+        );
+        assert!(
+            !stderr.contains("the move committed"),
+            "{}: a clean account carries no notice: {stderr}",
+            row.name
+        );
+        if let Some((path, before)) = snapshot {
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                before,
+                "{}: {} stays byte-identical",
+                row.name,
+                path.display()
+            );
+        }
+        let moved = dir.join("docs/research/projects/span-target.md");
+        assert!(moved.is_file(), "{}: the move landed", row.name);
+        if let Some((rel, probe)) = row.probe {
+            let text = fs::read_to_string(dir.join(rel)).unwrap();
+            assert!(
+                text.contains(probe),
+                "{}: {rel} carries {probe:?}: {text}",
+                row.name
+            );
+        }
+        if let Some(rel) = row.links {
+            let links = nask()
+                .current_dir(&dir)
+                .args(["doc", "links", rel])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&links.stdout);
+            assert!(
+                text.contains("dangling: (none)"),
+                "{}: the untouched reference does not dangle: {text}",
+                row.name
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn doc_rename_protects_only_the_references_it_invalidates() {
+    // The rename side of the same rule: the stem and the path change, so a
+    // non-id span reference is protected and the report names it — at the
+    // destination when the travelled document is the moved one. The id and
+    // the external URL are not counted at all.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path),
+        resolved: usize,
+        unresolved: usize,
+        named: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "id in a managed span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                let id = cli_doc_id(dir, "docs/anchor.md");
+                create_doc_with_body(dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+                add_doc_comment(dir, "span-linker", &format!("See [[{id}]] for details."));
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+        },
+        Row {
+            name: "external URL in a managed span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                create_doc_with_body(dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+                add_doc_comment(dir, "span-linker", "[Example](https://example.com/anchor)");
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+        },
+        Row {
+            name: "self stem in the moved document's own span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                add_doc_comment(dir, "anchor", "See [[anchor]] here.");
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/anchor-new.md"),
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-rename-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        (row.build)(&dir);
+        let version = cli_doc_version(&dir, "anchor.md");
+
+        let out = nask()
+            .current_dir(&dir)
+            .args([
+                "doc",
+                "rename",
+                "anchor.md",
+                "--new-stem",
+                "anchor-new",
+                "--expect-version",
+                &version,
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(if row.unresolved == 0 { 0 } else { 2 }),
+            "{}: the exit code encodes all_resolved: {stdout}{stderr}",
+            row.name
+        );
+        match row.named {
+            Some(named) => assert!(
+                stderr.contains("the rename committed") && stderr.contains(named),
+                "{}: the notice names {named}: {stderr}",
+                row.name
+            ),
+            None => assert!(
+                !stderr.contains("the rename committed"),
+                "{}: a clean account carries no notice: {stderr}",
+                row.name
+            ),
+        }
+        assert!(dir.join("docs/anchor-new.md").is_file(), "{}", row.name);
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
 #[test]
 fn doc_category_get_and_set_move_the_file() {
     let dir = temp_dir("doc-category-cli");

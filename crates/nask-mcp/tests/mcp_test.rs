@@ -3496,6 +3496,80 @@ async fn edit_category_set_reports_the_reference_states_non_exclusively() -> any
     Ok(())
 }
 
+#[tokio::test]
+async fn edit_category_set_preserves_a_stem_reference_in_a_masked_span() -> anyhow::Result<()> {
+    // A category move never changes the stem, so a stem-spelled reference
+    // inside a managed `## Comments` span still names the document after
+    // the move. The wire report carries that preserved membership: the
+    // file is in neither list, the result is not an error, and every byte
+    // of the span survives.
+    let vault = Vault::init(&temp_vault("category-report-stem-in-span"), "TEST")?;
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Span Target",
+        None,
+        Some("tooling"),
+    )?;
+    let note_id = note.field_str("id").expect("the note carries an id");
+    write_comment_span_linker(
+        &vault,
+        "docs/span-only-linker.md",
+        "TEST-mcp101",
+        "See [[span-target]] for details.",
+    );
+    let span_linker = vault.root.join("docs/span-only-linker.md");
+    let before = fs::read(&span_linker)?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, &note_id).await?;
+    let set = call_edit_elements(
+        &client,
+        &note_id,
+        &version,
+        json!([{"op": "category_set", "category": "projects"}]),
+        false,
+    )
+    .await?;
+
+    assert_eq!(
+        set.is_error,
+        Some(false),
+        "a preserved reference is not an error result: {}",
+        first_text(&set)
+    );
+    let payload = set
+        .structured_content
+        .as_ref()
+        .expect("the move carries its payload");
+    let report = payload
+        .get("verification")
+        .unwrap_or_else(|| panic!("the move carries its report: {payload}"));
+    assert_eq!(report["files_resolved"], json!(0), "{report}");
+    assert_eq!(report["files_unresolved"], json!(0), "{report}");
+    assert_eq!(report["all_resolved"], json!(true), "{report}");
+    assert_eq!(report["unresolved"], json!([]), "{report}");
+    assert_eq!(
+        fs::read(&span_linker)?,
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert!(
+        !first_text(&set).contains("the move committed"),
+        "a clean account carries no notice: {}",
+        first_text(&set)
+    );
+    assert!(
+        vault
+            .docs_dir()
+            .join("research/projects/span-target.md")
+            .is_file(),
+        "the move landed"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 /// Break one planned inbound file the moment the rename's destination
 /// appears: the post-move report then sees a committed rename whose
 /// planned file no longer resolves — the contract violation the notice

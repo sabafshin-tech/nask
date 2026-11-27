@@ -4167,12 +4167,13 @@ fn span_target_report(vault: &Vault) -> nask_core::graph::RenameReport {
     )
 }
 
-/// A marker-complete docs-tree doc whose managed `## Comments` span carries
-/// `reference` verbatim.
-fn write_comments_span_doc(
+/// A marker-complete docs-tree doc whose body carries `body` above a
+/// managed `## Comments` section carrying `reference` verbatim.
+fn write_managed_comments_doc(
     vault: &Vault,
     rel: &str,
     id: &str,
+    body: Option<&str>,
     reference: &str,
 ) -> std::path::PathBuf {
     let path = vault.root.join(rel);
@@ -4186,16 +4187,66 @@ fn write_comments_span_doc(
     )
     .unwrap()
     .text;
+    let body = body.map_or_else(String::new, |body| format!("{body}\n\n"));
     fs::write(
         &path,
         format!(
             "---\nid: {id}\ntype: doc\ntitle: Comments Span\ncreated: 2026-01-01T00:00:00Z\n\
              updated: 2026-01-01T00:00:00Z\n---\n\n# Comments Span\n\n## Summary\n\ns\n\n\
-             ## Context\n\nc\n\n## Details\n\nd\n\n{section}"
+             ## Context\n\nc\n\n## Details\n\nd\n\n{body}{section}"
         ),
     )
     .unwrap();
     path
+}
+
+/// [`write_managed_comments_doc`] with no writable-body content.
+fn write_comments_span_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    reference: &str,
+) -> std::path::PathBuf {
+    write_managed_comments_doc(vault, rel, id, None, reference)
+}
+
+/// Append a managed `## Comments` section carrying `reference` to an
+/// already-written docs-tree doc.
+fn append_comment_section(path: &std::path::Path, reference: &str) {
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    let text = fs::read_to_string(path).unwrap();
+    fs::write(path, format!("{text}\n{section}")).unwrap();
+}
+
+/// Register a repository-authored `AGENTS.md` whose `## Comments` section
+/// carries `reference`: the span is unowned, so its links are graph edges
+/// and ordinary content.
+fn write_registered_comments_doc(vault: &Vault, reference: &str) -> std::path::PathBuf {
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        format!(
+            "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n\
+             ## Comments\n\n{reference}\n"
+        ),
+    )
+    .unwrap();
+    agents
 }
 
 #[test]
@@ -5025,6 +5076,624 @@ fn assert_category_report_row(
             "{name}: the report names the files to look at: {report:?}"
         );
     }
+}
+
+/// The bytes of a file before the move, for a row that must stay
+/// byte-identical afterwards.
+type Snapshot = (std::path::PathBuf, Vec<u8>);
+
+fn snapshot(path: &std::path::Path) -> Snapshot {
+    (path.to_path_buf(), fs::read(path).unwrap())
+}
+
+/// One row of the reference-state matrix: its fixture, the report values
+/// the move must produce, the file the notice may name, and any
+/// row-specific post-move assertion.
+struct ReferenceRow {
+    name: &'static str,
+    fixture: fn(&Vault) -> Vec<Snapshot>,
+    resolved: usize,
+    unresolved: usize,
+    named: Option<&'static str>,
+    after: Option<fn(&Vault)>,
+}
+
+/// Assert one row against its report: the non-exclusive counts, the
+/// invariant, the notice rule (a clean account carries none and a failed
+/// one names exactly the files the move invalidates), and the
+/// byte-identity of every snapshotted file.
+fn assert_reference_row(
+    vault: &Vault,
+    row: &ReferenceRow,
+    snapshots: &[Snapshot],
+    report: &nask_core::graph::RenameReport,
+    to: &std::path::Path,
+    notice: Option<String>,
+) {
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (row.resolved, row.unresolved),
+        "{}: {report:?}",
+        row.name
+    );
+    assert_eq!(
+        report.all_resolved,
+        row.unresolved == 0,
+        "{}: {report:?}",
+        row.name
+    );
+    assert_report_invariant(report);
+    if let Some(named) = row.named {
+        assert_eq!(
+            report.unresolved,
+            vec![named.to_string()],
+            "{}: the report names the invalidated file alone: {report:?}",
+            row.name
+        );
+        let notice =
+            notice.unwrap_or_else(|| panic!("{}: a failed account must carry a notice", row.name));
+        assert!(
+            notice.contains(named),
+            "{}: the notice names {named}: {notice}",
+            row.name
+        );
+        for (path, _) in snapshots {
+            let rel = nask_core::graph::vault_relative_path(vault, path);
+            if rel != named {
+                assert!(
+                    !notice.contains(&rel),
+                    "{}: the notice names only the move's invalidated files, not {rel}: {notice}",
+                    row.name
+                );
+            }
+        }
+        assert!(to.is_file(), "{}: the move landed", row.name);
+    } else {
+        assert!(
+            report.unresolved.is_empty(),
+            "{}: neither list names the file: {report:?}",
+            row.name
+        );
+        assert!(
+            notice.is_none(),
+            "{}: a clean account carries no notice: {notice:?}",
+            row.name
+        );
+    }
+    for (path, bytes) in snapshots {
+        assert_eq!(
+            fs::read(path).unwrap(),
+            *bytes,
+            "{}: {} stays byte-identical",
+            row.name,
+            path.display()
+        );
+    }
+    if let Some(after) = row.after {
+        after(vault);
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the row table is the acceptance matrix itself; splitting it would separate each fixture from the account it asserts"
+)]
+#[test]
+fn the_category_arm_preserves_every_reference_the_move_leaves_valid() {
+    // Written form first: a reference whose post-move spelling is identical
+    // to what it already says is preserved — inside a managed span or not.
+    // Only a reference the move would actually change is protected, so a
+    // category move (which never changes the stem) reports no unresolved
+    // file for a stem-spelled span reference.
+    let rows = [
+        ReferenceRow {
+            name: "stem in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl101",
+                    "See [[span-target]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert_eq!(
+                    graph.resolve_target("span-target"),
+                    Some("docs/research/projects/span-target.md"),
+                    "the stem still resolves at the destination"
+                );
+                assert!(
+                    graph.dangling_links("docs/span-only-linker.md").is_empty(),
+                    "the untouched reference does not dangle: {:?}",
+                    graph.dangling_links("docs/span-only-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "stem in an unmasked span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let registered = write_registered_comments_doc(vault, "See [[span-target]] here.");
+                vec![snapshot(&registered)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert_eq!(
+                    graph.resolve_target("span-target"),
+                    Some("docs/research/projects/span-target.md"),
+                    "the authored comment's reference still resolves"
+                );
+                assert!(
+                    graph.dangling_links("AGENTS.md").is_empty(),
+                    "the authored comment does not dangle: {:?}",
+                    graph.dangling_links("AGENTS.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "path in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl102",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "id in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl103",
+                    "See [[NASK-cat001]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let note = doc::read_doc(vault, "NASK-cat001").unwrap();
+                assert_eq!(
+                    note.path,
+                    vault.docs_dir().join("research/projects/span-target.md"),
+                    "the id is the durable address"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "relative markdown link in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl104",
+                    "[Span Target](research/tooling/span-target.md)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "body path link and a span stem link",
+            fixture: |vault| {
+                write_category_target(vault);
+                write_managed_comments_doc(
+                    vault,
+                    "docs/mixed-linker.md",
+                    "NASK-mix101",
+                    Some("- [[docs/research/tooling/span-target]]"),
+                    "See [[span-target]] for details.",
+                );
+                vec![]
+            },
+            resolved: 1,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.root.join("docs/mixed-linker.md")).unwrap();
+                assert!(
+                    text.contains("[[docs/research/projects/span-target]]"),
+                    "the body link is relocated: {text}"
+                );
+                assert!(
+                    text.contains("[[span-target]]"),
+                    "the span keeps its still-valid stem spelling: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph.dangling_links("docs/mixed-linker.md").is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/mixed-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "self stem in the moved document's own span",
+            fixture: |vault| {
+                let note = write_category_target(vault);
+                append_comment_section(&note, "See [[span-target]] for details.");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = vault.docs_dir().join("research/projects/span-target.md");
+                let text = fs::read_to_string(&moved).unwrap();
+                assert!(
+                    text.contains("See [[span-target]] for details."),
+                    "the span is not rewritten: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph
+                        .dangling_links("docs/research/projects/span-target.md")
+                        .is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/research/projects/span-target.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "external URL in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl105",
+                    "[Example](https://example.com/span-target)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph.dangling_links("docs/span-only-linker.md").is_empty(),
+                    "an external URL is not a graph edge: {:?}",
+                    graph.dangling_links("docs/span-only-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "span reference already in its post-move written form",
+            fixture: |vault| {
+                let note = write_category_target(vault);
+                append_comment_section(&note, "[Self](./span-target.md)");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = vault.docs_dir().join("research/projects/span-target.md");
+                let text = fs::read_to_string(&moved).unwrap();
+                assert!(
+                    text.contains("[Self](./span-target.md)"),
+                    "the no-op reference keeps its spelling: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph
+                        .dangling_links("docs/research/projects/span-target.md")
+                        .is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/research/projects/span-target.md")
+                );
+            }),
+        },
+    ];
+    for row in rows {
+        let vault = init_vault(&format!(
+            "category-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        let snapshots = (row.fixture)(&vault);
+
+        let report = category_move_report(&vault);
+        let to = vault.docs_dir().join("research/projects/span-target.md");
+        let notice = nask_core::graph::move_verification_notice(&to, &report);
+        assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the row table is the acceptance matrix itself; splitting it would separate each fixture from the account it asserts"
+)]
+#[test]
+fn the_rename_arm_protects_every_reference_the_move_invalidates() {
+    // The same rule from the rename side: the stem and the path both
+    // change, so every non-id reference the move would rewrite is
+    // protected by a managed span and reported — at the destination when
+    // the file that travels is the moved document itself.
+    let rows = [
+        ReferenceRow {
+            name: "stem in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl111",
+                    "See [[span-target]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "path in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl112",
+                    "See [[docs/span-target]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "id in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl113",
+                    "See [[NASK-spn101]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = doc::read_doc(vault, "NASK-spn101").unwrap();
+                assert_eq!(
+                    moved.path,
+                    vault.docs_dir().join("span-target2.md"),
+                    "the id is the durable address"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "relative markdown link in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl114",
+                    "[Span Target](span-target.md)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "self stem in the moved document's own span",
+            fixture: |vault| {
+                let target = write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                append_comment_section(&target, "See [[span-target]] here.");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-target2.md"),
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.docs_dir().join("span-target2.md")).unwrap();
+                assert!(
+                    text.contains("See [[span-target]] here."),
+                    "the span is not rewritten: {text}"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "external URL in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl115",
+                    "[Example](https://example.com/span-target)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: None,
+        },
+        ReferenceRow {
+            name: "span reference whose written form changes",
+            fixture: |vault| {
+                let target = write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                append_comment_section(&target, "[Self](./span-target.md)");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-target2.md"),
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.docs_dir().join("span-target2.md")).unwrap();
+                assert!(
+                    text.contains("[Self](./span-target.md)"),
+                    "the span keeps the old spelling: {text}"
+                );
+            }),
+        },
+    ];
+    for row in rows {
+        let vault = init_vault(&format!(
+            "rename-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        let snapshots = (row.fixture)(&vault);
+
+        let report = span_target_report(&vault);
+        let to = vault.docs_dir().join("span-target2.md");
+        let notice = nask_core::graph::rename_verification_notice(&to, &report);
+        assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
+        assert!(to.is_file(), "{}: the rename landed", row.name);
+        assert!(
+            !vault.root.join("docs/span-target.md").exists(),
+            "{}: the source is gone",
+            row.name
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn the_written_form_rule_moves_only_the_no_op_reference_out_of_the_protected_class() {
+    // The generalised rule can only reclassify a reference the move would
+    // leave byte-identical. On a category move that is the stem-spelled
+    // span reference (the stem never changes); on a rename nothing but an
+    // id is a no-op. Every other membership is exactly what the
+    // address-class rule decided, and the planned set does not move.
+    let vault = init_vault("written-form-precedence");
+    write_category_target(&vault);
+    write_comments_span_doc(
+        &vault,
+        "docs/stem-linker.md",
+        "NASK-wfr001",
+        "See [[span-target]] here.",
+    );
+    write_comments_span_doc(
+        &vault,
+        "docs/path-linker.md",
+        "NASK-wfr002",
+        "See [[docs/research/tooling/span-target]] here.",
+    );
+    write_doc_at(
+        &vault,
+        "docs/body-linker.md",
+        "NASK-wfr003",
+        "Body Linker",
+        Some("[[docs/research/tooling/span-target]]"),
+    );
+
+    let category = doc::move_plan_for_test(
+        &vault,
+        "docs/research/tooling/span-target.md",
+        "docs/research/projects/span-target.md",
+    )
+    .unwrap();
+    assert_eq!(
+        category.planned(),
+        vec!["docs/body-linker.md".to_string()],
+        "the body reference is the only rewrite"
+    );
+    assert_eq!(
+        category.skipped(),
+        vec!["docs/path-linker.md".to_string()],
+        "the path-spelled span reference is the only protected one"
+    );
+
+    let rename = doc::move_plan_for_test(
+        &vault,
+        "docs/research/tooling/span-target.md",
+        "docs/research/tooling/span-target2.md",
+    )
+    .unwrap();
+    assert_eq!(
+        rename.planned(),
+        vec!["docs/body-linker.md".to_string()],
+        "a rename changes the path for the same single rewrite"
+    );
+    assert_eq!(
+        rename.skipped(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "a rename changes the stem, so the stem-spelled span reference stays protected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]

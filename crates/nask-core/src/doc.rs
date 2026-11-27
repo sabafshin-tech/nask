@@ -6012,12 +6012,13 @@ pub enum InboundClass {
     /// The path is a closed-archived record, not a file. History is
     /// immutable, so there is nothing to rewrite.
     Archived,
-    /// Every reference that reaches the writable body sits inside a
-    /// managed `## Comments` span, which is verbatim content the rewrite
-    /// never touches.
+    /// Every reference the move would change sits inside a managed
+    /// `## Comments` span, which is verbatim content the rewrite never
+    /// touches.
     Protected,
     /// Every reference already names the document by an address the move
-    /// keeps — its id, or a stem the move does not change. Decided before
+    /// keeps — its id, or a spelling the move's own emitter leaves
+    /// byte-identical (a stem on a category move, say). Decided before
     /// [`Protected`](Self::Protected): a file carrying both a preserved
     /// reference and one inside a managed comment span is `Preserved`, and
     /// the comment content is left as written with it.
@@ -6054,10 +6055,10 @@ impl MovePlan {
             .collect()
     }
 
-    /// The vault-relative paths the plan leaves as written because their
-    /// only references sit inside a managed `## Comments` span. The move
-    /// completes; the caller's report names them among the unresolved
-    /// files.
+    /// The vault-relative paths the plan leaves as written because a
+    /// reference the move would change sits inside a managed `## Comments`
+    /// span. The move completes; the caller's report names them among the
+    /// unresolved files.
     #[must_use]
     pub fn skipped(&self) -> Vec<String> {
         let mut skipped: Vec<String> = self
@@ -6378,7 +6379,8 @@ fn plan_inbound_rewrites_with(
 }
 
 /// The protected-reference probe: every live node the graph did not report
-/// whose managed `## Comments` span still names the moved document.
+/// whose managed `## Comments` span names the moved document in a form the
+/// move would change.
 ///
 /// The graph masks a managed comment span, so a reference inside one never
 /// reaches `inbound_files`. The move may not rewrite verbatim comment
@@ -6429,8 +6431,24 @@ fn probe_protected_references(
             };
             inbound.body
         };
-        let probe =
-            rewrite_inbound_links(&body, &node.path, &node.path, old_rel, new_rel, graph, span);
+        // The moved document's own body travels to the destination, so its
+        // post-move spelling is emitted from where it will live — the same
+        // rule the plan applies to the self-edge. Every other body keeps
+        // its own path as the emit source.
+        let emit_source = if node.path == old_rel {
+            new_rel
+        } else {
+            node.path.as_str()
+        };
+        let probe = rewrite_inbound_links(
+            &body,
+            &node.path,
+            emit_source,
+            old_rel,
+            new_rel,
+            graph,
+            span,
+        );
         if probe.protected > 0 {
             protected.push(node.path.clone());
         }
@@ -6802,6 +6820,15 @@ pub fn inbound_classification_for_test(
 /// `## Comments` section ([`SpanOwnership::Unowned`]) is ordinary content
 /// and its links are rewritten like any other.
 ///
+/// The decision is written-form first, so the span protects only what the
+/// move would actually invalidate: an id-spelled target is preserved (the
+/// id is the durable address), and every other reference is computed to
+/// its post-move spelling with the same formatter the rewrite applies. A
+/// spelling the move leaves byte-identical is preserved — inside a
+/// managed span or not — while only a reference whose form would change
+/// and which lies inside the span is protected. A reference that does not
+/// resolve to `old_path` is not counted.
+///
 /// The replacement preserves byte offsets where possible: the rewrite is
 /// applied right-to-left so earlier offsets stay valid. The trimmed field
 /// lengths (`link.label.len()`, `link.uri.len()`, `link.target.len()`)
@@ -6848,16 +6875,21 @@ fn rewrite_inbound_links(
         if !graph.md_link_names_path(&link.uri, source_path, old_path) {
             continue;
         }
-        if in_comments_span(md_span, link.start, link.end) {
-            protected += 1;
-            continue;
-        }
         // Locate the actual byte boundaries in the original body. The
         // parser trims `label` and `uri`, so their `len()` does NOT
         // match the byte span in the body. We must scan for the
         // delimiters (`]`, `(`, `)`) directly — whitespace inside the
         // label or URI must not change the slice position.
+        //
+        // The written form is decided BEFORE the span: a managed span
+        // protects only a reference the move would actually change, so a
+        // destination the rewrite would emit byte-identically is
+        // preserved. An unlocatable URI cannot be proven a no-op, so a
+        // span keeps protecting it.
         let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
+            if in_comments_span(md_span, link.start, link.end) {
+                protected += 1;
+            }
             continue;
         };
         // Replace only the URI bytes; the label, the brackets, and any
@@ -6871,6 +6903,10 @@ fn rewrite_inbound_links(
         );
         if new_uri == written {
             preserved += 1;
+            continue;
+        }
+        if in_comments_span(md_span, link.start, link.end) {
+            protected += 1;
             continue;
         }
         relocated += 1;
@@ -6895,14 +6931,9 @@ fn rewrite_inbound_links(
         // The address class decides BEFORE the span does: an id-spelled
         // target needs no rewrite at all — its id is the document's durable
         // address across the move — so a managed `## Comments` span cannot
-        // make it a stale reference. Only a reference the move would
-        // otherwise relocate is protected by the span.
+        // make it a stale reference.
         if class == crate::graph::TargetClass::Id {
             preserved += 1;
-            continue;
-        }
-        if in_comments_span(wiki_span, link.start, link.end) {
-            protected += 1;
             continue;
         }
         // Locate the target span inside `[[..]]` by scanning for `|`
@@ -6921,8 +6952,16 @@ fn rewrite_inbound_links(
                 format!("{new_stem}{}", fragment_of(&written))
             }
         };
+        // The written form decides BEFORE the span: a reference whose
+        // post-move spelling is what it already says is preserved, so only
+        // a reference the move would actually change is protected by a
+        // managed span.
         if replacement == written {
             preserved += 1;
+            continue;
+        }
+        if in_comments_span(wiki_span, link.start, link.end) {
+            protected += 1;
             continue;
         }
         relocated += 1;
@@ -6955,8 +6994,8 @@ struct BodyRewrite {
     /// References already naming the document by an address the move
     /// keeps, left byte-identical.
     preserved: usize,
-    /// References inside the managed `## Comments` span, which the rewrite
-    /// never touches.
+    /// References the move would change that sit inside the managed
+    /// `## Comments` span, which the rewrite never touches.
     protected: usize,
     /// Every destination the rewrite emitted, for the plan's destination
     /// check.
