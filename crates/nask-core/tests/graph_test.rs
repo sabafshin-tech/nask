@@ -4102,6 +4102,10 @@ fn rename_with_plain_markdown_backlinker_is_rewritten_and_reported() {
     );
     assert_eq!(report.files_unresolved, 0, "rewritten plain link resolves");
     assert!(report.all_resolved);
+    assert!(
+        !report.protected_touched,
+        "a plain-Markdown rewrite changes link bytes alone, not managed content"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
