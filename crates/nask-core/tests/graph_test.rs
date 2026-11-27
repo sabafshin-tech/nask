@@ -3687,7 +3687,7 @@ fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
         !pre_text.contains("## History"),
         "the fixture's type must manage no history section: {pre_text}"
     );
-    let old_path = anchor.path.clone();
+    let old_path = anchor.path;
     let new_path = doc::doc_rename_checked(
         &vault,
         &old_path.display().to_string(),

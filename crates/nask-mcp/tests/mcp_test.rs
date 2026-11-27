@@ -3367,13 +3367,12 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
             .await?;
         watcher.join().ok();
 
-        if renamed.is_error == Some(true) && renamed.structured_content.is_none() {
-            panic!(
-                "a committed rename must carry its structured verification, not a bare \
-                 rejection envelope: {}",
-                first_text(&renamed)
-            );
-        }
+        assert!(
+            renamed.is_error != Some(true) || renamed.structured_content.is_some(),
+            "a committed rename must carry its structured verification, not a bare \
+             rejection envelope: {}",
+            first_text(&renamed)
+        );
         let verification = renamed
             .structured_content
             .as_ref()
@@ -3383,9 +3382,10 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
             // The watcher lost the race; the vault is spent, so retry in a
             // fresh one rather than asserting on a clean run.
             teardown(server_handle, client).await;
-            if attempt == 2 {
-                panic!("the fixture never produced a post-commit contract violation");
-            }
+            assert!(
+                attempt != 2,
+                "the fixture never produced a post-commit contract violation"
+            );
             continue;
         }
 
