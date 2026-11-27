@@ -1778,22 +1778,29 @@ pub struct RenameReport {
     /// The lint-finding count of the renamed doc's resulting text
     /// (deterministic, bounded). A clean doc reports `0`.
     pub new_lint_findings: usize,
-    /// Post-rename inbound links that resolve to the renamed doc.
-    pub links_resolved: usize,
-    /// Post-rename live inbound files whose links do NOT resolve to the
-    /// renamed doc. A non-zero count fails the operation report
-    /// (`links_ok: false`) — the "unresolved inbound links" fail
-    /// condition of the rename AC.
-    pub links_broken: usize,
-    /// The vault-relative paths counted by `links_broken`, sorted: the
-    /// files the caller must look at. Empty when every link resolves.
+    /// Inbound files the report verified resolve back to the renamed
+    /// document after the move. A file is counted once however many
+    /// references it carries: the report's subject is the transaction's
+    /// covered files, not the references inside them.
+    pub files_resolved: usize,
+    /// Covered inbound files that do NOT resolve back to the renamed
+    /// document: a failed rewrite, or a reference the move may never
+    /// rewrite (a managed `## Comments` span). A non-zero count fails the
+    /// operation report (`all_resolved: false`) — the "unresolved inbound
+    /// references" fail condition of the rename AC.
+    pub files_unresolved: usize,
+    /// The vault-relative paths counted by `files_unresolved`, sorted: the
+    /// files the caller must look at. Empty when every covered file
+    /// resolves.
     pub unresolved: Vec<String>,
-    /// Whether every link is resolved (`links_broken == 0`).
-    pub links_ok: bool,
-    /// Whether the rename touched a managed protected range. Always
-    /// `false` for a rename (it is a file move + inbound-link rewrite;
-    /// managed History/Comments and managed frontmatter are never
-    /// edited).
+    /// Whether every covered inbound file resolves (`files_unresolved ==
+    /// 0`).
+    pub all_resolved: bool,
+    /// Whether the move wrote through the managed writer — a nask doc or a
+    /// live issue, whose auto-managed frontmatter fields and History the
+    /// writer owns. A plan that touches plain Markdown only reports
+    /// `false`: those rewrites change link bytes alone. Managed
+    /// `## Comments` spans are never edited either way.
     pub protected_touched: bool,
     /// Whether the renamed document's body gained a `## History` entry,
     /// counted on the file before and after the transaction: the writer's
@@ -1804,18 +1811,53 @@ pub struct RenameReport {
     pub history_appended: bool,
 }
 
+/// The transaction's own account of a move, as the report reads it.
+///
+/// The set is the move's, never a second graph snapshot: `rewritten` is
+/// what the plan changed, `skipped` is what it deliberately left as written
+/// (the protected class), and `managed_write` states whether any rewrite
+/// went through the managed writer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenameCoverage<'a> {
+    /// The vault-relative paths the move rewrote.
+    pub rewritten: &'a [String],
+    /// The vault-relative paths whose only references sit inside a
+    /// managed `## Comments` span and are therefore never rewritten.
+    pub skipped: &'a [String],
+    /// Whether any rewrite ran through the managed writer (a nask doc or a
+    /// live issue).
+    pub managed_write: bool,
+}
+
+impl<'a> RenameCoverage<'a> {
+    /// A coverage of rewritten files only, with no protected class — the
+    /// shape a caller that only repoints links produces.
+    #[must_use]
+    pub const fn rewritten_only(rewritten: &'a [String]) -> Self {
+        Self {
+            rewritten,
+            skipped: &[],
+            managed_write: false,
+        }
+    }
+}
+
 /// Build the post-rename verification report. Call AFTER
 /// [`crate::doc::doc_rename_checked_reporting`] succeeds: `from`/`to` are
-/// the pre/post paths, `inbound_touched` is the plan's covered set — the
-/// files the transaction actually rewrote, taken from the transaction
-/// itself rather than from a second graph snapshot — and `pre_text` is the
-/// renamed doc's text BEFORE the move (the caller captures it when it
-/// reads the doc to resolve `from`/validate the version) — the lint figure
-/// is its true-delta baseline.
+/// the pre/post paths, `coverage` is the transaction's own account of what
+/// it rewrote and what it deliberately left as written (the plan's
+/// protected class), taken from the transaction itself rather than from a
+/// second graph snapshot, and `pre_text` is the renamed doc's text BEFORE
+/// the move (the caller captures it when it reads the doc to resolve
+/// `from`/validate the version) — the lint figure is its true-delta
+/// baseline.
 ///
-/// The renamed document is never counted as its own inbound file, in
-/// either spelling: a self-linking document is part of the plan's covered
-/// set, and the pre-commit coverage check is where that entry is proven.
+/// The renamed document is never counted as its own rewritten inbound
+/// file, in either spelling: a self-linking document is part of the plan's
+/// covered set, and the pre-commit coverage check is where that entry is
+/// proven. A skipped (protected) path IS counted among the unresolved
+/// files: its reference is verbatim content the move may not rewrite, so
+/// it can be left dangling — reporting it is the point.
 ///
 /// The link check uses a FRESH graph (never the cache — post-mutation
 /// state). Archived nodes' links are frozen records and are never
@@ -1831,7 +1873,7 @@ pub fn rename_report(
     vault: &Vault,
     from: &Path,
     to: &Path,
-    inbound_touched: &[String],
+    coverage: RenameCoverage<'_>,
     pre_text: &str,
 ) -> Result<RenameReport, GraphError> {
     let from_rel = vault_relative_path(vault, from);
@@ -1842,7 +1884,8 @@ pub fn rename_report(
     // in the covered set (a self-linking document is rewritten by the
     // move), but the file the caller reads afterwards is `to_rel`, so the
     // old spelling is not a touched file.
-    let mut touched: Vec<String> = inbound_touched
+    let mut touched: Vec<String> = coverage
+        .rewritten
         .iter()
         .filter(|path| path.as_str() != from_rel)
         .cloned()
@@ -1871,14 +1914,14 @@ pub fn rename_report(
     // doc's OWN forward links are pre-existing content (reported by
     // `new_lint_findings`/link-integrity surfaces), not a rename
     // failure — the fail condition is the AC's "unresolved INBOUND
-    // links".
+    // references".
     let graph = build_vault_graph(vault)?;
     let live_nodes: std::collections::BTreeSet<&str> =
         graph.nodes.iter().map(|node| node.path.as_str()).collect();
     let backlinks = graph.backlinks(&to_rel);
-    let mut links_resolved = 0usize;
+    let mut files_resolved = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
-    for path in inbound_touched {
+    for path in coverage.rewritten {
         if *path == to_rel || *path == from_rel {
             // The reporting rule: the renamed document is not its own
             // inbound file, in either spelling. Its body may carry the
@@ -1894,25 +1937,38 @@ pub fn rename_report(
             continue;
         }
         if backlinks.contains(path) {
-            links_resolved += 1;
+            files_resolved += 1;
         } else {
             unresolved.push(path.clone());
         }
     }
+    // The plan's protected class: a reference inside a managed
+    // `## Comments` span is verbatim content the move may not rewrite, so
+    // the file keeps naming the previous path. It is counted among the
+    // unresolved files — the report must not claim a clean move while a
+    // reference it saw is left dangling. A skipped path that is the moved
+    // document itself is reported at its destination: the file travels,
+    // its verbatim reference does not.
+    for path in coverage.skipped {
+        let path = if *path == from_rel { &to_rel } else { path };
+        if !unresolved.contains(path) {
+            unresolved.push(path.clone());
+        }
+    }
     unresolved.sort();
-    let links_broken = unresolved.len();
-    let links_ok = links_broken == 0;
+    let files_unresolved = unresolved.len();
+    let all_resolved = files_unresolved == 0;
 
     Ok(RenameReport {
         changed,
         touched,
         reparse_ok,
         new_lint_findings,
-        links_resolved,
-        links_broken,
+        files_resolved,
+        files_unresolved,
         unresolved,
-        links_ok,
-        protected_touched: false,
+        all_resolved,
+        protected_touched: coverage.managed_write,
         history_appended: crate::edit_batch::history_entry_count(&text)
             > crate::edit_batch::history_entry_count(pre_text),
     })
@@ -1929,7 +1985,7 @@ pub fn rename_report(
 /// document's post-rename path.
 #[must_use]
 pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
-    if report.links_ok {
+    if report.all_resolved {
         return None;
     }
     Some(format!(

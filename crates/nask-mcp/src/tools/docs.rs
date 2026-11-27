@@ -342,15 +342,24 @@ impl NaskServer {
                 args.include_text,
             ) {
                 Ok(outcome) => Ok(Json(outcome.result)),
-                // ONE envelope for every tool-level edit failure — the
-                // error text is the structured rejection JSON
-                // (applied:false + per-op verdicts + snapshot version),
-                // never an opaque message.
-                Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
-                    rejection_of(error),
-                    &self.vault,
-                    &args.target,
-                ))),
+                // A committed-but-incomplete move is a partial effect: its
+                // typed payload rides an `isError` result, never the
+                // `applied:false` envelope (which would claim nothing was
+                // written).
+                Err(error) => match partial_move_of(&error) {
+                    Some(partial) => Err(crate::tools::ToolError::Committed(Box::new(
+                        crate::tools::partial_move_result(partial),
+                    ))),
+                    // ONE envelope for every other tool-level edit
+                    // failure — the error text is the structured rejection
+                    // JSON (applied:false + per-op verdicts + snapshot
+                    // version), never an opaque message.
+                    None => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                        rejection_of(error),
+                        &self.vault,
+                        &args.target,
+                    ))),
+                },
             };
         }
         let operations: Vec<nask_core::unified::UnifiedEditOp> = converted
@@ -550,24 +559,57 @@ impl NaskServer {
         // The rewritten set comes from the transaction itself: a second
         // graph snapshot would be a different view of the vault from the
         // one that did the writes.
-        let outcome = doc::doc_rename_checked_reporting(
+        let outcome = match doc::doc_rename_checked_reporting(
             &self.vault,
             &args.id,
             &args.new_stem,
             args.expect_version.as_deref().unwrap_or(""),
-        )
-        .map_err(crate::tools::ToolError::rejection)?;
+        ) {
+            Ok(outcome) => outcome,
+            // A move that wrote before it failed is a partial effect: the
+            // result carries where the document is, which phases completed,
+            // and the retry token — never an `applied:false` envelope.
+            Err(doc::DocError::PartialMove(partial)) => {
+                return Ok(crate::tools::partial_move_result(&partial));
+            }
+            Err(error) => return Err(crate::tools::ToolError::rejection(error)),
+        };
         let new_path = outcome.path;
-        let after = doc::read_doc(&self.vault, &new_path.display().to_string())
-            .map_err(crate::tools::ToolError::rejection)?;
-        let verification = nask_core::graph::rename_report(
+        // Everything after the transaction has committed is also a partial
+        // effect if it fails: the move landed and only the report is
+        // missing.
+        let after_commit = |cause: doc::DocError| {
+            let partial = doc::PartialMove::new(
+                &self.vault,
+                old_path.clone(),
+                new_path.clone(),
+                vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+                cause,
+            );
+            crate::tools::partial_move_result(&partial)
+        };
+        let after = match doc::read_doc(&self.vault, &new_path.display().to_string()) {
+            Ok(after) => after,
+            Err(error) => return Ok(after_commit(error)),
+        };
+        let verification = match nask_core::graph::rename_report(
             &self.vault,
             &old_path,
             &new_path,
-            &outcome.rewritten,
+            nask_core::graph::RenameCoverage {
+                rewritten: &outcome.rewritten,
+                skipped: &outcome.skipped,
+                managed_write: outcome.managed_write,
+            },
             &pre_text,
-        )
-        .map_err(crate::tools::ToolError::rejection)?;
+        ) {
+            Ok(verification) => verification,
+            Err(error) => {
+                return Ok(after_commit(doc::DocError::Io(std::io::Error::other(
+                    error.to_string(),
+                ))));
+            }
+        };
         let result = DocRenameResult {
             id: after.field_str("id").unwrap_or_default(),
             from: old_path.display().to_string(),
@@ -1004,6 +1046,19 @@ fn convert_raw_op(
             "see both vocabularies at nask://reference/op; send ONE vocabulary per batch"
                 .to_string(),
         )),
+    }
+}
+
+/// The committed-but-incomplete move carried by a unified-edit error, when
+/// the error is one.
+fn partial_move_of(
+    error: &nask_core::unified::UnifiedEditError,
+) -> Option<&nask_core::doc::PartialMove> {
+    match error {
+        nask_core::unified::UnifiedEditError::Docs(nask_core::doc::DocError::PartialMove(
+            partial,
+        )) => Some(partial),
+        _ => None,
     }
 }
 

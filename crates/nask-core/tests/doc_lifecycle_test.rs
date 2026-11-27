@@ -4329,6 +4329,295 @@ fn a_comment_span_reference_is_protected_and_left_byte_identical() {
 }
 
 #[test]
+fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
+    // The move may not rewrite verbatim comment content, so the reference
+    // it leaves behind still names the old stem. The report must not claim
+    // a clean move: the file is counted among the unresolved ones, the
+    // report fails, and the notice names it.
+    let vault = init_vault("rename-span-report");
+    let target = write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn003",
+        "Span Target",
+        None,
+    );
+    let protected = write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl003",
+        "Span Only Linker",
+    );
+    let before = fs::read_to_string(&protected).unwrap();
+    let pre_text = fs::read_to_string(&target).unwrap();
+
+    let outcome = doc::doc_rename_checked_reporting(
+        &vault,
+        &target.display().to_string(),
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("a protected reference must not block the move");
+
+    assert_eq!(
+        fs::read_to_string(&protected).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert_eq!(
+        outcome.skipped,
+        vec!["docs/span-only-linker.md".to_string()],
+        "the plan names the file whose reference it may not rewrite"
+    );
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &target,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+        },
+        &pre_text,
+    )
+    .expect("report must build");
+    assert_eq!(
+        report.files_resolved, 0,
+        "the protected file does not resolve back"
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the protected file is counted among the unresolved ones"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/span-only-linker.md".to_string()]
+    );
+    assert!(!report.all_resolved, "the report must fail the link check");
+    assert!(
+        nask_core::graph::rename_verification_notice(&outcome.path, &report)
+            .is_some_and(|notice| notice.contains("docs/span-only-linker.md")),
+        "the notice names the file the caller must look at"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
+    // A marker-complete document's managed `## Comments` span is masked by
+    // the graph, so its reference never reaches the inbound set. The move
+    // may not rewrite verbatim comment content, so the report must find the
+    // file by probing and count it among the unresolved ones.
+    let vault = init_vault("rename-masked-comment");
+    let target = doc::create_doc_with(&vault, "doc", "Masked Target", None, None)
+        .expect("create the moved doc");
+    let linker = doc::create_doc_with(&vault, "doc", "Masked Linker", None, None)
+        .expect("create the linker");
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[masked-target]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .expect("build the comment section")
+    .text;
+    let text = fs::read_to_string(&linker.path).unwrap();
+    fs::write(&linker.path, format!("{text}\n{section}")).unwrap();
+
+    let linker_rel = nask_core::graph::vault_relative_path(&vault, &linker.path);
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        !graph
+            .inbound_files("docs/masked-target.md")
+            .contains(&linker_rel),
+        "the fixture must be masked out of the graph's inbound set"
+    );
+
+    let pre_text = fs::read_to_string(&target.path).unwrap();
+    let outcome = doc::doc_rename_checked_reporting(
+        &vault,
+        &target.path.display().to_string(),
+        "masked-target2",
+        &file_version(&target.path),
+    )
+    .expect("a masked comment reference must not block the move");
+    assert_eq!(
+        outcome.skipped,
+        vec![linker_rel.clone()],
+        "the probe names the masked file"
+    );
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &target.path,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+        },
+        &pre_text,
+    )
+    .expect("report must build");
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the masked reference is counted among the unresolved files"
+    );
+    assert_eq!(report.unresolved, vec![linker_rel]);
+    assert!(!report.all_resolved, "the report must fail the link check");
+    assert!(
+        rename_notice_names(&outcome.path, &report, "docs/masked-linker.md"),
+        "the notice names the file whose comment still points at the old stem"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Whether the verification notice names `path` — a small readability
+/// helper so the fixtures above assert one thing per line.
+fn rename_notice_names(
+    to: &std::path::Path,
+    report: &nask_core::graph::RenameReport,
+    path: &str,
+) -> bool {
+    nask_core::graph::rename_verification_notice(to, report)
+        .is_some_and(|notice| notice.contains(path))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
+    // The inbound batch commits before the move, so a failure after the
+    // move is a partial effect, not a rejection: the document is at its new
+    // path and the caller needs the phases, the paths, and a retry token.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("rename-partial-read");
+    let target = write_doc_at(
+        &vault,
+        "docs/partial-target.md",
+        "NASK-prt001",
+        "Partial Target",
+        None,
+    );
+    write_doc_at(
+        &vault,
+        "docs/partial-linker.md",
+        "NASK-prl001",
+        "Partial Linker",
+        Some("[[partial-target]]"),
+    );
+    let error = doc::doc_rename_checked_with_move_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "partial-target2",
+        &file_version(&target),
+        &|landed| {
+            let mut permissions = fs::metadata(landed).unwrap().permissions();
+            permissions.set_mode(0o000);
+            fs::set_permissions(landed, permissions).unwrap();
+        },
+    )
+    .expect_err("the confirmation read cannot succeed on an unreadable destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-commit read failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(partial.from, target, "the pre-move path is carried");
+    assert_eq!(
+        partial.to,
+        vault.docs_dir().join("partial-target2.md"),
+        "the destination is carried"
+    );
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the inbound rewrite and the move completed"
+    );
+    assert!(
+        partial.version.is_none(),
+        "an unreadable destination yields no retry token"
+    );
+    let notice = partial.notice();
+    assert!(
+        notice.contains("completed: inbound_rewrites, moved"),
+        "the notice names the completed phases: {notice}"
+    );
+    assert!(
+        notice.contains("version could not be read"),
+        "the notice states the missing retry token: {notice}"
+    );
+    let report = partial.report();
+    assert!(report.committed && !report.complete);
+    assert_eq!(report.completed, partial.completed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_category_move_whose_final_write_is_refused_reports_the_partial_move() {
+    // The category arm moves the file before it writes the category-updated
+    // text. A stale destination at that point is a partial effect: the move
+    // landed, the frontmatter write did not, and the retry token is the
+    // token the caller must re-read.
+    let vault = init_vault("category-partial-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Partial Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let error = doc::set_doc_category_checked_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+        &|landed| {
+            // A writer that bypasses the vault's locks changes the landed
+            // bytes between the move and the checked write: the write's
+            // version check must refuse, after the move. The replacement
+            // stays a valid doc, so the retry token is readable.
+            let text = fs::read_to_string(landed).unwrap();
+            fs::write(landed, text.replace("Partial Note", "Changed Note")).unwrap();
+        },
+    )
+    .expect_err("the final checked write must refuse the stale destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-move write failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(partial.from, note.path);
+    assert_eq!(
+        partial.to,
+        vault.docs_dir().join("research/tooling/partial-note.md"),
+        "the destination is carried"
+    );
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the move completed; the destination write did not"
+    );
+    assert!(
+        partial.to.is_file(),
+        "the file is at its destination — the partial state is real"
+    );
+    assert!(
+        partial.version.is_some(),
+        "the landed destination's token is the retry token"
+    );
+    let notice = partial.notice();
+    assert!(
+        notice.contains("completed: inbound_rewrites, moved"),
+        "the notice names the completed phases: {notice}"
+    );
+    assert!(
+        !notice.contains("destination_written"),
+        "the refused write is not claimed: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn a_code_fenced_reference_is_never_rewritten_and_never_blocks_the_move() {
     // A fenced example is content, not a reference: the graph never sees it
     // as an edge, so the file is not in the inbound set, the move lands,
@@ -4784,10 +5073,10 @@ fn rename_rewrites_inbound_links_under_a_custom_layout() {
         &vault,
         &target,
         &new_path,
-        &[
+        nask_core::graph::RenameCoverage::rewritten_only(&[
             "notes/inbound-a.md".to_string(),
             "notes/inbound-b.md".to_string(),
-        ],
+        ]),
         &pre_text,
     )
     .expect("the rename report must build");
@@ -4796,7 +5085,7 @@ fn rename_rewrites_inbound_links_under_a_custom_layout() {
         "the renamed doc must re-parse under a custom layout: {report:?}"
     );
     assert!(
-        report.links_ok,
+        report.all_resolved,
         "every rewritten inbound link must resolve: {report:?}"
     );
 

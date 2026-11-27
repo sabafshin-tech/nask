@@ -73,6 +73,10 @@ pub(crate) enum ToolError {
     /// A domain failure the agent must see. The text is the ONE-envelope
     /// JSON by construction (`ToolError::rejection`), never prose.
     Envelope(String),
+    /// A committed-but-incomplete mutation: the result renders as
+    /// `isError` with its structured payload — never the `applied:false`
+    /// envelope, which would claim the mutation was not applied.
+    Committed(Box<CallToolResult>),
     /// An infrastructure failure: the protocol-level error channel
     /// (rmcp v3: `Err(McpError)` is reserved for protocol errors —
     /// domain failures never take this arm).
@@ -114,6 +118,23 @@ pub(crate) fn committed_with_findings(notice: &str, payload: serde_json::Value) 
     result
 }
 
+/// A move that failed after its first write: the structured payload is the
+/// typed partial report (both paths, completed phases, retry token), the
+/// text is the self-contained notice. Never the rejection envelope.
+pub(crate) fn partial_move_result(partial: &nask_core::doc::PartialMove) -> CallToolResult {
+    let payload = serde_json::to_value(partial.report()).unwrap_or_else(|error| {
+        serde_json::json!({
+            "committed": true,
+            "complete": false,
+            "from": partial.from.display().to_string(),
+            "to": partial.to.display().to_string(),
+            "error": partial.cause.to_string(),
+            "serialization_error": error.to_string(),
+        })
+    });
+    committed_with_findings(&partial.notice(), payload)
+}
+
 impl IntoCallToolResult for ToolError {
     fn into_call_tool_result(self) -> Result<CallToolResponse, McpError> {
         match self {
@@ -125,6 +146,9 @@ impl IntoCallToolResult for ToolError {
                 let result = CallToolResult::error(vec![ContentBlock::text(text)]);
                 Ok(result.into())
             }
+            // Committed-but-incomplete: the result is its own payload —
+            // `isError` is already set by its constructor.
+            Self::Committed(result) => Ok((*result).into()),
             // Infrastructure failure: the protocol error channel.
             Self::Protocol(error) => Err(error),
         }

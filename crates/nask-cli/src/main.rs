@@ -1487,9 +1487,13 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
             // --json consumers get the SAME `{applied, error, ...}`
             // envelope the MCP family emits — --json output never fails
             // to parse. A typed precondition contributes the CURRENT
-            // token.
+            // token. A committed-but-incomplete move reports its partial
+            // effect instead: `applied: false` would be a lie.
             if args.json {
-                print_json(&residual_rejection(&error));
+                match partial_move_of(&error) {
+                    Some(partial) => print_json(&partial.report()),
+                    None => print_json(&residual_rejection(&error)),
+                }
             } else {
                 eprintln!("Error: {error}");
             }
@@ -1541,6 +1545,19 @@ const fn precondition_of(
     use nask_core::unified::UnifiedEditError as E;
     match error {
         E::Precondition(precondition) => Some(precondition),
+        _ => None,
+    }
+}
+
+/// The committed-but-incomplete move carried by a unified-edit error, when
+/// the error is one.
+fn partial_move_of(
+    error: &nask_core::unified::UnifiedEditError,
+) -> Option<&nask_core::doc::PartialMove> {
+    match error {
+        nask_core::unified::UnifiedEditError::Docs(nask_core::doc::DocError::PartialMove(
+            partial,
+        )) => Some(partial),
         _ => None,
     }
 }
@@ -2901,7 +2918,7 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
 }
 
 /// `doc rename`: move a doc to a new file stem under `docs/` and rewrite
-/// every inbound `wikilink/markdown_link` in the vault.
+/// every inbound `wikilink/markdown_link` that names it.
 ///
 /// Requires a `--expect_version` token for the target doc's current bytes
 /// The seam validates the token
@@ -2919,8 +2936,30 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     let doc = doc::read_doc(&vault, id)?;
     let old_path = doc.path;
     let pre_text = doc.doc.to_markdown();
-    let outcome = doc::doc_rename_checked_reporting(&vault, id, new_stem, expect_version)?;
+    let outcome = match doc::doc_rename_checked_reporting(&vault, id, new_stem, expect_version) {
+        Ok(outcome) => outcome,
+        // A move that wrote before it failed is a partial effect: report
+        // it as one, never as a rejection.
+        Err(doc::DocError::PartialMove(partial)) => {
+            print_partial_move(&partial);
+            anyhow::bail!("{}", partial.notice());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let new_path = outcome.path;
+    // Everything after the transaction has committed is also a partial
+    // effect if it fails: the move landed and only the report is missing.
+    let after_commit = |cause: doc::DocError| {
+        let partial = doc::PartialMove::new(
+            &vault,
+            old_path.clone(),
+            new_path.clone(),
+            vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+            cause,
+        );
+        print_partial_move(&partial);
+        anyhow::anyhow!("{}", partial.notice())
+    };
     // The post-rename lint figure is the delta vs the pre-rename text
     // the caller just read — a rename does not touch the body of an
     // inbound file it only repoints.
@@ -2928,9 +2967,14 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         &vault,
         &old_path,
         &new_path,
-        &outcome.rewritten,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+        },
         &pre_text,
-    )?;
+    )
+    .map_err(|error| after_commit(doc::DocError::Io(std::io::Error::other(error.to_string()))))?;
     println!("renamed -> {}", new_path.display());
     // Verification report: the agent always sees that the bookkeeping
     // edit "compiled".
@@ -2949,10 +2993,10 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     );
     println!("markdown lint: {} new findings", report.new_lint_findings);
     println!(
-        "links: {} resolved, {} broken",
-        report.links_resolved, report.links_broken
+        "files: {} resolved, {} unresolved",
+        report.files_resolved, report.files_unresolved
     );
-    let after = doc::read_doc(&vault, &new_path.display().to_string())?;
+    let after = doc::read_doc(&vault, &new_path.display().to_string()).map_err(after_commit)?;
     println!("version: {}", after.version());
     // A failed link check here is a contract violation, not a partial
     // rename: the plan proved its coverage and destinations before the
@@ -2961,6 +3005,30 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         anyhow::bail!("{notice}");
     }
     Ok(())
+}
+
+/// Print the machine-readable half of a partial move on stdout: both
+/// paths, the phases that completed, and the retry token.
+fn print_partial_move(partial: &doc::PartialMove) {
+    println!("move: partial");
+    println!("from: {}", partial.from.display());
+    println!("to: {}", partial.to.display());
+    let completed = if partial.completed.is_empty() {
+        "none".to_string()
+    } else {
+        partial
+            .completed
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("completed: {completed}");
+    match &partial.version {
+        Some(version) => println!("version: {version}"),
+        None => println!("version: unreadable"),
+    }
+    println!("error: {}", partial.cause);
 }
 
 /// `doc category`: get or set the research-note category. `set` moves

@@ -2,15 +2,15 @@
 .el .ds Aq '
 .TH NASK-DOC-RENAME 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
-nask\-doc\-rename \- Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` in the vault atomically
+nask\-doc\-rename \- Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` that names it
 .SH SYNOPSIS
 \fBnask doc rename\fR [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-new\-stem\fR> <\fIID\fR>
 .SH DESCRIPTION
-Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` in the vault atomically.
+Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound `wikilink/markdown_link` that names it.
 .PP
 The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot, no path separators. A new stem equal to the current stem is a no\-op (returns the unchanged path).
 .PP
-Inbound links are rewritten before the rename. A per\-file stale token on any inbound file blocks the rename, so the doc stays at its original path with every inbound link unchanged.
+The multi\-file operation is not atomic: the inbound links are rewritten before the rename, and a failure between the two is reported as a partial move with the completed phases and the version token to retry with. A per\-file stale token on any inbound file blocks the rename before the first write, so the doc stays at its original path with every inbound link unchanged.
 .SH OPTIONS
 .TP
 \fB\-\-new\-stem\fR \fI<NEW_STEM>\fR

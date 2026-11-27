@@ -19838,7 +19838,7 @@ fn doc_rename_prints_verification_report() {
         "report shows the re-parse result: {stdout}"
     );
     assert!(
-        stdout.contains("links: 2 resolved, 0 broken"),
+        stdout.contains("files: 2 resolved, 0 unresolved"),
         "report shows the link verification: {stdout}"
     );
     assert!(
@@ -19850,6 +19850,216 @@ fn doc_rename_prints_verification_report() {
     assert!(
         stdout.contains("version: sha256:"),
         "report carries the new version token: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_rename_counts_a_managed_comment_reference_unresolved() {
+    // A reference inside a managed comment span is verbatim content the
+    // move may not rewrite, and the graph masks the span. The report must
+    // still name the file and fail — the rename exits non-zero rather than
+    // claiming a clean move.
+    let dir = temp_dir("doc-rename-cli-masked-comment");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+    let add = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "comment",
+            "add",
+            "span-linker",
+            "--body",
+            "See [[anchor]] for details.",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "comment add: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let version = cli_doc_version(&dir, "anchor.md");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a stale protected reference must fail the report: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("files: 0 resolved, 1 unresolved"),
+        "the report counts the file: {stdout}"
+    );
+    assert!(
+        stderr.contains("the rename committed") && stderr.contains("docs/span-linker.md"),
+        "the notice names the file whose comment still points at the old stem: {stderr}"
+    );
+    let span = fs::read_to_string(dir.join("docs/span-linker.md")).unwrap();
+    assert!(
+        span.contains("See [[anchor]] for details."),
+        "the managed comment stays verbatim: {span}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn doc_rename_reports_a_partial_move_when_the_landing_fails_after_the_rewrites() {
+    // The inbound batch commits before the move. A move that then cannot
+    // land is a partial effect: the CLI must report the state it left, the
+    // completed phase, and the retry token — never a bare error.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("doc-rename-cli-partial-landing");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    let register = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Agent guide",
+            "--path",
+            "AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        register.status.success(),
+        "register: {}",
+        String::from_utf8_lossy(&register.stderr)
+    );
+    let agents = dir.join("AGENTS.md");
+    let text = fs::read_to_string(&agents).unwrap();
+    fs::write(&agents, format!("{text}\nSee [[anchor]]\n")).unwrap();
+    let version = cli_doc_version(&dir, "anchor.md");
+    let docs = dir.join("docs");
+    let mode = |bits: u32| {
+        let mut permissions = fs::metadata(&docs).unwrap().permissions();
+        permissions.set_mode(bits);
+        fs::set_permissions(&docs, permissions).unwrap();
+    };
+    mode(0o555);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    mode(0o755);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("completed: inbound_rewrites"),
+        "the completed phase is carried: {stdout}"
+    );
+    assert!(
+        stdout.contains("version: sha256:"),
+        "the retry token is carried: {stdout}"
+    );
+    assert!(
+        stderr.contains("the move did not complete") && stderr.contains("retry version: sha256:"),
+        "the notice states the partial effect and the retry token: {stderr}"
+    );
+    assert!(
+        dir.join("docs/anchor.md").is_file(),
+        "the document never moved"
+    );
+    let agents = fs::read_to_string(&agents).unwrap();
+    assert!(
+        agents.contains("[[anchor-new]]"),
+        "the inbound rewrite committed before the failure: {agents}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_created() {
+    // The category arm rewrites the inbound files before it creates the
+    // destination directory and moves. A failing directory creation leaves
+    // the rewrites committed: the CLI must report the partial effect and
+    // the retry token.
+    let dir = temp_dir("doc-category-cli-partial");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "research-note", "Note", "# Note\n\nbody\n");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n- [[docs/research/projects/note]]\n",
+    );
+    fs::write(dir.join("docs/research/tooling"), "occupied\n").unwrap();
+    let version = cli_doc_version(&dir, "note");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "note",
+            "tooling",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("the move did not complete")
+            && stderr.contains("completed: inbound_rewrites")
+            && stderr.contains("retry version: sha256:"),
+        "the notice states the partial effect, the phase, and the retry token: {stderr}"
+    );
+    assert!(
+        dir.join("docs/research/projects/note.md").is_file(),
+        "the document never moved"
+    );
+    let linker = fs::read_to_string(dir.join("docs/linker.md")).unwrap();
+    assert!(
+        linker.contains("[[docs/research/tooling/note]]"),
+        "the inbound rewrite committed before the failure: {linker}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -19889,7 +20099,7 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("links: 0 resolved, 0 broken"),
+        stdout.contains("files: 0 resolved, 0 unresolved"),
         "the report claims no broken inbound link: {stdout}"
     );
 
@@ -20196,7 +20406,7 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
 
-        if !stdout.contains("1 broken") {
+        if !stdout.contains("1 unresolved") {
             // The would-be racing writer lost the race; the vault is spent
             // because the rename committed cleanly, so retry in a fresh one
             // rather than asserting on a clean run.
@@ -20214,7 +20424,7 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
             "a committed rename with an unresolved reference exits 2: {stdout}{stderr}"
         );
         assert!(
-            stdout.contains("links: 119 resolved, 1 broken"),
+            stdout.contains("files: 119 resolved, 1 unresolved"),
             "the report shows the real link result: {stdout}"
         );
         assert!(
