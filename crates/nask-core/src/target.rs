@@ -220,31 +220,19 @@ pub fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
     RegisterSnapshot::load(vault).membership(vault, path)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Register reads observed on this thread, for [`register_read_count`].
-    static REGISTER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn record_register_read() {
-    REGISTER_READS.with(|reads| reads.set(reads.get() + 1));
-}
-
-#[cfg(not(test))]
-const fn record_register_read() {}
-
-/// The number of `nask.yaml` register reads this thread has performed —
-/// the counting seam for tests that pin how often a command consults the
+/// The number of `nask.yaml` reads this thread has performed — the
+/// counting seam for tests that pin how often a command consults the
 /// register.
 ///
-/// Both accessors count: the one-shot [`register_membership`] and the
-/// snapshot a corpus operation takes ([`RegisterSnapshot::load`]). A
+/// This counts the REAL read boundary ([`crate::config::read_text`] and
+/// the lossy reader the register helpers share), not one abstraction:
+/// every accessor that opens the file is visible, whoever calls it. A
 /// command that reads the register once therefore reports exactly one,
-/// whatever its node count.
+/// whatever its node count — and the claim is measured on the code path
+/// the command actually runs.
 #[cfg(test)]
 pub(crate) fn register_read_count() -> usize {
-    REGISTER_READS.with(std::cell::Cell::get)
+    crate::config::config_read_count()
 }
 
 /// The vault's `managed_paths:` register, read and parsed once for one
@@ -265,7 +253,6 @@ impl RegisterSnapshot {
     /// Read the vault's register once.
     #[must_use]
     pub fn load(vault: &Vault) -> Self {
-        record_register_read();
         let text = crate::config::read_text(vault).unwrap_or_default();
         Self {
             register: crate::config::managed_paths_register(&text),
@@ -291,6 +278,14 @@ impl RegisterSnapshot {
     #[must_use]
     pub fn context(&self, vault: &Vault, kind: TargetKind, path: &Path) -> ProtectionContext {
         ProtectionContext::new(kind, self.membership(vault, path))
+    }
+
+    /// Whether the snapshot's register declares `key` verbatim — the
+    /// declaration half of the resolvability rule, without the filesystem
+    /// walk.
+    #[must_use]
+    pub fn declares(&self, key: &str) -> bool {
+        self.register.get(key).is_some()
     }
 
     /// The declared entries, in register order.
@@ -576,7 +571,23 @@ impl ProtectedRange {
 /// [`TargetError::Ambiguous`] for same-rank collisions, and
 /// [`TargetError::NotFound`] when no target exists.
 pub fn resolve(vault: &Vault, input: &str) -> Result<Target, TargetError> {
-    resolve_family(vault, input, Family::Any)
+    resolve_family(vault, input, Family::Any, None)
+}
+
+/// [`resolve`] answered from the command's register snapshot: one command
+/// that resolves many paths — a move's inbound set — reads `nask.yaml`
+/// once, because the path leg's register question is answered from the
+/// snapshot instead of a fresh read per file.
+///
+/// # Errors
+///
+/// The errors of [`resolve`].
+pub fn resolve_with(
+    vault: &Vault,
+    input: &str,
+    register: &RegisterSnapshot,
+) -> Result<Target, TargetError> {
+    resolve_family(vault, input, Family::Any, Some(register))
 }
 
 /// Which target kinds a surface serves. The precedence order never
@@ -621,6 +632,21 @@ pub fn resolve_doc(vault: &Vault, input: &str) -> Result<Target, TargetError> {
     resolve_in_family(vault, input, Family::Doc)
 }
 
+/// [`resolve_doc`] answered from the command's register snapshot: the
+/// doc-scoped twin of [`resolve_with`], for a command that also resolves
+/// its inbound files.
+///
+/// # Errors
+///
+/// The errors of [`resolve_doc`].
+pub fn resolve_doc_with(
+    vault: &Vault,
+    input: &str,
+    register: &RegisterSnapshot,
+) -> Result<Target, TargetError> {
+    resolve_in_family_with(vault, input, Family::Doc, Some(register))
+}
+
 /// Resolve an input for a surface that serves issues.
 ///
 /// The mirror of [`resolve_doc`]: the shared precedence order, with the
@@ -639,13 +665,24 @@ pub fn resolve_issue(vault: &Vault, input: &str) -> Result<Target, TargetError> 
 /// miss — the kind-agnostic resolution so a reference that names another
 /// kind is refused by name instead of reported as missing.
 fn resolve_in_family(vault: &Vault, input: &str, family: Family) -> Result<Target, TargetError> {
-    match resolve_family(vault, input, family) {
+    resolve_in_family_with(vault, input, family, None)
+}
+
+/// [`resolve_in_family`] answered from the command's register snapshot: the
+/// path leg's register question costs no `nask.yaml` read.
+fn resolve_in_family_with(
+    vault: &Vault,
+    input: &str,
+    family: Family,
+    register: Option<&RegisterSnapshot>,
+) -> Result<Target, TargetError> {
+    match resolve_family(vault, input, family, register) {
         Ok(target) => Ok(target),
         Err(error @ (TargetError::NotFound(_) | TargetError::Source(_))) => {
             // Nothing in the family matched. A skipped miss is a miss too:
             // when nothing else answers, its own error (naming the files
             // the scan could not classify) stands.
-            match resolve_family(vault, input, Family::Any) {
+            match resolve_family(vault, input, Family::Any, register) {
                 Ok(target) if target_in_family(family, vault, &target) => Ok(target),
                 Ok(target) => Err(TargetError::WrongKind {
                     input: input.to_string(),
@@ -660,10 +697,15 @@ fn resolve_in_family(vault: &Vault, input: &str, family: Family) -> Result<Targe
     }
 }
 
-fn resolve_family(vault: &Vault, input: &str, family: Family) -> Result<Target, TargetError> {
+fn resolve_family(
+    vault: &Vault,
+    input: &str,
+    family: Family,
+    register: Option<&RegisterSnapshot>,
+) -> Result<Target, TargetError> {
     validate_input(input)?;
 
-    if let Some(target) = resolve_direct_path(vault, input, family)? {
+    if let Some(target) = resolve_direct_path(vault, input, family, register)? {
         return Ok(target);
     }
     // The path leg is hard: a path resolves exactly one file or nothing.
@@ -1132,6 +1174,7 @@ fn resolve_direct_path(
     vault: &Vault,
     input: &str,
     family: Family,
+    register: Option<&RegisterSnapshot>,
 ) -> Result<Option<Target>, TargetError> {
     if family == Family::Any
         && let Some((archive_input, id)) = input.split_once('#')
@@ -1172,7 +1215,7 @@ fn resolve_direct_path(
         {
             continue;
         }
-        let target = target_from_markdown_path(vault, &canonical)?;
+        let target = target_from_markdown_path_with(vault, &canonical, register)?;
         if !target_in_family(family, vault, &target) {
             continue;
         }
@@ -1182,6 +1225,16 @@ fn resolve_direct_path(
 }
 
 pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Target, TargetError> {
+    target_from_markdown_path_with(vault, path, None)
+}
+
+/// [`target_from_markdown_path`] answered from the command's register
+/// snapshot: the register question costs no `nask.yaml` read.
+pub(crate) fn target_from_markdown_path_with(
+    vault: &Vault,
+    path: &Path,
+    register: Option<&RegisterSnapshot>,
+) -> Result<Target, TargetError> {
     if path.starts_with(vault.issues_dir())
         && let Ok(text) = fs::read_to_string(path)
         && let Ok(parsed) = issue::parse_issue(&path.display().to_string(), &text)
@@ -1196,7 +1249,7 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
     // frontmatter is consulted. Its declared type comes from the entry and
     // it carries no frontmatter id.
     if let Some(key) = register_key(vault, path)
-        && crate::config::managed_path_resolvable(vault, &key)
+        && crate::config::managed_path_resolvable_with(vault, &key, register)
     {
         return Ok(Target::ImportedDoc {
             path: path.to_path_buf(),
@@ -1229,8 +1282,18 @@ pub(crate) fn target_from_markdown_path(vault: &Vault, path: &Path) -> Result<Ta
 /// rather than asking about each path in turn.
 #[must_use]
 pub fn resolvable_register_keys(vault: &Vault) -> Vec<(String, String)> {
-    let text = crate::config::read_text(vault).unwrap_or_default();
-    let register = crate::config::managed_paths_register(&text);
+    resolvable_register_keys_with(vault, &RegisterSnapshot::load(vault))
+}
+
+/// [`resolvable_register_keys`] answered from the command's register
+/// snapshot: the same enumeration (declaration order, the same
+/// resolvability filter), with no `nask.yaml` read. A graph built for one
+/// command takes this form, so the command reads the register once.
+#[must_use]
+pub fn resolvable_register_keys_with(
+    vault: &Vault,
+    register: &RegisterSnapshot,
+) -> Vec<(String, String)> {
     register
         .entries()
         .iter()

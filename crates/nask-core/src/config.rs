@@ -2043,11 +2043,29 @@ pub fn managed_paths_register(text: &str) -> ManagedPaths {
 /// resolver cannot disagree about which key names a file.
 #[must_use]
 pub fn managed_path_resolvable(vault: &Vault, key: &str) -> bool {
+    managed_path_resolvable_with(vault, key, None)
+}
+
+/// [`managed_path_resolvable`] answered from the command's register
+/// snapshot: the same rule, without a `nask.yaml` read. A caller that asks
+/// this question for many keys — a move resolving its inbound set — passes
+/// its one snapshot so the command reads the register once.
+#[must_use]
+pub fn managed_path_resolvable_with(
+    vault: &Vault,
+    key: &str,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> bool {
     if !is_register_key(key) {
         return false;
     }
-    let text = read_text_lossy(vault);
-    if managed_paths_register(&text).get(key).is_none() {
+    let declared = match register {
+        Some(register) => register.declares(key),
+        None => managed_paths_register(&read_text_lossy(vault))
+            .get(key)
+            .is_some(),
+    };
+    if !declared {
         return false;
     }
     key_is_resolvable(vault, key)

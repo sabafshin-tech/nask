@@ -20658,6 +20658,157 @@ fn a_partial_move_renders_a_wrapped_io_cause_with_one_prefix() {
 }
 
 #[test]
+fn a_zero_effect_category_failure_is_an_ordinary_rejection_on_the_cli() {
+    // Nothing was written before the landing failed, so the typed partial
+    // channel must not appear: the porcelain reports the ordinary error.
+    let dir = temp_dir("doc-category-cli-zero-effect");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "research-note", "Note", "# Note\n\nbody\n");
+    fs::write(dir.join("docs/research/tooling"), "occupied\n").unwrap();
+    let version = cli_doc_version(&dir, "note");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "note",
+            "tooling",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("move: partial"),
+        "a zero-effect failure is no partial move: {stdout}"
+    );
+    assert!(
+        !stderr.contains("the move did not complete"),
+        "the notice is the ordinary error: {stderr}"
+    );
+    assert!(
+        dir.join("docs/research/projects/note.md").is_file(),
+        "the document never moved"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // With no inbound files and a read-only docs directory, the move cannot
+    // land and nothing was written: an ordinary rejection, not a partial.
+    let dir = temp_dir("doc-rename-cli-zero-effect");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    let version = cli_doc_version(&dir, "anchor.md");
+    let docs = dir.join("docs");
+    let mode = fs::metadata(&docs).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("move: partial"),
+        "a zero-effect failure is no partial move: {stdout}"
+    );
+    assert!(
+        !stderr.contains("the move did not complete"),
+        "the notice is the ordinary error: {stderr}"
+    );
+    assert!(
+        dir.join("docs/anchor.md").is_file(),
+        "the document never moved"
+    );
+    assert!(
+        !dir.join("docs/anchor-new.md").exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
+    // The report cannot verify because the vault graph cannot be built (an
+    // unrelated non-UTF-8 Markdown file). The no-op changed nothing, so the
+    // notice must name the reason and must not claim a commit or a stale
+    // file it never checked.
+    let dir = temp_dir("doc-rename-cli-degraded-noop");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Target", "# Target\n\nbody\n");
+    fs::write(dir.join("docs/broken.md"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
+    let version = cli_doc_version(&dir, "target.md");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "target.md",
+            "--new-stem",
+            "target",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an unverifiable report stays non-zero: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("files: 0 resolved, 0 unresolved")
+            && stdout.contains("verification: incomplete"),
+        "unverified is not unresolved: {stdout}"
+    );
+    assert!(
+        stderr.contains("made no change") && stderr.contains("could not be completed"),
+        "the notice names the no-op and the reason: {stderr}"
+    );
+    assert!(
+        !stderr.contains("committed") && !stderr.contains("still reference"),
+        "the notice claims no commit and no stale file: {stderr}"
+    );
+    assert!(
+        dir.join("docs/target.md").is_file(),
+        "the no-op leaves the document where it was"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_created() {
     // The category arm rewrites the inbound files before it creates the
     // destination directory and moves. A failing directory creation leaves

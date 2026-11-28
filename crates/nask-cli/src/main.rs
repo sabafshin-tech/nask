@@ -2917,8 +2917,10 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `doc rename`: move a doc to a new file stem under `docs/` and rewrite
-/// every inbound `wikilink/markdown_link` that names it.
+/// `doc rename`: move a doc to a new file stem under `docs/` and update
+/// the inbound `wikilink/markdown_link` references the move can relocate
+/// (an id-spelled one is preserved; a managed `## Comments` span is never
+/// rewritten and the report names the file).
 ///
 /// Requires a `--expect_version` token for the target doc's current bytes
 /// The seam validates the token
@@ -3036,8 +3038,10 @@ fn print_partial_move(partial: &doc::PartialMove) {
 /// `doc category`: get or set the research-note category. `set` moves
 /// the file into `docs/research/<category>/` (the subdir IS the
 /// category), updates the frontmatter through the canonical write path,
-/// rewrites every inbound link to the moved file's own relative
-/// destination, and prints the moved-from/moved-to pair.
+/// rewrites every inbound reference it can relocate to the moved file's
+/// own relative destination (an id-spelled one stays byte-identical; a
+/// managed `## Comments` span is never rewritten), and prints the
+/// moved-from/moved-to pair.
 fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
     match command {
         DocCategoryCommands::Get { params } => {

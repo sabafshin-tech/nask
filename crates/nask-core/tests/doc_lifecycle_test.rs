@@ -5859,12 +5859,9 @@ fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
     );
     assert_eq!(
         partial.completed,
-        vec![
-            doc::MovePhase::InboundRewrites,
-            doc::MovePhase::Moved,
-            doc::MovePhase::DestinationWritten,
-        ],
-        "the inbound rewrite, the move and the destination write completed"
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the inbound rewrite and the move completed; a rename writes no destination text, \
+         so the destination-write phase is never claimed"
     );
     assert!(
         partial.version.is_none(),
@@ -5876,8 +5873,9 @@ fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
     );
     let notice = partial.notice();
     assert!(
-        notice.contains("completed: inbound_rewrites, moved, destination_written"),
-        "the notice names the completed phases: {notice}"
+        notice.contains("completed: inbound_rewrites, moved")
+            && !notice.contains("destination_written"),
+        "the notice names the phases the rename actually completed: {notice}"
     );
     assert!(
         notice.contains("version could not be read"),
@@ -6168,6 +6166,168 @@ fn a_category_move_whose_destination_directory_cannot_be_created_reports_the_bat
         "the inbound rewrite is a real effect"
     );
     assert!(note.path.is_file(), "the document did not move");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_zero_effect_category_failure_is_an_ordinary_rejection() {
+    // The typed partial channel states an effect that happened. A failure
+    // before any write — no inbound rewrite committed, nothing moved — is
+    // an ordinary rejection and must not wear the partial marker.
+    let vault = init_vault("category-zero-effect");
+    let note = doc::create_doc_with(&vault, "research-note", "Zero Note", None, Some("projects"))
+        .expect("create research note");
+    let before = fs::read_to_string(&note.path).unwrap();
+    // The destination "directory" is a regular file: the landing cannot
+    // create it, and nothing was written before that point.
+    fs::write(vault.docs_dir().join("research/tooling"), "occupied\n").unwrap();
+
+    let error = doc::set_doc_category(&vault, &note.path.display().to_string(), "tooling")
+        .expect_err("the destination directory cannot be created");
+    assert!(
+        !matches!(error, doc::DocError::PartialMove(_)),
+        "a zero-effect failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before,
+        "the source is byte-identical"
+    );
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/tooling/zero-note.md")
+            .exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zero_effect_rename_failure_is_an_ordinary_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The filesystem move cannot land (the docs directory is read-only)
+    // and there are no inbound files, so no write committed anywhere: the
+    // failure is a rejection, not a partial move.
+    let vault = init_vault("rename-zero-effect");
+    let target = write_doc_at(
+        &vault,
+        "docs/zero-target.md",
+        "NASK-ze0001",
+        "Zero Target",
+        None,
+    );
+    let before = fs::read_to_string(&target).unwrap();
+    let token = file_version(&target);
+    let docs = vault.docs_dir();
+    let mode = fs::metadata(&docs).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions).unwrap();
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "zero-target2",
+        &token,
+    )
+    .expect_err("the read-only docs directory refuses the move");
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    assert!(
+        !matches!(error, doc::DocError::PartialMove(_)),
+        "a zero-effect failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        before,
+        "the source is byte-identical"
+    );
+    assert!(
+        !docs.join("zero-target2.md").exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_composed_category_final_write_failure_reports_its_full_phase_row() {
+    // The c27 §3.2 row: an inbound rewrite commits, the move lands, and the
+    // final category write is refused. The phase list must name both
+    // observed commits and no more, the destination must be present
+    // without its new category, and the retry token must be the
+    // destination's current bytes.
+    let vault = init_vault("category-partial-composed");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Composed Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    write_doc_at(
+        &vault,
+        "docs/composed-linker.md",
+        "NASK-cpl001",
+        "Composed Linker",
+        Some("[[docs/research/projects/composed-note]]"),
+    );
+    let destination = vault.docs_dir().join("research/tooling/composed-note.md");
+    let error = doc::set_doc_category_checked_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+        &|phase, landed| {
+            assert_eq!(phase, doc::MovePhase::Moved, "the hook runs at the move");
+            // A writer that bypasses the vault's locks changes the landed
+            // bytes between the move and the checked write: the write's
+            // version check must refuse, after the move.
+            let text = fs::read_to_string(landed).unwrap();
+            fs::write(landed, text.replace("Composed Note", "Changed Note")).unwrap();
+        },
+    )
+    .expect_err("the final checked write must refuse the stale destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-move write failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the rewrite and the move committed; the refused write did not"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the committed inbound rewrite is carried"
+    );
+    assert_eq!(partial.from, note.path, "the pre-move path is carried");
+    assert_eq!(partial.to, destination, "the destination is carried");
+    assert!(!note.path.exists(), "the source is gone");
+    assert!(destination.is_file(), "the file is at its destination");
+    let landed = fs::read_to_string(&destination).unwrap();
+    assert!(
+        !landed.contains("category: tooling"),
+        "the refused write left no category behind: {landed}"
+    );
+    assert_eq!(
+        partial.version.as_deref(),
+        Some(nask_core::edit_batch::version_for(&landed).as_str()),
+        "the retry token is the destination's current bytes"
+    );
+    let linker = fs::read_to_string(vault.docs_dir().join("composed-linker.md")).unwrap();
+    assert!(
+        linker.contains("[[docs/research/tooling/composed-note]]"),
+        "the inbound rewrite committed: {linker}"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

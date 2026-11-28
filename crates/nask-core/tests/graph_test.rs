@@ -3604,6 +3604,144 @@ fn a_report_whose_destination_is_unreadable_degrades_and_never_claims_clean_link
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Break the vault graph the way a real vault can: one unrelated Markdown
+/// file whose bytes are not UTF-8. Written after the move, so the move's
+/// own plan saw a sound graph and the report's fresh build cannot.
+fn break_the_graph(vault: &nask_core::vault::Vault) {
+    fs::write(vault.docs_dir().join("broken.md"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
+}
+
+/// A report whose graph cannot be built states that it could not verify:
+/// it never turns unverified files into confirmed staleness.
+#[test]
+fn a_degraded_report_names_no_unresolved_files() {
+    let vault = scratch_vault("report-degraded-equals-unverified");
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Degraded Anchor",
+        Some("# Degraded Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    let linker = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Degraded Linker",
+        Some("# Degraded Linker\n\n[[degraded-anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "degraded-anchor-moved",
+        &file_version(&anchor.path),
+    )
+    .expect("rename must land");
+    let linker_rel = nask_core::graph::vault_relative_path(&vault, &linker.path);
+    break_the_graph(&vault);
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: std::slice::from_ref(&linker_rel),
+            skipped: &[],
+            managed_write: false,
+            register: None,
+        },
+        &pre_text,
+    );
+
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the graph failure is reported as incomplete verification: {report:?}"
+    );
+    assert_eq!(report.files_resolved, 0, "nothing was verified");
+    assert_eq!(
+        report.files_unresolved, 0,
+        "unverified is not unresolved: {report:?}"
+    );
+    assert!(
+        report.unresolved.is_empty(),
+        "no file may be named without observation: {report:?}"
+    );
+    assert!(
+        !report.all_resolved,
+        "a degraded report never claims a clean move"
+    );
+    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+        .expect("a degraded report carries a notice");
+    assert!(
+        notice.contains("could not be completed"),
+        "the notice names the reason: {notice}"
+    );
+    assert!(
+        !notice.contains("still reference"),
+        "the notice makes no stale-file claim it did not verify: {notice}"
+    );
+    assert!(
+        !notice.trim_end().ends_with(':'),
+        "the notice carries no empty list: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A no-op move (`changed: false`) never claims a commit, however the
+/// report degrades.
+#[test]
+fn a_noop_report_never_claims_a_commit() {
+    let vault = scratch_vault("report-noop-degraded");
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Noop Anchor",
+        Some("# Noop Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    // The same stem: the transaction is a no-op and reports the unchanged
+    // path.
+    let same_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "noop-anchor",
+        &file_version(&anchor.path),
+    )
+    .expect("a same-stem rename is a no-op");
+    assert_eq!(same_path, anchor.path, "the path is unchanged");
+    break_the_graph(&vault);
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &same_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &pre_text,
+    );
+
+    assert!(!report.changed, "the report records the no-op");
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the graph failure degrades the report: {report:?}"
+    );
+    let notice = nask_core::graph::rename_verification_notice(&same_path, &report)
+        .expect("a degraded report carries a notice");
+    assert!(
+        !notice.contains("committed"),
+        "a no-op move never claims a commit: {notice}"
+    );
+    assert!(
+        notice.contains("made no change"),
+        "the notice names the no-op: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn rename_report_noop_when_path_unchanged() {
     // A same-stem rename is a no-op; the report reports changed: false and

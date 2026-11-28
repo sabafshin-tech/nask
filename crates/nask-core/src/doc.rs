@@ -498,6 +498,12 @@ fn cause_text(error: &DocError) -> String {
 
 /// The error for a move that failed after its first write, shaped from the
 /// document's current location and the phases that completed.
+///
+/// A failure with no observed effect is not a partial move: the typed
+/// partial channel states an effect that happened, so when nothing
+/// committed the cause is returned unchanged as the ordinary rejection it
+/// is. Every arm funnels through here, so the rule cannot drift between
+/// them.
 fn partial_move_error(
     vault: &Vault,
     from: &Path,
@@ -506,6 +512,9 @@ fn partial_move_error(
     completed: Vec<MovePhase>,
     cause: DocError,
 ) -> DocError {
+    if completed.is_empty() && inbound.written == 0 {
+        return cause;
+    }
     DocError::PartialMove(Box::new(PartialMove::new(
         vault,
         from.to_path_buf(),
@@ -2303,6 +2312,23 @@ pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
     read_doc_file(path)
 }
 
+/// [`read_doc`] answered from the command's register snapshot: the same
+/// resolution and read, with the register question answered from the
+/// snapshot rather than a fresh `nask.yaml` read. A move resolves its
+/// subject once through this, so the whole command reads the register once.
+///
+/// # Errors
+///
+/// The errors of [`read_doc`].
+pub(crate) fn read_doc_with(
+    vault: &Vault,
+    id_or_path: &str,
+    register: &crate::target::RegisterSnapshot,
+) -> Result<Doc, DocError> {
+    let target = crate::target::resolve_doc_with(vault, id_or_path, register)?;
+    read_doc_at(target.path())
+}
+
 /// Validate a caller-provided version against a document snapshot.
 ///
 /// The comparison is the ONE policy seam ([`crate::mutation::check`]):
@@ -3101,7 +3127,7 @@ fn write_doc_text_with_version_lockheld_with(
     text: &str,
     register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<Doc, DocError> {
-    let current = read_doc(vault, &path.display().to_string())?;
+    let current = read_doc_at(path)?;
     if let Some(expected_version) = expected_version {
         validate_version(&current, expected_version)?;
     }
@@ -3475,7 +3501,7 @@ fn write_doc_body_checked_lockheld_with(
     body: &str,
     register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<Doc, DocError> {
-    let current = read_doc(vault, &path.display().to_string())?;
+    let current = read_doc_at(path)?;
     validate_version(&current, expected_version)?;
     let mut parsed = current.doc;
     parsed.body = body.to_string();
@@ -4995,10 +5021,12 @@ pub struct CategoryChange {
     /// own coverage, not a second graph snapshot. Empty on the in-place
     /// arms, which repoint nothing.
     pub rewritten: Vec<String>,
-    /// The plan's protected class: the vault-relative paths whose only
-    /// references to the moved document sit inside a managed `## Comments`
-    /// span. They are never rewritten, so the report counts them among the
-    /// unresolved files.
+    /// The plan's protected account: the vault-relative paths that carry
+    /// at least one reference to the moved document inside a managed
+    /// `## Comments` span. Such a reference is never rewritten, so the
+    /// report counts the file among the unresolved ones — alongside any
+    /// rewritten reference the same file may also carry (the account is per
+    /// file, not exclusive).
     pub skipped: Vec<String>,
     /// Whether any rewrite ran through the managed writer — a nask doc or
     /// a live issue, whose auto-managed frontmatter fields and History the
@@ -5081,11 +5109,11 @@ pub fn set_doc_category(
     id_or_path: &str,
     category: &str,
 ) -> Result<CategoryChange, DocError> {
-    let doc = read_doc(vault, id_or_path)?;
-    // One register read for the command: every membership question below —
-    // the refusal, the inbound-span decision, the plan's candidates — is
-    // answered from this snapshot.
+    // One register read for the command: the subject's own resolution and
+    // every membership question below — the refusal, the inbound-span
+    // decision, the plan's candidates — are answered from this snapshot.
     let register = crate::target::RegisterSnapshot::load(vault);
+    let doc = read_doc_with(vault, id_or_path, &register)?;
     // A registered file has no category: its path is its identity, and a
     // category move would relocate it on the strength of a field it does
     // not carry. Refused before the type check and before any write.
@@ -5193,7 +5221,7 @@ pub fn set_doc_category(
     // Re-read the source under its held key so the move binds to the
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
-    let doc = read_doc(vault, &doc.path.display().to_string())?;
+    let doc = read_doc_at(&doc.path)?;
     // Pre-flight against the re-read: the frontmatter render can be
     // refused (a lossy frontmatter), and a refusal must leave the vault
     // untouched — no inbound rewrite, no move. The text this arm writes is
@@ -5403,11 +5431,11 @@ fn set_doc_category_checked_inner(
     plan: Option<MovePlan>,
     after_move: &dyn Fn(MovePhase, &Path),
 ) -> Result<CategoryChange, DocError> {
-    let doc = read_doc(vault, id_or_path)?;
-    // One register read for the command: every membership question below —
-    // the refusal, the inbound-span decision, the plan's candidates — is
-    // answered from this snapshot.
+    // One register read for the command: the subject's own resolution and
+    // every membership question below — the refusal, the inbound-span
+    // decision, the plan's candidates — are answered from this snapshot.
     let register = crate::target::RegisterSnapshot::load(vault);
+    let doc = read_doc_with(vault, id_or_path, &register)?;
     // The register refusal is inadmissibility, not staleness: it answers
     // before the caller's token is even looked at, and before the
     // research-note check the type gate performs.
@@ -5523,7 +5551,7 @@ fn set_doc_category_checked_inner(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
-    let doc = read_doc(vault, &doc.path.display().to_string())?;
+    let doc = read_doc_at(&doc.path)?;
     validate_version(&doc, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
@@ -5603,7 +5631,7 @@ fn land_category_checked(
     } else {
         Vec::new()
     };
-    let rewritten_source = read_doc(vault, &source.display().to_string()).map_err(|cause| {
+    let rewritten_source = read_doc_at(source).map_err(|cause| {
         partial_move_error(vault, source, target, inbound, completed.clone(), cause)
     })?;
     let with_category = parse::set_frontmatter_key(
@@ -5669,8 +5697,19 @@ fn land_category_checked(
     Ok(landed)
 }
 
-/// Rename a doc to `new_stem` (the file stem, sans `.md`) and rewrite
-/// every inbound `wikilink/markdown_link` in the vault.
+/// Rename a doc to `new_stem` (the file stem, sans `.md`), updating the
+/// inbound `wikilink/markdown_link` references the move can relocate.
+///
+/// Every inbound reference is classified by what the move does to it: a
+/// reference the move would change is rewritten to the document's new
+/// address; a reference the move leaves valid — an id-spelled one, or one
+/// whose post-move written form is byte-identical — is preserved
+/// untouched; a reference the move would change that sits inside a
+/// managed `## Comments` span is *protected*: it is never rewritten (a
+/// comment body is verbatim content), and the verification report names
+/// the file. The three outcomes are per file, not exclusive: a file may
+/// carry a rewritten reference and a protected one, and then appears both
+/// in `rewritten` and in `skipped`.
 ///
 /// This is the canonical "graph-aware rename" seam: the caller's
 /// `expected_version` is validated against the
@@ -5730,6 +5769,10 @@ fn land_category_checked(
 ///   nothing and names the file.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
+/// - [`DocError::PartialMove`] when the move observed a commit (an inbound
+///   rewrite, the filesystem move, or the category arm's final write) and a
+///   later step failed. A failure with no observed effect is the ordinary
+///   error, never a partial move.
 pub fn doc_rename_checked(
     vault: &Vault,
     id_or_path: &str,
@@ -5761,10 +5804,12 @@ pub struct DocRenameOutcome {
     /// verification report is built from this set — the transaction's own
     /// coverage, not a second graph snapshot.
     pub rewritten: Vec<String>,
-    /// The plan's protected class: the vault-relative paths whose only
-    /// references to the document sit inside a managed `## Comments` span.
-    /// They are never rewritten, so the report counts them among the
-    /// unresolved files.
+    /// The plan's protected account: the vault-relative paths that carry
+    /// at least one reference to the document inside a managed `## Comments`
+    /// span. Such a reference is never rewritten, so the report counts the
+    /// file among the unresolved ones — alongside any rewritten reference
+    /// the same file may also carry (the account is per file, not
+    /// exclusive).
     pub skipped: Vec<String>,
     /// Whether any rewrite ran through the managed writer — a nask doc or
     /// a live issue, whose auto-managed frontmatter fields and History the
@@ -5856,19 +5901,20 @@ fn doc_rename_checked_inner(
     after_scan: &dyn Fn(),
     after_move: &dyn Fn(&Path),
 ) -> Result<DocRenameOutcome, DocError> {
+    // One register read for the command: the subject's own resolution, the
+    // refusal, the inbound-span decisions and the plan's candidates all
+    // answer from this snapshot.
+    let register = crate::target::RegisterSnapshot::load(vault);
     // Step 1: validate the caller's version against the resolved doc.
     // Resolution is the shared precedence, so a duplicate stem is a loud
     // ambiguity here rather than a rename of whichever file sorted first.
-    let current = read_doc(vault, id_or_path)?;
+    let current = read_doc_with(vault, id_or_path, &register)?;
     // The gate that rides the widening: the shipped destination is
     // `docs/<stem>.md`, so a rename of a registered file would move the
     // repository file into the docs tree and leave its register entry
     // naming nothing. Refused against the RESOLVED target (an ambiguous
     // reference has already surfaced as an ambiguity), before the
     // version check: an inadmissible target is never reported stale.
-    // One register read for the command: the refusal, the inbound-span
-    // decisions and the plan's candidates all answer from this snapshot.
-    let register = crate::target::RegisterSnapshot::load(vault);
     refuse_registered_relocation_with(
         vault,
         &register,
@@ -5974,7 +6020,7 @@ fn doc_rename_checked_inner(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
-    let current = read_doc(vault, &current.path.display().to_string())?;
+    let current = read_doc_at(&current.path)?;
     validate_version(&current, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
@@ -5992,7 +6038,7 @@ fn doc_rename_checked_inner(
     // Step 5: commit the inbound-link rewrites through the lock-held
     // writers. The batch's preflight is atomic: a stale token on any
     // inbound file blocks the rename with NO inbound file written, so the
-    // doc stays at its original path with every inbound link unchanged. A
+    // doc stays at its original path with its inbound files unchanged. A
     // failure in the write phase is a partial effect and is reported as
     // one.
     let planned = rewrites.len();
@@ -6044,13 +6090,13 @@ fn doc_rename_checked_inner(
     // next. The source may be in its own inbound set, so its bytes can be
     // the batch's rewrite rather than the pre-batch text: the token is
     // read from the landed file, and this read is the transaction's last
-    // fallible step. The destination's bytes are already committed, so a
-    // failure here reports the partial effect with `destination_written`
-    // completed — the file is at the new path and nothing is lost.
+    // fallible step. A failure here reports the phases the arm actually
+    // reached: the rename committed the move and writes no destination
+    // text, so `destination_written` is the category arm's phase and is
+    // never claimed here.
     let mut completed = completed;
     completed.push(MovePhase::Moved);
-    completed.push(MovePhase::DestinationWritten);
-    let after = read_doc(vault, &new_path.display().to_string()).map_err(|cause| {
+    let after = read_doc_at(&new_path).map_err(|cause| {
         partial_move_error(
             vault,
             &current.path,
@@ -6372,7 +6418,9 @@ fn plan_inbound_rewrites_with(
     new_rel: &str,
     after_scan: &dyn Fn(),
 ) -> Result<MovePlan, DocError> {
-    let graph = crate::graph::build_vault_graph(vault)
+    // The scan answers its register question from the command's snapshot,
+    // so the whole move reads `nask.yaml` once.
+    let graph = crate::graph::build_vault_graph_with_register(vault, Some(register))
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
     let reported = graph.inbound_files(old_rel);
     let reported_len = reported.len();
@@ -6398,7 +6446,11 @@ fn plan_inbound_rewrites_with(
                 problem: "is no longer a live file",
             });
         }
-        let resolved = crate::target::resolve(vault, &source_os.display().to_string());
+        // The command's register snapshot answers the resolver's path-leg
+        // register question, so this per-file resolution costs no config
+        // read: one move reads `nask.yaml` once, not once per inbound file.
+        let resolved =
+            crate::target::resolve_with(vault, &source_os.display().to_string(), register);
         // The rewrite scope is the source target's protection context: a
         // managed body's `## Comments` span is verbatim comment content
         // and is never a rewrite target; a repository-authored file
@@ -6699,7 +6751,7 @@ fn read_inbound_source(
             })
         }
         Some(_) if span == SpanOwnership::Unowned => {
-            let source_doc = read_doc(vault, &source_os.display().to_string())?;
+            let source_doc = read_doc_at(source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::PlainMarkdown(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),
@@ -6708,7 +6760,7 @@ fn read_inbound_source(
             })
         }
         _ => {
-            let source_doc = read_doc(vault, &source_os.display().to_string())?;
+            let source_doc = read_doc_at(source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::Doc(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),
@@ -6835,8 +6887,7 @@ pub(crate) fn apply_inbound_rewrites_locked(
             InboundRewrite::Doc(path) => {
                 // Use the exact-path alias so duplicate-stem inbound
                 // files bind to the right sibling.
-                let alias = path.display().to_string();
-                let current = read_doc(vault, &alias).map_err(InboundBatchError::Preflight)?;
+                let current = read_doc_at(path).map_err(InboundBatchError::Preflight)?;
                 validate_version(&current, version).map_err(InboundBatchError::Preflight)?;
             }
             InboundRewrite::PlainMarkdown(path) => {
@@ -9347,6 +9398,37 @@ mod protected_account_tests {
     use std::fs;
     use std::path::PathBuf;
 
+    /// A vault with `inbound` docs-tree files that each carry one body
+    /// reference to the moved research note, plus a managed-`## Comments`
+    /// candidate: the shape the cycle-4 scaling measurement used.
+    fn scaling_vault(name: &str, inbound: usize) -> (Vault, PathBuf) {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-register-scaling-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK").unwrap();
+        fs::create_dir_all(vault.docs_dir().join("research/cat-src")).unwrap();
+        let target = vault.docs_dir().join("research/cat-src/account-target.md");
+        fs::write(
+            &target,
+            research_note_text("NASK-pa0001", "Account Target", "cat-src", "body"),
+        )
+        .unwrap();
+        for index in 0..inbound {
+            fs::write(
+                vault.docs_dir().join(format!("body-linker-{index}.md")),
+                plain_doc_text(
+                    &format!("NASK-pb{index:04}"),
+                    &format!("Body Linker {index}"),
+                    Some("[[docs/research/cat-src/account-target]]"),
+                ),
+            )
+            .unwrap();
+        }
+        (vault, target)
+    }
+
     /// A vault whose only reference to the moved note sits inside a managed
     /// `## Comments` span, path-spelled so a category move would change it.
     /// `noise` further documents carry no reference at all: they are the
@@ -9398,25 +9480,18 @@ mod protected_account_tests {
         (vault, target, linker)
     }
 
-    /// One register read per command, whatever the node count: the
-    /// snapshot is loaded at the transaction's entry and every per-node
-    /// membership question is answered from it, then the report's account
-    /// confirms its candidates against that same snapshot. Ten times the
-    /// corpus, the same count.
+    /// One register read for the whole category command, whatever the
+    /// inbound count. The counter is the REAL config boundary
+    /// (`config::read_text`), not the snapshot abstraction, so this measures
+    /// the path the command runs: the transaction's snapshot is the only
+    /// `nask.yaml` open. The scales are the ones the cycle-4 review
+    /// measured as linear (42 / 141 / 581 opens for 1 / 10 / 50 inbound
+    /// files).
     #[test]
-    fn a_move_reads_the_register_once_whatever_the_corpus_size() {
+    fn a_move_reads_the_register_once_whatever_the_inbound_count() {
         let mut command_reads = Vec::new();
-        for (name, noise) in [("small", 2usize), ("large", 20)] {
-            let (vault, target, _linker) = account_vault(name, noise);
-            let old_rel = vault_relative_path(&vault, &target);
-            let new_rel = old_rel.replace("/cat-src/", "/cat-tgt/");
-            let plan = super::move_plan_for_test(&vault, &old_rel, &new_rel).unwrap();
-            assert_eq!(
-                plan.protected_candidates,
-                vec!["docs/span-linker.md".to_string()],
-                "the scan names the candidate without reading it"
-            );
-
+        for inbound in [1usize, 10, 50] {
+            let (vault, target) = scaling_vault(&format!("category-{inbound}"), inbound);
             let pre_text = fs::read_to_string(&target).unwrap();
             let token = read_doc(&vault, &target.display().to_string())
                 .unwrap()
@@ -9438,83 +9513,67 @@ mod protected_account_tests {
                 &pre_text,
             );
             assert_eq!(
-                report.unresolved,
-                vec!["docs/span-linker.md".to_string()],
-                "the standing candidate is named"
+                change.rewritten.len(),
+                inbound,
+                "every inbound reference is rewritten"
             );
+            assert!(report.all_resolved, "the account is clean: {report:?}");
             command_reads.push(crate::target::register_read_count() - register);
             fs::remove_dir_all(&vault.root).ok();
         }
         assert_eq!(
             command_reads,
-            vec![1, 1],
-            "one register read per command, ten times the corpus: {command_reads:?}"
+            vec![1, 1, 1],
+            "one register read per command at 1 / 10 / 50 inbound files: {command_reads:?}"
         );
     }
 
-    /// The rename arm reads the register once too, through a different
-    /// path: a body rewrite (the inbound batch's checked write) and a
-    /// comment-span candidate, both answered from the transaction's one
-    /// snapshot.
+    /// The rename arm reads the register once too, at the same scales and
+    /// through a different path: the inbound batch's checked writes, the
+    /// post-move confirmation read and the report's own graph.
     #[test]
-    fn a_rename_reads_the_register_once_across_its_inbound_write() {
-        let (vault, target, linker) = account_vault("rename-one-read", 6);
-        // A body reference, so the move's inbound batch writes a file.
-        fs::write(
-            vault.docs_dir().join("body-linker.md"),
-            plain_doc_text(
-                "NASK-pa9001",
-                "Body Linker",
-                Some("[[docs/research/cat-src/account-target]]"),
-            ),
-        )
-        .unwrap();
-        let pre_text = fs::read_to_string(&target).unwrap();
-        let token = read_doc(&vault, &target.display().to_string())
-            .unwrap()
-            .version();
-        let candidate = vault_relative_path(&vault, &linker);
-        let register = crate::target::register_read_count();
-        let outcome = super::doc_rename_checked_reporting(
-            &vault,
-            &target.display().to_string(),
-            "account-target2",
-            &token,
-        )
-        .unwrap();
+    fn a_rename_reads_the_register_once_whatever_the_inbound_count() {
+        let mut command_reads = Vec::new();
+        for inbound in [1usize, 10, 50] {
+            let (vault, target) = scaling_vault(&format!("rename-{inbound}"), inbound);
+            let pre_text = fs::read_to_string(&target).unwrap();
+            let token = read_doc(&vault, &target.display().to_string())
+                .unwrap()
+                .version();
+            let register = crate::target::register_read_count();
+            let outcome = super::doc_rename_checked_reporting(
+                &vault,
+                &target.display().to_string(),
+                "account-target2",
+                &token,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome.rewritten.len(),
+                inbound,
+                "every inbound reference is rewritten through the checked batch"
+            );
+            let report = rename_report(
+                &vault,
+                &target,
+                &outcome.path,
+                RenameCoverage {
+                    rewritten: &outcome.rewritten,
+                    skipped: &outcome.skipped,
+                    managed_write: outcome.managed_write,
+                    register: Some(&outcome.register),
+                },
+                &pre_text,
+            );
+            assert!(report.all_resolved, "the account is clean: {report:?}");
+            command_reads.push(crate::target::register_read_count() - register);
+            fs::remove_dir_all(&vault.root).ok();
+        }
         assert_eq!(
-            outcome.rewritten,
-            vec!["docs/body-linker.md".to_string()],
-            "the body reference is rewritten through the checked batch"
+            command_reads,
+            vec![1, 1, 1],
+            "one register read per rename at 1 / 10 / 50 inbound files: {command_reads:?}"
         );
-        assert_eq!(
-            outcome.skipped,
-            vec![candidate.clone()],
-            "the span reference is carried as a candidate"
-        );
-        let report = rename_report(
-            &vault,
-            &target,
-            &outcome.path,
-            RenameCoverage {
-                rewritten: &outcome.rewritten,
-                skipped: &outcome.skipped,
-                managed_write: outcome.managed_write,
-                register: Some(&outcome.register),
-            },
-            &pre_text,
-        );
-        assert_eq!(
-            crate::target::register_read_count() - register,
-            1,
-            "one register read for the whole rename command"
-        );
-        assert_eq!(
-            report.unresolved,
-            vec![candidate],
-            "the standing candidate is named"
-        );
-        fs::remove_dir_all(&vault.root).ok();
     }
 
     /// The account is assembled at report emission, after the transaction

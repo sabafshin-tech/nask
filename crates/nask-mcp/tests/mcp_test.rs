@@ -3977,6 +3977,169 @@ fn issue_directories(root: &std::path::Path) -> Vec<(std::path::PathBuf, u32)> {
 }
 
 #[tokio::test]
+async fn a_zero_effect_failure_is_an_ordinary_rejection_on_the_mcp_transport() -> anyhow::Result<()>
+{
+    // Both arms, no observed write: the typed partial channel must not
+    // appear. The payload is the ordinary tool error — no partial report.
+    // Category arm: the destination "directory" is a regular file.
+    let vault = Vault::init(&temp_vault("zero-effect-category"), "TEST")?;
+    let note = doc::create_doc_with(&vault, "research-note", "Note", None, Some("projects"))?;
+    let note_id = note.field_str("id").expect("the note carries an id");
+    fs::write(vault.docs_dir().join("research/tooling"), "occupied\n")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, &note_id).await?;
+    let moved = call_edit_elements(
+        &client,
+        &note_id,
+        &version,
+        json!([{"op": "category_set", "category": "tooling"}]),
+        false,
+    )
+    .await?;
+    assert_eq!(
+        moved.is_error,
+        Some(true),
+        "the failure is an error result: {}",
+        first_text(&moved)
+    );
+    assert!(
+        moved
+            .structured_content
+            .as_ref()
+            .is_none_or(|payload| payload.get("committed").is_none()),
+        "no partial report rides a zero-effect failure: {:?}",
+        moved.structured_content
+    );
+    assert!(
+        !first_text(&moved).contains("did not complete"),
+        "the text is the ordinary error: {}",
+        first_text(&moved)
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_mcp_transport()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("zero-effect-rename"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let docs = vault.docs_dir();
+    let mode = fs::metadata(&docs)?.permissions().mode();
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await;
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "the failure is an error result: {}",
+        first_text(&renamed)
+    );
+    assert!(
+        renamed
+            .structured_content
+            .as_ref()
+            .is_none_or(|payload| payload.get("committed").is_none()),
+        "no partial report rides a zero-effect failure: {:?}",
+        renamed.structured_content
+    );
+    assert!(
+        !first_text(&renamed).contains("did not complete"),
+        "the text is the ordinary error: {}",
+        first_text(&renamed)
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() -> anyhow::Result<()> {
+    // The report cannot verify (an unrelated non-UTF-8 Markdown file breaks
+    // the vault graph). The no-op changed nothing, so the payload and the
+    // result text name the reason and claim neither a commit nor a stale
+    // file the report never checked.
+    let vault = Vault::init(&temp_vault("rename-degraded-noop"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Target",
+        Some("# Target\n\nbody\n"),
+        None::<&str>,
+    )?;
+    fs::write(vault.docs_dir().join("broken.md"), [0x23, 0x20, 0xff, 0xfe])?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "target").await?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "target",
+                "new_stem": "target",
+                "expect_version": version
+            }))),
+        )
+        .await?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "an unverifiable report stays an error result: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .clone()
+        .expect("the report rides the payload");
+    let report = payload
+        .get("verification")
+        .unwrap_or_else(|| panic!("the move carries its report: {payload}"));
+    assert_eq!(report["changed"], json!(false), "{report}");
+    assert_eq!(report["files_resolved"], json!(0), "{report}");
+    assert_eq!(report["files_unresolved"], json!(0), "{report}");
+    assert_eq!(report["unresolved"], json!([]), "{report}");
+    assert_eq!(report["all_resolved"], json!(false), "{report}");
+    assert!(
+        report.get("verification_incomplete").is_some(),
+        "the reason is carried: {report}"
+    );
+    let text = first_text(&renamed);
+    assert!(
+        text.contains("made no change") && text.contains("could not be completed"),
+        "the text names the no-op and the reason: {text}"
+    );
+    assert!(
+        !text.contains("committed") && !text.contains("still reference"),
+        "the text claims no commit and no stale file: {text}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be_created()
 -> anyhow::Result<()> {
     // The delegated category move rewrites the inbound files before it

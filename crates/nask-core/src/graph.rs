@@ -2021,7 +2021,14 @@ pub fn rename_report(
             // `to`), not the vault-relative key: under a custom
             // `paths.docs` the relative key is re-joined onto the docs
             // root and never resolves.
-            let reparse_ok = crate::doc::read_doc(vault, &to.display().to_string()).is_ok();
+            // The reparse question is the doc question, so it resolves like
+            // one — through the move's snapshot when the caller carried it.
+            let reparse_ok = match coverage.register {
+                Some(register) => {
+                    crate::doc::read_doc_with(vault, &to.display().to_string(), register).is_ok()
+                }
+                None => crate::doc::read_doc(vault, &to.display().to_string()).is_ok(),
+            };
             let rules = crate::lint::MarkdownRules::default();
             let baseline = crate::lint::lint_markdown(pre_text, &rules);
             let findings = crate::lint::lint_markdown(text, &rules);
@@ -2040,7 +2047,10 @@ pub fn rename_report(
     // `new_lint_findings`/link-integrity surfaces), not a rename
     // failure — the fail condition is the AC's "unresolved INBOUND
     // references".
-    let graph = match build_vault_graph(vault) {
+    // The report's own graph answers its register question from the move's
+    // snapshot when the caller carried one out: the command's single read
+    // covers this build too.
+    let graph = match build_vault_graph_with_register(vault, coverage.register) {
         Ok(graph) => Some(graph),
         Err(error) => {
             let reason = format!(
@@ -2055,8 +2065,12 @@ pub fn rename_report(
     };
     let mut files_resolved = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
-    match &graph {
-        Some(graph) => {
+    // Nothing could be verified when the graph is absent. Unverified is not
+    // unresolved: the two fields say what was OBSERVED, so a file the report
+    // could not check is neither counted as resolved nor named as stale —
+    // the `verification_incomplete` reason carries that fact alone.
+    if let Some(graph) = &graph {
+        {
             let live_nodes: std::collections::BTreeSet<&str> =
                 graph.nodes.iter().map(|node| node.path.as_str()).collect();
             let backlinks = graph.backlinks(&to_rel);
@@ -2082,16 +2096,6 @@ pub fn rename_report(
                 }
             }
         }
-        None => {
-            // Nothing could be verified: every planned file is reported as
-            // not verified, never as resolved.
-            for path in coverage.rewritten {
-                if *path == to_rel || *path == from_rel {
-                    continue;
-                }
-                unresolved.push(path.clone());
-            }
-        }
     }
     // The plan's protected account: a reference inside a managed
     // `## Comments` span is verbatim content the move may not rewrite, so
@@ -2110,17 +2114,9 @@ pub fn rename_report(
             coverage.skipped,
             coverage.register,
         ),
-        None => coverage
-            .skipped
-            .iter()
-            .map(|path| {
-                if *path == from_rel {
-                    to_rel.clone()
-                } else {
-                    path.clone()
-                }
-            })
-            .collect(),
+        // No graph, no confirmation: an unconfirmed candidate is not named
+        // (the same unverified-is-not-unresolved rule as the rewritten set).
+        None => Vec::new(),
     };
     for path in confirmed {
         if !unresolved.contains(&path) {
@@ -2148,15 +2144,23 @@ pub fn rename_report(
     }
 }
 
-/// The post-commit notice for a report that failed its link check, or
-/// `None` when every planned inbound file resolves.
+/// The post-commit notice for a report that did not come back clean, or
+/// `None` when every planned inbound file was verified and resolves.
 ///
 /// A failure here is a contract violation, not a partly-applied rename:
 /// the plan's coverage and destination checks ran before the move
-/// committed. The notice therefore states that the rename committed, names
-/// the document's new path, and names the files that still point at its
-/// previous path — it never claims the rename failed. `to` is the
-/// document's post-rename path.
+/// committed. The notice therefore never claims the rename failed. It has
+/// three shapes, and each says only what the report observed:
+///
+/// - stale files present: the document's new path plus the files that were
+///   observed still naming its previous path;
+/// - verification incomplete and nothing observed unresolved: the
+///   document's path plus the reason verification could not finish — no
+///   stale-file claim, no empty list;
+/// - the move changed nothing: the no-op is named and no commit is
+///   claimed.
+///
+/// `to` is the document's post-rename path.
 #[must_use]
 pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
     verification_notice("rename", to, report)
@@ -2170,19 +2174,36 @@ pub fn move_verification_notice(to: &Path, report: &RenameReport) -> Option<Stri
     verification_notice("move", to, report)
 }
 
-/// The post-commit notice for a report that failed its link check, or
-/// `None` when every planned inbound file resolves. `verb` names the move
-/// the caller ran.
+/// The notice for a report that did not come back clean, or `None` when
+/// every planned inbound file was verified and resolves. `verb` names the
+/// move the caller ran. See [`rename_verification_notice`] for the three
+/// shapes.
 fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<String> {
     if report.all_resolved {
         return None;
     }
-    Some(format!(
-        "the {verb} committed: the document is at {}; these inbound files still reference its \
-         previous path: {}",
-        to.display(),
-        report.unresolved.join(", ")
-    ))
+    let outcome = if report.changed {
+        format!("the {verb} committed: the document is at {}", to.display())
+    } else {
+        format!(
+            "the {verb} made no change: the document is at {}",
+            to.display()
+        )
+    };
+    if !report.unresolved.is_empty() {
+        return Some(format!(
+            "{outcome}; these inbound files still reference its previous path: {}",
+            report.unresolved.join(", ")
+        ));
+    }
+    match &report.verification_incomplete {
+        Some(reason) => Some(format!(
+            "{outcome}; the verification could not be completed: {reason}"
+        )),
+        // Unreachable by the `all_resolved` invariant; stated rather than
+        // asserted so a report can never claim a clean move silently.
+        None => Some(format!("{outcome}; the inbound files were not verified")),
+    }
 }
 
 /// The vault-relative, `/`-separated path of a file (the form
@@ -2628,7 +2649,22 @@ fn extract_frontmatter_str(text: &str, key: &str) -> Option<String> {
 /// [`GraphError::Io`] when the vault scan fails; [`GraphError::Archive`]
 /// when the closed archive cannot be read.
 pub fn build_vault_graph(vault: &Vault) -> Result<Graph, GraphError> {
-    let (files, registered) = scan_vault_with_register(vault)?;
+    build_vault_graph_with_register(vault, None)
+}
+
+/// [`build_vault_graph`] with the caller's register snapshot: the scan's
+/// register enumeration is answered from it, so a command that already read
+/// `nask.yaml` once does not read it again here. `None` reads the register
+/// once for this build (the [`build_vault_graph`] behaviour).
+///
+/// # Errors
+///
+/// The errors of [`build_vault_graph`].
+pub fn build_vault_graph_with_register(
+    vault: &Vault,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<Graph, GraphError> {
+    let (files, registered) = scan_vault_with_register_and(vault, register)?;
     let archived = crate::archive::closed_effective_records(vault)?
         .into_iter()
         .map(|record| ArchivedNode::from_issue(vault, &record))
@@ -3598,6 +3634,15 @@ type VaultScan = (Vec<(String, String)>, Vec<(String, String)>);
 ///
 /// The errors of [`scan_vault`].
 fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
+    scan_vault_with_register_and(vault, None)
+}
+
+/// [`scan_vault_with_register`] with an optional command register snapshot:
+/// the register enumeration is answered from it when one is supplied.
+fn scan_vault_with_register_and(
+    vault: &Vault,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<VaultScan, GraphError> {
     let mut files = Vec::new();
     for (dir, rel) in scan_roots(vault)? {
         // The ONE shared recursive walk, carrying the
@@ -3637,7 +3682,10 @@ fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
             }
         }
     }
-    let registered = crate::target::resolvable_register_keys(vault);
+    let registered = match register {
+        Some(register) => crate::target::resolvable_register_keys_with(vault, register),
+        None => crate::target::resolvable_register_keys(vault),
+    };
     for (key, _) in &registered {
         // The register key IS the path, so a registered file reads and
         // sorts exactly as a tree file does. A key that vanished between
