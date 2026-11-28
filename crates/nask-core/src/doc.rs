@@ -6502,12 +6502,23 @@ fn verify_reanchor_targets(
 /// move with a stale link behind it while every operation reported
 /// success.
 ///
+/// The moved document is a second subject. When the graph already reports
+/// it (a self reference), its single entry carries both the inbound
+/// rewrite and the re-anchoring of its own forward destinations. When it
+/// does not, its body is read after the coverage check as a SYNTHETIC
+/// entry — never a member of the reported set — and is written only when a
+/// forward destination the move changes survives: one whose spelling the
+/// move leaves alone adds no write, and one the move may not rewrite (a
+/// managed History or Comments span) is named in the protected account.
+///
 /// # Errors
 ///
 /// [`DocError::Io`] when the graph scan fails, the read errors of the
-/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]), and
+/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]),
 /// [`DocError::InboundIncomplete`] when a reported path cannot be
-/// classified as planned or as a named exception.
+/// classified as planned or as a named exception, and
+/// [`DocError::ReanchorRetargets`] when the move would make an unresolved
+/// destination resolve to a file.
 fn plan_inbound_rewrites(
     vault: &Vault,
     register: &crate::target::RegisterSnapshot,
