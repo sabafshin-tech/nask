@@ -174,6 +174,18 @@ pub struct GraphNode {
     pub links: Vec<Wikilink>,
     /// All standard markdown links (`[label](uri)`) found in the file.
     pub markdown_links: Vec<MarkdownLink>,
+    /// The wikilinks a managed `## Comments` span masks out of the graph's
+    /// edges. A comment body is verbatim content, never a link edge and
+    /// never a rewrite target, so these are not `links` — but the move
+    /// planner's protected-reference account must see them, and reading
+    /// every node again to find them is the cost this retention removes.
+    /// Byte offsets map to the file's original text. Empty when the file
+    /// owns no masked span.
+    pub masked_links: Vec<Wikilink>,
+    /// The standard markdown links a managed `## Comments` span masks out
+    /// of the graph's edges — [`Self::masked_links`] for the markdown
+    /// form.
+    pub masked_markdown_links: Vec<MarkdownLink>,
     /// `related_issues` ids from the frontmatter — the RELATED traversal
     /// edges.
     pub related_issues: Vec<String>,
@@ -768,13 +780,17 @@ impl Graph {
     /// markdown link is absent from it — and a move that rewrote only the
     /// backlink set would leave exactly those links stale.
     ///
-    /// Live self-edges are excluded (a file is not its own inbound file);
-    /// archived records are included, matching [`Self::backlinks`] — the
-    /// move seams skip paths that are not live files when they plan their
-    /// writes.
+    /// A live self-edge IS included: a document that names itself is an
+    /// inbound file of its own move, because the move changes the address
+    /// its reference spells. [`Self::backlinks`] stays self-exclusive —
+    /// the two answer different questions (what points at the document
+    /// from elsewhere, versus what bytes a move must rewrite).
+    ///
+    /// Archived records are included, matching [`Self::backlinks`]: a
+    /// move's planner classifies a path it cannot rewrite by identity
+    /// rather than dropping it silently.
     #[must_use]
     pub fn inbound_files(&self, path: &str) -> Vec<String> {
-        let is_live = self.nodes.iter().any(|node| node.path == path);
         let mut sources: Vec<String> = Vec::new();
         for (source, links, markdown_links) in self
             .nodes
@@ -786,9 +802,6 @@ impl Graph {
                     .map(|node| (node.path.as_str(), &node.links, &node.markdown_links)),
             )
         {
-            if is_live && source == path {
-                continue;
-            }
             let wikilink_hit = links.iter().any(|link| {
                 self.index
                     .resolve(&self.nodes, &self.archived, &link.target)
@@ -804,6 +817,51 @@ impl Graph {
         sources.sort();
         sources.dedup();
         sources
+    }
+
+    /// The nodes whose managed `## Comments` span carries a reference that
+    /// names `path` — the protected-reference account's candidate set.
+    ///
+    /// A managed span is masked out of the graph's edges, so a reference
+    /// inside one never reaches [`Self::inbound_files`]. These nodes are
+    /// the ones a move of `path` must re-check at report emission; each is
+    /// recorded because it carried, when the scan ran, at least one span
+    /// reference that resolved to `path` (the graph's unchanged
+    /// id/stem/path semantics) or named its path in markdown form.
+    /// Path-sorted and deduplicated. A reference added after the scan is
+    /// not here — the account's contract is "discovered at scan, confirmed
+    /// at emission".
+    #[must_use]
+    pub fn protected_candidates(&self, path: &str) -> Vec<String> {
+        let mut candidates: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                let wikilink_hit = node.masked_links.iter().any(|link| {
+                    self.index
+                        .resolve(&self.nodes, &self.archived, &link.target)
+                        .is_some_and(|resolved| resolved == path)
+                });
+                let markdown_hit = node
+                    .masked_markdown_links
+                    .iter()
+                    .any(|link| self.md_link_names_path(&link.uri, &node.path, path));
+                wikilink_hit || markdown_hit
+            })
+            .map(|node| node.path.clone())
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        candidates
+    }
+
+    /// Whether `path` is an issue-tree scan key under this graph's
+    /// configured issues root — the same `/`-separated prefix rule the node
+    /// builder uses. A path outside the tree is not an issue, whatever its
+    /// bytes say.
+    #[must_use]
+    pub fn is_issue_path(&self, path: &str) -> bool {
+        under_root(path, &self.issue_root)
     }
 
     /// Whether a link target resolves to a node in this graph — the same
@@ -838,6 +896,67 @@ impl Graph {
     pub fn resolve_target(&self, target: &str) -> Option<&str> {
         self.index.resolve(&self.nodes, &self.archived, target)
     }
+
+    /// Resolve a link target and report WHICH tier named the node — the
+    /// address the caller wrote, not a shape guess about the text. A move
+    /// that rewrites a reference must keep its identity class: an id
+    /// survives the move untouched, a path is re-qualified, and a stem
+    /// takes the new stem.
+    #[must_use]
+    pub fn resolve_target_class(&self, target: &str) -> Option<(&str, TargetClass)> {
+        self.index
+            .resolve_with_class(&self.nodes, &self.archived, target)
+    }
+
+    /// Whether `path` names a closed-archived record rather than a file on
+    /// disk. A move's planner takes this as the identity of an inbound
+    /// path it cannot rewrite — the alternative, testing the filesystem,
+    /// cannot tell an archived record from a file a concurrent move
+    /// relocated.
+    #[must_use]
+    pub fn is_archived_path(&self, path: &str) -> bool {
+        self.archived.iter().any(|node| node.path == path)
+    }
+
+    /// A prospective view of this graph after a move: the node at
+    /// `from_rel` sits at `to_rel` and everything else is unchanged.
+    ///
+    /// Resolution is derived from node paths and frontmatter ids, so this
+    /// is the resolver view the move will produce. A move's plan proves
+    /// its rewritten spellings against it — a destination that would not
+    /// resolve uniquely after the move is refused before the first write.
+    /// A `from_rel` no node carries leaves the graph unchanged.
+    #[must_use]
+    pub fn relocated(&self, from_rel: &str, to_rel: &str) -> Self {
+        let mut nodes = self.nodes.clone();
+        for node in &mut nodes {
+            if node.path == from_rel {
+                node.path = to_rel.to_string();
+            }
+        }
+        nodes.sort_by(|left, right| left.path.cmp(&right.path));
+        assemble(
+            nodes,
+            self.archived.clone(),
+            self.docs_root.clone(),
+            self.issue_root.clone(),
+            self.registered.clone(),
+        )
+    }
+}
+
+/// Which resolution tier bound a link target — the identity class the
+/// caller wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetClass {
+    /// The target spells a frontmatter id (a live document's, or a
+    /// closed-archived issue's). The id survives a move.
+    Id,
+    /// The target spells a vault-relative path, with or without its
+    /// `.md` suffix.
+    Path,
+    /// The target spells a file stem, or a slug prefix/suffix of one.
+    Stem,
 }
 
 /// Whether `target` resolves against the given node paths — the same
@@ -1560,10 +1679,23 @@ impl GraphIndex {
         archived: &'b [ArchivedNode],
         target: &str,
     ) -> Option<&'b str> {
+        self.resolve_with_class(nodes, archived, target)
+            .map(|(path, _class)| path)
+    }
+
+    /// [`Self::resolve`] plus the tier that bound the node — the one
+    /// implementation of the pass order, so a caller reading the identity
+    /// class can never disagree with the resolver about which tier won.
+    fn resolve_with_class<'b>(
+        &self,
+        nodes: &'b [GraphNode],
+        archived: &'b [ArchivedNode],
+        target: &str,
+    ) -> Option<(&'b str, TargetClass)> {
         let normalized = normalize_target(target);
         // Exact frontmatter doc id — the most specific key.
         if let Some(&position) = self.by_id.get(normalized.as_str()) {
-            return Some(&nodes[position].path);
+            return Some((&nodes[position].path, TargetClass::Id));
         }
         // Exact relative-path match — a path-shaped target only. A bare
         // name belongs to the stem tier: a vault-root node's stripped path
@@ -1573,7 +1705,7 @@ impl GraphIndex {
         if normalized.contains('/')
             && let Some(&position) = self.by_stripped_path.get(normalized.as_str())
         {
-            return Some(&nodes[position].path);
+            return Some((&nodes[position].path, TargetClass::Path));
         }
         // Exact stem match (legacy `<ID>.md` or doc stems) — only an
         // UNAMBIGUOUS stem binds. A stem several nodes share names none of
@@ -1586,12 +1718,12 @@ impl GraphIndex {
         // answers: it is a spelling, not a stem guess.
         let normalized_stem = Path::new(&normalized).file_stem()?.to_str()?;
         match self.by_unique_stem.get(normalized_stem) {
-            Some(Some(position)) => return Some(&nodes[*position].path),
+            Some(Some(position)) => return Some((&nodes[*position].path, TargetClass::Stem)),
             Some(None) => {
                 return self
                     .archived
                     .get(&normalized)
-                    .map(|&position| archived[position].path.as_str());
+                    .map(|&position| (archived[position].path.as_str(), TargetClass::Id));
             }
             None => {}
         }
@@ -1600,21 +1732,21 @@ impl GraphIndex {
         let prefix = format!("{normalized_stem}-");
         for (stem, position) in &self.stems {
             if stem.starts_with(&prefix) {
-                return Some(&nodes[*position].path);
+                return Some((&nodes[*position].path, TargetClass::Stem));
             }
         }
         // Suffix match — the target matches the slug portion.
         let suffix = format!("-{normalized_stem}");
         for (stem, position) in &self.stems {
             if stem.ends_with(&suffix) && *stem != normalized_stem {
-                return Some(&nodes[*position].path);
+                return Some((&nodes[*position].path, TargetClass::Stem));
             }
         }
         // Archive-aware fallback: an issue id resolves to its archived
         // node.
         self.archived
             .get(&normalized)
-            .map(|&position| archived[position].path.as_str())
+            .map(|&position| (archived[position].path.as_str(), TargetClass::Id))
     }
 
     /// Resolve a standard markdown link destination exactly as
@@ -1674,10 +1806,11 @@ const fn component_root(parent: &[usize], mut index: usize) -> usize {
 /// touched file and reports the post-rename parse, lint, and
 /// link-integrity verification of the graph-aware rename. The house
 /// rule for writes
-/// stays: the rename is committed atomically by the seam; this report
-/// is what the operation returns to the caller so the agent ALWAYS
-/// sees that the edit "compiled" — the renamed doc re-parses, lints
-/// with no new findings, and every rewritten inbound link resolves.
+/// stays: the seam commits the rename only after its plan proves every
+/// rewrite lands, and this report is what the operation returns to the
+/// caller so the agent ALWAYS sees that the edit "compiled" — the
+/// renamed doc re-parses, gains no markdown-lint findings, and every
+/// rewritten inbound link resolves.
 ///
 /// Bounded by construction: `touched` is the file inventory (paths
 /// only, never bodies), the lint count is a number, and the link
@@ -1702,58 +1835,164 @@ pub struct RenameReport {
     /// The lint-finding count of the renamed doc's resulting text
     /// (deterministic, bounded). A clean doc reports `0`.
     pub new_lint_findings: usize,
-    /// Post-rename inbound links that resolve to the renamed doc.
-    pub links_resolved: usize,
-    /// Post-rename live inbound files whose links do NOT resolve to the
-    /// renamed doc. A non-zero count fails the operation report
-    /// (`links_ok: false`) — the "unresolved inbound links" fail
-    /// condition of the rename AC.
-    pub links_broken: usize,
-    /// Whether every link is resolved (`links_broken == 0`).
-    pub links_ok: bool,
-    /// Whether the rename touched a managed protected range. Always
-    /// `false` for a rename (it is a file move + inbound-link rewrite;
-    /// managed History/Comments and managed frontmatter are never
-    /// edited).
+    /// Inbound files the report verified resolve back to the renamed
+    /// document after the move. A file is counted once however many
+    /// references it carries: the report's subject is the transaction's
+    /// covered files, not the references inside them.
+    pub files_resolved: usize,
+    /// Covered inbound files that do NOT resolve back to the renamed
+    /// document: a failed rewrite, or a reference the move may never
+    /// rewrite (a managed `## Comments` span). A non-zero count fails the
+    /// operation report (`all_resolved: false`) — the "unresolved inbound
+    /// references" fail condition of the rename AC.
+    pub files_unresolved: usize,
+    /// The vault-relative paths counted by `files_unresolved`, sorted: the
+    /// files the caller must look at. Empty when every covered file
+    /// resolves. Each protected entry was confirmed against the file's
+    /// current bytes at emission ("discovered at scan, confirmed at
+    /// emission"), so a reference that disappeared before the report was
+    /// assembled is not listed.
+    pub unresolved: Vec<String>,
+    /// `files_unresolved == 0` and `verification_incomplete.is_none()`: a
+    /// degraded verification is still false, with both lists empty.
+    pub all_resolved: bool,
+    /// Whether a managed writer ran for at least one file the move
+    /// rewrote — a nask doc or a live issue, whose auto-managed frontmatter
+    /// fields and History that writer owns.
+    ///
+    /// The name records the field's history and is narrower than it reads:
+    /// it does **not** say that protected content was touched. A reference
+    /// inside a managed `## Comments` span is never rewritten, so no value
+    /// of this flag describes a comment body as edited. `true` means a
+    /// rewrite went through the managed writer; `false` means every
+    /// rewrite changed link bytes in plain Markdown alone. The wire name
+    /// is unchanged.
     pub protected_touched: bool,
-    /// Whether the rename appended a history entry. `false` for a
-    /// rename — the moved doc's history is untouched.
+    /// Whether the renamed document's body gained a `## History` entry,
+    /// counted on the file before and after the transaction: the writer's
+    /// observed effect. A self-referencing document is rewritten through
+    /// the managed path, and that path appends an entry only when the
+    /// document's type manages the section — an ordinary inbound-only
+    /// rename and a history-disabled type both report `false`.
     pub history_appended: bool,
+    /// Why the report's own verification could not be completed, when it
+    /// could not: the renamed document was unreadable, or the vault graph
+    /// could not be built. The move itself is unaffected — it committed
+    /// before this report was assembled — so the report is still returned,
+    /// degraded, and `all_resolved` is `false`.
+    ///
+    /// When this is `Some`, `reparse_ok`, `new_lint_findings` and
+    /// `history_appended` carry their neutral values (respectively `false`,
+    /// `0`, `false`) rather than observations, and `files_resolved` counts
+    /// nothing: a file the report could not check is never reported as
+    /// verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_incomplete: Option<String>,
 }
 
-/// Build the post-rename verification report. Call AFTER
-/// [`crate::doc::doc_rename_checked`] succeeds: `from`/`to` are the
-/// pre/post paths and `inbound_touched` is the vault-relative path
-/// list of the inbound files the rename rewrote (computed from a
-/// fresh `build_vault_graph` pre-rename via [`Graph::backlinks`] —
-/// the same snapshot discipline the seam uses: a write must never ride
-/// a possibly-stale cached graph). `pre_text` is the renamed doc's text
-/// BEFORE the move (the caller captures it when it reads the doc to
-/// resolve `from`/validate the version) — the lint figure is its
-/// true-delta baseline.
+/// The transaction's own account of a move, as the report reads it.
+///
+/// The set is the move's, never a second graph snapshot: `rewritten` is
+/// what the plan changed, `skipped` is what it deliberately left as written
+/// (the protected class), and `managed_write` states whether any rewrite
+/// went through the managed writer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenameCoverage<'a> {
+    /// The vault-relative paths the move rewrote.
+    pub rewritten: &'a [String],
+    /// The vault-relative protected account the transaction carried out:
+    /// every path whose reference to the moved document sits inside a
+    /// managed `## Comments` span. These are candidates — the report
+    /// confirms each once at emission, so one whose reference disappeared
+    /// is not named.
+    pub skipped: &'a [String],
+    /// Whether any rewrite ran through the managed writer (a nask doc or a
+    /// live issue).
+    pub managed_write: bool,
+    /// The register view the move's transaction answered from, when the
+    /// caller carried it out. The protected account confirms its candidates
+    /// against this snapshot instead of reading `nask.yaml` again, so one
+    /// command reads the register exactly once. `None` — a caller reporting
+    /// on a move it did not run — makes the account load its own.
+    pub register: Option<&'a crate::target::RegisterSnapshot>,
+}
+
+impl<'a> RenameCoverage<'a> {
+    /// A coverage of rewritten files only, with no protected class — the
+    /// shape a caller that only repoints links produces.
+    #[must_use]
+    pub const fn rewritten_only(rewritten: &'a [String]) -> Self {
+        Self {
+            rewritten,
+            skipped: &[],
+            managed_write: false,
+            register: None,
+        }
+    }
+}
+
+/// Build the post-move verification report. Both moves route through it —
+/// the rename ([`crate::doc::doc_rename_checked_reporting`]) and the
+/// category relocation (the element pipeline's `category_set`). Call
+/// AFTER the move seam returns: `from`/`to` are the pre/post paths,
+/// `coverage` is the transaction's own account of what it rewrote and
+/// what it deliberately left as written (the plan's protected class),
+/// taken from the transaction itself rather than from a second graph
+/// snapshot, and `pre_text` is the moved document's text BEFORE the move
+/// (the caller captures it when it reads the doc to resolve
+/// `from`/validate the version) — the lint figure is its true-delta
+/// baseline.
+///
+/// The moved document is never counted as its own rewritten inbound
+/// file, in either spelling: a self-linking document is part of the plan's
+/// covered set, and the pre-commit coverage check is where that entry is
+/// proven. A skipped (protected) path IS counted among the unresolved
+/// files: its reference is verbatim content the move may not rewrite, so
+/// it can be left dangling — reporting it is the point.
+///
+/// The protected account's as-of contract is **discovered at scan,
+/// confirmed at emission**: the plan names the candidates the graph scan
+/// found, and this function re-reads each one exactly once — after every
+/// lock the move held has been released — so a candidate whose reference
+/// disappeared before emission is not named. A reference added after the
+/// scan is not discovered; that bound is deliberate, and it is what keeps
+/// the account's cost proportional to the candidate count instead of the
+/// vault's node count.
 ///
 /// The link check uses a FRESH graph (never the cache — post-mutation
 /// state). Archived nodes' links are frozen records and are never
 /// part of the rewritten set, so unresolved links of archived records
-/// do not fail the report (a rename cannot repair history).
+/// do not fail the report (a move cannot repair history).
 ///
-/// # Errors
-///
-/// [`GraphError::Io`] when the renamed doc cannot be read or the vault
-/// scan fails; [`GraphError::NotUtf8`] naming a non-UTF-8 file;
-/// [`GraphError::Archive`] when the archive records cannot be read.
+/// The report is total: a step that cannot complete degrades it through
+/// `verification_incomplete` instead of failing a move that committed.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear assembly: coverage, lint delta, link account, invariant"
+)]
 pub fn rename_report(
     vault: &Vault,
     from: &Path,
     to: &Path,
-    inbound_touched: &[String],
+    coverage: RenameCoverage<'_>,
     pre_text: &str,
-) -> Result<RenameReport, GraphError> {
+) -> RenameReport {
+    let mut incomplete: Option<String> = None;
     let from_rel = vault_relative_path(vault, from);
     let to_rel = vault_relative_path(vault, to);
     let changed = from_rel != to_rel;
 
-    let mut touched: Vec<String> = inbound_touched.to_vec();
+    // The moved document is reported at its NEW path. Its own body may be
+    // in the covered set (a self-linking document is rewritten by the
+    // move), but the file the caller reads afterwards is `to_rel`, so the
+    // old spelling is not a touched file.
+    let mut touched: Vec<String> = coverage
+        .rewritten
+        .iter()
+        .filter(|path| path.as_str() != from_rel)
+        .cloned()
+        .collect();
     touched.push(to_rel.clone());
     touched.sort();
     touched.dedup();
@@ -1763,57 +2002,208 @@ pub fn rename_report(
     // shape the unified seam uses) — a rename never edits the
     // body, so a pre-dirty doc's PRE-EXISTING findings are never
     // relabeled "new". `pre_text` is the doc's text before the move.
-    let text = fs::read_to_string(to).map_err(GraphError::Io)?;
-    // Resolve through the path the caller holds (the absolute `to`), not
-    // the vault-relative key: under a custom `paths.docs` the relative
-    // key is re-joined onto the docs root and never resolves.
-    let reparse_ok = crate::doc::read_doc(vault, &to.display().to_string()).is_ok();
-    let rules = crate::lint::MarkdownRules::default();
-    let baseline = crate::lint::lint_markdown(pre_text, &rules);
-    let findings = crate::lint::lint_markdown(&text, &rules);
-    let new_lint_findings = crate::edit_batch::new_lint_findings(&baseline, &findings).len();
+    // The report's own enrichment is best effort: a document that landed
+    // but cannot be read, or a graph that cannot be built, degrades the
+    // report through `verification_incomplete` instead of failing an
+    // operation that already committed.
+    let text = match fs::read_to_string(to) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            incomplete = Some(format!(
+                "the renamed document could not be read for verification: {error}"
+            ));
+            None
+        }
+    };
+    let (reparse_ok, new_lint_findings, history_appended) = match &text {
+        Some(text) => {
+            // Resolve through the path the caller holds (the absolute
+            // `to`), not the vault-relative key: under a custom
+            // `paths.docs` the relative key is re-joined onto the docs
+            // root and never resolves.
+            // The reparse question is the doc question, so it resolves like
+            // one — through the move's snapshot when the caller carried it.
+            let reparse_ok = match coverage.register {
+                Some(register) => {
+                    crate::doc::read_doc_with(vault, &to.display().to_string(), register).is_ok()
+                }
+                None => crate::doc::read_doc(vault, &to.display().to_string()).is_ok(),
+            };
+            let rules = crate::lint::MarkdownRules::default();
+            let baseline = crate::lint::lint_markdown(pre_text, &rules);
+            let findings = crate::lint::lint_markdown(text, &rules);
+            let new_lint_findings =
+                crate::edit_batch::new_lint_findings(&baseline, &findings).len();
+            let history_appended = crate::edit_batch::history_entry_count(text)
+                > crate::edit_batch::history_entry_count(pre_text);
+            (reparse_ok, new_lint_findings, history_appended)
+        }
+        None => (false, 0, false),
+    };
 
     // Link verification of the RENAME: every live inbound file must
     // resolve back to the renamed doc after the rewrite. The renamed
     // doc's OWN forward links are pre-existing content (reported by
     // `new_lint_findings`/link-integrity surfaces), not a rename
     // failure — the fail condition is the AC's "unresolved INBOUND
-    // links".
-    let graph = build_vault_graph(vault)?;
-    let live_nodes: std::collections::BTreeSet<&str> =
-        graph.nodes.iter().map(|node| node.path.as_str()).collect();
-    let backlinks = graph.backlinks(&to_rel);
-    let mut links_resolved = 0usize;
-    let mut links_broken = 0usize;
-    for path in inbound_touched {
-        if *path == to_rel {
-            // The renamed doc itself is not "inbound".
-            continue;
+    // references".
+    // The report's own graph answers its register question from the move's
+    // snapshot when the caller carried one out: the command's single read
+    // covers this build too.
+    let graph = match build_vault_graph_with_register(vault, coverage.register) {
+        Ok(graph) => Some(graph),
+        Err(error) => {
+            let reason = format!(
+                "the vault graph could not be built, so the inbound files were not verified: {error}"
+            );
+            incomplete = Some(match incomplete {
+                Some(previous) => format!("{previous}; {reason}"),
+                None => reason,
+            });
+            None
         }
-        if !live_nodes.contains(path.as_str()) {
-            // Archived or vanished files were not (or cannot be)
-            // rewritten; they are history, not a repair.
-            continue;
-        }
-        if backlinks.contains(path) {
-            links_resolved += 1;
-        } else {
-            links_broken += 1;
+    };
+    let mut files_resolved = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
+    // Nothing could be verified when the graph is absent. Unverified is not
+    // unresolved: the two fields say what was OBSERVED, so a file the report
+    // could not check is neither counted as resolved nor named as stale —
+    // the `verification_incomplete` reason carries that fact alone.
+    if let Some(graph) = &graph {
+        {
+            let live_nodes: std::collections::BTreeSet<&str> =
+                graph.nodes.iter().map(|node| node.path.as_str()).collect();
+            let backlinks = graph.backlinks(&to_rel);
+            for path in coverage.rewritten {
+                if *path == to_rel || *path == from_rel {
+                    // The reporting rule: the renamed document is not its
+                    // own inbound file, in either spelling. Its body may
+                    // carry the move's rewrite (the planner includes a live
+                    // self-edge), and the pre-commit coverage check is
+                    // where that entry is proven — never this backlink
+                    // count, which excludes the self-edge by design.
+                    continue;
+                }
+                if !live_nodes.contains(path.as_str()) {
+                    // Archived or vanished files were not (or cannot be)
+                    // rewritten; they are history, not a repair.
+                    continue;
+                }
+                if backlinks.contains(path) {
+                    files_resolved += 1;
+                } else {
+                    unresolved.push(path.clone());
+                }
+            }
         }
     }
-    let links_ok = links_broken == 0;
+    // The plan's protected account: a reference inside a managed
+    // `## Comments` span is verbatim content the move may not rewrite, so
+    // the file keeps naming the previous path. The candidates are
+    // revalidated ONCE here — after every lock the move held is released —
+    // so a reference removed before emission is not named, and the cost is
+    // bounded by the candidate count rather than the node count. A
+    // candidate that is the moved document itself is reported at its
+    // destination: the file travels, its verbatim reference does not.
+    let confirmed: Vec<String> = match &graph {
+        Some(graph) => crate::doc::confirm_protected_candidates(
+            vault,
+            graph,
+            &from_rel,
+            &to_rel,
+            coverage.skipped,
+            coverage.register,
+        ),
+        // No graph, no confirmation: an unconfirmed candidate is not named
+        // (the same unverified-is-not-unresolved rule as the rewritten set).
+        None => Vec::new(),
+    };
+    for path in confirmed {
+        if !unresolved.contains(&path) {
+            unresolved.push(path);
+        }
+    }
+    unresolved.sort();
+    let files_unresolved = unresolved.len();
+    // The invariant: a report that could not finish its own verification
+    // never claims the inbound references resolved.
+    let all_resolved = files_unresolved == 0 && incomplete.is_none();
 
-    Ok(RenameReport {
+    RenameReport {
         changed,
         touched,
         reparse_ok,
         new_lint_findings,
-        links_resolved,
-        links_broken,
-        links_ok,
-        protected_touched: false,
-        history_appended: false,
-    })
+        files_resolved,
+        files_unresolved,
+        unresolved,
+        all_resolved,
+        protected_touched: coverage.managed_write,
+        history_appended,
+        verification_incomplete: incomplete,
+    }
+}
+
+/// The post-commit notice for a report that did not come back clean, or
+/// `None` when every planned inbound file was verified and resolves.
+///
+/// A failure here is a contract violation, not a partly-applied rename:
+/// the plan's coverage and destination checks ran before the move
+/// committed. The notice therefore never claims the rename failed. It has
+/// three shapes, and each says only what the report observed:
+///
+/// - stale files present: the document's new path plus the files that were
+///   observed still naming its previous path;
+/// - verification incomplete and nothing observed unresolved: the
+///   document's path plus the reason verification could not finish — no
+///   stale-file claim, no empty list;
+/// - the move changed nothing: the no-op is named and no commit is
+///   claimed.
+///
+/// `to` is the document's post-rename path.
+#[must_use]
+pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
+    verification_notice("rename", to, report)
+}
+
+/// [`rename_verification_notice`] for a category relocation: the same
+/// contract and the same account, with the move named as what the caller
+/// ran.
+#[must_use]
+pub fn move_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
+    verification_notice("move", to, report)
+}
+
+/// The notice for a report that did not come back clean, or `None` when
+/// every planned inbound file was verified and resolves. `verb` names the
+/// move the caller ran. See [`rename_verification_notice`] for the three
+/// shapes.
+fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<String> {
+    if report.all_resolved {
+        return None;
+    }
+    let outcome = if report.changed {
+        format!("the {verb} committed: the document is at {}", to.display())
+    } else {
+        format!(
+            "the {verb} made no change: the document is at {}",
+            to.display()
+        )
+    };
+    if !report.unresolved.is_empty() {
+        return Some(format!(
+            "{outcome}; these inbound files still reference its previous path: {}",
+            report.unresolved.join(", ")
+        ));
+    }
+    match &report.verification_incomplete {
+        Some(reason) => Some(format!(
+            "{outcome}; the verification could not be completed: {reason}"
+        )),
+        // Unreachable by the `all_resolved` invariant; stated rather than
+        // asserted so a report can never claim a clean move silently.
+        None => Some(format!("{outcome}; the inbound files were not verified")),
+    }
 }
 
 /// The vault-relative, `/`-separated path of a file (the form
@@ -1979,8 +2369,30 @@ fn graph_node(
     issue_root: &str,
     declared_type: Option<&str>,
 ) -> GraphNode {
-    let masked = mask_managed_comments_span(path, text, docs_root, issue_root);
+    let span = managed_comments_span_range(path, text, docs_root, issue_root);
+    let masked = span.map(|(start, end)| mask_span_content(text, start, end));
     let body = masked.as_deref().unwrap_or(text);
+    // The mask hides the span's references from the edges, and a move's
+    // protected-reference account reads them from here: the extractors run
+    // once more over the original text, and the span range keeps exactly
+    // the references the mask removed. Offsets stay in original-text
+    // coordinates, like every other extracted link's.
+    let (masked_links, masked_markdown_links) = span.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |(start, end)| {
+            let in_span = |link_start: usize, link_end: usize| link_start < end && start < link_end;
+            (
+                extract_wikilinks(text)
+                    .into_iter()
+                    .filter(|link| in_span(link.start, link.end))
+                    .collect(),
+                extract_markdown_links(text)
+                    .into_iter()
+                    .filter(|link| in_span(link.start, link.end))
+                    .collect(),
+            )
+        },
+    );
     // A registered file's identity is its register entry: the entry carries
     // the type, and the file's own frontmatter is not the identity — a
     // stale block (a loader finding) contributes no id, status or traversal
@@ -1998,6 +2410,8 @@ fn graph_node(
         }),
         links: extract_wikilinks(body),
         markdown_links: extract_markdown_links(body),
+        masked_links,
+        masked_markdown_links,
         related_issues: frontmatter_edges(registered, text, "related_issues"),
         supersedes: frontmatter_edges(registered, text, "supersedes"),
         blocked_by: frontmatter_edges(registered, text, "blocked_by"),
@@ -2040,11 +2454,24 @@ pub(crate) fn mask_managed_comments_span(
     docs_root: &str,
     issue_root: &str,
 ) -> Option<String> {
+    let (start, end) = managed_comments_span_range(path, text, docs_root, issue_root)?;
+    Some(mask_span_content(text, start, end))
+}
+
+/// The byte range a managed `## Comments` span occupies in `text`, `None`
+/// when the file owns no managed span or carries none — the range form the
+/// node builder needs to retain the references the mask hides.
+#[must_use]
+fn managed_comments_span_range(
+    path: &str,
+    text: &str,
+    docs_root: &str,
+    issue_root: &str,
+) -> Option<(usize, usize)> {
     if !manages_comments_span(path, text, docs_root, issue_root) {
         return None;
     }
-    let (start, end) = crate::comment::comments_span(text)?;
-    Some(mask_span_content(text, start, end))
+    crate::comment::comments_span(text)
 }
 
 /// Whether a file owns a managed `## Comments` span: it parses as a
@@ -2222,7 +2649,22 @@ fn extract_frontmatter_str(text: &str, key: &str) -> Option<String> {
 /// [`GraphError::Io`] when the vault scan fails; [`GraphError::Archive`]
 /// when the closed archive cannot be read.
 pub fn build_vault_graph(vault: &Vault) -> Result<Graph, GraphError> {
-    let (files, registered) = scan_vault_with_register(vault)?;
+    build_vault_graph_with_register(vault, None)
+}
+
+/// [`build_vault_graph`] with the caller's register snapshot: the scan's
+/// register enumeration is answered from it, so a command that already read
+/// `nask.yaml` once does not read it again here. `None` reads the register
+/// once for this build (the [`build_vault_graph`] behaviour).
+///
+/// # Errors
+///
+/// The errors of [`build_vault_graph`].
+pub fn build_vault_graph_with_register(
+    vault: &Vault,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<Graph, GraphError> {
+    let (files, registered) = scan_vault_with_register_and(vault, register)?;
     let archived = crate::archive::closed_effective_records(vault)?
         .into_iter()
         .map(|record| ArchivedNode::from_issue(vault, &record))
@@ -3192,6 +3634,15 @@ type VaultScan = (Vec<(String, String)>, Vec<(String, String)>);
 ///
 /// The errors of [`scan_vault`].
 fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
+    scan_vault_with_register_and(vault, None)
+}
+
+/// [`scan_vault_with_register`] with an optional command register snapshot:
+/// the register enumeration is answered from it when one is supplied.
+fn scan_vault_with_register_and(
+    vault: &Vault,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<VaultScan, GraphError> {
     let mut files = Vec::new();
     for (dir, rel) in scan_roots(vault)? {
         // The ONE shared recursive walk, carrying the
@@ -3231,7 +3682,10 @@ fn scan_vault_with_register(vault: &Vault) -> Result<VaultScan, GraphError> {
             }
         }
     }
-    let registered = crate::target::resolvable_register_keys(vault);
+    let registered = match register {
+        Some(register) => crate::target::resolvable_register_keys_with(vault, register),
+        None => crate::target::resolvable_register_keys(vault),
+    };
     for (key, _) in &registered {
         // The register key IS the path, so a registered file reads and
         // sorts exactly as a tree file does. A key that vanished between

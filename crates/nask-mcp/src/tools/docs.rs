@@ -20,6 +20,47 @@ use serde::Deserialize;
 
 use crate::{NaskServer, field_args};
 
+/// The `edit` response: the unified result's fields at the top level plus,
+/// for a delegated category move, the verification report the rename
+/// surface also returns. The report is the same object on both transports;
+/// it is absent from every other batch.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct EditResultPayload {
+    /// The unified edit result, flattened so the payload keeps its shape.
+    #[serde(flatten)]
+    pub(crate) result: UnifiedEditResult,
+    /// The category move's verification report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verification: Option<nask_core::graph::RenameReport>,
+}
+
+/// Assemble the `edit` tool's success result. A move that committed with
+/// unresolved references is an `isError` carrying the report's notice and
+/// the structured payload — never the `applied:false` envelope, which would
+/// claim nothing was written.
+fn edit_success(
+    result: UnifiedEditResult,
+    move_report: Option<(std::path::PathBuf, nask_core::graph::RenameReport)>,
+) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
+    let notice = move_report
+        .as_ref()
+        .and_then(|(path, report)| nask_core::graph::move_verification_notice(path, report));
+    let payload = EditResultPayload {
+        result,
+        verification: move_report.map(|(_, report)| report),
+    };
+    let value = serde_json::to_value(&payload).map_err(|error| {
+        crate::tools::ToolError::Protocol(rmcp::ErrorData::internal_error(
+            format!("edit result could not be serialized: {error}"),
+            None,
+        ))
+    })?;
+    Ok(match notice {
+        Some(notice) => crate::tools::committed_with_findings(&notice, value),
+        None => rmcp::model::CallToolResult::structured(value),
+    })
+}
+
 // The `#[tool]`/`#[tool_router]` macros generate a public surface (router
 // module + per-tool fns) that cannot carry rustdoc; the MCP-facing doc
 // surface is the `#[tool(description = ...)]` strings instead.
@@ -137,7 +178,7 @@ impl NaskServer {
     async fn edit(
         &self,
         Parameters(args): Parameters<EditArgs>,
-    ) -> Result<Json<UnifiedEditResult>, crate::tools::ToolError> {
+    ) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
         // Classify each raw operation by KEY PRESENCE
         // (`op` wins, then `kind`) BEFORE any conversion — the
         // mixed-batch routing rule re-derives membership per raw value,
@@ -269,7 +310,7 @@ impl NaskServer {
                     &args_.content,
                     args.include_text,
                 ) {
-                    Ok(result) => Ok(Json(result)),
+                    Ok(result) => edit_success(result, None),
                     Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                         rejection_of(error),
                         &self.vault,
@@ -316,7 +357,7 @@ impl NaskServer {
                 &args_.content,
                 args.include_text,
             ) {
-                Ok(result) => Ok(Json(result)),
+                Ok(result) => edit_success(result, None),
                 Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                     rejection_of(error),
                     &self.vault,
@@ -341,16 +382,32 @@ impl NaskServer {
                 args.dry_run,
                 args.include_text,
             ) {
-                Ok(outcome) => Ok(Json(outcome.result)),
-                // ONE envelope for every tool-level edit failure — the
-                // error text is the structured rejection JSON
-                // (applied:false + per-op verdicts + snapshot version),
-                // never an opaque message.
-                Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
-                    rejection_of(error),
-                    &self.vault,
-                    &args.target,
-                ))),
+                Ok(outcome) => {
+                    let nask_core::unified::ElementEditOutcome {
+                        result,
+                        path,
+                        verification,
+                    } = outcome;
+                    edit_success(result, verification.map(|report| (path, report)))
+                }
+                // A committed-but-incomplete move is a partial effect: its
+                // typed payload rides an `isError` result, never the
+                // `applied:false` envelope (which would claim nothing was
+                // written).
+                Err(error) => match partial_move_of(&error) {
+                    Some(partial) => Err(crate::tools::ToolError::Committed(Box::new(
+                        crate::tools::partial_move_result(partial),
+                    ))),
+                    // ONE envelope for every other tool-level edit
+                    // failure — the error text is the structured rejection
+                    // JSON (applied:false + per-op verdicts + snapshot
+                    // version), never an opaque message.
+                    None => Err(crate::tools::ToolError::envelope(edit_rejection_json(
+                        rejection_of(error),
+                        &self.vault,
+                        &args.target,
+                    ))),
+                },
             };
         }
         let operations: Vec<nask_core::unified::UnifiedEditOp> = converted
@@ -368,7 +425,7 @@ impl NaskServer {
             include_text: args.include_text,
         };
         match nask_core::unified::edit(&self.vault, &request) {
-            Ok(result) => Ok(Json(result)),
+            Ok(result) => edit_success(result, None),
             // ONE envelope for every tool-level edit failure — the
             // error text is the structured rejection JSON
             // (applied:false + per-op verdicts + snapshot version),
@@ -520,10 +577,10 @@ impl NaskServer {
         Ok(Json(DocImportResult { files }))
     }
 
-    /// Rename a doc to a new stem under `docs/` and rewrite every
-    /// inbound `wikilink/markdown_link` in the vault atomically.
+    /// Rename a doc to a new stem under `docs/` and update the inbound
+    /// `wikilink/markdown_link` references the move can relocate.
     #[tool(
-        description = "Rename a doc's file stem and rewrite every inbound link atomically; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        description = "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -534,7 +591,7 @@ impl NaskServer {
     async fn doc_rename(
         &self,
         Parameters(args): Parameters<params::DocRenameParams>,
-    ) -> Result<Json<DocRenameResult>, crate::tools::ToolError> {
+    ) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
         // Per-target serialization: same-target mutations are ordered
         // by the target's lock before the per-vault lock.
         let _target = self.target_lock(&args.id).await;
@@ -545,39 +602,71 @@ impl NaskServer {
         let doc = doc::read_doc(&self.vault, &args.id)
             // ONE envelope on the issue/doc mutation family.
             .map_err(crate::tools::ToolError::rejection)?;
+        let doc_id = doc.field_str("id").unwrap_or_default();
         let old_path = doc.path;
-        // The pre-rename inbound set (files whose links the rename will
-        // rewrite), computed from a FRESH graph — the same snapshot
-        // discipline the seam uses for the rewrites.
-        let old_rel = nask_core::graph::vault_relative_path(&self.vault, &old_path);
-        let inbound = nask_core::graph::build_vault_graph(&self.vault)
-            .map_err(crate::tools::ToolError::rejection)?
-            .inbound_files(&old_rel);
-        let new_path = doc::doc_rename_checked(
+        let pre_text = doc.doc.to_markdown();
+        // The rewritten set comes from the transaction itself: a second
+        // graph snapshot would be a different view of the vault from the
+        // one that did the writes.
+        let outcome = match doc::doc_rename_checked_reporting(
             &self.vault,
             &args.id,
             &args.new_stem,
             args.expect_version.as_deref().unwrap_or(""),
-        )
-        .map_err(crate::tools::ToolError::rejection)?;
-        let after = doc::read_doc(&self.vault, &new_path.display().to_string())
-            .map_err(crate::tools::ToolError::rejection)?;
+        ) {
+            Ok(outcome) => outcome,
+            // A move that wrote before it failed is a partial effect: the
+            // result carries where the document is, which phases completed,
+            // and the retry token — never an `applied:false` envelope.
+            Err(doc::DocError::PartialMove(partial)) => {
+                return Ok(crate::tools::partial_move_result(&partial));
+            }
+            Err(error) => return Err(crate::tools::ToolError::rejection(error)),
+        };
+        let new_path = outcome.path;
+        let new_version = outcome.version;
+        // The report is total: an enrichment that cannot finish degrades
+        // through `verification_incomplete`, so a move that committed can
+        // never come back as an unapplied envelope here.
         let verification = nask_core::graph::rename_report(
             &self.vault,
             &old_path,
             &new_path,
-            &inbound,
-            &doc.doc.to_markdown(),
-        )
-        .map_err(crate::tools::ToolError::rejection)?;
-        Ok(Json(DocRenameResult {
-            id: after.field_str("id").unwrap_or_default(),
+            nask_core::graph::RenameCoverage {
+                rewritten: &outcome.rewritten,
+                skipped: &outcome.skipped,
+                managed_write: outcome.managed_write,
+                register: Some(&outcome.register),
+            },
+            &pre_text,
+        );
+        let result = DocRenameResult {
+            id: doc_id,
             from: old_path.display().to_string(),
             to: new_path.display().to_string(),
             changed: old_path != new_path,
-            version: after.version(),
+            version: new_version,
             verification,
-        }))
+        };
+        // The payload is plain data (strings, bools, counts), so a
+        // serialization failure is infrastructure, not a domain outcome.
+        let payload = serde_json::to_value(&result).map_err(|error| {
+            crate::tools::ToolError::Protocol(rmcp::ErrorData::internal_error(
+                format!("doc_rename result could not be serialized: {error}"),
+                None,
+            ))
+        })?;
+        // The CLI's fail condition, on the same terms: a failed link check
+        // after the plan proved itself is a contract violation. The rename
+        // COMMITTED, so the result carries the verification — an envelope
+        // claiming the mutation was not applied would be false, and the
+        // unresolved files it names are what the caller acts on.
+        Ok(
+            match nask_core::graph::rename_verification_notice(&new_path, &result.verification) {
+                Some(notice) => crate::tools::committed_with_findings(&notice, payload),
+                None => rmcp::model::CallToolResult::structured(payload),
+            },
+        )
     }
 }
 
@@ -987,6 +1076,19 @@ fn convert_raw_op(
             "see both vocabularies at nask://reference/op; send ONE vocabulary per batch"
                 .to_string(),
         )),
+    }
+}
+
+/// The committed-but-incomplete move carried by a unified-edit error, when
+/// the error is one.
+fn partial_move_of(
+    error: &nask_core::unified::UnifiedEditError,
+) -> Option<&nask_core::doc::PartialMove> {
+    match error {
+        nask_core::unified::UnifiedEditError::Docs(nask_core::doc::DocError::PartialMove(
+            partial,
+        )) => Some(partial),
+        _ => None,
     }
 }
 

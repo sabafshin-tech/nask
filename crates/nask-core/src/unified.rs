@@ -3088,6 +3088,11 @@ pub struct ElementEditOutcome {
     pub result: UnifiedEditResult,
     /// The doc's canonical path after any category move.
     pub path: std::path::PathBuf,
+    /// The category move's verification report: the same account the
+    /// rename arm produces (`rename_report`), assembled after every lock
+    /// the move held is released. `None` for every other element batch —
+    /// only a delegated move has inbound files to account for.
+    pub verification: Option<crate::graph::RenameReport>,
 }
 
 /// Apply a batch of folded element operations ([`ElementOp`]) — the
@@ -3234,13 +3239,35 @@ pub fn edit_elements(
         |_| "unknown".to_string(),
         |target| target.kind().wire_name().to_string(),
     );
-    let outcome = edit_elements_pipeline(vault, reference, version, ops, dry_run, include_text);
+    let outcome = edit_elements_pipeline(
+        vault,
+        reference,
+        version,
+        ops,
+        dry_run,
+        include_text,
+        &|_, _| {},
+    );
     let _ = crate::telemetry::edit_outcome_classified(
         "edit",
         &doc_type,
         outcome.as_ref().map(|outcome| &outcome.result),
     );
     outcome
+}
+
+/// Test-only seam exposing the element pipeline with a hook run after a
+/// category move lands and before the final write — the window a
+/// post-commit failure opens.
+#[doc(hidden)]
+pub fn edit_elements_with_move_hook_for_test(
+    vault: &crate::vault::Vault,
+    reference: &str,
+    version: &str,
+    ops: &[ElementOp],
+    after_move: &dyn Fn(crate::doc::MovePhase, &std::path::Path),
+) -> Result<ElementEditOutcome, UnifiedEditError> {
+    edit_elements_pipeline(vault, reference, version, ops, false, false, after_move)
 }
 
 /// The pipeline body of [`edit_elements`] (split so the public seam can
@@ -3256,6 +3283,7 @@ fn edit_elements_pipeline(
     ops: &[ElementOp],
     dry_run: bool,
     include_text: bool,
+    after_move: &dyn Fn(crate::doc::MovePhase, &std::path::Path),
 ) -> Result<ElementEditOutcome, UnifiedEditError> {
     use crate::element_ops::PrepareCtx;
     use crate::element_ops::{ElementOpReport, category_details};
@@ -3507,6 +3535,7 @@ fn edit_elements_pipeline(
     // resolves against a fresh snapshot and persists through the
     // unified line seam. Everything else persists
     // through the checked text write.
+    let mut verification: Option<crate::graph::RenameReport> = None;
     let (final_text, final_version, post_move_path) = match (category_op, supersedes_op, line_op) {
         (Some((index, _cat)), _, _) if dry_run => {
             if let Some(slot) = &mut slots[index] {
@@ -3516,8 +3545,29 @@ fn edit_elements_pipeline(
             (text, current_version, None)
         }
         (Some((index, cat)), _, _) => {
-            let change =
-                crate::doc::set_doc_category_checked(vault, reference, version, &cat.category)?;
+            let change = crate::doc::set_doc_category_checked_with_move_hook(
+                vault,
+                reference,
+                version,
+                &cat.category,
+                after_move,
+            )?;
+            // The account is the transaction's own coverage, assembled by
+            // the ONE report builder the rename arm uses. The move's
+            // locks are released by the time it returns, so no account
+            // work runs under the directory key.
+            verification = Some(crate::graph::rename_report(
+                vault,
+                &change.from,
+                &change.to,
+                crate::graph::RenameCoverage {
+                    rewritten: &change.rewritten,
+                    skipped: &change.skipped,
+                    managed_write: change.managed_write,
+                    register: Some(&change.register),
+                },
+                &text,
+            ));
             let (_, phrase) = category_details(&change.from, &change.to);
             slots[index] = Some(ElementOpReport {
                 op: "category_set".to_string(),
@@ -3527,12 +3577,10 @@ fn edit_elements_pipeline(
                 from: Some(change.from.display().to_string()),
                 to: Some(change.to.display().to_string()),
             });
-            let moved_doc = crate::doc::read_doc(vault, &change.to.display().to_string())?;
-            (
-                moved_doc.doc.to_markdown(),
-                moved_doc.version(),
-                Some(moved_doc.path),
-            )
+            // The move carries its own landed text and token: a read after
+            // the commit would turn a landed, unreadable destination into
+            // a failure for a move that already finished.
+            (change.text, change.version, Some(change.to))
         }
         (None, Some((index, is_add, _edge_target)), _) if dry_run => {
             if let Some(slot) = &mut slots[index] {
@@ -3630,6 +3678,7 @@ fn edit_elements_pipeline(
                     ..line_result
                 },
                 path,
+                verification: None,
             });
         }
         (None, None, None) if dry_run => (text, current_version, None),
@@ -3698,6 +3747,7 @@ fn edit_elements_pipeline(
         )
         .apply_text_policy(include_text),
         path: final_path,
+        verification,
     })
 }
 
@@ -4318,6 +4368,7 @@ fn edit_elements_issue(
                     ..line_result
                 },
                 path,
+                verification: None,
             });
         }
     }
@@ -4445,6 +4496,7 @@ fn edit_elements_issue(
         )
         .apply_text_policy(include_text),
         path: final_path,
+        verification: None,
     })
 }
 

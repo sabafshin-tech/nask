@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Rename a doc's file stem and rewrite every inbound link atomically; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+  "description": "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,

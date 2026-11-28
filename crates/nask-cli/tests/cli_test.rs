@@ -19341,6 +19341,605 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn doc_category_set_moves_a_self_referencing_note_and_rewrites_its_link() {
+    // The checked category arm must succeed when the moved document is in
+    // its own rewrite set: the final write carries the rewritten body and
+    // the token of the bytes the batch wrote, not the caller's.
+    let dir = temp_dir("doc-category-self-ref");
+    init_ok(&dir);
+    let create = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "research-note",
+            "--title",
+            "Self Note",
+            "--category",
+            "standards",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let source = dir.join("docs/research/standards/self-note.md");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        format!("{text}- [[docs/research/standards/self-note]]\n"),
+    )
+    .unwrap();
+
+    let version = cli_doc_version(&dir, "self-note");
+    let set = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "self-note",
+            "--expect-version",
+            &version,
+            "projects",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set.status.success(),
+        "a self-referencing category move must exit 0: {}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+
+    let moved = dir.join("docs/research/projects/self-note.md");
+    assert!(moved.is_file(), "the document moved");
+    assert!(!source.exists(), "no copy is left at the source");
+    let moved_text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        moved_text.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved_text}"
+    );
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint", "docs"])
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "the move leaves the vault lint-clean: {}{}",
+        String::from_utf8_lossy(&lint.stdout),
+        String::from_utf8_lossy(&lint.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Create a research note at `docs/research/tooling/span-target.md` and
+/// return the vault-relative path the category matrix moves.
+fn create_category_matrix_target(dir: &std::path::Path) -> std::path::PathBuf {
+    let create = nask()
+        .current_dir(dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "research-note",
+            "--title",
+            "Span Target",
+            "--category",
+            "tooling",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create the moved note: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    dir.join("docs/research/tooling/span-target.md")
+}
+
+/// A docs-tree doc whose managed comment thread carries `reference`.
+fn create_comment_span_linker(dir: &std::path::Path, title: &str, reference: &str) {
+    let create = nask()
+        .current_dir(dir)
+        .args(["doc", "create", "--type", "doc", "--title", title])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "create the linker: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let stem = title.to_lowercase().replace(' ', "-");
+    let comment = nask()
+        .current_dir(dir)
+        .args(["doc", "comment", "add", &stem, "--body", reference])
+        .output()
+        .unwrap();
+    assert!(
+        comment.status.success(),
+        "add the comment: {}",
+        String::from_utf8_lossy(&comment.stderr)
+    );
+}
+
+/// Run `doc category set` for the matrix target and return
+/// `(exit code, stdout, stderr)`.
+fn run_category_move(dir: &std::path::Path) -> (Option<i32>, String, String) {
+    let version = cli_doc_version(dir, "span-target");
+    let out = nask()
+        .current_dir(dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "span-target",
+            "projects",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn doc_category_set_reports_the_reference_states_non_exclusively() {
+    // The category move reports the same account the rename does: touched
+    // files, parse and lint state, and the inbound files that still name
+    // its previous path. Table-driven over the reachable states.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path),
+        resolved: usize,
+        unresolved: usize,
+        exit: i32,
+    }
+    let rows = [
+        Row {
+            name: "protected-only",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 0,
+            unresolved: 1,
+            exit: 2,
+        },
+        Row {
+            name: "mixed doc",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Planned Linker",
+                    "# Planned Linker\n\n- [Span Target](docs/research/tooling/span-target.md)\n",
+                );
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 1,
+            unresolved: 1,
+            exit: 2,
+        },
+        Row {
+            name: "id-only",
+            build: |dir| {
+                let note = create_category_matrix_target(dir);
+                let text = fs::read_to_string(&note).unwrap();
+                let id = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("id: "))
+                    .map(|id| id.trim().trim_matches('"').to_string())
+                    .expect("the note carries an id");
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Id Linker",
+                    &format!("# Id Linker\n\n- [[{id}]]\n"),
+                );
+            },
+            resolved: 0,
+            unresolved: 0,
+            exit: 0,
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-category-matrix-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        (row.build)(&dir);
+
+        let (code, stdout, stderr) = run_category_move(&dir);
+
+        assert_eq!(
+            code,
+            Some(row.exit),
+            "{}: stdout {stdout} stderr {stderr}",
+            row.name
+        );
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        // The observable invariant: a clean account exits 0, and an
+        // incomplete verification never does.
+        let incomplete = stdout.contains("verification: incomplete");
+        assert_eq!(
+            code == Some(0),
+            row.unresolved == 0 && !incomplete,
+            "{}: all_resolved mirrors the account: {stdout}",
+            row.name
+        );
+        assert!(
+            dir.join("docs/research/projects/span-target.md").is_file(),
+            "{}: the move landed",
+            row.name
+        );
+        if row.unresolved > 0 {
+            assert!(
+                stderr.contains("the move committed")
+                    && stderr.contains("docs/span-only-linker.md"),
+                "{}: the notice states the committed move and names the file: {stderr}",
+                row.name
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn doc_category_set_leaves_a_protected_reference_byte_identical() {
+    // The report names the file; the file itself is not touched: a
+    // managed comment span is verbatim content the move may never rewrite.
+    let dir = temp_dir("doc-category-protected-bytes");
+    init_ok(&dir);
+    create_category_matrix_target(&dir);
+    create_comment_span_linker(
+        &dir,
+        "Span Only Linker",
+        "See [[docs/research/tooling/span-target]] for details.",
+    );
+    let linker = dir.join("docs/span-only-linker.md");
+    let before = fs::read(&linker).unwrap();
+
+    let (code, stdout, _stderr) = run_category_move(&dir);
+
+    assert_eq!(code, Some(2), "the report fails the link check: {stdout}");
+    assert_eq!(
+        fs::read(&linker).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The `id:` a created doc carries, read from its file.
+fn cli_doc_id(dir: &std::path::Path, rel: &str) -> String {
+    let text = fs::read_to_string(dir.join(rel)).unwrap();
+    text.lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .map(|id| id.trim().trim_matches('"').to_string())
+        .expect("the doc carries an id")
+}
+
+/// Add `reference` as a managed comment to an existing doc through the CLI.
+fn add_doc_comment(dir: &std::path::Path, stem: &str, reference: &str) {
+    let comment = nask()
+        .current_dir(dir)
+        .args(["doc", "comment", "add", stem, "--body", reference])
+        .output()
+        .unwrap();
+    assert!(
+        comment.status.success(),
+        "add the comment: {}",
+        String::from_utf8_lossy(&comment.stderr)
+    );
+}
+
+#[test]
+fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
+    // Written form first: on a category move the stem never changes and
+    // the moved document's own relative spelling keeps naming it, so a
+    // reference whose post-move form is byte-identical is preserved —
+    // inside a managed span or not. The account carries no unresolved
+    // file and the command exits 0.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path) -> Option<std::path::PathBuf>,
+        resolved: usize,
+        unresolved: usize,
+        probe: Option<(&'static str, &'static str)>,
+        links: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "stem in a managed span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(dir, "Span Only Linker", "See [[span-target]] here.");
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: Some("docs/span-only-linker.md"),
+        },
+        Row {
+            name: "id in a managed span",
+            build: |dir| {
+                let note = create_category_matrix_target(dir);
+                let id = cli_doc_id(dir, "docs/research/tooling/span-target.md");
+                assert!(note.is_file(), "the note exists");
+                create_comment_span_linker(dir, "Span Only Linker", &format!("See [[{id}]] here."));
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: Some("docs/span-only-linker.md"),
+        },
+        Row {
+            name: "external URL in a managed span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_comment_span_linker(
+                    dir,
+                    "Span Only Linker",
+                    "[Example](https://example.com/span-target)",
+                );
+                Some(dir.join("docs/span-only-linker.md"))
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: None,
+            links: None,
+        },
+        Row {
+            name: "body path link and a span stem link",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                create_doc_with_body(
+                    dir,
+                    "doc",
+                    "Mixed Linker",
+                    "# Mixed Linker\n\n- [[docs/research/tooling/span-target]]\n",
+                );
+                add_doc_comment(dir, "mixed-linker", "See [[span-target]] here.");
+                None
+            },
+            resolved: 1,
+            unresolved: 0,
+            probe: Some(("docs/mixed-linker.md", "[[span-target]]")),
+            links: Some("docs/mixed-linker.md"),
+        },
+        Row {
+            name: "self stem in the moved document's own span",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                add_doc_comment(dir, "span-target", "See [[span-target]] for details.");
+                None
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: Some((
+                "docs/research/projects/span-target.md",
+                "See [[span-target]] for details.",
+            )),
+            links: None,
+        },
+        Row {
+            name: "span reference already in its post-move written form",
+            build: |dir| {
+                create_category_matrix_target(dir);
+                add_doc_comment(dir, "span-target", "[Self](./span-target.md)");
+                None
+            },
+            resolved: 0,
+            unresolved: 0,
+            probe: Some((
+                "docs/research/projects/span-target.md",
+                "[Self](./span-target.md)",
+            )),
+            links: None,
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-category-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        let snapshot = (row.build)(&dir).map(|path| (path.clone(), fs::read(&path).unwrap()));
+
+        let (code, stdout, stderr) = run_category_move(&dir);
+
+        assert_eq!(code, Some(0), "{}: {stdout}{stderr}", row.name);
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        assert_eq!(
+            code == Some(0),
+            row.unresolved == 0 && !stdout.contains("verification: incomplete"),
+            "{}: all_resolved mirrors the account: {stdout}",
+            row.name
+        );
+        assert!(
+            !stderr.contains("the move committed"),
+            "{}: a clean account carries no notice: {stderr}",
+            row.name
+        );
+        if let Some((path, before)) = snapshot {
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                before,
+                "{}: {} stays byte-identical",
+                row.name,
+                path.display()
+            );
+        }
+        let moved = dir.join("docs/research/projects/span-target.md");
+        assert!(moved.is_file(), "{}: the move landed", row.name);
+        if let Some((rel, probe)) = row.probe {
+            let text = fs::read_to_string(dir.join(rel)).unwrap();
+            assert!(
+                text.contains(probe),
+                "{}: {rel} carries {probe:?}: {text}",
+                row.name
+            );
+        }
+        if let Some(rel) = row.links {
+            let links = nask()
+                .current_dir(&dir)
+                .args(["doc", "links", rel])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&links.stdout);
+            assert!(
+                text.contains("dangling: (none)"),
+                "{}: the untouched reference does not dangle: {text}",
+                row.name
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn doc_rename_protects_only_the_references_it_invalidates() {
+    // The rename side of the same rule: the stem and the path change, so a
+    // non-id span reference is protected and the report names it — at the
+    // destination when the travelled document is the moved one. The id and
+    // the external URL are not counted at all.
+    struct Row {
+        name: &'static str,
+        build: fn(&std::path::Path),
+        resolved: usize,
+        unresolved: usize,
+        named: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "id in a managed span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                let id = cli_doc_id(dir, "docs/anchor.md");
+                create_doc_with_body(dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+                add_doc_comment(dir, "span-linker", &format!("See [[{id}]] for details."));
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+        },
+        Row {
+            name: "external URL in a managed span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                create_doc_with_body(dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+                add_doc_comment(dir, "span-linker", "[Example](https://example.com/anchor)");
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+        },
+        Row {
+            name: "self stem in the moved document's own span",
+            build: |dir| {
+                create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+                add_doc_comment(dir, "anchor", "See [[anchor]] here.");
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/anchor-new.md"),
+        },
+    ];
+    for row in rows {
+        let dir = temp_dir(&format!(
+            "doc-rename-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        init_ok(&dir);
+        (row.build)(&dir);
+        let version = cli_doc_version(&dir, "anchor.md");
+
+        let out = nask()
+            .current_dir(&dir)
+            .args([
+                "doc",
+                "rename",
+                "anchor.md",
+                "--new-stem",
+                "anchor-new",
+                "--expect-version",
+                &version,
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+
+        let expected = format!(
+            "files: {} resolved, {} unresolved",
+            row.resolved, row.unresolved
+        );
+        assert!(
+            stdout.contains(&expected),
+            "{}: the report line reads {expected:?}: {stdout}",
+            row.name
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(if row.unresolved == 0 { 0 } else { 2 }),
+            "{}: the exit code encodes all_resolved: {stdout}{stderr}",
+            row.name
+        );
+        match row.named {
+            Some(named) => assert!(
+                stderr.contains("the rename committed") && stderr.contains(named),
+                "{}: the notice names {named}: {stderr}",
+                row.name
+            ),
+            None => assert!(
+                !stderr.contains("the rename committed"),
+                "{}: a clean account carries no notice: {stderr}",
+                row.name
+            ),
+        }
+        assert!(dir.join("docs/anchor-new.md").is_file(), "{}", row.name);
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
 fn doc_category_get_and_set_move_the_file() {
     let dir = temp_dir("doc-category-cli");
     init_ok(&dir);
@@ -19761,16 +20360,581 @@ fn doc_rename_prints_verification_report() {
         "report shows the re-parse result: {stdout}"
     );
     assert!(
-        stdout.contains("links: 2 resolved, 0 broken"),
+        stdout.contains("files: 2 resolved, 0 unresolved"),
         "report shows the link verification: {stdout}"
     );
     assert!(
-        stdout.contains("lint: 0 new findings"),
-        "report shows the lint verification: {stdout}"
+        stdout
+            .lines()
+            .any(|line| line == "markdown lint: 0 new findings"),
+        "report shows the lint verification under its markdown lint label: {stdout}"
     );
     assert!(
         stdout.contains("version: sha256:"),
         "report carries the new version token: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_rename_counts_a_managed_comment_reference_unresolved() {
+    // A reference inside a managed comment span is verbatim content the
+    // move may not rewrite, and the graph masks the span. The report must
+    // still name the file and fail — the rename exits non-zero rather than
+    // claiming a clean move.
+    let dir = temp_dir("doc-rename-cli-masked-comment");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
+    let add = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "comment",
+            "add",
+            "span-linker",
+            "--body",
+            "See [[anchor]] for details.",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "comment add: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let version = cli_doc_version(&dir, "anchor.md");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a stale protected reference must fail the report: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("files: 0 resolved, 1 unresolved"),
+        "the report counts the file: {stdout}"
+    );
+    assert!(
+        stderr.contains("the rename committed") && stderr.contains("docs/span-linker.md"),
+        "the notice names the file whose comment still points at the old stem: {stderr}"
+    );
+    let span = fs::read_to_string(dir.join("docs/span-linker.md")).unwrap();
+    assert!(
+        span.contains("See [[anchor]] for details."),
+        "the managed comment stays verbatim: {span}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn doc_rename_reports_a_partial_move_when_the_landing_fails_after_the_rewrites() {
+    // The inbound batch commits before the move. A move that then cannot
+    // land is a partial effect: the CLI must report the state it left, the
+    // completed phase, and the retry token — never a bare error.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("doc-rename-cli-partial-landing");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    let register = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "raw",
+            "--title",
+            "Agent guide",
+            "--path",
+            "AGENTS.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        register.status.success(),
+        "register: {}",
+        String::from_utf8_lossy(&register.stderr)
+    );
+    let agents = dir.join("AGENTS.md");
+    let text = fs::read_to_string(&agents).unwrap();
+    fs::write(&agents, format!("{text}\nSee [[anchor]]\n")).unwrap();
+    let version = cli_doc_version(&dir, "anchor.md");
+    let docs = dir.join("docs");
+    let mode = |bits: u32| {
+        let mut permissions = fs::metadata(&docs).unwrap().permissions();
+        permissions.set_mode(bits);
+        fs::set_permissions(&docs, permissions).unwrap();
+    };
+    mode(0o555);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    mode(0o755);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("completed: inbound_rewrites"),
+        "the completed phase is carried: {stdout}"
+    );
+    assert!(
+        stdout.contains("version: sha256:"),
+        "the retry token is carried: {stdout}"
+    );
+    assert!(
+        stderr.contains("the move did not complete") && stderr.contains("retry version: sha256:"),
+        "the notice states the partial effect and the retry token: {stderr}"
+    );
+    assert!(
+        dir.join("docs/anchor.md").is_file(),
+        "the document never moved"
+    );
+    let agents = fs::read_to_string(&agents).unwrap();
+    assert!(
+        agents.contains("[[anchor-new]]"),
+        "the inbound rewrite committed before the failure: {agents}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Every directory under `issues/`, deepest last, as `(path, old mode)`.
+fn issue_directories(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(root: &std::path::Path, out: &mut Vec<(std::path::PathBuf, u32)>) {
+        for entry in fs::read_dir(root).expect("issues directory reads") {
+            let path = entry.expect("issues entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                out.push((
+                    path.clone(),
+                    fs::metadata(&path)
+                        .expect("dir metadata")
+                        .permissions()
+                        .mode(),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&dir.join("issues"), &mut out);
+    out
+}
+
+#[test]
+fn a_partial_move_renders_a_wrapped_io_cause_with_one_prefix() {
+    // The batch's issue-keyed write is the failure: its directory is
+    // read-only, so the checked write reports an I/O cause that is itself
+    // already rendered as `io error: ...`. The CLI must print that cause
+    // ONCE — `io error: io error:` is the defect this pins.
+    let dir = temp_dir("doc-rename-cli-partial-io-prefix");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Doc Linker", "# Doc Linker\n\n[[anchor]]\n");
+    let issue = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "create",
+            "--title",
+            "Issue linker",
+            "--body-file",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("no stdin"))?
+                .write_all(b"See [[anchor]]")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    let version = cli_doc_version(&dir, "anchor.md");
+
+    let directories = issue_directories(&dir);
+    assert!(
+        !directories.is_empty(),
+        "the issues tree carries directories"
+    );
+    let readonly = |path: &std::path::Path, mode: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(mode);
+        fs::set_permissions(path, permissions).expect("set mode");
+    };
+    for (path, _) in &directories {
+        readonly(path, 0o555);
+    }
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    for (path, mode) in &directories {
+        readonly(path, *mode);
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    let error_line = stdout
+        .lines()
+        .find(|line| line.starts_with("error: "))
+        .unwrap_or_else(|| panic!("the porcelain carries the cause: {stdout}"));
+    assert_eq!(
+        error_line.matches("io error:").count(),
+        1,
+        "the cause is rendered once: {error_line}"
+    );
+    assert_eq!(
+        stderr.matches("io error:").count(),
+        1,
+        "the notice renders the cause once: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_zero_effect_category_failure_is_an_ordinary_rejection_on_the_cli() {
+    // Nothing was written before the landing failed, so the typed partial
+    // channel must not appear: the porcelain reports the ordinary error.
+    let dir = temp_dir("doc-category-cli-zero-effect");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "research-note", "Note", "# Note\n\nbody\n");
+    fs::write(dir.join("docs/research/tooling"), "occupied\n").unwrap();
+    let version = cli_doc_version(&dir, "note");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "note",
+            "tooling",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("move: partial"),
+        "a zero-effect failure is no partial move: {stdout}"
+    );
+    assert!(
+        !stderr.contains("the move did not complete"),
+        "the notice is the ordinary error: {stderr}"
+    );
+    assert!(
+        dir.join("docs/research/projects/note.md").is_file(),
+        "the document never moved"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // With no inbound files and a read-only docs directory, the move cannot
+    // land and nothing was written: an ordinary rejection, not a partial.
+    let dir = temp_dir("doc-rename-cli-zero-effect");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    let version = cli_doc_version(&dir, "anchor.md");
+    let docs = dir.join("docs");
+    let mode = fs::metadata(&docs).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("move: partial"),
+        "a zero-effect failure is no partial move: {stdout}"
+    );
+    assert!(
+        !stderr.contains("the move did not complete"),
+        "the notice is the ordinary error: {stderr}"
+    );
+    assert!(
+        dir.join("docs/anchor.md").is_file(),
+        "the document never moved"
+    );
+    assert!(
+        !dir.join("docs/anchor-new.md").exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
+    // The report cannot verify because the vault graph cannot be built (an
+    // unrelated non-UTF-8 Markdown file). The no-op changed nothing, so the
+    // notice must name the reason and must not claim a commit or a stale
+    // file it never checked.
+    let dir = temp_dir("doc-rename-cli-degraded-noop");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Target", "# Target\n\nbody\n");
+    fs::write(dir.join("docs/broken.md"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
+    let version = cli_doc_version(&dir, "target.md");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "target.md",
+            "--new-stem",
+            "target",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an unverifiable report stays non-zero: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("files: 0 resolved, 0 unresolved")
+            && stdout.contains("verification: incomplete"),
+        "unverified is not unresolved: {stdout}"
+    );
+    assert!(
+        stderr.contains("made no change") && stderr.contains("could not be completed"),
+        "the notice names the no-op and the reason: {stderr}"
+    );
+    assert!(
+        !stderr.contains("committed") && !stderr.contains("still reference"),
+        "the notice claims no commit and no stale file: {stderr}"
+    );
+    assert!(
+        dir.join("docs/target.md").is_file(),
+        "the no-op leaves the document where it was"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_created() {
+    // The category arm rewrites the inbound files before it creates the
+    // destination directory and moves. A failing directory creation leaves
+    // the rewrites committed: the CLI must report the partial effect and
+    // the retry token.
+    let dir = temp_dir("doc-category-cli-partial");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "research-note", "Note", "# Note\n\nbody\n");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n- [[docs/research/projects/note]]\n",
+    );
+    fs::write(dir.join("docs/research/tooling"), "occupied\n").unwrap();
+    let version = cli_doc_version(&dir, "note");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "note",
+            "tooling",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stdout.contains("move: partial")
+            && stdout.contains("completed: inbound_rewrites")
+            && stdout.contains("inbound rewrites: 1 of 1")
+            && stdout.contains("version: sha256:"),
+        "the porcelain carries the partial state, the phases, the batch progress and the \
+         retry token: {stdout}"
+    );
+    assert!(
+        stderr.contains("the move did not complete")
+            && stderr.contains("completed: inbound_rewrites")
+            && stderr.contains("retry version: sha256:"),
+        "the notice states the partial effect, the phase, and the retry token: {stderr}"
+    );
+    assert!(
+        dir.join("docs/research/projects/note.md").is_file(),
+        "the document never moved"
+    );
+    let linker = fs::read_to_string(dir.join("docs/linker.md")).unwrap();
+    assert!(
+        linker.contains("[[docs/research/tooling/note]]"),
+        "the inbound rewrite committed before the failure: {linker}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_rename_rewrites_the_moved_documents_own_link() {
+    // The report is a truthfulness surface: a rename that leaves the moved
+    // document's own reference dangling may not print a clean link line
+    // while `vault lint` flags the same file.
+    let dir = temp_dir("doc-rename-cli-self-link");
+    init_ok(&dir);
+    // The template's conformant sections keep the lint claim about the LINK
+    // alone: append the self-reference to the document's Related list.
+    let selfy = cli_create_doc(&dir, "doc", "Selfy Doc");
+    let path = dir.join(format!("docs/{selfy}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}- [[{selfy}]]\n")).unwrap();
+    let version = cli_doc_version(&dir, &format!("{selfy}.md"));
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            &format!("{selfy}.md"),
+            "--new-stem",
+            "selfy-doc2",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rename must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("files: 0 resolved, 0 unresolved"),
+        "the report claims no broken inbound link: {stdout}"
+    );
+
+    let moved = fs::read_to_string(dir.join("docs/selfy-doc2.md")).unwrap();
+    assert!(
+        moved.contains("[[selfy-doc2]]"),
+        "the moved body carries the rewritten self-link: {moved}"
+    );
+
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint", "docs"])
+        .output()
+        .unwrap();
+    assert!(
+        lint.status.success(),
+        "the rename leaves the vault lint-clean: {}{}",
+        String::from_utf8_lossy(&lint.stdout),
+        String::from_utf8_lossy(&lint.stderr)
+    );
+
+    let links = nask()
+        .current_dir(&dir)
+        .args(["doc", "links", "docs/selfy-doc2.md"])
+        .output()
+        .unwrap();
+    let link_text = String::from_utf8_lossy(&links.stdout);
+    assert!(
+        !link_text.contains("dangling: [[selfy-doc]]"),
+        "no dangling reference may remain: {link_text}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -19968,6 +21132,130 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
         "new path must NOT exist on abort"
     );
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Seed `count` plain `doc` files whose `## Related` list references
+/// `[[anchor]]` by stem. Written directly: the fixture needs a vault large
+/// enough for an inbound rewrite to race an external writer, and driving
+/// the create surface a hundred times over would dominate the suite.
+fn seed_inbound_linkers(dir: &std::path::Path, count: usize) {
+    let docs = dir.join("docs");
+    for index in 0..count {
+        let stem = format!("linker-{index:03}");
+        let title = format!("Linker {index:03}");
+        let text = format!(
+            "---\nid: {stem}\ntype: doc\ntitle: {title}\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+             # {title}\n\n## Summary\n\nsummary\n\n## Related\n\n- [[anchor]]\n"
+        );
+        fs::write(docs.join(format!("{stem}.md")), text).unwrap();
+    }
+}
+
+/// Rewrite a planned inbound file's reference to a missing target the
+/// moment the rename lands its destination — an external writer racing the
+/// post-commit verification. Returns once the destination appears or the
+/// deadline passes.
+fn break_a_planned_linker_when_the_destination_appears(
+    destination: std::path::PathBuf,
+    linker: std::path::PathBuf,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if destination.try_exists().unwrap_or(false) {
+                if let Ok(text) = fs::read_to_string(&linker) {
+                    let broken = text.replace("[[anchor-new]]", "[[no-such-doc]]");
+                    if broken != text {
+                        let _ = fs::write(&linker, broken);
+                    }
+                }
+                return;
+            }
+        }
+    })
+}
+
+#[test]
+fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
+    // The report is a truthfulness surface in both directions: a rename
+    // whose post-commit verification finds an unresolved reference has
+    // already committed. The CLI must state the commit, name the new path
+    // and the unresolved file, exit 2 — and never report a failure to
+    // apply a mutation that happened.
+    for attempt in 0..3 {
+        let dir = temp_dir(&format!("doc-rename-committed-{attempt}"));
+        init_ok(&dir);
+        create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+        seed_inbound_linkers(&dir, 120);
+        let anchor_version = cli_doc_version(&dir, "anchor.md");
+        let watcher = break_a_planned_linker_when_the_destination_appears(
+            dir.join("docs/anchor-new.md"),
+            dir.join("docs/linker-000.md"),
+        );
+
+        let out = nask()
+            .current_dir(&dir)
+            .args([
+                "doc",
+                "rename",
+                "anchor.md",
+                "--new-stem",
+                "anchor-new",
+                "--expect-version",
+                &anchor_version,
+            ])
+            .output()
+            .unwrap();
+        watcher.join().ok();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+
+        if !stdout.contains("1 unresolved") {
+            // The would-be racing writer lost the race; the vault is spent
+            // because the rename committed cleanly, so retry in a fresh one
+            // rather than asserting on a clean run.
+            fs::remove_dir_all(&dir).ok();
+            assert!(
+                attempt < 2,
+                "the fixture never produced a post-commit contract violation: {stdout}{stderr}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "a committed rename with an unresolved reference exits 2: {stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("files: 119 resolved, 1 unresolved"),
+            "the report shows the real link result: {stdout}"
+        );
+        assert!(
+            stderr.contains("the rename committed"),
+            "the message states the commit: {stderr}"
+        );
+        assert!(
+            stderr.contains("anchor-new.md"),
+            "the message names the new path: {stderr}"
+        );
+        assert!(
+            stderr.contains("docs/linker-000.md"),
+            "the message names the unresolved file: {stderr}"
+        );
+        assert!(
+            !stderr.contains("\"applied\""),
+            "a committed mutation is never reported through the rejection envelope: {stderr}"
+        );
+        assert!(
+            dir.join("docs/anchor-new.md").is_file(),
+            "the rename stays committed"
+        );
+        assert!(!dir.join("docs/anchor.md").exists(), "the old path is gone");
+        fs::remove_dir_all(&dir).ok();
+        return;
+    }
 }
 
 #[test]

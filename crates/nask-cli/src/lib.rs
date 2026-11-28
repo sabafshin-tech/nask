@@ -1350,17 +1350,26 @@ pub enum DocCommands {
         #[arg(long = "expect-version", value_name = "VERSION")]
         expect_version: Vec<String>,
     },
-    /// Rename a doc to a new stem (file name under `docs/`) and rewrite
-    /// every inbound `wikilink/markdown_link` in the vault atomically.
+    /// Rename a doc to a new stem (file name under `docs/`) and update
+    /// the inbound `wikilink/markdown_link` references the move can
+    /// relocate.
+    ///
+    /// An id-spelled reference is left byte-identical. A reference inside
+    /// a managed `## Comments` span is never rewritten: when the move
+    /// would have invalidated it, it is left as written and the report
+    /// names the file.
     ///
     /// The new stem must be a safe filename stem: lowercase ASCII alnum
     /// and hyphens only, no leading dot, no path separators. A new
     /// stem equal to the current stem is a no-op (returns the
     /// unchanged path).
     ///
-    /// Inbound links are rewritten before the rename. A per-file stale
-    /// token on any inbound file blocks the rename, so the doc stays
-    /// at its original path with every inbound link unchanged.
+    /// The multi-file operation is not atomic: the inbound references are
+    /// rewritten before the rename, and a failure between the two is
+    /// reported as a partial move with the completed phases and the
+    /// version token to retry with. A per-file stale token on any
+    /// inbound file blocks the rename before the first write, so the doc
+    /// stays at its original path with its inbound files unchanged.
     Rename {
         /// The op parameters (id, `new_stem`, version).
         #[command(flatten)]
@@ -1392,10 +1401,15 @@ pub enum DocCategoryCommands {
     },
     /// Set the `category` of a research-note doc; moves the file into
     /// `docs/research/<category>/` (keeping the filename) and refreshes
-    /// the auto fields. Inbound links are rewritten to the moved file's
-    /// own relative destination before the move, so no link is left
-    /// stale; any safe category name is allowed
-    /// (`projects` is the default when unset at create).
+    /// the auto fields. The inbound references the move can relocate are
+    /// rewritten to the moved file's own relative destination before the
+    /// move; an id-spelled reference is left byte-identical, and a
+    /// reference inside a managed `## Comments` span is never rewritten —
+    /// when the move would have invalidated it, the report names the
+    /// file. A failure after that batch is reported as a partial move
+    /// with the completed phases and the version token to retry with. Any
+    /// safe category name is allowed (`projects` is the default when
+    /// unset at create).
     Set {
         /// The op parameters (id, version, category).
         #[command(flatten)]

@@ -3400,18 +3400,25 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
         &vault,
         &old_path,
         &new_path,
-        &inbound,
+        nask_core::graph::RenameCoverage {
+            rewritten: &inbound,
+            skipped: &[],
+            managed_write: true,
+            register: None,
+        },
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(report.changed, "the rename moved the file");
     assert!(report.reparse_ok, "re-parse of the renamed doc must pass");
     assert_eq!(
         report.new_lint_findings, 0,
         "a clean doc renames with no new lint findings"
     );
-    assert_eq!(report.links_broken, 0, "no broken links after rename");
-    assert!(report.links_ok, "all inbound links resolve post-rename");
+    assert_eq!(
+        report.files_unresolved, 0,
+        "no unresolved inbound files after rename"
+    );
+    assert!(report.all_resolved, "all inbound links resolve post-rename");
     assert!(
         report.touched.contains(&"docs/anchor-new.md".to_string()),
         "report must name the renamed doc: {:?}",
@@ -3424,7 +3431,10 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
             report.touched
         );
     }
-    assert!(!report.protected_touched, "rename touches no managed range");
+    assert!(
+        report.protected_touched,
+        "an inbound nask doc is rewritten through the managed writer"
+    );
     assert!(!report.history_appended, "rename appends no history entry");
     fs::remove_dir_all(&dir).ok();
 }
@@ -3503,8 +3513,13 @@ fn rename_report_reports_zero_new_lint_findings_on_a_predirty_doc() {
 
     // delta == [post] - [pre]: the report's count is the diff, not the
     // absolute post-rename lint count.
-    let report = nask_core::graph::rename_report(&vault, &old_path, &new_path, &[], &pre_text)
-        .expect("report must build");
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &pre_text,
+    );
     assert!(report.changed);
     assert!(report.reparse_ok, "the body still parses");
     assert_eq!(
@@ -3522,6 +3537,209 @@ fn rename_report_reports_zero_new_lint_findings_on_a_predirty_doc() {
         post_lint.len()
     );
     fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_whose_destination_is_unreadable_degrades_and_never_claims_clean_links() {
+    // The report's own enrichment is best effort. A destination that landed
+    // but cannot be read degrades the report through
+    // `verification_incomplete`: the move committed, so the report is still
+    // returned — and it never reports the inbound files as verified.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("rename-report-unreadable-destination");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Unreadable Anchor",
+        Some("# Unreadable Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "unreadable-anchor-moved",
+        &file_version(&anchor.path),
+    )
+    .expect("rename must land");
+
+    let mut permissions = fs::metadata(&new_path).unwrap().permissions();
+    permissions.set_mode(0o000);
+    fs::set_permissions(&new_path, permissions).unwrap();
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &new_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &pre_text,
+    );
+
+    let mut permissions = fs::metadata(&new_path).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&new_path, permissions).unwrap();
+
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the unreadable destination is reported as incomplete verification: {report:?}"
+    );
+    assert!(
+        !report.reparse_ok && report.new_lint_findings == 0 && !report.history_appended,
+        "degraded enrichment fields carry their neutral values"
+    );
+    assert_eq!(report.files_resolved, 0, "nothing was verified");
+    assert!(
+        !report.all_resolved,
+        "a degraded report never claims a clean move"
+    );
+    assert_eq!(
+        report.all_resolved,
+        report.files_unresolved == 0 && report.verification_incomplete.is_none(),
+        "the invariant holds: all_resolved is exactly the verified-and-clean case"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Break the vault graph the way a real vault can: one unrelated Markdown
+/// file whose bytes are not UTF-8. Written after the move, so the move's
+/// own plan saw a sound graph and the report's fresh build cannot.
+fn break_the_graph(vault: &nask_core::vault::Vault) {
+    fs::write(vault.docs_dir().join("broken.md"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
+}
+
+/// A report whose graph cannot be built states that it could not verify:
+/// it never turns unverified files into confirmed staleness.
+#[test]
+fn a_degraded_report_names_no_unresolved_files() {
+    let vault = scratch_vault("report-degraded-equals-unverified");
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Degraded Anchor",
+        Some("# Degraded Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    let linker = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Degraded Linker",
+        Some("# Degraded Linker\n\n[[degraded-anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "degraded-anchor-moved",
+        &file_version(&anchor.path),
+    )
+    .expect("rename must land");
+    let linker_rel = nask_core::graph::vault_relative_path(&vault, &linker.path);
+    break_the_graph(&vault);
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: std::slice::from_ref(&linker_rel),
+            skipped: &[],
+            managed_write: false,
+            register: None,
+        },
+        &pre_text,
+    );
+
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the graph failure is reported as incomplete verification: {report:?}"
+    );
+    assert_eq!(report.files_resolved, 0, "nothing was verified");
+    assert_eq!(
+        report.files_unresolved, 0,
+        "unverified is not unresolved: {report:?}"
+    );
+    assert!(
+        report.unresolved.is_empty(),
+        "no file may be named without observation: {report:?}"
+    );
+    assert!(
+        !report.all_resolved,
+        "a degraded report never claims a clean move"
+    );
+    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+        .expect("a degraded report carries a notice");
+    assert!(
+        notice.contains("could not be completed"),
+        "the notice names the reason: {notice}"
+    );
+    assert!(
+        !notice.contains("still reference"),
+        "the notice makes no stale-file claim it did not verify: {notice}"
+    );
+    assert!(
+        !notice.trim_end().ends_with(':'),
+        "the notice carries no empty list: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A no-op move (`changed: false`) never claims a commit, however the
+/// report degrades.
+#[test]
+fn a_noop_report_never_claims_a_commit() {
+    let vault = scratch_vault("report-noop-degraded");
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Noop Anchor",
+        Some("# Noop Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    // The same stem: the transaction is a no-op and reports the unchanged
+    // path.
+    let same_path = doc::doc_rename_checked(
+        &vault,
+        &anchor.path.display().to_string(),
+        "noop-anchor",
+        &file_version(&anchor.path),
+    )
+    .expect("a same-stem rename is a no-op");
+    assert_eq!(same_path, anchor.path, "the path is unchanged");
+    break_the_graph(&vault);
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &anchor.path,
+        &same_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &pre_text,
+    );
+
+    assert!(!report.changed, "the report records the no-op");
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the graph failure degrades the report: {report:?}"
+    );
+    let notice = nask_core::graph::rename_verification_notice(&same_path, &report)
+        .expect("a degraded report carries a notice");
+    assert!(
+        !notice.contains("committed"),
+        "a no-op move never claims a commit: {notice}"
+    );
+    assert!(
+        notice.contains("made no change"),
+        "the notice names the no-op: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]
@@ -3552,20 +3770,19 @@ fn rename_report_noop_when_path_unchanged() {
         &vault,
         &anchor.path,
         &new_path,
-        &[],
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(!report.changed, "same-path rename is a no-op");
     assert!(!report.touched.is_empty(), "report names the target doc");
-    assert!(report.links_ok);
+    assert!(report.all_resolved);
     fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn rename_report_counts_broken_inbound_links() {
     // An inbound file that does not resolve to the renamed doc is counted
-    // broken and fails the report's `links_ok`. The setup forces the miss:
+    // broken and fails the report's `all_resolved`. The setup forces the miss:
     // a touched file that references a target the rename machinery did not
     // rebind points nowhere.
     let dir = temp_dir("rename-report-broken");
@@ -3597,16 +3814,359 @@ fn rename_report_counts_broken_inbound_links() {
         &vault,
         &old_path,
         &new_path,
-        &["docs/phantom.md".to_string()],
+        nask_core::graph::RenameCoverage::rewritten_only(&["docs/phantom.md".to_string()]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
-    assert_eq!(
-        report.links_broken, 1,
-        "the phantom inbound file must count as a broken link"
     );
-    assert!(!report.links_ok, "a broken inbound link fails the report");
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the phantom inbound file must count as an unresolved file"
+    );
+    assert!(
+        !report.all_resolved,
+        "a broken inbound link fails the report"
+    );
     fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_flags_a_self_referencing_documents_body_revision() {
+    // A document that names itself is in its own rewrite set, so its body
+    // is written through the managed path. The report says so, and still
+    // names the document at its new path rather than at the old one.
+    let dir = temp_dir("rename-report-self");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Self Anchor",
+        Some("# Self Anchor\n\n- [[self-anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path.clone();
+    let pre_text = anchor.doc.to_markdown();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "self-anchor-v2",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &["docs/self-anchor.md".to_string()],
+            skipped: &[],
+            managed_write: true,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert!(
+        report.history_appended,
+        "the moved body was revised through the managed write path"
+    );
+    assert!(
+        report.protected_touched,
+        "the managed writer owns the moved document's auto fields and History"
+    );
+    assert!(
+        report.all_resolved,
+        "the self reference resolves after the move: {:?}",
+        report.unresolved
+    );
+    assert_eq!(
+        report.touched,
+        vec!["docs/self-anchor-v2.md".to_string()],
+        "the document is named at its new path only"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
+    // A self-referencing document is in its own rewrite set, but the
+    // managed write appends no history entry when the document's type
+    // disables that section. The report states the observed effect, not
+    // the membership of the rewrite set.
+    let dir = temp_dir("rename-report-self-no-history");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  runbook:\n    history: false\n"),
+    )
+    .unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "runbook",
+        "Self Runbook",
+        Some("# Self Runbook\n\n- [[self-runbook]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_text = anchor.doc.to_markdown();
+    assert!(
+        !pre_text.contains("## History"),
+        "the fixture's type must manage no history section: {pre_text}"
+    );
+    let old_path = anchor.path;
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "self-runbook-v2",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+    let renamed = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        renamed.contains("[[self-runbook-v2]]"),
+        "the self reference is rewritten: {renamed}"
+    );
+    assert!(
+        !renamed.contains("## History"),
+        "the type manages no history section: {renamed}"
+    );
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &["docs/self-runbook.md".to_string()],
+            skipped: &[],
+            managed_write: true,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert!(
+        !report.history_appended,
+        "a type that manages no history section gained no entry"
+    );
+    assert!(
+        report.protected_touched,
+        "the managed writer still owns the moved document's auto fields"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_counts_inbound_files_not_references() {
+    // The report's subject is the covered files. One linker carrying three
+    // references to the moved document is one resolved file — the
+    // file-labelled fields are the contract, and the count never pretends
+    // to be an occurrence count.
+    let dir = temp_dir("rename-report-file-count");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path.clone();
+    let pre_text = anchor.doc.to_markdown();
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Linker",
+        Some("# Linker\n\n- [[anchor]]\n- [[anchor]]\n- [[anchor]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let pre_graph = build_vault_graph(&vault).unwrap();
+    let inbound = pre_graph.backlinks("docs/anchor.md");
+    assert_eq!(
+        inbound,
+        vec!["docs/linker.md".to_string()],
+        "one file carries the three references"
+    );
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &inbound,
+            skipped: &[],
+            managed_write: true,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert_eq!(
+        report.files_resolved, 1,
+        "one linker is one resolved file, however many references it carries"
+    );
+    assert_eq!(report.files_unresolved, 0);
+    assert!(report.all_resolved);
+    assert!(
+        report.protected_touched,
+        "the inbound doc is rewritten through the managed writer"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
+    // A protected reference is never rewritten, so the file it sits in is
+    // unresolved — and it is not a touched file: the move changed none of
+    // its bytes.
+    let dir = temp_dir("rename-report-skipped");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    // The candidate is real: its only reference to the anchor sits inside
+    // its managed `## Comments` span, so the rename may not rewrite it.
+    let linker = managed_doc_with_comment(
+        &vault,
+        "Span Only Linker",
+        "# Span Only Linker\n",
+        "See [[anchor]] for details.",
+    );
+    let old_path = anchor.path.clone();
+    let pre_text = anchor.doc.to_markdown();
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &file_version(&old_path),
+    )
+    .expect("rename must succeed");
+    let skipped = vec![linker];
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &[],
+            skipped: &skipped,
+            managed_write: false,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the skipped file is counted among the unresolved ones"
+    );
+    assert_eq!(report.unresolved, skipped);
+    assert!(!report.all_resolved);
+    assert_eq!(
+        report.touched,
+        vec!["docs/anchor-new.md".to_string()],
+        "a skipped file was not touched"
+    );
+    assert!(
+        nask_core::graph::rename_verification_notice(&new_path, &report)
+            .is_some_and(|notice| notice.contains("docs/span-only-linker.md")),
+        "the notice names the skipped file"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_post_commit_notice_states_that_the_rename_committed() {
+    // An `all_resolved: false` after the pre-commit gate passed is a contract
+    // violation: the rename has already committed, so the message must say
+    // so, name the new path and the files that still point at the old one,
+    // and never claim the rename failed or left a partial state.
+    let dir = temp_dir("rename-report-notice");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let anchor = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let old_path = anchor.path.clone();
+    let pre_version = file_version(&old_path);
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &old_path.display().to_string(),
+        "anchor-new",
+        &pre_version,
+    )
+    .expect("rename must succeed");
+
+    let phantom = vault.docs_dir().join("phantom.md");
+    fs::write(&phantom, "# Phantom\n\nSee [[anchor-old-name]]\n").unwrap();
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &old_path,
+        &new_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&["docs/phantom.md".to_string()]),
+        &anchor.doc.to_markdown(),
+    );
+    assert!(!report.all_resolved, "the fixture must fail the link check");
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/phantom.md".to_string()],
+        "the report names the file that still points at the old path"
+    );
+
+    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+        .expect("a report that fails the link check produces a notice");
+    assert!(
+        notice.contains("the rename committed"),
+        "the notice states the rename committed: {notice}"
+    );
+    assert!(
+        notice.contains("docs/anchor-new.md"),
+        "the notice names the new path: {notice}"
+    );
+    assert!(
+        notice.contains("docs/phantom.md"),
+        "the notice names the unresolved file: {notice}"
+    );
+    assert!(
+        !notice.to_lowercase().contains("failed"),
+        "the notice never claims the rename failed: {notice}"
+    );
+    assert!(
+        rename_verification_notice_is_absent_when_clean(&vault, &old_path, &new_path, &anchor),
+        "a clean report produces no notice"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A clean report — every planned inbound file resolving — produces no
+/// notice: the notice exists for the contract violation alone.
+fn rename_verification_notice_is_absent_when_clean(
+    vault: &Vault,
+    old_path: &Path,
+    new_path: &Path,
+    anchor: &nask_core::doc::Doc,
+) -> bool {
+    let report = nask_core::graph::rename_report(
+        vault,
+        old_path,
+        new_path,
+        nask_core::graph::RenameCoverage::rewritten_only(&[]),
+        &anchor.doc.to_markdown(),
+    );
+    report.all_resolved && nask_core::graph::rename_verification_notice(new_path, &report).is_none()
 }
 
 #[test]
@@ -3678,11 +4238,13 @@ fn rename_with_issue_backlinker_is_rewritten_and_reported() {
         &vault,
         &old_path,
         &new_path,
-        &[format!("issues/{}/{}", issue.status, issue.id)],
+        nask_core::graph::RenameCoverage::rewritten_only(&[format!(
+            "issues/{}/{}",
+            issue.status, issue.id
+        )]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
-    assert_eq!(report.links_broken, 0, "rewritten issue link resolves");
+    );
+    assert_eq!(report.files_unresolved, 0, "rewritten issue link resolves");
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -3735,16 +4297,19 @@ fn rename_with_plain_markdown_backlinker_is_rewritten_and_reported() {
         &vault,
         &old_path,
         &new_path,
-        &[plain_rel.to_string()],
+        nask_core::graph::RenameCoverage::rewritten_only(&[plain_rel.to_string()]),
         &anchor.doc.to_markdown(),
-    )
-    .expect("report must build");
+    );
     assert!(
         report.touched.contains(&plain_rel.to_string()),
         "report must name the plain inbound file"
     );
-    assert_eq!(report.links_broken, 0, "rewritten plain link resolves");
-    assert!(report.links_ok);
+    assert_eq!(report.files_unresolved, 0, "rewritten plain link resolves");
+    assert!(report.all_resolved);
+    assert!(
+        !report.protected_touched,
+        "a plain-Markdown rewrite changes link bytes alone, not managed content"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -5488,6 +6053,146 @@ fn a_managed_thread_under_the_issues_templates_directory_is_masked() {
         targets,
         vec!["beta-doc"],
         "only the description link extracts; the thread link stays out: {targets:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The inbound set includes a live self-edge
+// ---------------------------------------------------------------------------
+
+/// A document's own reference to itself is an inbound reference: a move
+/// must rewrite it like any other, so `inbound_files` reports the live
+/// self-edge. `backlinks` keeps its own contract and stays
+/// self-exclusive — the report counts what points at the document from
+/// elsewhere, while the move set is every file whose bytes must change.
+#[test]
+fn inbound_files_includes_a_live_self_edge() {
+    let graph = build_graph(&[
+        (
+            "docs/selfy.md".to_string(),
+            "---\nid: NASK-self01\ntype: doc\ntitle: Selfy\n---\n\n## Related\n\n- [[selfy]]\n"
+                .to_string(),
+        ),
+        (
+            "docs/other.md".to_string(),
+            "---\nid: NASK-other1\ntype: doc\ntitle: Other\n---\n\nSee [[selfy]].\n".to_string(),
+        ),
+    ]);
+
+    assert_eq!(
+        graph.inbound_files("docs/selfy.md"),
+        vec!["docs/other.md".to_string(), "docs/selfy.md".to_string()],
+        "the moved document joins its own inbound set"
+    );
+    assert!(
+        !graph
+            .backlinks("docs/selfy.md")
+            .contains(&"docs/selfy.md".to_string()),
+        "backlinks stays self-exclusive: {:?}",
+        graph.backlinks("docs/selfy.md")
+    );
+    assert!(
+        graph.inbound_files("docs/other.md").is_empty(),
+        "a document nobody references has an empty inbound set: {:?}",
+        graph.inbound_files("docs/other.md")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Masked-span references: the scan's protected-candidate source
+// ---------------------------------------------------------------------------
+
+/// A managed `## Comments` span is masked out of the graph's edges, but its
+/// references are not thrown away: the node retains them, so a move can
+/// narrow its protected account to the files that actually carry one
+/// instead of reading every node.
+#[test]
+fn the_masked_span_references_are_retained_on_the_node() {
+    let dir = temp_dir("span-masked-retained");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let alpha = managed_doc_with_comment(
+        &vault,
+        "Alpha Doc",
+        "# Alpha Doc\n\nA body link to [[ghost-doc]].\n",
+        "See [[beta-doc]], [beta](docs/beta-doc.md) and [[ghost-doc]].",
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == alpha)
+        .expect("alpha node present");
+    assert_eq!(
+        node.links
+            .iter()
+            .map(|link| link.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ghost-doc"],
+        "the graph still extracts the body link alone"
+    );
+    assert_eq!(
+        node.masked_links
+            .iter()
+            .map(|link| link.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["beta-doc", "ghost-doc"],
+        "the span's wikilinks are retained, in document order"
+    );
+    assert_eq!(
+        node.masked_markdown_links
+            .iter()
+            .map(|link| link.uri.as_str())
+            .collect::<Vec<_>>(),
+        vec!["docs/beta-doc.md"],
+        "the span's markdown links are retained too"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The scan aggregates the candidates: the graph names exactly the nodes
+/// whose managed span carries a reference that names the queried path, and
+/// nothing else.
+#[test]
+fn the_graph_aggregates_the_protected_candidates() {
+    let dir = temp_dir("span-masked-candidates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let stem_linker =
+        managed_doc_with_comment(&vault, "Stem Linker", "# Stem\n", "See [[beta-doc]].");
+    let path_linker =
+        managed_doc_with_comment(&vault, "Path Linker", "# Path\n", "See [[docs/beta-doc]].");
+    // A body reference reaches the graph's own inbound set; it is not a
+    // masked candidate.
+    let body_linker = managed_doc_with_comment(
+        &vault,
+        "Body Linker",
+        "# Body\n\nSee [[beta-doc]].\n",
+        "no links here",
+    );
+    // A span that names something else is not this move's candidate.
+    managed_doc_with_comment(
+        &vault,
+        "Other Linker",
+        "# Other\n",
+        "See [[somebody-else]].",
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.protected_candidates(&beta),
+        vec![path_linker, stem_linker],
+        "the candidates are the span-referencing nodes, path-sorted"
+    );
+    assert!(
+        !graph.protected_candidates(&beta).contains(&body_linker),
+        "a body-only reference is not a masked candidate"
+    );
+    assert!(
+        graph.protected_candidates("docs/absent.md").is_empty(),
+        "a path nobody names has no candidates"
     );
     fs::remove_dir_all(&dir).ok();
 }

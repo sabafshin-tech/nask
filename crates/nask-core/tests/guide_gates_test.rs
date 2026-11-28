@@ -87,6 +87,82 @@ fn served_body(page: &guide::Page) -> String {
     }
 }
 
+/// `text` with every markdown link target replaced by a fixed token, so
+/// two copies of one page compare by prose alone. The wiki source carries
+/// file-relative targets and the served page carries `nask://` URIs; the
+/// freshness gate pins the target rewriting, and this pins the prose.
+fn prose_with_placeholders_for_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("](") {
+        let (before, after) = rest.split_at(open + 2);
+        out.push_str(before);
+        let Some(close) = after.find(')') else {
+            rest = after;
+            break;
+        };
+        out.push_str("<link>");
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn the_served_editing_page_carries_the_authored_prose_verbatim() {
+    let wiki = wiki_page("guide/editing.md");
+    let page = guide::PAGES
+        .iter()
+        .find(|page| page.wiki_path == "guide/editing.md")
+        .expect("the editing page is registered");
+    let served = served_body(page);
+    assert_eq!(
+        prose_with_placeholders_for_links(&wiki),
+        prose_with_placeholders_for_links(&served),
+        "the served page is the authored prose: only its link targets differ"
+    );
+}
+
+#[test]
+fn the_move_contract_states_the_managed_comment_span_truthfully() {
+    // The claim the surfaces must carry: a span reference is never
+    // rewritten, and the report names the file only when the move would
+    // have invalidated it. The overbroad predecessor ("survives the move
+    // even when it names the old stem") is gone.
+    let contract = "A reference inside a managed `## Comments` span is never rewritten. If the \
+                    move would have changed it — a rename, or a path-spelled reference in a \
+                    category move — it is left as written and the report names the file. A \
+                    reference the move leaves valid is not reported.";
+    let flattened = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let contract = flattened(contract);
+    for (label, text) in [
+        ("the wiki source", wiki_page("guide/editing.md")),
+        (
+            "the served page",
+            served_body(
+                guide::PAGES
+                    .iter()
+                    .find(|page| page.wiki_path == "guide/editing.md")
+                    .expect("the editing page is registered"),
+            ),
+        ),
+    ] {
+        let prose = flattened(&text);
+        assert!(
+            prose.contains(&contract),
+            "{label} must carry the move contract verbatim"
+        );
+        assert!(
+            !prose.contains("survives the move even when it names the old stem"),
+            "{label} must not carry the withdrawn claim"
+        );
+        assert!(
+            !prose.contains("every inbound wikilink and markdown link in the vault"),
+            "{label} must not claim a universal rewrite"
+        );
+    }
+}
+
 #[test]
 fn registry_pages_and_wiki_files_are_a_bijection() {
     let files = wiki_files();

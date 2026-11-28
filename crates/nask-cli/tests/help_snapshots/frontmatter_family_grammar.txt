@@ -164,9 +164,13 @@ Usage: nask doc category <COMMAND>
 Commands:
   get   Show the `category` of a research-note doc
   set   Set the `category` of a research-note doc; moves the file into `docs/research/<category>/`
-        (keeping the filename) and refreshes the auto fields. Inbound links are rewritten to the
-        moved file's own relative destination before the move, so no link is left stale; any safe
-        category name is allowed (`projects` is the default when unset at create)
+        (keeping the filename) and refreshes the auto fields. The inbound references the move can
+        relocate are rewritten to the moved file's own relative destination before the move; an
+        id-spelled reference is left byte-identical, and a reference inside a managed `## Comments`
+        span is never rewritten — when the move would have invalidated it, the report names the
+        file. A failure after that batch is reported as a partial move with the completed phases and
+        the version token to retry with. Any safe category name is allowed (`projects` is the
+        default when unset at create)
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -194,9 +198,12 @@ Options:
 
 ===== nask doc category set =====
 Set the `category` of a research-note doc; moves the file into `docs/research/<category>/` (keeping
-the filename) and refreshes the auto fields. Inbound links are rewritten to the moved file's own
-relative destination before the move, so no link is left stale; any safe category name is allowed
-(`projects` is the default when unset at create)
+the filename) and refreshes the auto fields. The inbound references the move can relocate are
+rewritten to the moved file's own relative destination before the move; an id-spelled reference is
+left byte-identical, and a reference inside a managed `## Comments` span is never rewritten — when
+the move would have invalidated it, the report names the file. A failure after that batch is
+reported as a partial move with the completed phases and the version token to retry with. Any safe
+category name is allowed (`projects` is the default when unset at create)
 
 Usage: nask doc category set --expect-version <EXPECT_VERSION> <ID> <CATEGORY>
 

@@ -1487,9 +1487,13 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
             // --json consumers get the SAME `{applied, error, ...}`
             // envelope the MCP family emits — --json output never fails
             // to parse. A typed precondition contributes the CURRENT
-            // token.
+            // token. A committed-but-incomplete move reports its partial
+            // effect instead: `applied: false` would be a lie.
             if args.json {
-                print_json(&residual_rejection(&error));
+                match partial_move_of(&error) {
+                    Some(partial) => print_json(&partial.report()),
+                    None => print_json(&residual_rejection(&error)),
+                }
             } else {
                 eprintln!("Error: {error}");
             }
@@ -1541,6 +1545,19 @@ const fn precondition_of(
     use nask_core::unified::UnifiedEditError as E;
     match error {
         E::Precondition(precondition) => Some(precondition),
+        _ => None,
+    }
+}
+
+/// The committed-but-incomplete move carried by a unified-edit error, when
+/// the error is one.
+fn partial_move_of(
+    error: &nask_core::unified::UnifiedEditError,
+) -> Option<&nask_core::doc::PartialMove> {
+    match error {
+        nask_core::unified::UnifiedEditError::Docs(nask_core::doc::DocError::PartialMove(
+            partial,
+        )) => Some(partial),
         _ => None,
     }
 }
@@ -2900,8 +2917,10 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `doc rename`: move a doc to a new file stem under `docs/` and rewrite
-/// every inbound `wikilink/markdown_link` in the vault atomically.
+/// `doc rename`: move a doc to a new file stem under `docs/` and update
+/// the inbound `wikilink/markdown_link` references the move can relocate
+/// (an id-spelled one is preserved; a managed `## Comments` span is never
+/// rewritten and the report names the file).
 ///
 /// Requires a `--expect_version` token for the target doc's current bytes
 /// The seam validates the token
@@ -2912,25 +2931,55 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
 /// (lowercase alnum + hyphens); an unsafe stem fails loudly.
 fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
-    // The pre-rename inbound set (files whose links the rename will
-    // rewrite), from a FRESH graph — the same snapshot discipline the
-    // seam uses for the rewrites.
+    // The pre-rename bytes: the lint delta's baseline and the old path the
+    // report compares against. The set of rewritten files comes from the
+    // transaction itself — a second graph snapshot would be a different
+    // view of the vault from the one that did the writes.
     let doc = doc::read_doc(&vault, id)?;
     let old_path = doc.path;
-    let old_rel = nask_core::graph::vault_relative_path(&vault, &old_path);
-    let inbound = nask_core::graph::build_vault_graph(&vault)?.inbound_files(&old_rel);
-    let new_path = doc::doc_rename_checked(&vault, id, new_stem, expect_version)?;
+    let pre_text = doc.doc.to_markdown();
+    let outcome = match doc::doc_rename_checked_reporting(&vault, id, new_stem, expect_version) {
+        Ok(outcome) => outcome,
+        // A move that wrote before it failed is a partial effect: report
+        // it as one, never as a rejection.
+        Err(doc::DocError::PartialMove(partial)) => {
+            print_partial_move(&partial);
+            anyhow::bail!("{}", partial.notice());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let new_path = outcome.path;
+    let new_version = outcome.version;
     // The post-rename lint figure is the delta vs the pre-rename text
-    // the caller just read — a rename never rewrites the body, so a
-    // pre-dirty doc reports 0 new findings.
+    // the caller just read — a rename does not touch the body of an
+    // inbound file it only repoints. A report that cannot finish its own
+    // verification comes back degraded, never as a failed move.
     let report = nask_core::graph::rename_report(
         &vault,
         &old_path,
         &new_path,
-        &inbound,
-        &doc.doc.to_markdown(),
-    )?;
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: Some(&outcome.register),
+        },
+        &pre_text,
+    );
     println!("renamed -> {}", new_path.display());
+    print_move_report(&report, &new_version);
+    // A failed link check here is a contract violation, not a partial
+    // rename: the plan proved its coverage and destinations before the
+    // move committed. The notice says so and names what to look at.
+    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
+        anyhow::bail!("{notice}");
+    }
+    Ok(())
+}
+
+/// Print the verification report of a move — the same lines for the rename
+/// and the category relocation, so the two surfaces cannot drift.
+fn print_move_report(report: &nask_core::graph::RenameReport, version: &str) {
     // Verification report: the agent always sees that the bookkeeping
     // edit "compiled".
     println!(
@@ -2946,30 +2995,53 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
         "reparse: {}",
         if report.reparse_ok { "ok" } else { "failed" }
     );
-    println!("lint: {} new findings", report.new_lint_findings);
+    println!("markdown lint: {} new findings", report.new_lint_findings);
     println!(
-        "links: {} resolved, {} broken",
-        report.links_resolved, report.links_broken
+        "files: {} resolved, {} unresolved",
+        report.files_resolved, report.files_unresolved
     );
-    let after = doc::read_doc(&vault, &new_path.display().to_string())?;
-    println!("version: {}", after.version());
-    // The AC's fail condition: unresolved inbound links fail loudly
-    // (the rename itself was atomic — nothing partial was written).
-    if !report.links_ok {
-        anyhow::bail!(
-            "rename verification failed: {} inbound link(s) do not resolve to {}",
-            report.links_broken,
-            new_path.display()
-        );
+    println!("version: {version}");
+    if let Some(reason) = &report.verification_incomplete {
+        println!("verification: incomplete");
+        println!("verification detail: {reason}");
     }
-    Ok(())
+}
+
+/// Print the machine-readable half of a partial move on stdout: both
+/// paths, the phases that completed, and the retry token.
+fn print_partial_move(partial: &doc::PartialMove) {
+    println!("move: partial");
+    println!("from: {}", partial.from.display());
+    println!("to: {}", partial.to.display());
+    let completed = if partial.completed.is_empty() {
+        "none".to_string()
+    } else {
+        partial
+            .completed
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("completed: {completed}");
+    println!(
+        "inbound rewrites: {} of {}",
+        partial.inbound.written, partial.inbound.planned
+    );
+    match &partial.version {
+        Some(version) => println!("version: {version}"),
+        None => println!("version: unreadable"),
+    }
+    println!("error: {}", partial.cause_text());
 }
 
 /// `doc category`: get or set the research-note category. `set` moves
 /// the file into `docs/research/<category>/` (the subdir IS the
 /// category), updates the frontmatter through the canonical write path,
-/// rewrites every inbound link to the moved file's own relative
-/// destination, and prints the moved-from/moved-to pair.
+/// rewrites every inbound reference it can relocate to the moved file's
+/// own relative destination (an id-spelled one stays byte-identical; a
+/// managed `## Comments` span is never rewritten), and prints the
+/// moved-from/moved-to pair.
 fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
     match command {
         DocCategoryCommands::Get { params } => {
@@ -2996,6 +3068,17 @@ fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
             let outcome = element_edit(&vault, &id, &expect_version, &[op])?;
             for line in &outcome.result.elements[0].details {
                 println!("{line}");
+            }
+            // The move reports the same account the rename does: the
+            // transaction's touched files, parse/lint state, and the
+            // inbound files that still name its previous path.
+            if let Some(report) = &outcome.verification {
+                print_move_report(report, &outcome.result.version);
+                if let Some(notice) =
+                    nask_core::graph::move_verification_notice(&outcome.path, report)
+                {
+                    anyhow::bail!("{notice}");
+                }
             }
             Ok(())
         }
@@ -4175,11 +4258,19 @@ fn element_edit(
     // document — the response text policy stays at its MCP default
     // (`include_text: false`).
     nask_core::unified::edit_elements(vault, reference, &expect_version, ops, false, false).map_err(
-        |error| match error {
-            nask_core::unified::UnifiedEditError::Rejected(rejection) => {
-                anyhow::anyhow!("{}", rejection.error)
+        |error| {
+            // A move that wrote before it failed is a partial effect, in
+            // the same porcelain the rename face uses: never a rejection.
+            if let Some(partial) = partial_move_of(&error) {
+                print_partial_move(partial);
+                return anyhow::anyhow!("{}", partial.notice());
             }
-            other => anyhow::anyhow!("{other}"),
+            match error {
+                nask_core::unified::UnifiedEditError::Rejected(rejection) => {
+                    anyhow::anyhow!("{}", rejection.error)
+                }
+                other => anyhow::anyhow!("{other}"),
+            }
         },
     )
 }

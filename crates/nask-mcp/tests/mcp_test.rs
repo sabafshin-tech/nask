@@ -2969,8 +2969,8 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
     let verification = &json["verification"];
     assert_eq!(verification["changed"], json!(true));
     assert_eq!(verification["reparse_ok"], json!(true));
-    assert_eq!(verification["links_broken"], json!(0));
-    assert_eq!(verification["links_ok"], json!(true));
+    assert_eq!(verification["files_unresolved"], json!(0));
+    assert_eq!(verification["all_resolved"], json!(true));
     assert_eq!(verification["new_lint_findings"], json!(0));
     let touched = verification["touched"].as_array().expect("touched array");
     let names: Vec<&str> = touched.iter().filter_map(|t| t.as_str()).collect();
@@ -3231,6 +3231,996 @@ async fn doc_rename_aborts_when_inbound_file_is_externally_mutated() -> anyhow::
     assert!(
         !vault.docs_dir().join("renamed-anchor.md").is_file(),
         "new path must NOT exist on abort"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_category_set_rewrites_a_self_reference_and_lands() -> anyhow::Result<()> {
+    // A research note that names itself by path cannot be moved between
+    // categories unless the final write carries the rewritten body and a
+    // token that matches the bytes the batch just wrote.
+    let vault = Vault::init(&temp_vault("category-self-ref"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "research-note",
+                "title": "Self Note",
+                "category": "standards"
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let id = created.structured_content.expect("structured content")["id"]
+        .as_str()
+        .expect("doc id")
+        .to_string();
+    let source = vault.docs_dir().join("research/standards/self-note.md");
+    let text = fs::read_to_string(&source)?;
+    fs::write(
+        &source,
+        format!("{text}- [[docs/research/standards/self-note]]\n"),
+    )?;
+
+    let version = read_version(&client, &id).await?;
+    let set = call_edit_elements(
+        &client,
+        &id,
+        &version,
+        json!([{"op": "category_set", "category": "projects"}]),
+        false,
+    )
+    .await?;
+    assert!(
+        !set.is_error.unwrap_or(false),
+        "a self-referencing category move must land: {}",
+        first_text(&set)
+    );
+
+    let moved = vault.docs_dir().join("research/projects/self-note.md");
+    assert!(moved.is_file(), "the document moved");
+    assert!(!source.exists(), "no copy is left at the source");
+    let moved_text = fs::read_to_string(&moved)?;
+    assert!(
+        moved_text.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved_text}"
+    );
+    assert!(
+        moved_text.contains("category: \"projects\""),
+        "the category field landed with the move: {moved_text}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A docs-tree doc whose managed `## Comments` span carries `reference`
+/// verbatim — the shape whose link the move may never rewrite.
+fn write_comment_span_linker(vault: &Vault, rel: &str, id: &str, reference: &str) {
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .expect("build the comment section")
+    .text;
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+    fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: Comment Span\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# Comment Span\n\n## Summary\n\ns\n\n{section}"
+        ),
+    )
+    .expect("write the linker");
+}
+
+#[tokio::test]
+async fn edit_category_set_reports_the_reference_states_non_exclusively() -> anyhow::Result<()> {
+    // The category move carries the same non-exclusive account the rename
+    // does, on the same wire object: `structuredContent.verification`.
+    // Table-driven over the reachable states; a failed link check is an
+    // `isError` result carrying the payload, never the `applied:false`
+    // envelope.
+    let rows = [
+        ("protected-only", 0usize, 1usize),
+        ("mixed doc", 1, 1),
+        ("id-only", 0, 0),
+    ];
+    for (name, resolved, unresolved) in rows {
+        let vault = Vault::init(
+            &temp_vault(&format!("category-report-{}", name.replace(' ', "-"))),
+            "TEST",
+        )?;
+        let note = doc::create_doc_with(
+            &vault,
+            "research-note",
+            "Span Target",
+            None,
+            Some("tooling"),
+        )?;
+        let note_id = note.field_str("id").expect("the note carries an id");
+        let span_linker = vault.root.join("docs/span-only-linker.md");
+        let span_before = match name {
+            "protected-only" => {
+                write_comment_span_linker(
+                    &vault,
+                    "docs/span-only-linker.md",
+                    "TEST-mcp001",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                Some(fs::read(&span_linker)?)
+            }
+            "mixed doc" => {
+                doc::create_doc_with(
+                    &vault,
+                    "doc",
+                    "Planned Linker",
+                    Some(
+                        "# Planned Linker\n\n- [Span Target](docs/research/tooling/span-target.md)\n",
+                    ),
+                    None::<&str>,
+                )?;
+                write_comment_span_linker(
+                    &vault,
+                    "docs/span-only-linker.md",
+                    "TEST-mcp002",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                Some(fs::read(&span_linker)?)
+            }
+            _ => {
+                doc::create_doc_with(
+                    &vault,
+                    "doc",
+                    "Id Linker",
+                    Some(&format!("# Id Linker\n\n- [[{note_id}]]\n")),
+                    None::<&str>,
+                )?;
+                None
+            }
+        };
+
+        let (server_handle, client) = spawn_server(vault.clone()).await;
+        let version = read_version(&client, &note_id).await?;
+        let set = call_edit_elements(
+            &client,
+            &note_id,
+            &version,
+            json!([{"op": "category_set", "category": "projects"}]),
+            false,
+        )
+        .await?;
+
+        assert_eq!(
+            set.is_error,
+            Some(unresolved > 0),
+            "{name}: a failed link check is an error result: {}",
+            first_text(&set)
+        );
+        let payload = set
+            .structured_content
+            .as_ref()
+            .expect("the move carries its payload");
+        assert!(
+            payload.get("elements").is_some() && payload.get("version").is_some(),
+            "{name}: the unified result fields keep their shape: {payload}"
+        );
+        let report = payload
+            .get("verification")
+            .unwrap_or_else(|| panic!("{name}: the move carries its report: {payload}"));
+        assert_eq!(
+            report["files_resolved"],
+            json!(resolved),
+            "{name}: {report}"
+        );
+        assert_eq!(
+            report["files_unresolved"],
+            json!(unresolved),
+            "{name}: {report}"
+        );
+        let incomplete = report.get("verification_incomplete").is_some();
+        assert_eq!(
+            report["all_resolved"],
+            json!(unresolved == 0 && !incomplete),
+            "{name}: all_resolved mirrors the account: {report}"
+        );
+        // The wire object is the report itself — the same shape the rename
+        // surface returns, never a bespoke summary.
+        let keys: std::collections::BTreeSet<&str> = report
+            .as_object()
+            .expect("the report is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for key in [
+            "changed",
+            "touched",
+            "reparse_ok",
+            "new_lint_findings",
+            "files_resolved",
+            "files_unresolved",
+            "unresolved",
+            "all_resolved",
+            "protected_touched",
+            "history_appended",
+        ] {
+            assert!(
+                keys.contains(key),
+                "{name}: the report carries {key}: {report}"
+            );
+        }
+        if let Some(before) = span_before {
+            assert_eq!(
+                fs::read(&span_linker)?,
+                before,
+                "{name}: the managed span stays byte-identical"
+            );
+            assert!(
+                report["unresolved"]
+                    .as_array()
+                    .is_some_and(|files| files.contains(&json!("docs/span-only-linker.md"))),
+                "{name}: the report names the protected file: {report}"
+            );
+            assert!(
+                first_text(&set).contains("the move committed")
+                    && first_text(&set).contains("docs/span-only-linker.md"),
+                "{name}: the notice states the committed move and names the file: {}",
+                first_text(&set)
+            );
+        } else {
+            assert_eq!(
+                report["unresolved"],
+                json!([]),
+                "{name}: an id reference appears in neither list: {report}"
+            );
+        }
+        assert!(
+            vault
+                .docs_dir()
+                .join("research/projects/span-target.md")
+                .is_file(),
+            "{name}: the move landed"
+        );
+        teardown(server_handle, client).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_category_set_preserves_a_stem_reference_in_a_masked_span() -> anyhow::Result<()> {
+    // A category move never changes the stem, so a stem-spelled reference
+    // inside a managed `## Comments` span still names the document after
+    // the move. The wire report carries that preserved membership: the
+    // file is in neither list, the result is not an error, and every byte
+    // of the span survives.
+    let vault = Vault::init(&temp_vault("category-report-stem-in-span"), "TEST")?;
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Span Target",
+        None,
+        Some("tooling"),
+    )?;
+    let note_id = note.field_str("id").expect("the note carries an id");
+    write_comment_span_linker(
+        &vault,
+        "docs/span-only-linker.md",
+        "TEST-mcp101",
+        "See [[span-target]] for details.",
+    );
+    let span_linker = vault.root.join("docs/span-only-linker.md");
+    let before = fs::read(&span_linker)?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, &note_id).await?;
+    let set = call_edit_elements(
+        &client,
+        &note_id,
+        &version,
+        json!([{"op": "category_set", "category": "projects"}]),
+        false,
+    )
+    .await?;
+
+    assert_eq!(
+        set.is_error,
+        Some(false),
+        "a preserved reference is not an error result: {}",
+        first_text(&set)
+    );
+    let payload = set
+        .structured_content
+        .as_ref()
+        .expect("the move carries its payload");
+    let report = payload
+        .get("verification")
+        .unwrap_or_else(|| panic!("the move carries its report: {payload}"));
+    assert_eq!(report["files_resolved"], json!(0), "{report}");
+    assert_eq!(report["files_unresolved"], json!(0), "{report}");
+    assert_eq!(report["all_resolved"], json!(true), "{report}");
+    assert_eq!(report["unresolved"], json!([]), "{report}");
+    assert_eq!(
+        fs::read(&span_linker)?,
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert!(
+        !first_text(&set).contains("the move committed"),
+        "a clean account carries no notice: {}",
+        first_text(&set)
+    );
+    assert!(
+        vault
+            .docs_dir()
+            .join("research/projects/span-target.md")
+            .is_file(),
+        "the move landed"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// Break one planned inbound file the moment the rename's destination
+/// appears: the post-move report then sees a committed rename whose
+/// planned file no longer resolves — the contract violation the notice
+/// exists for.
+fn break_a_planned_linker_when_the_destination_appears(
+    destination: std::path::PathBuf,
+    linker: std::path::PathBuf,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if destination.try_exists().unwrap_or(false) {
+                if let Ok(text) = fs::read_to_string(&linker) {
+                    let broken = text.replace("[[anchor-new]]", "[[no-such-doc]]");
+                    if broken != text {
+                        let _ = fs::write(&linker, broken);
+                    }
+                }
+                return;
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved()
+-> anyhow::Result<()> {
+    // The rename commits, then one planned inbound file stops resolving.
+    // The result must say the rename committed, carry the structured
+    // verification with the unresolved file, and never claim the mutation
+    // was not applied.
+    for attempt in 0..3 {
+        let vault = Vault::init(&temp_vault(&format!("rename-committed-{attempt}")), "TEST")?;
+        doc::create_doc_with(
+            &vault,
+            "doc",
+            "Anchor",
+            Some("# Anchor\n\nbody\n"),
+            None::<&str>,
+        )?;
+        for index in 0..120 {
+            doc::create_doc_with(
+                &vault,
+                "doc",
+                &format!("Linker {index:03}"),
+                Some(&format!("# Linker {index:03}\n\n[[anchor]]\n")),
+                None::<&str>,
+            )?;
+        }
+        let (server_handle, client) = spawn_server(vault.clone()).await;
+        let version = read_version(&client, "anchor").await?;
+        let watcher = break_a_planned_linker_when_the_destination_appears(
+            vault.docs_dir().join("anchor-new.md"),
+            vault.docs_dir().join("linker-000.md"),
+        );
+
+        let renamed = client
+            .call_tool(
+                CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                    "id": "anchor",
+                    "new_stem": "anchor-new",
+                    "expect_version": version
+                }))),
+            )
+            .await?;
+        watcher.join().ok();
+
+        assert!(
+            renamed.is_error != Some(true) || renamed.structured_content.is_some(),
+            "a committed rename must carry its structured verification, not a bare \
+             rejection envelope: {}",
+            first_text(&renamed)
+        );
+        let verification = renamed
+            .structured_content
+            .as_ref()
+            .map(|content| content["verification"].clone())
+            .unwrap_or_default();
+        if verification["all_resolved"] != json!(false) {
+            // The watcher lost the race; the vault is spent, so retry in a
+            // fresh one rather than asserting on a clean run.
+            teardown(server_handle, client).await;
+            assert!(
+                attempt != 2,
+                "the fixture never produced a post-commit contract violation"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            renamed.is_error,
+            Some(true),
+            "a committed rename with an unresolved reference is surfaced as an error"
+        );
+        let text = first_text(&renamed);
+        assert!(
+            text.contains("the rename committed"),
+            "the message states the commit: {text}"
+        );
+        assert!(
+            text.contains("anchor-new.md"),
+            "the message names the new path: {text}"
+        );
+        assert!(
+            text.contains("docs/linker-000.md"),
+            "the message names the unresolved file: {text}"
+        );
+        assert!(
+            !text.contains("\"applied\":false"),
+            "a committed mutation is never reported as not applied: {text}"
+        );
+        let renamed_json = renamed.structured_content.expect("structured content");
+        assert_eq!(
+            renamed_json["changed"],
+            json!(true),
+            "the structured result reports the committed rename: {renamed_json:?}"
+        );
+        assert_eq!(
+            renamed_json["to"],
+            json!(vault.docs_dir().join("anchor-new.md").display().to_string())
+        );
+        let unresolved = renamed_json["verification"]["unresolved"]
+            .as_array()
+            .expect("the verification names the unresolved files");
+        assert!(
+            unresolved.iter().any(|path| path == "docs/linker-000.md"),
+            "the verification carries the unresolved file: {unresolved:?}"
+        );
+        teardown(server_handle, client).await;
+        return Ok(());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn doc_rename_counts_a_masked_comment_reference_unresolved() -> anyhow::Result<()> {
+    // A managed comment span is masked by the graph, so the reference never
+    // reaches the inbound set; the move may not rewrite it. The result must
+    // count the file and fail — an `isError: false` with `all_resolved:
+    // true` would claim a clean move that left a stale reference behind.
+    let vault = Vault::init(&temp_vault("rename-masked-comment"), "TEST")?;
+    doc::create_doc_with(&vault, "doc", "Anchor", None, None::<&str>)?;
+    let linker = doc::create_doc_with(&vault, "doc", "Span Linker", None, None::<&str>)?;
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[anchor]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )?
+    .text;
+    let text = fs::read_to_string(&linker.path)?;
+    fs::write(&linker.path, format!("{text}\n{section}"))?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a stale protected reference is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .expect("the committed result carries its structured verification");
+    assert_eq!(payload["verification"]["files_unresolved"], json!(1));
+    assert_eq!(
+        payload["verification"]["unresolved"],
+        json!(["docs/span-linker.md"])
+    );
+    assert_eq!(payload["verification"]["all_resolved"], json!(false));
+    assert!(
+        payload["verification"].get("links_broken").is_none()
+            && payload["verification"].get("links_ok").is_none(),
+        "the file-labelled fields are the contract: {payload}"
+    );
+    assert!(
+        payload.get("applied").is_none(),
+        "a committed rename never rides the applied:false envelope: {payload}"
+    );
+    let span = fs::read_to_string(&linker.path)?;
+    assert!(
+        span.contains("See [[anchor]] for details."),
+        "the managed comment stays verbatim: {span}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::Result<()> {
+    // The inbound batch commits before the move. A landing that then fails
+    // must report the partial state as typed data — never an
+    // `applied:false` envelope while the inbound files are rewritten.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("rename-partial-landing"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )?;
+    fs::write(vault.root.join("AGENTS.md"), "See [[anchor]]\n")?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let docs = vault.docs_dir();
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await;
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    assert_eq!(payload["completed"], json!(["inbound_rewrites"]));
+    assert_eq!(
+        payload["from"],
+        json!(vault.docs_dir().join("anchor.md").display().to_string())
+    );
+    assert_eq!(
+        payload["to"],
+        json!(vault.docs_dir().join("anchor-new.md").display().to_string())
+    );
+    assert!(
+        payload["version"]
+            .as_str()
+            .is_some_and(|version| version.starts_with("sha256:")),
+        "the retry token is carried: {payload}"
+    );
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.docs_dir().join("anchor.md").is_file(),
+        "the document never moved"
+    );
+    assert!(
+        fs::read_to_string(vault.root.join("AGENTS.md"))?.contains("[[anchor-new]]"),
+        "the inbound rewrite committed before the failure"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_partial_move_payload_renders_a_wrapped_io_cause_with_one_prefix() -> anyhow::Result<()> {
+    // The batch's issue-keyed write is the failure: its directory is
+    // read-only, so the cause is already rendered as `io error: ...` and a
+    // second decoration would read `io error: io error:`. The payload
+    // carries the cause once.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("rename-partial-io-prefix"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Doc Linker",
+        Some("# Doc Linker\n\n[[anchor]]\n"),
+        None::<&str>,
+    )?;
+    let issue = nask_core::issue::create_issue(&vault, "Issue linker", Some("See [[anchor]]"))?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let issue_dirs = issue_directories(&vault.root.join("issues"));
+    assert!(
+        !issue_dirs.is_empty(),
+        "the issues tree carries directories"
+    );
+    for (path, _) in &issue_dirs {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(path, permissions)?;
+    }
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await;
+    for (path, mode) in &issue_dirs {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(*mode);
+        fs::set_permissions(path, permissions)?;
+    }
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .clone()
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    let error = payload["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the payload carries the cause: {payload}"));
+    assert_eq!(
+        error.matches("io error:").count(),
+        1,
+        "the cause is rendered once: {error}"
+    );
+    let text = first_text(&renamed);
+    assert_eq!(
+        text.matches("io error:").count(),
+        1,
+        "the result text renders the cause once: {text}"
+    );
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.docs_dir().join("anchor.md").is_file(),
+        "the document never moved"
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id)?.is_file(),
+        "the issue the batch refused to write is still on disk"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// Every directory under `root`, deepest last, as `(path, old mode)`.
+fn issue_directories(root: &std::path::Path) -> Vec<(std::path::PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(root: &std::path::Path, out: &mut Vec<(std::path::PathBuf, u32)>) {
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("issues entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                out.push((
+                    path.clone(),
+                    fs::metadata(&path)
+                        .expect("dir metadata")
+                        .permissions()
+                        .mode(),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
+}
+
+#[tokio::test]
+async fn a_zero_effect_failure_is_an_ordinary_rejection_on_the_mcp_transport() -> anyhow::Result<()>
+{
+    // Both arms, no observed write: the typed partial channel must not
+    // appear. The payload is the ordinary tool error — no partial report.
+    // Category arm: the destination "directory" is a regular file.
+    let vault = Vault::init(&temp_vault("zero-effect-category"), "TEST")?;
+    let note = doc::create_doc_with(&vault, "research-note", "Note", None, Some("projects"))?;
+    let note_id = note.field_str("id").expect("the note carries an id");
+    fs::write(vault.docs_dir().join("research/tooling"), "occupied\n")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, &note_id).await?;
+    let moved = call_edit_elements(
+        &client,
+        &note_id,
+        &version,
+        json!([{"op": "category_set", "category": "tooling"}]),
+        false,
+    )
+    .await?;
+    assert_eq!(
+        moved.is_error,
+        Some(true),
+        "the failure is an error result: {}",
+        first_text(&moved)
+    );
+    assert!(
+        moved
+            .structured_content
+            .as_ref()
+            .is_none_or(|payload| payload.get("committed").is_none()),
+        "no partial report rides a zero-effect failure: {:?}",
+        moved.structured_content
+    );
+    assert!(
+        !first_text(&moved).contains("did not complete"),
+        "the text is the ordinary error: {}",
+        first_text(&moved)
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_mcp_transport()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("zero-effect-rename"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let docs = vault.docs_dir();
+    let mode = fs::metadata(&docs)?.permissions().mode();
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await;
+    let mut permissions = fs::metadata(&docs)?.permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions)?;
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "the failure is an error result: {}",
+        first_text(&renamed)
+    );
+    assert!(
+        renamed
+            .structured_content
+            .as_ref()
+            .is_none_or(|payload| payload.get("committed").is_none()),
+        "no partial report rides a zero-effect failure: {:?}",
+        renamed.structured_content
+    );
+    assert!(
+        !first_text(&renamed).contains("did not complete"),
+        "the text is the ordinary error: {}",
+        first_text(&renamed)
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() -> anyhow::Result<()> {
+    // The report cannot verify (an unrelated non-UTF-8 Markdown file breaks
+    // the vault graph). The no-op changed nothing, so the payload and the
+    // result text name the reason and claim neither a commit nor a stale
+    // file the report never checked.
+    let vault = Vault::init(&temp_vault("rename-degraded-noop"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Target",
+        Some("# Target\n\nbody\n"),
+        None::<&str>,
+    )?;
+    fs::write(vault.docs_dir().join("broken.md"), [0x23, 0x20, 0xff, 0xfe])?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "target").await?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "target",
+                "new_stem": "target",
+                "expect_version": version
+            }))),
+        )
+        .await?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "an unverifiable report stays an error result: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .clone()
+        .expect("the report rides the payload");
+    let report = payload
+        .get("verification")
+        .unwrap_or_else(|| panic!("the move carries its report: {payload}"));
+    assert_eq!(report["changed"], json!(false), "{report}");
+    assert_eq!(report["files_resolved"], json!(0), "{report}");
+    assert_eq!(report["files_unresolved"], json!(0), "{report}");
+    assert_eq!(report["unresolved"], json!([]), "{report}");
+    assert_eq!(report["all_resolved"], json!(false), "{report}");
+    assert!(
+        report.get("verification_incomplete").is_some(),
+        "the reason is carried: {report}"
+    );
+    let text = first_text(&renamed);
+    assert!(
+        text.contains("made no change") && text.contains("could not be completed"),
+        "the text names the no-op and the reason: {text}"
+    );
+    assert!(
+        !text.contains("committed") && !text.contains("still reference"),
+        "the text claims no commit and no stale file: {text}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be_created()
+-> anyhow::Result<()> {
+    // The delegated category move rewrites the inbound files before it
+    // creates the destination directory. The edit tool must surface the
+    // partial state as typed data, not as the batch-rejection envelope.
+    let vault = Vault::init(&temp_vault("category-partial-dir"), "TEST")?;
+    let note = doc::create_doc_with(&vault, "research-note", "Note", None, Some("projects"))?;
+    let note_id = note.field_str("id").expect("the note carries an id");
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Linker",
+        Some("# Linker\n\n- [[docs/research/projects/note]]\n"),
+        None::<&str>,
+    )?;
+    fs::write(vault.docs_dir().join("research/tooling"), "occupied\n")?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, &note_id).await?;
+    let moved = call_edit_elements(
+        &client,
+        &note_id,
+        &version,
+        json!([{"op": "category_set", "category": "tooling"}]),
+        false,
+    )
+    .await?;
+
+    assert_eq!(
+        moved.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&moved)
+    );
+    let payload = moved
+        .structured_content
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    assert_eq!(payload["completed"], json!(["inbound_rewrites"]));
+    assert_eq!(
+        payload["inbound"],
+        json!({"written": 1, "planned": 1}),
+        "the batch's observed progress is on the wire"
+    );
+    assert_eq!(
+        payload["from"],
+        json!(
+            vault
+                .docs_dir()
+                .join("research/projects/note.md")
+                .display()
+                .to_string()
+        )
+    );
+    assert_eq!(
+        payload["to"],
+        json!(
+            vault
+                .docs_dir()
+                .join("research/tooling/note.md")
+                .display()
+                .to_string()
+        )
+    );
+    assert!(
+        payload["version"].as_str().is_some(),
+        "the retry token is carried: {payload}"
+    );
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.docs_dir().join("research/projects/note.md").is_file(),
+        "the document never moved"
+    );
+    let linker = fs::read_to_string(vault.docs_dir().join("linker.md"))?;
+    assert!(
+        linker.contains("[[docs/research/tooling/note]]"),
+        "the inbound rewrite committed before the failure: {linker}"
     );
     teardown(server_handle, client).await;
     Ok(())

@@ -12,7 +12,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 
@@ -1860,7 +1860,14 @@ type MoverOutcome = (&'static str, std::path::PathBuf, Result<(), DocError>);
 
 /// A vault with two mutually linked docs and `linkers` further files that
 /// link to A. Returns the vault and the two docs' source paths.
-fn mutually_linked_move_vault(linkers: usize) -> (Vault, std::path::PathBuf, std::path::PathBuf) {
+fn mutually_linked_move_vault(
+    linkers: usize,
+) -> (
+    Vault,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<std::path::PathBuf>,
+) {
     let root = nask_core::test_support::scratch_path(format!(
         "nask-doc-move-deadlock-{}",
         std::process::id()
@@ -1882,16 +1889,17 @@ fn mutually_linked_move_vault(linkers: usize) -> (Vault, std::path::PathBuf, std
         "cat-z",
         Some("[A](../../deadlock-a.md)"),
     );
+    let mut linker_paths = Vec::with_capacity(linkers);
     for index in 0..linkers {
-        write_doc_at(
+        linker_paths.push(write_doc_at(
             &vault,
             &format!("docs/linker-{index:02}.md"),
             &format!("NASK-dlkl{index:02}"),
             &format!("Linker {index:02}"),
             Some("[A](deadlock-a.md)"),
-        );
+        ));
     }
-    (vault, alpha, bravo)
+    (vault, alpha, bravo, linker_paths)
 }
 
 /// The vault-relative, `/`-separated node path the graph reports for an
@@ -1942,6 +1950,8 @@ fn assert_move_pair_outcome(
     vault: &Vault,
     alpha: &std::path::Path,
     bravo: &std::path::Path,
+    linkers: &[std::path::PathBuf],
+    before: &BTreeMap<std::path::PathBuf, String>,
     outcomes: &[MoverOutcome],
 ) {
     let landed = outcomes
@@ -1955,7 +1965,10 @@ fn assert_move_pair_outcome(
         };
         let loud = matches!(
             error,
-            DocError::NotFound(_) | DocError::Precondition(_) | DocError::Exists(_)
+            DocError::NotFound(_)
+                | DocError::Precondition(_)
+                | DocError::Exists(_)
+                | DocError::InboundIncomplete { .. }
         );
         assert!(loud, "{label} must lose loudly, got {error:?}");
         assert!(
@@ -1978,6 +1991,29 @@ fn assert_move_pair_outcome(
         assert!(!alpha.exists(), "the rename left no copy at the source");
     } else {
         assert!(alpha.is_file(), "the aborted rename kept its source");
+        // The linkers belong to the rename's inbound set alone, so an
+        // aborted rename leaves every one of them byte-identical — the
+        // proof that it wrote nothing before it refused.
+        for linker in linkers {
+            assert_eq!(
+                fs::read_to_string(linker).unwrap(),
+                before[linker],
+                "the aborted rename leaves its inbound files byte-identical: {}",
+                linker.display()
+            );
+        }
+        if !category_landed {
+            assert_eq!(
+                fs::read_to_string(alpha).unwrap(),
+                before[alpha],
+                "the aborted rename wrote nothing to its source"
+            );
+            assert_eq!(
+                fs::read_to_string(bravo).unwrap(),
+                before[bravo],
+                "the aborted rename wrote nothing to the other inbound doc"
+            );
+        }
     }
     if category_landed {
         assert!(
@@ -2028,7 +2064,13 @@ fn concurrent_rename_and_category_on_mutually_linked_docs_do_not_deadlock() {
     use std::thread;
     use std::time::Duration;
 
-    let (vault, alpha, bravo) = mutually_linked_move_vault(32);
+    let (vault, alpha, bravo, linkers) = mutually_linked_move_vault(32);
+    // The pre-move bytes of both docs and every linker: an aborted move
+    // must leave all of them untouched.
+    let mut before: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
+    for path in linkers.iter().chain([&alpha, &bravo]) {
+        before.insert(path.clone(), fs::read_to_string(path).unwrap());
+    }
     let alpha_token = doc::read_doc(&vault, &alpha.display().to_string())
         .unwrap()
         .version();
@@ -2091,7 +2133,7 @@ fn concurrent_rename_and_category_on_mutually_linked_docs_do_not_deadlock() {
     rename.join().expect("rename thread");
     category.join().expect("category thread");
 
-    assert_move_pair_outcome(&vault, &alpha, &bravo, &outcomes);
+    assert_move_pair_outcome(&vault, &alpha, &bravo, &linkers, &before, &outcomes);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -3647,6 +3689,2992 @@ fn rename_rewrites_outside_links_but_never_the_managed_comments_span() {
 }
 
 #[test]
+fn rename_leaves_an_id_form_wikilink_byte_identical() {
+    // A rewrite is a relocation, not a re-identification: an id-spelled
+    // reference keeps spelling the id, because the frontmatter id is the
+    // one address a move does not change. Replacing it with the new stem
+    // would trade the durable address for a name the next rename changes
+    // again.
+    let vault = init_vault("rename-id-form");
+    let target = write_doc_at(
+        &vault,
+        "docs/id-target.md",
+        "NASK-idt001",
+        "Id Target",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl001",
+        "Id Linker",
+        None,
+    );
+    let with_links = "- [[NASK-idt001]]\n- [[NASK-idt001|the target]]\n";
+    let text = fs::read_to_string(&linker).unwrap();
+    fs::write(&linker, format!("{text}{with_links}")).unwrap();
+    let before = fs::read_to_string(&linker).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "id-target2",
+        &file_version(&target),
+    )
+    .expect("rename must succeed");
+
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        before,
+        "an id-spelled reference is left byte-identical, alias included"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks(&graph_path(&vault, &new_path))
+            .contains(&"docs/id-linker.md".to_string()),
+        "the untouched id reference still resolves to the moved doc: {:?}",
+        graph.backlinks(&graph_path(&vault, &new_path))
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &linker)).is_empty(),
+        "the untouched reference lints clean: {:?}",
+        lint_doc(&vault, &linker)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_rewrites_a_path_form_self_reference_and_lands_the_category() {
+    // The moved document is in its own rewrite set, so the category move's
+    // final write must carry the rewritten body: a final write built from
+    // the pre-rewrite source either loses the rewrite (tokenless) or fails
+    // its own version check after the file has already moved (checked).
+    let vault = init_vault("category-self-path");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf001",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+
+    let change = doc::set_doc_category_checked(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "projects",
+    )
+    .expect("a checked category move of a self-referencing doc must succeed");
+
+    assert_eq!(
+        change.to,
+        vault.docs_dir().join("research/projects/self-note.md")
+    );
+    assert!(change.to.is_file(), "the document moved");
+    assert!(!note.exists(), "no copy is left at the source");
+    assert_eq!(
+        doc::doc_category(&vault, &change.to.display().to_string()).unwrap(),
+        "projects",
+        "the category field landed with the move"
+    );
+    let moved = fs::read_to_string(&change.to).unwrap();
+    assert!(
+        moved.contains("[[docs/research/projects/self-note]]"),
+        "the self reference moved with the document: {moved}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("docs/research/projects/self-note"),
+        Some("docs/research/projects/self-note.md"),
+        "the rewritten self reference resolves at the destination"
+    );
+    assert!(
+        graph
+            .dangling_links("docs/research/projects/self-note.md")
+            .is_empty(),
+        "no reference in the moved body dangles: {:?}",
+        graph.dangling_links("docs/research/projects/self-note.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn tokenless_category_move_preserves_the_self_rewrite() {
+    // The tokenless arm's contract is last-writer-wins, not
+    // pre-rewrite-wins: its final write must carry the bytes the batch
+    // just wrote, self rewrite included.
+    let vault = init_vault("category-self-tokenless");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf002",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+
+    let change = doc::set_doc_category(&vault, &note.display().to_string(), "projects")
+        .expect("a tokenless category move of a self-referencing doc must succeed");
+
+    let moved = fs::read_to_string(&change.to).unwrap();
+    assert!(
+        moved.contains("[[docs/research/projects/self-note]]"),
+        "the tokenless final write must preserve the self rewrite: {moved}"
+    );
+    assert!(
+        !moved.contains("[[docs/research/tooling/self-note]]"),
+        "the stale self spelling is not written back: {moved}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_with_a_self_reference_aborts_without_touching_the_source() {
+    // The forced failure leaves no partial state: the source is neither
+    // moved nor rewritten, and no inbound file is written.
+    let vault = init_vault("category-self-abort");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "NASK-slf003",
+        "Self Note",
+        "tooling",
+        Some("[[docs/research/tooling/self-note]]"),
+    );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/inbound-note.md",
+        "NASK-inb003",
+        "Inbound Note",
+        Some("[Self Note](docs/research/tooling/self-note.md)"),
+    );
+    let source_before = fs::read_to_string(&note).unwrap();
+    let inbound_before = fs::read_to_string(&inbound).unwrap();
+
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/tooling/self-note.md",
+        "docs/research/projects/self-note.md",
+    )
+    .expect("the plan must build");
+    assert!(
+        plan.rewrites.iter().any(|(address, _, _)| matches!(
+            address,
+            doc::InboundRewrite::Doc(path) if path == &note
+        )),
+        "the self entry must be in the plan"
+    );
+    fs::write(
+        &inbound,
+        inbound_before.replace("Self Note", "Externally edited"),
+    )
+    .unwrap();
+
+    let error = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "projects",
+        plan,
+    )
+    .expect_err("a stale inbound token must abort the move");
+    assert!(
+        matches!(error, DocError::Precondition(_)),
+        "expected the precondition class, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        source_before,
+        "the abort leaves the source byte-identical (self rewrite included)"
+    );
+    assert!(note.is_file(), "the source did not move");
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/projects/self-note.md")
+            .exists(),
+        "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn category_move_leaves_an_id_form_wikilink_byte_identical() {
+    // The category move keeps the stem, so nothing about an id-spelled
+    // reference may change either: the identity class survives a move
+    // that never touched the name.
+    let vault = init_vault("category-id-form");
+    write_research_note_at(
+        &vault,
+        "docs/research/tooling/id-note.md",
+        "NASK-idn001",
+        "Id Note",
+        "tooling",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl002",
+        "Id Linker",
+        None,
+    );
+    let text = fs::read_to_string(&linker).unwrap();
+    fs::write(&linker, format!("{text}- [[NASK-idn001]]\n")).unwrap();
+    let before = fs::read_to_string(&linker).unwrap();
+
+    doc::set_doc_category(&vault, "id-note", "projects").expect("move must succeed");
+
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        before,
+        "an id-spelled reference survives a category move byte-identically"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .backlinks("docs/research/projects/id-note.md")
+            .contains(&"docs/id-linker.md".to_string()),
+        "the untouched id reference resolves at the new location"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_aborts_when_the_new_stem_would_leave_a_self_reference_ambiguous() {
+    // A stem the destination would share with surviving documents names no
+    // document at all. The moved body's own reference would land as a bare
+    // ambiguous stem while the report claimed nothing was broken, so the
+    // plan refuses the move before its first write.
+    let vault = init_vault("rename-self-stem-collision");
+    let target = write_doc_at(
+        &vault,
+        "docs/collision-target.md",
+        "NASK-col001",
+        "Collision Target",
+        Some("[[collision-target]]"),
+    );
+    let bar_b = write_doc_at(&vault, "docs/b/bar.md", "NASK-bar001", "Bar B", None);
+    let bar_c = write_doc_at(&vault, "docs/c/bar.md", "NASK-bar002", "Bar C", None);
+    let source_before = fs::read_to_string(&target).unwrap();
+    let b_before = fs::read_to_string(&bar_b).unwrap();
+    let c_before = fs::read_to_string(&bar_c).unwrap();
+
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "bar",
+        &file_version(&target),
+    )
+    .expect_err("a shared destination stem must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, class, .. }
+                if path == "docs/collision-target.md" && *class == doc::InboundClass::Unmatched
+        ),
+        "the abort names the moved document, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        source_before,
+        "the source is byte-identical after the abort"
+    );
+    assert!(
+        !vault.docs_dir().join("bar.md").exists(),
+        "no destination is written"
+    );
+    assert_eq!(fs::read_to_string(&bar_b).unwrap(), b_before);
+    assert_eq!(fs::read_to_string(&bar_c).unwrap(), c_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_aborts_when_an_inbound_stem_reference_would_become_ambiguous() {
+    // The same rule from another file: a stem-class inbound reference
+    // rewritten to a shared stem names nothing after the move.
+    let vault = init_vault("rename-inbound-stem-collision");
+    let target = write_doc_at(
+        &vault,
+        "docs/rename-me.md",
+        "NASK-ren002",
+        "Rename Me",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/linker.md",
+        "NASK-lnk002",
+        "Linker",
+        Some("[[rename-me]]"),
+    );
+    write_doc_at(&vault, "docs/b/bar.md", "NASK-bar003", "Bar B", None);
+    write_doc_at(&vault, "docs/c/bar.md", "NASK-bar004", "Bar C", None);
+    let source_before = fs::read_to_string(&target).unwrap();
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "bar",
+        &file_version(&target),
+    )
+    .expect_err("an inbound reference that would become ambiguous must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, class, .. }
+                if path == "docs/linker.md" && *class == doc::InboundClass::Unmatched
+        ),
+        "the abort names the inbound file, got: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        source_before,
+        "the source is byte-identical after the abort"
+    );
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the inbound file is byte-identical after the abort"
+    );
+    assert!(
+        !vault.docs_dir().join("bar.md").exists(),
+        "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_requalifies_a_path_qualified_wikilink() {
+    // A path-qualified target is the disambiguation the ambiguity report
+    // recommends. Rewriting it to a bare stem once the destination shares
+    // its stem with two other documents silently retargets the reference,
+    // so the rewrite keeps the qualifier and moves it.
+    let vault = init_vault("rename-path-form");
+    let foo = write_doc_at(&vault, "docs/a/foo.md", "NASK-foo001", "Foo", None);
+    write_doc_at(&vault, "docs/b/bar.md", "NASK-bar001", "Bar B", None);
+    write_doc_at(&vault, "docs/c/bar.md", "NASK-bar002", "Bar C", None);
+    let linker = write_doc_at(
+        &vault,
+        "docs/linker.md",
+        "NASK-lnk001",
+        "Linker",
+        Some("[[docs/a/foo]]"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &foo.display().to_string(),
+        "bar",
+        &file_version(&foo),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("bar.md"));
+
+    let rewritten = fs::read_to_string(&linker).unwrap();
+    assert!(
+        rewritten.contains("- [[docs/bar]]"),
+        "the qualifier moves with the document: {rewritten}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.resolve_target("docs/bar"),
+        Some("docs/bar.md"),
+        "the rewritten qualifier names the renamed document, not a shared stem"
+    );
+    assert!(
+        graph
+            .backlinks("docs/bar.md")
+            .contains(&"docs/linker.md".to_string()),
+        "the rewritten reference resolves to the renamed document: {:?}",
+        graph.backlinks("docs/bar.md")
+    );
+    let findings = lint_doc(&vault, &linker);
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.rule == "AMBIGUOUS-WIKILINK"),
+        "a qualified reference is not an ambiguous stem: {findings:?}"
+    );
+    assert!(
+        link_findings(&findings).is_empty(),
+        "the rewritten reference lints clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs-tree document whose frontmatter carries an id but none of the
+/// auto fields the graph's span mask keys on: its `## Comments` section is
+/// therefore an ordinary graph edge to the scanner, while the resolver
+/// still serves the file as a managed doc whose span is verbatim. The
+/// disagreement is exactly the class the classification must name rather
+/// than drop.
+fn write_span_referencing_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[span-target]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    fs::write(
+        &path,
+        format!("---\nid: {id}\ntype: doc\ntitle: {title}\n---\n\n# {title}\n\n{section}"),
+    )
+    .unwrap();
+    path
+}
+
+/// Rename `docs/span-target.md` to `span-target2` and return the report the
+/// CLI and MCP transports build, over the plan's own account.
+fn span_target_report(vault: &Vault) -> nask_core::graph::RenameReport {
+    let target = vault.root.join("docs/span-target.md");
+    let pre_text = doc::read_doc(vault, &target.display().to_string())
+        .unwrap()
+        .doc
+        .to_markdown();
+    let outcome = doc::doc_rename_checked_reporting(
+        vault,
+        "docs/span-target.md",
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("the move must land");
+    nask_core::graph::rename_report(
+        vault,
+        &target,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: None,
+        },
+        &pre_text,
+    )
+}
+
+/// A marker-complete docs-tree doc whose body carries `body` above a
+/// managed `## Comments` section carrying `reference` verbatim.
+fn write_managed_comments_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    body: Option<&str>,
+    reference: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    let body = body.map_or_else(String::new, |body| format!("{body}\n\n"));
+    fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: doc\ntitle: Comments Span\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n# Comments Span\n\n## Summary\n\ns\n\n\
+             ## Context\n\nc\n\n## Details\n\nd\n\n{body}{section}"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// [`write_managed_comments_doc`] with no writable-body content.
+fn write_comments_span_doc(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    reference: &str,
+) -> std::path::PathBuf {
+    write_managed_comments_doc(vault, rel, id, None, reference)
+}
+
+/// Append a managed `## Comments` section carrying `reference` to an
+/// already-written docs-tree doc.
+fn append_comment_section(path: &std::path::Path, reference: &str) {
+    let section = nask_core::comment::comment_add(
+        "",
+        reference,
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    let text = fs::read_to_string(path).unwrap();
+    fs::write(path, format!("{text}\n{section}")).unwrap();
+}
+
+/// Register a repository-authored `AGENTS.md` whose `## Comments` section
+/// carries `reference`: the span is unowned, so its links are graph edges
+/// and ordinary content.
+fn write_registered_comments_doc(vault: &Vault, reference: &str) -> std::path::PathBuf {
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        format!(
+            "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n\
+             ## Comments\n\n{reference}\n"
+        ),
+    )
+    .unwrap();
+    agents
+}
+
+#[test]
+fn an_id_reference_inside_a_masked_comment_span_is_preserved() {
+    // The class decides before the span: an id-spelled reference needs no
+    // rewrite, so a managed span cannot turn it into a stale reference.
+    // The graph masks the span, so such a link is neither planned nor
+    // counted — 0/0 with every byte intact.
+    let vault = init_vault("id-in-masked-span");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let linker = write_comments_span_doc(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl001",
+        "See [[NASK-spn001]] here.",
+    );
+    let before = fs::read(&linker).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id in a masked span is neither resolved nor unresolved: {report:?}"
+    );
+    assert!(report.all_resolved, "the move is clean: {report:?}");
+    assert_eq!(
+        fs::read(&linker).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    let moved = doc::read_doc(&vault, "NASK-spn001").expect("the id resolves after the move");
+    assert_eq!(
+        moved.path,
+        vault.docs_dir().join("span-target2.md"),
+        "the id is the durable address"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_id_reference_inside_an_authored_comments_section_is_preserved() {
+    // A registered file owns no managed span, so its `## Comments` is
+    // ordinary content and its links are graph edges. The id class still
+    // decides: the reference is preserved, not rewritten.
+    let vault = init_vault("id-in-authored-comments");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n## Comments\n\nSee [[NASK-spn001]] here.\n",
+    )
+    .unwrap();
+    let before = fs::read(&agents).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id in authored comments is preserved: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_eq!(
+        fs::read(&agents).unwrap(),
+        before,
+        "the file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_registered_files_authored_comments_reference_is_rewritten_while_a_managed_span_is_not() {
+    // The same rule from the other side: a relocatable reference in a
+    // registered file's authored `## Comments` IS rewritten (its span is
+    // unowned), while a docs-tree doc's managed span keeps the old
+    // spelling and is reported unresolved.
+    let vault = init_vault("register-authored-comments");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  AGENTS.md: raw\n"),
+    )
+    .unwrap();
+    let agents = vault.root.join("AGENTS.md");
+    fs::write(
+        &agents,
+        "---\ntype: raw\n---\n\n# Agent guide\n\n## Notes\n\nn\n\n## Comments\n\nSee [[docs/span-target]] here.\n",
+    )
+    .unwrap();
+    let managed = write_comments_span_doc(
+        &vault,
+        "docs/span-linker.md",
+        "NASK-spl001",
+        "See [[span-target]] here.",
+    );
+
+    let report = span_target_report(&vault);
+
+    let agents_text = fs::read_to_string(&agents).unwrap();
+    assert!(
+        agents_text.contains("[[docs/span-target2]]"),
+        "the registered file's authored comment is rewritten: {agents_text}"
+    );
+    assert!(
+        fs::read_to_string(&managed)
+            .unwrap()
+            .contains("[[span-target]]"),
+        "the docs-tree managed span is never rewritten"
+    );
+    assert_eq!(
+        report.files_resolved, 1,
+        "the registered file resolves: {report:?}"
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the managed span is reported: {report:?}"
+    );
+    assert!(
+        !report.all_resolved,
+        "a stale protected reference fails the report"
+    );
+    assert_eq!(report.unresolved, vec!["docs/span-linker.md".to_string()]);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A live issue whose Description carries `body` and whose managed comment
+/// thread carries `comment`.
+fn write_issue_with_comment(
+    vault: &Vault,
+    title: &str,
+    body: Option<&str>,
+    comment: Option<&str>,
+) -> std::path::PathBuf {
+    let mut issue = nask_core::issue::create_issue(vault, title, body).unwrap();
+    if let Some(comment) = comment {
+        issue
+            .add_comment(comment, "alice", "2026-10-12T20:13:32Z", None)
+            .unwrap();
+    }
+    nask_core::issue::write_issue(vault, &issue).unwrap()
+}
+
+#[test]
+fn an_issue_comment_reference_is_seen_and_reported_unresolved() {
+    // The issue writer replaces the Description body alone, so a reference
+    // in the managed comment thread can never be rewritten. The probe must
+    // still SEE it: the report names the issue and the move fails its own
+    // link check, with the comment left byte-identical.
+    let vault = init_vault("issue-comment-only");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let issue_path = write_issue_with_comment(
+        &vault,
+        "Comment linker",
+        None,
+        Some("See [[span-target]] in the thread."),
+    );
+    let before = fs::read(&issue_path).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 1),
+        "the issue comment is one unresolved file: {report:?}"
+    );
+    assert!(!report.all_resolved, "the move fails its link check");
+    assert_eq!(report.unresolved.len(), 1);
+    assert!(
+        report.unresolved[0].starts_with("issues/"),
+        "the unresolved file is the issue: {report:?}"
+    );
+    assert_eq!(
+        fs::read(&issue_path).unwrap(),
+        before,
+        "the comment is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_mixed_issue_reports_one_resolved_and_one_unresolved() {
+    // The non-exclusive account: the issue's Description reference is
+    // rewritten (resolved) and its comment reference is protected
+    // (unresolved) — the same file is in both lists.
+    let vault = init_vault("issue-mixed");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    write_issue_with_comment(
+        &vault,
+        "Mixed linker",
+        Some("See [[span-target]] in the description."),
+        Some("See [[span-target]] in the thread."),
+    );
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (1, 1),
+        "one file, both lists: {report:?}"
+    );
+    assert!(!report.all_resolved);
+    assert!(
+        report.unresolved[0].starts_with("issues/"),
+        "the mixed issue is named once: {report:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_id_spelled_issue_comment_is_not_reported() {
+    // The id class decides before the span: a comment naming the document
+    // by id needs no rewrite, so it is neither planned nor unresolved.
+    let vault = init_vault("issue-id-comment");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let issue_path = write_issue_with_comment(
+        &vault,
+        "Id commenter",
+        None,
+        Some("See [[NASK-spn001]] in the thread."),
+    );
+    let before = fs::read(&issue_path).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an id comment is in neither list: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_eq!(fs::read(&issue_path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_preserved_reference_decides_the_class_over_a_comment_span_one() {
+    // One file, two references: an id-spelled one the move keeps, and one
+    // inside a managed comment span the rewrite never touches. The classes
+    // are disjoint by a fixed decision order, so the file is `Preserved` —
+    // and every byte of it survives the move.
+    let vault = init_vault("inbound-classification-mixed");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    let mixed = write_span_referencing_doc(
+        &vault,
+        "docs/mixed-linker.md",
+        "NASK-mix001",
+        "Mixed Linker",
+    );
+    // The id-spelled reference goes in the writable body, above the
+    // comment section: a reference appended after it would sit inside the
+    // same managed span and prove nothing about precedence.
+    let text = fs::read_to_string(&mixed).unwrap();
+    let (body, comments) = text
+        .split_once("## Comments")
+        .expect("the fixture carries a managed comment section");
+    fs::write(
+        &mixed,
+        format!("{body}## Related\n\n- [[NASK-spn001]]\n\n## Comments{comments}"),
+    )
+    .unwrap();
+    let before = fs::read(&mixed).unwrap();
+
+    let classification =
+        doc::inbound_classification_for_test(&vault, "docs/span-target.md", "docs/span-target2.md")
+            .expect("the classification must build");
+    let class_of = |path: &str| {
+        *classification
+            .iter()
+            .find_map(|(reported, class)| (reported == path).then_some(class))
+            .unwrap_or_else(|| panic!("{path} must be classified: {classification:?}"))
+    };
+    assert_eq!(
+        class_of("docs/mixed-linker.md"),
+        doc::InboundClass::Preserved,
+        "a preserved reference decides the class, not the comment-span one"
+    );
+
+    doc::doc_rename_checked(
+        &vault,
+        "docs/span-target.md",
+        "span-target2",
+        &file_version(&vault.root.join("docs/span-target.md")),
+    )
+    .expect("a preserved file is a named exception, so the move lands");
+    assert_eq!(
+        fs::read(&mixed).unwrap(),
+        before,
+        "the preserved file keeps every byte, comment span included"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn inbound_classification_names_every_reported_path() {
+    // Every path the graph reports is classified exactly once: the plan's
+    // covered set plus the named exceptions account for the whole inbound
+    // set, so nothing can leave it silently.
+    let vault = init_vault("inbound-classification");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn001",
+        "Span Target",
+        None,
+    );
+    // Planned: a stem reference the move relocates.
+    write_doc_at(
+        &vault,
+        "docs/planned-linker.md",
+        "NASK-pln001",
+        "Planned Linker",
+        Some("[[span-target]]"),
+    );
+    // Preserved: an id reference the move leaves alone.
+    let preserved = write_doc_at(
+        &vault,
+        "docs/id-linker.md",
+        "NASK-idl003",
+        "Id Linker",
+        None,
+    );
+    let text = fs::read_to_string(&preserved).unwrap();
+    fs::write(&preserved, format!("{text}- [[NASK-spn001]]\n")).unwrap();
+    // Protected: the only reference sits in a managed comment span.
+    write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl001",
+        "Span Only Linker",
+    );
+    // Archived: a closed record whose body names the document.
+    let archived =
+        nask_core::issue::create_issue(&vault, "Archived linker", Some("[[span-target]]")).unwrap();
+    let mut record = nask_core::issue::read_issue(&vault, &archived.id).unwrap();
+    record.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &record).unwrap();
+    nask_core::archive::archive_closed_issues(&vault, &[], false).unwrap();
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    let reported = graph.inbound_files("docs/span-target.md");
+    let classification =
+        doc::inbound_classification_for_test(&vault, "docs/span-target.md", "docs/span-target2.md")
+            .expect("the classification must build");
+
+    assert_eq!(
+        classification
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+        reported,
+        "the classification covers exactly the reported set"
+    );
+    let class_of = |path: &str| {
+        *classification
+            .iter()
+            .find_map(|(reported, class)| (reported == path).then_some(class))
+            .unwrap_or_else(|| panic!("{path} must be classified: {classification:?}"))
+    };
+    assert_eq!(
+        class_of("docs/planned-linker.md"),
+        doc::InboundClass::Planned
+    );
+    assert_eq!(class_of("docs/id-linker.md"), doc::InboundClass::Preserved);
+    assert_eq!(
+        class_of("docs/span-only-linker.md"),
+        doc::InboundClass::Protected
+    );
+    let archived_path = reported
+        .iter()
+        .find(|path| path.contains(".archive/"))
+        .unwrap_or_else(|| panic!("the archived record must be reported: {reported:?}"));
+    assert_eq!(class_of(archived_path), doc::InboundClass::Archived);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_comment_span_reference_is_protected_and_left_byte_identical() {
+    // A managed comment body is verbatim content the rewrite never
+    // touches. A file whose only reference to the moved document sits
+    // inside that span is a named exception, not a dropped entry: the move
+    // lands and every byte of the file survives.
+    let vault = init_vault("rename-span-protected");
+    let target = write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn002",
+        "Span Target",
+        None,
+    );
+    let protected = write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl002",
+        "Span Only Linker",
+    );
+    let before = fs::read_to_string(&protected).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("a protected reference must not block the move");
+
+    assert_eq!(
+        fs::read_to_string(&protected).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert!(
+        new_path.is_file(),
+        "the move landed despite the protected reference"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
+    // The move may not rewrite verbatim comment content, so the reference
+    // it leaves behind still names the old stem. The report must not claim
+    // a clean move: the file is counted among the unresolved ones, the
+    // report fails, and the notice names it.
+    let vault = init_vault("rename-span-report");
+    let target = write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn003",
+        "Span Target",
+        None,
+    );
+    let protected = write_span_referencing_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl003",
+        "Span Only Linker",
+    );
+    let before = fs::read_to_string(&protected).unwrap();
+    let pre_text = fs::read_to_string(&target).unwrap();
+
+    let outcome = doc::doc_rename_checked_reporting(
+        &vault,
+        &target.display().to_string(),
+        "span-target2",
+        &file_version(&target),
+    )
+    .expect("a protected reference must not block the move");
+
+    assert_eq!(
+        fs::read_to_string(&protected).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert_eq!(
+        outcome.skipped,
+        vec!["docs/span-only-linker.md".to_string()],
+        "the plan names the file whose reference it may not rewrite"
+    );
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &target,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert_eq!(
+        report.files_resolved, 0,
+        "the protected file does not resolve back"
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the protected file is counted among the unresolved ones"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/span-only-linker.md".to_string()]
+    );
+    assert!(!report.all_resolved, "the report must fail the link check");
+    assert!(
+        nask_core::graph::rename_verification_notice(&outcome.path, &report)
+            .is_some_and(|notice| notice.contains("docs/span-only-linker.md")),
+        "the notice names the file the caller must look at"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
+    // A marker-complete document's managed `## Comments` span is masked by
+    // the graph, so its reference never reaches the inbound set. The move
+    // may not rewrite verbatim comment content, so the report must find the
+    // file by probing and count it among the unresolved ones.
+    let vault = init_vault("rename-masked-comment");
+    let target = doc::create_doc_with(&vault, "doc", "Masked Target", None, None)
+        .expect("create the moved doc");
+    let linker = doc::create_doc_with(&vault, "doc", "Masked Linker", None, None)
+        .expect("create the linker");
+    let section = nask_core::comment::comment_add(
+        "",
+        "See [[masked-target]] for details.",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .expect("build the comment section")
+    .text;
+    let text = fs::read_to_string(&linker.path).unwrap();
+    fs::write(&linker.path, format!("{text}\n{section}")).unwrap();
+
+    let linker_rel = nask_core::graph::vault_relative_path(&vault, &linker.path);
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        !graph
+            .inbound_files("docs/masked-target.md")
+            .contains(&linker_rel),
+        "the fixture must be masked out of the graph's inbound set"
+    );
+
+    let pre_text = fs::read_to_string(&target.path).unwrap();
+    let outcome = doc::doc_rename_checked_reporting(
+        &vault,
+        &target.path.display().to_string(),
+        "masked-target2",
+        &file_version(&target.path),
+    )
+    .expect("a masked comment reference must not block the move");
+    assert_eq!(
+        outcome.skipped,
+        vec![linker_rel.clone()],
+        "the probe names the masked file"
+    );
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &target.path,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: None,
+        },
+        &pre_text,
+    );
+    assert_eq!(
+        report.files_unresolved, 1,
+        "the masked reference is counted among the unresolved files"
+    );
+    assert_eq!(report.unresolved, vec![linker_rel]);
+    assert!(!report.all_resolved, "the report must fail the link check");
+    assert!(
+        rename_notice_names(&outcome.path, &report, "docs/masked-linker.md"),
+        "the notice names the file whose comment still points at the old stem"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Whether the verification notice names `path` — a small readability
+/// helper so the fixtures above assert one thing per line.
+fn rename_notice_names(
+    to: &std::path::Path,
+    report: &nask_core::graph::RenameReport,
+    path: &str,
+) -> bool {
+    nask_core::graph::rename_verification_notice(to, report)
+        .is_some_and(|notice| notice.contains(path))
+}
+
+// ---------------------------------------------------------------------------
+// Category-arm verification report
+// ---------------------------------------------------------------------------
+
+/// The research note the category-arm matrix moves from `tooling` to
+/// `projects`.
+fn write_category_target(vault: &Vault) -> std::path::PathBuf {
+    write_research_note_at(
+        vault,
+        "docs/research/tooling/span-target.md",
+        "NASK-cat001",
+        "Span Target",
+        "tooling",
+        None,
+    )
+}
+
+/// Move the matrix's research note to the `projects` category through the
+/// one element pipeline both frontends route to, and return the
+/// verification report the outcome carries.
+fn category_move_report(vault: &Vault) -> nask_core::graph::RenameReport {
+    let note = vault.root.join("docs/research/tooling/span-target.md");
+    let version = file_version(&note);
+    let ops = [nask_core::element_ops::ElementOp::CategorySet(
+        nask_core::element_ops::CategorySetOp {
+            category: "projects".to_string(),
+        },
+    )];
+    let outcome = nask_core::unified::edit_elements(
+        vault,
+        &note.display().to_string(),
+        &version,
+        &ops,
+        false,
+        false,
+    )
+    .expect("a category move must land");
+    outcome
+        .verification
+        .expect("a category move carries its verification report")
+}
+
+/// The report's stated invariant, asserted at every row: a report that
+/// could not finish its own verification never claims resolution.
+fn assert_report_invariant(report: &nask_core::graph::RenameReport) {
+    assert_eq!(
+        report.all_resolved,
+        report.files_unresolved == 0 && report.verification_incomplete.is_none(),
+        "all_resolved must mirror the unresolved count and completeness: {report:?}"
+    );
+}
+
+#[test]
+fn a_protected_reference_on_the_category_path_stays_byte_identical() {
+    // The report names the file; the file itself is untouched — a managed
+    // `## Comments` span is verbatim content the move may never rewrite,
+    // so the path-spelled reference survives at its old spelling while the
+    // move lands.
+    let vault = init_vault("category-report-protected");
+    write_category_target(&vault);
+    let linker = write_comments_span_doc(
+        &vault,
+        "docs/span-only-linker.md",
+        "NASK-spl010",
+        "See [[docs/research/tooling/span-target]] for details.",
+    );
+    let before = fs::read(&linker).unwrap();
+
+    let report = category_move_report(&vault);
+
+    assert!(!report.all_resolved, "the report fails its link check");
+    assert_eq!(
+        fs::read(&linker).unwrap(),
+        before,
+        "the managed span stays byte-identical"
+    );
+    assert!(
+        vault
+            .docs_dir()
+            .join("research/projects/span-target.md")
+            .is_file(),
+        "the move landed despite the protected reference"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn the_category_arm_reports_the_reference_states_non_exclusively() {
+    // Table-driven over the reachable states of the non-exclusive
+    // account: the same table both frontends present. A protected-only
+    // file is unresolved alone; a mixed doc and a mixed issue are each in
+    // both lists; an id-spelled reference is in neither.
+    struct Row {
+        name: &'static str,
+        fixture: fn(&Vault),
+        resolved: usize,
+        unresolved: usize,
+        clean: bool,
+    }
+    let rows = [
+        Row {
+            name: "protected-only",
+            fixture: |vault| {
+                write_category_target(vault);
+                write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl011",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 0,
+            unresolved: 1,
+            clean: false,
+        },
+        Row {
+            name: "mixed doc",
+            fixture: |vault| {
+                write_category_target(vault);
+                write_doc_at(
+                    vault,
+                    "docs/planned-linker.md",
+                    "NASK-pln011",
+                    "Planned Linker",
+                    Some("[Span Target](docs/research/tooling/span-target.md)"),
+                );
+                write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl012",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+            },
+            resolved: 1,
+            unresolved: 1,
+            clean: false,
+        },
+        Row {
+            name: "mixed issue",
+            fixture: |vault| {
+                write_category_target(vault);
+                write_issue_with_comment(
+                    vault,
+                    "Mixed linker",
+                    Some("See [[docs/research/tooling/span-target]] in the description."),
+                    Some("See [[docs/research/tooling/span-target]] in the thread."),
+                );
+            },
+            resolved: 1,
+            unresolved: 1,
+            clean: false,
+        },
+        Row {
+            name: "id-only",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_doc_at(
+                    vault,
+                    "docs/id-linker.md",
+                    "NASK-idl011",
+                    "Id Linker",
+                    Some("- [[NASK-cat001]]"),
+                );
+                assert!(linker.is_file(), "the id-linked file exists");
+            },
+            resolved: 0,
+            unresolved: 0,
+            clean: true,
+        },
+    ];
+    for row in rows {
+        let vault = init_vault(&format!("category-matrix-{}", row.name.replace(' ', "-")));
+        (row.fixture)(&vault);
+
+        let report = category_move_report(&vault);
+        assert_category_report_row(&report, row.name, row.resolved, row.unresolved, row.clean);
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+/// One matrix row's assertions: the non-exclusive counts, the all-resolved
+/// flag, the stated invariant, and the named-file rule.
+fn assert_category_report_row(
+    report: &nask_core::graph::RenameReport,
+    name: &str,
+    resolved: usize,
+    unresolved: usize,
+    clean: bool,
+) {
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (resolved, unresolved),
+        "{name}: {report:?}"
+    );
+    assert_eq!(report.all_resolved, clean, "{name}: {report:?}");
+    assert_report_invariant(report);
+    if clean {
+        assert!(
+            report.unresolved.is_empty(),
+            "{name}: an id reference appears in neither list: {report:?}"
+        );
+    } else {
+        assert!(
+            !report.unresolved.is_empty(),
+            "{name}: the report names the files to look at: {report:?}"
+        );
+    }
+}
+
+/// The bytes of a file before the move, for a row that must stay
+/// byte-identical afterwards.
+type Snapshot = (std::path::PathBuf, Vec<u8>);
+
+fn snapshot(path: &std::path::Path) -> Snapshot {
+    (path.to_path_buf(), fs::read(path).unwrap())
+}
+
+/// One row of the reference-state matrix: its fixture, the report values
+/// the move must produce, the file the notice may name, and any
+/// row-specific post-move assertion.
+struct ReferenceRow {
+    name: &'static str,
+    fixture: fn(&Vault) -> Vec<Snapshot>,
+    resolved: usize,
+    unresolved: usize,
+    named: Option<&'static str>,
+    after: Option<fn(&Vault)>,
+}
+
+/// Assert one row against its report: the non-exclusive counts, the
+/// invariant, the notice rule (a clean account carries none and a failed
+/// one names exactly the files the move invalidates), and the
+/// byte-identity of every snapshotted file.
+fn assert_reference_row(
+    vault: &Vault,
+    row: &ReferenceRow,
+    snapshots: &[Snapshot],
+    report: &nask_core::graph::RenameReport,
+    to: &std::path::Path,
+    notice: Option<String>,
+) {
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (row.resolved, row.unresolved),
+        "{}: {report:?}",
+        row.name
+    );
+    assert_eq!(
+        report.all_resolved,
+        row.unresolved == 0,
+        "{}: {report:?}",
+        row.name
+    );
+    assert_report_invariant(report);
+    if let Some(named) = row.named {
+        assert_eq!(
+            report.unresolved,
+            vec![named.to_string()],
+            "{}: the report names the invalidated file alone: {report:?}",
+            row.name
+        );
+        let notice =
+            notice.unwrap_or_else(|| panic!("{}: a failed account must carry a notice", row.name));
+        assert!(
+            notice.contains(named),
+            "{}: the notice names {named}: {notice}",
+            row.name
+        );
+        for (path, _) in snapshots {
+            let rel = nask_core::graph::vault_relative_path(vault, path);
+            if rel != named {
+                assert!(
+                    !notice.contains(&rel),
+                    "{}: the notice names only the move's invalidated files, not {rel}: {notice}",
+                    row.name
+                );
+            }
+        }
+        assert!(to.is_file(), "{}: the move landed", row.name);
+    } else {
+        assert!(
+            report.unresolved.is_empty(),
+            "{}: neither list names the file: {report:?}",
+            row.name
+        );
+        assert!(
+            notice.is_none(),
+            "{}: a clean account carries no notice: {notice:?}",
+            row.name
+        );
+    }
+    for (path, bytes) in snapshots {
+        assert_eq!(
+            fs::read(path).unwrap(),
+            *bytes,
+            "{}: {} stays byte-identical",
+            row.name,
+            path.display()
+        );
+    }
+    if let Some(after) = row.after {
+        after(vault);
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the row table is the acceptance matrix itself; splitting it would separate each fixture from the account it asserts"
+)]
+#[test]
+fn the_category_arm_preserves_every_reference_the_move_leaves_valid() {
+    // Written form first: a reference whose post-move spelling is identical
+    // to what it already says is preserved — inside a managed span or not.
+    // Only a reference the move would actually change is protected, so a
+    // category move (which never changes the stem) reports no unresolved
+    // file for a stem-spelled span reference.
+    let rows = [
+        ReferenceRow {
+            name: "stem in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl101",
+                    "See [[span-target]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert_eq!(
+                    graph.resolve_target("span-target"),
+                    Some("docs/research/projects/span-target.md"),
+                    "the stem still resolves at the destination"
+                );
+                assert!(
+                    graph.dangling_links("docs/span-only-linker.md").is_empty(),
+                    "the untouched reference does not dangle: {:?}",
+                    graph.dangling_links("docs/span-only-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "stem in an unmasked span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let registered = write_registered_comments_doc(vault, "See [[span-target]] here.");
+                vec![snapshot(&registered)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert_eq!(
+                    graph.resolve_target("span-target"),
+                    Some("docs/research/projects/span-target.md"),
+                    "the authored comment's reference still resolves"
+                );
+                assert!(
+                    graph.dangling_links("AGENTS.md").is_empty(),
+                    "the authored comment does not dangle: {:?}",
+                    graph.dangling_links("AGENTS.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "path in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl102",
+                    "See [[docs/research/tooling/span-target]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "id in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl103",
+                    "See [[NASK-cat001]] for details.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let note = doc::read_doc(vault, "NASK-cat001").unwrap();
+                assert_eq!(
+                    note.path,
+                    vault.docs_dir().join("research/projects/span-target.md"),
+                    "the id is the durable address"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "relative markdown link in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl104",
+                    "[Span Target](research/tooling/span-target.md)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "body path link and a span stem link",
+            fixture: |vault| {
+                write_category_target(vault);
+                write_managed_comments_doc(
+                    vault,
+                    "docs/mixed-linker.md",
+                    "NASK-mix101",
+                    Some("- [[docs/research/tooling/span-target]]"),
+                    "See [[span-target]] for details.",
+                );
+                vec![]
+            },
+            resolved: 1,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.root.join("docs/mixed-linker.md")).unwrap();
+                assert!(
+                    text.contains("[[docs/research/projects/span-target]]"),
+                    "the body link is relocated: {text}"
+                );
+                assert!(
+                    text.contains("[[span-target]]"),
+                    "the span keeps its still-valid stem spelling: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph.dangling_links("docs/mixed-linker.md").is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/mixed-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "self stem in the moved document's own span",
+            fixture: |vault| {
+                let note = write_category_target(vault);
+                append_comment_section(&note, "See [[span-target]] for details.");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = vault.docs_dir().join("research/projects/span-target.md");
+                let text = fs::read_to_string(&moved).unwrap();
+                assert!(
+                    text.contains("See [[span-target]] for details."),
+                    "the span is not rewritten: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph
+                        .dangling_links("docs/research/projects/span-target.md")
+                        .is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/research/projects/span-target.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "external URL in a managed span",
+            fixture: |vault| {
+                write_category_target(vault);
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl105",
+                    "[Example](https://example.com/span-target)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph.dangling_links("docs/span-only-linker.md").is_empty(),
+                    "an external URL is not a graph edge: {:?}",
+                    graph.dangling_links("docs/span-only-linker.md")
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "span reference already in its post-move written form",
+            fixture: |vault| {
+                let note = write_category_target(vault);
+                append_comment_section(&note, "[Self](./span-target.md)");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = vault.docs_dir().join("research/projects/span-target.md");
+                let text = fs::read_to_string(&moved).unwrap();
+                assert!(
+                    text.contains("[Self](./span-target.md)"),
+                    "the no-op reference keeps its spelling: {text}"
+                );
+                let graph = nask_core::graph::build_vault_graph(vault).unwrap();
+                assert!(
+                    graph
+                        .dangling_links("docs/research/projects/span-target.md")
+                        .is_empty(),
+                    "{:?}",
+                    graph.dangling_links("docs/research/projects/span-target.md")
+                );
+            }),
+        },
+    ];
+    for row in rows {
+        let vault = init_vault(&format!(
+            "category-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        let snapshots = (row.fixture)(&vault);
+
+        let report = category_move_report(&vault);
+        let to = vault.docs_dir().join("research/projects/span-target.md");
+        let notice = nask_core::graph::move_verification_notice(&to, &report);
+        assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the row table is the acceptance matrix itself; splitting it would separate each fixture from the account it asserts"
+)]
+#[test]
+fn the_rename_arm_protects_every_reference_the_move_invalidates() {
+    // The same rule from the rename side: the stem and the path both
+    // change, so every non-id reference the move would rewrite is
+    // protected by a managed span and reported — at the destination when
+    // the file that travels is the moved document itself.
+    let rows = [
+        ReferenceRow {
+            name: "stem in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl111",
+                    "See [[span-target]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "path in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl112",
+                    "See [[docs/span-target]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "id in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl113",
+                    "See [[NASK-spn101]] here.",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: Some(|vault| {
+                let moved = doc::read_doc(vault, "NASK-spn101").unwrap();
+                assert_eq!(
+                    moved.path,
+                    vault.docs_dir().join("span-target2.md"),
+                    "the id is the durable address"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "relative markdown link in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl114",
+                    "[Span Target](span-target.md)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-only-linker.md"),
+            after: None,
+        },
+        ReferenceRow {
+            name: "self stem in the moved document's own span",
+            fixture: |vault| {
+                let target = write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                append_comment_section(&target, "See [[span-target]] here.");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-target2.md"),
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.docs_dir().join("span-target2.md")).unwrap();
+                assert!(
+                    text.contains("See [[span-target]] here."),
+                    "the span is not rewritten: {text}"
+                );
+            }),
+        },
+        ReferenceRow {
+            name: "external URL in a managed span",
+            fixture: |vault| {
+                write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                let linker = write_comments_span_doc(
+                    vault,
+                    "docs/span-only-linker.md",
+                    "NASK-spl115",
+                    "[Example](https://example.com/span-target)",
+                );
+                vec![snapshot(&linker)]
+            },
+            resolved: 0,
+            unresolved: 0,
+            named: None,
+            after: None,
+        },
+        ReferenceRow {
+            name: "span reference whose written form changes",
+            fixture: |vault| {
+                let target = write_doc_at(
+                    vault,
+                    "docs/span-target.md",
+                    "NASK-spn101",
+                    "Span Target",
+                    None,
+                );
+                append_comment_section(&target, "[Self](./span-target.md)");
+                vec![]
+            },
+            resolved: 0,
+            unresolved: 1,
+            named: Some("docs/span-target2.md"),
+            after: Some(|vault| {
+                let text = fs::read_to_string(vault.docs_dir().join("span-target2.md")).unwrap();
+                assert!(
+                    text.contains("[Self](./span-target.md)"),
+                    "the span keeps the old spelling: {text}"
+                );
+            }),
+        },
+    ];
+    for row in rows {
+        let vault = init_vault(&format!(
+            "rename-written-form-{}",
+            row.name.replace(' ', "-")
+        ));
+        let snapshots = (row.fixture)(&vault);
+
+        let report = span_target_report(&vault);
+        let to = vault.docs_dir().join("span-target2.md");
+        let notice = nask_core::graph::rename_verification_notice(&to, &report);
+        assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
+        assert!(to.is_file(), "{}: the rename landed", row.name);
+        assert!(
+            !vault.root.join("docs/span-target.md").exists(),
+            "{}: the source is gone",
+            row.name
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn the_written_form_rule_moves_only_the_no_op_reference_out_of_the_protected_class() {
+    // The generalised rule can only reclassify a reference the move would
+    // leave byte-identical. On a category move that is the stem-spelled
+    // span reference (the stem never changes); on a rename nothing but an
+    // id is a no-op. Every other membership is exactly what the
+    // address-class rule decided, and the planned set does not move.
+    let vault = init_vault("written-form-precedence");
+    write_category_target(&vault);
+    write_comments_span_doc(
+        &vault,
+        "docs/stem-linker.md",
+        "NASK-wfr001",
+        "See [[span-target]] here.",
+    );
+    write_comments_span_doc(
+        &vault,
+        "docs/path-linker.md",
+        "NASK-wfr002",
+        "See [[docs/research/tooling/span-target]] here.",
+    );
+    write_doc_at(
+        &vault,
+        "docs/body-linker.md",
+        "NASK-wfr003",
+        "Body Linker",
+        Some("[[docs/research/tooling/span-target]]"),
+    );
+
+    let category = doc::move_plan_for_test(
+        &vault,
+        "docs/research/tooling/span-target.md",
+        "docs/research/projects/span-target.md",
+    )
+    .unwrap();
+    assert_eq!(
+        category.planned(),
+        vec!["docs/body-linker.md".to_string()],
+        "the body reference is the only rewrite"
+    );
+    assert_eq!(
+        category.skipped(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "the scan names every span-referencing candidate, unread"
+    );
+    assert_eq!(
+        doc::protected_candidates_confirmed_for_test(
+            &vault,
+            "docs/research/tooling/span-target.md",
+            "docs/research/projects/span-target.md",
+            &category.skipped(),
+        )
+        .unwrap(),
+        vec!["docs/path-linker.md".to_string()],
+        "the path-spelled span reference is the only protected one at emission"
+    );
+
+    let rename = doc::move_plan_for_test(
+        &vault,
+        "docs/research/tooling/span-target.md",
+        "docs/research/tooling/span-target2.md",
+    )
+    .unwrap();
+    assert_eq!(
+        rename.planned(),
+        vec!["docs/body-linker.md".to_string()],
+        "a rename changes the path for the same single rewrite"
+    );
+    assert_eq!(
+        rename.skipped(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "the scan names the same candidates"
+    );
+    assert_eq!(
+        doc::protected_candidates_confirmed_for_test(
+            &vault,
+            "docs/research/tooling/span-target.md",
+            "docs/research/tooling/span-target2.md",
+            &rename.skipped(),
+        )
+        .unwrap(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "a rename changes the stem, so the stem-spelled span reference stays protected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_archived_record_is_not_counted_by_the_category_report() {
+    // An archived record's links are frozen history: the move cannot
+    // rewrite them, and the report must not count them as a stale inbound
+    // reference.
+    let vault = init_vault("category-report-archived");
+    write_category_target(&vault);
+    let archived = nask_core::issue::create_issue(
+        &vault,
+        "Archived linker",
+        Some("[[docs/research/tooling/span-target]]"),
+    )
+    .unwrap();
+    let mut record = nask_core::issue::read_issue(&vault, &archived.id).unwrap();
+    record.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &record).unwrap();
+    nask_core::archive::archive_closed_issues(&vault, &[], false).unwrap();
+
+    let report = category_move_report(&vault);
+
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "an archived record is not a live inbound file: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_category_move_whose_destination_becomes_unreadable_reports_a_degraded_verification() {
+    // The report's own enrichment is best effort: a move that committed
+    // and then lost read access to its destination returns the report,
+    // degraded through `verification_incomplete`, and never claims the
+    // inbound references resolved.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-report-degraded");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Landed Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let version = note.version();
+    let ops = [nask_core::element_ops::ElementOp::CategorySet(
+        nask_core::element_ops::CategorySetOp {
+            category: "tooling".to_string(),
+        },
+    )];
+    let outcome = nask_core::unified::edit_elements_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &version,
+        &ops,
+        &|phase, landed| {
+            if phase == doc::MovePhase::DestinationWritten {
+                let mut permissions = fs::metadata(landed).unwrap().permissions();
+                permissions.set_mode(0o000);
+                fs::set_permissions(landed, permissions).unwrap();
+            }
+        },
+    )
+    .expect("a landed move must not fail because its destination became unreadable");
+    let report = outcome
+        .verification
+        .expect("a committed move still carries its report");
+    let landed = vault.docs_dir().join("research/tooling/landed-note.md");
+    let mut permissions = fs::metadata(&landed).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&landed, permissions).unwrap();
+
+    assert!(
+        report.verification_incomplete.is_some(),
+        "the degraded report states why it could not finish: {report:?}"
+    );
+    assert!(!report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_that_cannot_read_its_landed_destination_reports_the_partial_move() {
+    // The inbound batch commits before the move, so a failure after the
+    // move is a partial effect, not a rejection: the document is at its new
+    // path and the caller needs the phases, the paths, and a retry token.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("rename-partial-read");
+    let target = write_doc_at(
+        &vault,
+        "docs/partial-target.md",
+        "NASK-prt001",
+        "Partial Target",
+        None,
+    );
+    write_doc_at(
+        &vault,
+        "docs/partial-linker.md",
+        "NASK-prl001",
+        "Partial Linker",
+        Some("[[partial-target]]"),
+    );
+    let error = doc::doc_rename_checked_with_move_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "partial-target2",
+        &file_version(&target),
+        &|landed| {
+            let mut permissions = fs::metadata(landed).unwrap().permissions();
+            permissions.set_mode(0o000);
+            fs::set_permissions(landed, permissions).unwrap();
+        },
+    )
+    .expect_err("the confirmation read cannot succeed on an unreadable destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-commit read failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(partial.from, target, "the pre-move path is carried");
+    assert_eq!(
+        partial.to,
+        vault.docs_dir().join("partial-target2.md"),
+        "the destination is carried"
+    );
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the inbound rewrite and the move completed; a rename writes no destination text, \
+         so the destination-write phase is never claimed"
+    );
+    assert!(
+        partial.version.is_none(),
+        "an unreadable destination yields no retry token"
+    );
+    assert!(
+        partial.committed(),
+        "the move committed: the file is at its new path"
+    );
+    let notice = partial.notice();
+    assert!(
+        notice.contains("completed: inbound_rewrites, moved")
+            && !notice.contains("destination_written"),
+        "the notice names the phases the rename actually completed: {notice}"
+    );
+    assert!(
+        notice.contains("version could not be read"),
+        "the notice states the missing retry token: {notice}"
+    );
+    let report = partial.report();
+    assert!(report.committed && !report.complete);
+    assert_eq!(report.completed, partial.completed);
+    assert_eq!(
+        report.inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the batch's observed progress is carried"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_category_move_succeeds_when_its_destination_becomes_unreadable_after_the_write() {
+    // The transaction's last fallible step is the final write. Once it has
+    // committed, the move is complete: the landed text and token travel
+    // with the change, so a destination another process makes unreadable
+    // afterwards cannot turn a finished move into a reported failure.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-landed-unreadable");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Landed Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let version = note.version();
+    let ops = [nask_core::element_ops::ElementOp::CategorySet(
+        nask_core::element_ops::CategorySetOp {
+            category: "tooling".to_string(),
+        },
+    )];
+    let outcome = nask_core::unified::edit_elements_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &version,
+        &ops,
+        &|phase, landed| {
+            if phase == doc::MovePhase::DestinationWritten {
+                let mut permissions = fs::metadata(landed).unwrap().permissions();
+                permissions.set_mode(0o000);
+                fs::set_permissions(landed, permissions).unwrap();
+            }
+        },
+    )
+    .expect("a landed move must not fail because its destination became unreadable");
+
+    let landed = vault.docs_dir().join("research/tooling/landed-note.md");
+    assert!(landed.is_file(), "the move landed");
+    assert!(!note.path.exists(), "the source is gone");
+    let mut permissions = fs::metadata(&landed).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&landed, permissions).unwrap();
+    assert_eq!(
+        doc::doc_category(&vault, &landed.display().to_string())
+            .expect("the destination carries the category the move wrote"),
+        "tooling"
+    );
+    let reread = doc::read_doc(&vault, &landed.display().to_string()).unwrap();
+    assert_eq!(
+        outcome.result.version,
+        reread.version(),
+        "the carried token is the landed token, computed without a post-commit read"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_batch_failure_before_any_write_is_an_ordinary_rejection() {
+    // The write phase's first file fails: nothing was rewritten, both files
+    // are byte-identical to their pre-move text, and the failure is a
+    // rejection — not a partial, because no write committed.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-batch-first-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "First Write",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let inbound = write_doc_at(
+        &vault,
+        "docs/zz-inbound/inbound.md",
+        "NASK-fw0001",
+        "Inbound",
+        Some("[note](../research/projects/first-write.md)"),
+    );
+    let before_doc = fs::read_to_string(&note.path).unwrap();
+    let before_inbound = fs::read_to_string(&inbound).unwrap();
+    let notes_dir = inbound.parent().unwrap().to_path_buf();
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the inbound write cannot land in a read-only directory");
+
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    assert!(
+        !matches!(error, DocError::PartialMove(_)),
+        "no write committed, so the failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before_doc,
+        "the document did not move"
+    );
+    assert_eq!(
+        fs::read_to_string(&inbound).unwrap(),
+        before_inbound,
+        "the inbound file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_batch_failure_after_one_write_carries_the_observed_progress() {
+    // The second file's write fails: the first file is really rewritten on
+    // disk, so the failure is a partial whose `written` count is the
+    // observed one, with no completed phase (no commit point was reached).
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-batch-second-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Second Write",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let first = write_doc_at(
+        &vault,
+        "docs/a-inbound.md",
+        "NASK-sw0001",
+        "A Inbound",
+        Some("[note](research/projects/second-write.md)"),
+    );
+    let second = write_doc_at(
+        &vault,
+        "docs/zz-inbound/z-inbound.md",
+        "NASK-sw0002",
+        "Z Inbound",
+        Some("[note](../research/projects/second-write.md)"),
+    );
+    let before_doc = fs::read_to_string(&note.path).unwrap();
+    let before_second = fs::read_to_string(&second).unwrap();
+    let notes_dir = second.parent().unwrap().to_path_buf();
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the second inbound write cannot land in a read-only directory");
+
+    let mut permissions = fs::metadata(&notes_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&notes_dir, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("one committed write makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 2
+        },
+        "the observed write count is carried"
+    );
+    assert!(
+        partial.completed.is_empty(),
+        "no phase committed: the move never started"
+    );
+    assert!(
+        partial.committed(),
+        "a committed inbound write is an effect"
+    );
+    let rewritten_first = fs::read_to_string(&first).unwrap();
+    assert!(
+        !rewritten_first.contains("[[second-write]]")
+            && !rewritten_first.contains("research/projects/second-write.md"),
+        "the first inbound file really was rewritten: {rewritten_first}"
+    );
+    assert_eq!(
+        fs::read_to_string(&second).unwrap(),
+        before_second,
+        "the failed file is byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before_doc,
+        "the document did not move"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_category_move_whose_destination_directory_cannot_be_created_reports_the_batch() {
+    // The batch committed, then the destination directory could not be
+    // created: the inbound rewrite is a real effect and the reported phase
+    // list says exactly that.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("category-landing-dir");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Landing Dir",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let inbound = write_doc_at(
+        &vault,
+        "docs/zz-inbound/inbound.md",
+        "NASK-ld0001",
+        "Inbound",
+        Some("[note](../research/projects/landing-dir.md)"),
+    );
+    let research = vault.docs_dir().join("research");
+    let mut permissions = fs::metadata(&research).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&research, permissions).unwrap();
+
+    let error = doc::set_doc_category_checked(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+    )
+    .expect_err("the category directory cannot be created under a read-only parent");
+
+    let mut permissions = fs::metadata(&research).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&research, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites],
+        "the batch committed; the move never ran"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the whole batch committed"
+    );
+    assert!(
+        !fs::read_to_string(&inbound)
+            .unwrap()
+            .contains("research/projects/landing-dir.md"),
+        "the inbound rewrite is a real effect"
+    );
+    assert!(note.path.is_file(), "the document did not move");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_zero_effect_category_failure_is_an_ordinary_rejection() {
+    // The typed partial channel states an effect that happened. A failure
+    // before any write — no inbound rewrite committed, nothing moved — is
+    // an ordinary rejection and must not wear the partial marker.
+    let vault = init_vault("category-zero-effect");
+    let note = doc::create_doc_with(&vault, "research-note", "Zero Note", None, Some("projects"))
+        .expect("create research note");
+    let before = fs::read_to_string(&note.path).unwrap();
+    // The destination "directory" is a regular file: the landing cannot
+    // create it, and nothing was written before that point.
+    fs::write(vault.docs_dir().join("research/tooling"), "occupied\n").unwrap();
+
+    let error = doc::set_doc_category(&vault, &note.path.display().to_string(), "tooling")
+        .expect_err("the destination directory cannot be created");
+    assert!(
+        !matches!(error, doc::DocError::PartialMove(_)),
+        "a zero-effect failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note.path).unwrap(),
+        before,
+        "the source is byte-identical"
+    );
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research/tooling/zero-note.md")
+            .exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zero_effect_rename_failure_is_an_ordinary_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The filesystem move cannot land (the docs directory is read-only)
+    // and there are no inbound files, so no write committed anywhere: the
+    // failure is a rejection, not a partial move.
+    let vault = init_vault("rename-zero-effect");
+    let target = write_doc_at(
+        &vault,
+        "docs/zero-target.md",
+        "NASK-ze0001",
+        "Zero Target",
+        None,
+    );
+    let before = fs::read_to_string(&target).unwrap();
+    let token = file_version(&target);
+    let docs = vault.docs_dir();
+    let mode = fs::metadata(&docs).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&docs, permissions).unwrap();
+    let error = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "zero-target2",
+        &token,
+    )
+    .expect_err("the read-only docs directory refuses the move");
+    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(&docs, permissions).unwrap();
+
+    assert!(
+        !matches!(error, doc::DocError::PartialMove(_)),
+        "a zero-effect failure is an ordinary rejection: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        before,
+        "the source is byte-identical"
+    );
+    assert!(
+        !docs.join("zero-target2.md").exists(),
+        "no destination exists"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_composed_category_final_write_failure_reports_its_full_phase_row() {
+    // The c27 §3.2 row: an inbound rewrite commits, the move lands, and the
+    // final category write is refused. The phase list must name both
+    // observed commits and no more, the destination must be present
+    // without its new category, and the retry token must be the
+    // destination's current bytes.
+    let vault = init_vault("category-partial-composed");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Composed Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    write_doc_at(
+        &vault,
+        "docs/composed-linker.md",
+        "NASK-cpl001",
+        "Composed Linker",
+        Some("[[docs/research/projects/composed-note]]"),
+    );
+    let destination = vault.docs_dir().join("research/tooling/composed-note.md");
+    let error = doc::set_doc_category_checked_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+        &|phase, landed| {
+            assert_eq!(phase, doc::MovePhase::Moved, "the hook runs at the move");
+            // A writer that bypasses the vault's locks changes the landed
+            // bytes between the move and the checked write: the write's
+            // version check must refuse, after the move.
+            let text = fs::read_to_string(landed).unwrap();
+            fs::write(landed, text.replace("Composed Note", "Changed Note")).unwrap();
+        },
+    )
+    .expect_err("the final checked write must refuse the stale destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-move write failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the rewrite and the move committed; the refused write did not"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        },
+        "the committed inbound rewrite is carried"
+    );
+    assert_eq!(partial.from, note.path, "the pre-move path is carried");
+    assert_eq!(partial.to, destination, "the destination is carried");
+    assert!(!note.path.exists(), "the source is gone");
+    assert!(destination.is_file(), "the file is at its destination");
+    let landed = fs::read_to_string(&destination).unwrap();
+    assert!(
+        !landed.contains("category: tooling"),
+        "the refused write left no category behind: {landed}"
+    );
+    assert_eq!(
+        partial.version.as_deref(),
+        Some(nask_core::edit_batch::version_for(&landed).as_str()),
+        "the retry token is the destination's current bytes"
+    );
+    let linker = fs::read_to_string(vault.docs_dir().join("composed-linker.md")).unwrap();
+    assert!(
+        linker.contains("[[docs/research/tooling/composed-note]]"),
+        "the inbound rewrite committed: {linker}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_category_move_whose_final_write_is_refused_reports_the_partial_move() {
+    // The category arm moves the file before it writes the category-updated
+    // text. A stale destination at that point is a partial effect: the move
+    // landed, the frontmatter write did not, and the retry token is the
+    // token the caller must re-read.
+    let vault = init_vault("category-partial-write");
+    let note = doc::create_doc_with(
+        &vault,
+        "research-note",
+        "Partial Note",
+        None,
+        Some("projects"),
+    )
+    .expect("create research note");
+    let error = doc::set_doc_category_checked_with_move_hook_for_test(
+        &vault,
+        &note.path.display().to_string(),
+        &note.version(),
+        "tooling",
+        &|phase, landed| {
+            assert_eq!(phase, doc::MovePhase::Moved, "the hook runs at the move");
+            // A writer that bypasses the vault's locks changes the landed
+            // bytes between the move and the checked write: the write's
+            // version check must refuse, after the move. The replacement
+            // stays a valid doc, so the retry token is readable.
+            let text = fs::read_to_string(landed).unwrap();
+            fs::write(landed, text.replace("Partial Note", "Changed Note")).unwrap();
+        },
+    )
+    .expect_err("the final checked write must refuse the stale destination");
+
+    let doc::DocError::PartialMove(partial) = error else {
+        panic!("a post-move write failure must report as a partial move: {error:?}");
+    };
+    assert_eq!(partial.from, note.path);
+    assert_eq!(
+        partial.to,
+        vault.docs_dir().join("research/tooling/partial-note.md"),
+        "the destination is carried"
+    );
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::Moved],
+        "the move completed; no rewrite ran and the destination write did not"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 0,
+            planned: 0
+        },
+        "a move with no inbound files reports an empty batch"
+    );
+    assert!(
+        partial.to.is_file(),
+        "the file is at its destination — the partial state is real"
+    );
+    assert!(
+        partial.version.is_some(),
+        "the landed destination's token is the retry token"
+    );
+    let notice = partial.notice();
+    assert!(
+        notice.contains("completed: moved"),
+        "the notice names the completed phases: {notice}"
+    );
+    assert!(
+        !notice.contains("destination_written"),
+        "the refused write is not claimed: {notice}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_code_fenced_reference_is_never_rewritten_and_never_blocks_the_move() {
+    // A fenced example is content, not a reference: the graph never sees it
+    // as an edge, so the file is not in the inbound set, the move lands,
+    // and every byte of the fenced file survives.
+    let vault = init_vault("rename-code-fence");
+    let target = write_doc_at(
+        &vault,
+        "docs/fenced-target.md",
+        "NASK-fnc001",
+        "Fenced Target",
+        None,
+    );
+    let fenced = write_doc_at(
+        &vault,
+        "docs/example-notes.md",
+        "NASK-exm001",
+        "Example Notes",
+        None,
+    );
+    let text = fs::read_to_string(&fenced).unwrap();
+    fs::write(
+        &fenced,
+        format!("{text}```markdown\n- [[fenced-target]]\n```\n"),
+    )
+    .unwrap();
+    let before = fs::read_to_string(&fenced).unwrap();
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &target.display().to_string(),
+        "fenced-target2",
+        &file_version(&target),
+    )
+    .expect("a fenced reference must not block the move");
+
+    assert!(new_path.is_file(), "the move landed");
+    assert_eq!(
+        fs::read_to_string(&fenced).unwrap(),
+        before,
+        "a fenced example is never rewritten"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_vanished_inbound_file_aborts_the_move_before_any_write() {
+    // The plan is built from one graph scan and read file by file. A file
+    // a concurrent move relocated between the two is neither rewritable
+    // nor repairable: dropping it lands the move with a stale link behind
+    // it and two operations reporting success.
+    let vault = init_vault("rename-vanished-inbound");
+    let target = write_doc_at(
+        &vault,
+        "docs/vanish-target.md",
+        "NASK-van001",
+        "Vanish Target",
+        None,
+    );
+    let stayed = write_doc_at(
+        &vault,
+        "docs/stayed-linker.md",
+        "NASK-sty001",
+        "Stayed Linker",
+        Some("[[vanish-target]]"),
+    );
+    let vanished = write_doc_at(
+        &vault,
+        "docs/vanished-linker.md",
+        "NASK-vnl001",
+        "Vanished Linker",
+        Some("[[vanish-target]]"),
+    );
+    let stayed_before = fs::read_to_string(&stayed).unwrap();
+    let destination = vault.docs_dir().join("vanish-target2.md");
+
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "vanish-target2",
+        &file_version(&target),
+        &|| {
+            fs::remove_file(&vanished).expect("the fixture removes the inbound file mid-plan");
+        },
+    )
+    .expect_err("a vanished inbound file must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, .. } if path == "docs/vanished-linker.md"
+        ),
+        "the abort names the vanished file, got: {error:?}"
+    );
+    assert!(target.is_file(), "the document stays at its original path");
+    assert!(!destination.exists(), "no destination is written");
+    assert_eq!(
+        fs::read_to_string(&stayed).unwrap(),
+        stayed_before,
+        "no inbound file is written on abort"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_inbound_file_with_no_matching_reference_aborts_the_move() {
+    // The complement: the file is still there but no longer carries the
+    // reference the graph saw. Writing the move would leave the link stale
+    // and claim success, so the plan refuses to be completed.
+    let vault = init_vault("rename-unmatched-inbound");
+    let target = write_doc_at(
+        &vault,
+        "docs/unmatched-target.md",
+        "NASK-unm001",
+        "Unmatched Target",
+        None,
+    );
+    let stayed = write_doc_at(
+        &vault,
+        "docs/stayed-linker.md",
+        "NASK-sty002",
+        "Stayed Linker",
+        Some("[[unmatched-target]]"),
+    );
+    let drifted = write_doc_at(
+        &vault,
+        "docs/drifted-linker.md",
+        "NASK-dft001",
+        "Drifted Linker",
+        Some("[[unmatched-target]]"),
+    );
+    let stayed_before = fs::read_to_string(&stayed).unwrap();
+    let destination = vault.docs_dir().join("unmatched-target2.md");
+
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &target.display().to_string(),
+        "unmatched-target2",
+        &file_version(&target),
+        &|| {
+            let text = fs::read_to_string(&drifted).unwrap();
+            fs::write(
+                &drifted,
+                text.replace("[[unmatched-target]]", "[[somewhere-else]]"),
+            )
+            .unwrap();
+        },
+    )
+    .expect_err("an inbound file with no matching reference must abort the move");
+
+    assert!(
+        matches!(
+            &error,
+            DocError::InboundIncomplete { path, .. } if path == "docs/drifted-linker.md"
+        ),
+        "the abort names the file it could not match, got: {error:?}"
+    );
+    assert!(target.is_file(), "the document stays at its original path");
+    assert!(!destination.exists(), "no destination is written");
+    assert_eq!(
+        fs::read_to_string(&stayed).unwrap(),
+        stayed_before,
+        "no inbound file is written on abort"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_rewrites_the_moved_documents_own_self_link() {
+    // A document that links to itself is the one inbound file a rename
+    // cannot leave alone: the move changes the address its own reference
+    // spells, so the body travels with the rewritten link. The report is
+    // a truthfulness surface too — it may not claim the rename left
+    // nothing to resolve while the tool's own lint flags the dangling
+    // reference.
+    let vault = init_vault("rename-self-link");
+    let doc = write_doc_at(
+        &vault,
+        "docs/selfy-doc.md",
+        "NASK-self01",
+        "Selfy Doc",
+        Some("[[selfy-doc]]"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &doc.display().to_string(),
+        "selfy-doc2",
+        &file_version(&doc),
+    )
+    .expect("rename must succeed");
+
+    let moved = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        moved.contains("- [[selfy-doc2]]"),
+        "the moved body must carry the rewritten self-link: {moved}"
+    );
+    assert!(
+        !moved.contains("[[selfy-doc]]"),
+        "the stale self-link must be gone: {moved}"
+    );
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/selfy-doc2.md").is_empty(),
+        "the moved document's own reference must resolve: {:?}",
+        graph.dangling_links("docs/selfy-doc2.md")
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &new_path)).is_empty(),
+        "the moved document must lint clean: {:?}",
+        lint_doc(&vault, &new_path)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn rename_emits_the_moved_documents_own_links_from_its_destination() {
+    // A relative markdown self-link is written against the directory the
+    // file reads from, but the rewritten body is written to the
+    // DESTINATION: the emitted destination must be computed from where the
+    // body will live. Emitting against the source directory leaves the
+    // link pointing at a file the move has just vacated.
+    let vault = init_vault("rename-self-emit-source");
+    let doc = write_doc_at(
+        &vault,
+        "docs/a/nested-selfy.md",
+        "NASK-nest01",
+        "Nested Selfy",
+        Some("[Self](./nested-selfy.md)"),
+    );
+
+    let new_path = doc::doc_rename_checked(
+        &vault,
+        &doc.display().to_string(),
+        "nested-selfy2",
+        &file_version(&doc),
+    )
+    .expect("rename must succeed");
+    assert_eq!(new_path, vault.docs_dir().join("nested-selfy2.md"));
+
+    let moved = fs::read_to_string(&new_path).unwrap();
+    assert!(
+        moved.contains("- [Self](./nested-selfy2.md)"),
+        "the self-link is emitted from the destination directory: {moved}"
+    );
+
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.md_link_names_path(
+            "./nested-selfy2.md",
+            "docs/nested-selfy2.md",
+            "docs/nested-selfy2.md"
+        ),
+        "the emitted destination names the moved document from its new directory"
+    );
+    assert!(
+        graph.dangling_links("docs/nested-selfy2.md").is_empty(),
+        "no reference in the moved body dangles: {:?}",
+        graph.dangling_links("docs/nested-selfy2.md")
+    );
+    assert!(
+        link_findings(&lint_doc(&vault, &new_path)).is_empty(),
+        "the moved document must lint clean: {:?}",
+        lint_doc(&vault, &new_path)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn category_move_rewrites_inbound_links_to_the_moved_files_destination() {
     // The category move relocates the file and updates its frontmatter, so
     // it must rewrite inbound links too — otherwise the stored vault-root
@@ -3833,19 +6861,18 @@ fn rename_rewrites_inbound_links_under_a_custom_layout() {
         &vault,
         &target,
         &new_path,
-        &[
+        nask_core::graph::RenameCoverage::rewritten_only(&[
             "notes/inbound-a.md".to_string(),
             "notes/inbound-b.md".to_string(),
-        ],
+        ]),
         &pre_text,
-    )
-    .expect("the rename report must build");
+    );
     assert!(
         report.reparse_ok,
         "the renamed doc must re-parse under a custom layout: {report:?}"
     );
     assert!(
-        report.links_ok,
+        report.all_resolved,
         "every rewritten inbound link must resolve: {report:?}"
     );
 
@@ -4222,13 +7249,13 @@ fn category_move_aborts_on_a_stale_inbound_token_and_writes_nothing() {
 
     // The plan the move builds, captured before an external mutation of
     // the second inbound file invalidates its token.
-    let plan = doc::plan_inbound_rewrites_for_test(
+    let plan = doc::move_plan_for_test(
         &vault,
         "docs/research/tooling/drift-note.md",
         "docs/research/projects/drift-note.md",
     )
     .expect("plan must build");
-    assert_eq!(plan.len(), 2, "both inbound files must be planned");
+    assert_eq!(plan.rewrites.len(), 2, "both inbound files must be planned");
     let b_before = fs::read_to_string(&inbound_b).unwrap();
     fs::write(&inbound_b, b_before.replace("Drift Note", "edited")).unwrap();
 
