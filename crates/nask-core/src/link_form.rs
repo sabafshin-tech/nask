@@ -637,6 +637,22 @@ mod tests {
     }
 
     #[test]
+    fn canonical_relative_spells_a_registered_root_target_from_the_docs_tree() {
+        // A root-level registered file is a vault node, so the moved body's
+        // forward re-anchor must emit `../README.md` from `docs/a.md`.
+        // `emit` cannot: a bare name is outside its accepted path
+        // vocabulary, so it returns the name unchanged — which is exactly
+        // why the forward pass reads the RESOLVED target and emits through
+        // `canonical_relative`.
+        assert_eq!(canonical_relative("docs/a.md", "README.md"), "../README.md");
+        assert_eq!(
+            emit("docs/a.md", "README.md"),
+            "README.md",
+            "the writer formatter leaves a bare name to the caller's resolution"
+        );
+    }
+
+    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "one flat classification table: the cases are the contract, and splitting the array scatters the classify/corrected pairs"

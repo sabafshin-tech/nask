@@ -19611,6 +19611,101 @@ fn doc_category_set_reports_the_reference_states_non_exclusively() {
     }
 }
 
+/// A research note at `docs/research/tooling/forward-note.md` whose
+/// `## Related` list carries a source-relative link to `neighbour.md`
+/// beside it, and whose managed `## Comments` section carries a copy of the
+/// same destination.
+fn create_forward_linked_note(dir: &std::path::Path) {
+    fs::create_dir_all(dir.join("docs/research/tooling")).unwrap();
+    fs::write(
+        dir.join("docs/research/tooling/neighbour.md"),
+        "---\nid: NASK-nbr901\ntype: doc\ntitle: Neighbour\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-01T00:00:00Z\n---\n\n# Neighbour\n",
+    )
+    .unwrap();
+    let comment = nask_core::comment::comment_add(
+        "",
+        "[Neighbour copy](neighbour.md)",
+        "cli-tester",
+        "2026-01-01T00:00:00Z",
+        None,
+    )
+    .unwrap()
+    .text;
+    fs::write(
+        dir.join("docs/research/tooling/forward-note.md"),
+        format!(
+            "---\nid: NASK-fwd901\ntype: research-note\ntitle: Forward Note\n\
+             category: tooling\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n\
+             ## Forward Note\n\n### Summary\n\ns\n\n### Research Questions\n\nq\n\n\
+             ### Methodology\n\nm\n\n### Findings\n\nf\n\n### Recommendations\n\nr\n\n\
+             ### Trade-offs\n\nt\n\n### Open Questions\n\no\n\n### Sources\n\nsrc\n\n\
+             ## Related\n\n- [Neighbour](neighbour.md)\n\n{comment}"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn doc_category_set_reports_the_moved_document_unresolved_with_the_exact_notice() {
+    // A category move re-anchors the moved body's own forward links in the
+    // same write, and a destination the managed `## Comments` span keeps
+    // verbatim leaves the MOVED DOCUMENT itself unresolved — at its
+    // destination. The notice is direction-neutral and names it; the exit
+    // code is non-zero.
+    let dir = temp_dir("doc-category-forward-reanchor");
+    init_ok(&dir);
+    create_forward_linked_note(&dir);
+    let version = cli_doc_version(&dir, "forward-note");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "forward-note",
+            "projects",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let landed = dir.join("docs/research/projects/forward-note.md");
+
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a failed link check is non-zero: stdout {stdout} stderr {stderr}"
+    );
+    assert!(
+        stdout.contains("files: 0 resolved, 1 unresolved"),
+        "the moved document is counted once, downwards: {stdout}"
+    );
+    let expected = format!(
+        "the move committed: the document is at {}; these files still carry a reference the move \
+         could not rewrite: docs/research/projects/forward-note.md",
+        landed.display()
+    );
+    assert!(
+        stderr.contains(&expected),
+        "the notice is exact and direction-neutral: {stderr}"
+    );
+    let text = fs::read_to_string(&landed).unwrap();
+    assert!(
+        text.contains("- [Neighbour](../tooling/neighbour.md)"),
+        "the writable forward link is re-anchored from the destination: {text}"
+    );
+    assert!(
+        text.contains("[Neighbour copy](neighbour.md)"),
+        "the managed comment copy stays byte-identical: {text}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn doc_category_set_leaves_a_protected_reference_byte_identical() {
     // The report names the file; the file itself is not touched: a
@@ -20798,7 +20893,7 @@ fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
         "the notice names the no-op and the reason: {stderr}"
     );
     assert!(
-        !stderr.contains("committed") && !stderr.contains("still reference"),
+        !stderr.contains("committed") && !stderr.contains("still carry a reference"),
         "the notice claims no commit and no stale file: {stderr}"
     );
     assert!(

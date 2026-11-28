@@ -4893,25 +4893,7 @@ fn write_category_target(vault: &Vault) -> std::path::PathBuf {
 /// one element pipeline both frontends route to, and return the
 /// verification report the outcome carries.
 fn category_move_report(vault: &Vault) -> nask_core::graph::RenameReport {
-    let note = vault.root.join("docs/research/tooling/span-target.md");
-    let version = file_version(&note);
-    let ops = [nask_core::element_ops::ElementOp::CategorySet(
-        nask_core::element_ops::CategorySetOp {
-            category: "projects".to_string(),
-        },
-    )];
-    let outcome = nask_core::unified::edit_elements(
-        vault,
-        &note.display().to_string(),
-        &version,
-        &ops,
-        false,
-        false,
-    )
-    .expect("a category move must land");
-    outcome
-        .verification
-        .expect("a category move carries its verification report")
+    move_note_to_category(vault, "docs/research/tooling/span-target.md", "projects")
 }
 
 /// The report's stated invariant, asserted at every row: a report that
@@ -10239,5 +10221,1096 @@ fn an_adr_destination_that_names_a_taken_number_is_refused() {
         "the existing ADR is the refusal: {error}"
     );
     assert!(!vault.root.join("docs/adr/ADR-0001-second.md").exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A directory-changing move re-anchors the moved body's own forward links.
+//
+// A source-relative markdown destination is read against the directory of
+// the file that carries it, so a body that travels has every resolved
+// destination re-emitted from its destination through `canonical_relative`
+// — in the same body, the same captured version and the same write as any
+// self reference. A managed History or Comments span keeps its links
+// verbatim, and a move that would silently retarget an unresolved
+// destination aborts before its first write.
+// ---------------------------------------------------------------------------
+
+/// The `- ` entries a text's `## History` section carries — the observable
+/// evidence of how many body-changing writes a file saw.
+fn history_entries(text: &str) -> usize {
+    let (_, body) = parse::parse_frontmatter(text).expect("the fixture parses");
+    let Some((start, end)) = parse::section_by_path(body, &["History"]) else {
+        return 0;
+    };
+    body[start..end]
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- "))
+        .count()
+}
+
+/// A text's body — the frontmatter and the byte-0 block excluded.
+fn body_of(text: &str) -> &str {
+    parse::parse_frontmatter(text)
+        .expect("the fixture parses")
+        .1
+}
+
+/// A research note at `rel` whose `## Related` list carries `links`, one
+/// list item each, with the type's shape-satisfying sections above it.
+fn write_note_with_links(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+    category: &str,
+    links: &[&str],
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut entries = String::new();
+    for link in links {
+        let _ = writeln!(entries, "- {link}");
+    }
+    let body = format!(
+        "## {title}\n\n### Summary\n\nsummary\n\n### Research Questions\n\nquestions\n\n\
+         ### Methodology\n\nmethod\n\n### Findings\n\nfindings\n\n### Recommendations\n\n\
+         recommendations\n\n### Trade-offs\ntrade-offs\n\n### Open Questions\n\nopen\n\n\
+         ### Sources\n\nsources\n\n## Related\n\n{entries}"
+    );
+    let body = format!("{}\n", body.trim_end());
+    fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: research-note\ntitle: {title}\ncategory: {category}\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n{body}"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// Move the research note at `rel` to `category` through the one element
+/// pipeline both frontends route to, returning the verification report.
+fn try_move_note_to_category(
+    vault: &Vault,
+    rel: &str,
+    category: &str,
+) -> Result<nask_core::graph::RenameReport, nask_core::unified::UnifiedEditError> {
+    let note = vault.root.join(rel);
+    let version = file_version(&note);
+    let ops = [nask_core::element_ops::ElementOp::CategorySet(
+        nask_core::element_ops::CategorySetOp {
+            category: category.to_string(),
+        },
+    )];
+    let outcome = nask_core::unified::edit_elements(
+        vault,
+        &note.display().to_string(),
+        &version,
+        &ops,
+        false,
+        false,
+    )?;
+    Ok(outcome
+        .verification
+        .expect("a category move carries its verification report"))
+}
+
+/// [`try_move_note_to_category`] for a row whose move must land.
+fn move_note_to_category(
+    vault: &Vault,
+    rel: &str,
+    category: &str,
+) -> nask_core::graph::RenameReport {
+    try_move_note_to_category(vault, rel, category).expect("a category move must land")
+}
+
+/// The `DocError` inside a `UnifiedEditError::Docs`, or a panic naming what
+/// the seam returned instead.
+fn doc_error_of(error: nask_core::unified::UnifiedEditError) -> DocError {
+    match error {
+        nask_core::unified::UnifiedEditError::Docs(error) => error,
+        other => panic!("the move's plan must fail with a doc error: {other:?}"),
+    }
+}
+
+#[test]
+fn a_moved_body_reanchors_its_third_file_links() {
+    // The defect: a category move changes the directory, so the moved
+    // body's source-relative destination names its OLD neighbour. The
+    // moved document carries no self reference, so it is outside the
+    // graph's inbound set — the plan appends a synthetic entry for it,
+    // written at the old path and carried by the rename.
+    let vault = init_vault("reanchor-third-file");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-src/neighbour.md",
+        "NASK-nbr001",
+        "Neighbour",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rna001",
+        "Re-anchoring Note",
+        "cat-src",
+        &["[Neighbour](neighbour.md)"],
+    );
+
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "docs/research/cat-dst/note.md",
+    )
+    .expect("the plan must build");
+    assert!(
+        plan.classification
+            .iter()
+            .all(|(path, _)| path != "docs/research/cat-src/note.md"),
+        "a body with no self reference is outside the reported set: {:?}",
+        plan.classification
+    );
+    assert_eq!(
+        plan.rewrites.len(),
+        1,
+        "the synthetic moved-body entry is the plan's only write"
+    );
+    assert!(
+        matches!(
+            &plan.rewrites[0].0,
+            doc::InboundRewrite::Doc(path) if path == &note
+        ),
+        "the moved body is written at its old path and carried by the move: {:?}",
+        plan.rewrites[0].0
+    );
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let moved = vault.docs_dir().join("research/cat-dst/note.md");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        text.contains("- [Neighbour](../cat-src/neighbour.md)"),
+        "the destination is re-anchored from the new directory: {text}"
+    );
+    assert_eq!(
+        history_entries(&text),
+        1,
+        "one body-changing write appends one entry: {text}"
+    );
+    let rel = "docs/research/cat-dst/note.md";
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links(rel).is_empty(),
+        "every forward link resolves after the move: {:?}",
+        graph.dangling_links(rel)
+    );
+    assert_eq!(
+        report.touched,
+        vec![rel.to_string()],
+        "the moved document is the only touched file: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_eq!(
+        report.new_lint_findings, 0,
+        "the landed document gains no lint finding: {report:?}"
+    );
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (0, 0),
+        "the moved document's own references are counted in neither direction: {report:?}"
+    );
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_with_only_preserved_forward_links_is_written_unchanged() {
+    // A destination whose position relative to the body the move leaves
+    // alone needs no re-anchoring: no entry, every body byte identical,
+    // and no History entry.
+    let vault = init_vault("reanchor-preserved");
+    write_doc_at(&vault, "docs/other/third.md", "NASK-thd012", "Third", None);
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rnp001",
+        "Preserved Note",
+        "cat-src",
+        &["[Third](../../other/third.md)"],
+    );
+    let before = fs::read_to_string(&note).unwrap();
+
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "docs/research/cat-dst/note.md",
+    )
+    .expect("the plan must build");
+    assert!(
+        plan.rewrites.is_empty(),
+        "a preserved body adds no write: {:?}",
+        plan.rewrites.len()
+    );
+    assert!(plan.skipped().is_empty(), "{:?}", plan.skipped());
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let moved = vault.docs_dir().join("research/cat-dst/note.md");
+    let after = fs::read_to_string(&moved).unwrap();
+    assert_eq!(
+        body_of(&after),
+        body_of(&before),
+        "a preserved forward link keeps every body byte"
+    );
+    assert_eq!(
+        history_entries(&after),
+        0,
+        "an unchanged body adds no entry"
+    );
+    let landed = doc::read_doc(&vault, &moved.display().to_string()).unwrap();
+    assert_eq!(
+        landed.field_str("updated").as_deref(),
+        Some("2026-01-01T00:00:00Z"),
+        "a frontmatter-only write keeps the updated stamp"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_with_no_links_adds_no_rewrite_entry() {
+    // A body that owns no markdown link is written zero times: the plan
+    // carries the moved-body check for its retarget audit, never a
+    // rewrite.
+    let vault = init_vault("reanchor-no-links");
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rnl001",
+        "No Links",
+        "cat-src",
+        &[],
+    );
+    let before = fs::read_to_string(&note).unwrap();
+
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "docs/research/cat-dst/note.md",
+    )
+    .expect("the plan must build");
+    assert!(plan.rewrites.is_empty(), "{:?}", plan.rewrites.len());
+    assert!(plan.skipped().is_empty(), "{:?}", plan.skipped());
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let moved = vault.docs_dir().join("research/cat-dst/note.md");
+    let after = fs::read_to_string(&moved).unwrap();
+    assert_eq!(
+        body_of(&after),
+        body_of(&before),
+        "the body keeps every byte"
+    );
+    assert_eq!(history_entries(&after), 0, "no body write, no entry");
+    assert!(report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_carries_one_entry_for_a_self_reference_a_forward_link_and_a_protected_copy() {
+    // The moved document IS in the graph's inbound set (its self
+    // reference names it), and its body also carries a forward link and
+    // a protected copy of that link inside the managed `## Comments`
+    // span. Both effects compose into ONE entry, one captured version,
+    // one write — and the protected copy is named once in the report at
+    // the document's destination.
+    let vault = init_vault("reanchor-composed");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-src/neighbour.md",
+        "NASK-nbr013",
+        "Neighbour",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rcm001",
+        "Composed Note",
+        "cat-src",
+        &["[Self](./note.md)", "[Neighbour](neighbour.md)"],
+    );
+    append_comment_section(&note, "[Neighbour copy](neighbour.md)");
+
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "docs/research/cat-dst/note.md",
+    )
+    .expect("the plan must build");
+    let moved_entries: Vec<&doc::InboundRewrite> = plan
+        .rewrites
+        .iter()
+        .map(|(address, _, _)| address)
+        .filter(|address| matches!(address, doc::InboundRewrite::Doc(path) if path == &note))
+        .collect();
+    assert_eq!(
+        moved_entries.len(),
+        1,
+        "one aggregate entry for the moved address, never two"
+    );
+    assert_eq!(
+        plan.rewrites.len(),
+        1,
+        "the moved address is the plan's only write: {:?}",
+        plan.rewrites.len()
+    );
+    assert!(
+        plan.skipped()
+            .contains(&"docs/research/cat-src/note.md".to_string()),
+        "the protected copy names the file: {:?}",
+        plan.skipped()
+    );
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let moved = vault.docs_dir().join("research/cat-dst/note.md");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        text.contains("- [Self](./note.md)"),
+        "the self reference is re-emitted from the destination: {text}"
+    );
+    assert!(
+        text.contains("- [Neighbour](../cat-src/neighbour.md)"),
+        "the forward link is re-anchored in the same write: {text}"
+    );
+    assert!(
+        text.contains("[Neighbour copy](neighbour.md)"),
+        "the managed comment copy stays byte-identical: {text}"
+    );
+    assert_eq!(
+        history_entries(&text),
+        1,
+        "one composed write appends exactly one entry: {text}"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/research/cat-dst/note.md".to_string()],
+        "the moved document is named once, at its destination: {report:?}"
+    );
+    assert_eq!((report.files_resolved, report.files_unresolved), (0, 1));
+    assert!(!report.all_resolved, "{report:?}");
+    assert_eq!(
+        nask_core::graph::move_verification_notice(&moved, &report),
+        Some(format!(
+            "the move committed: the document is at {}; these files still carry a reference the \
+             move could not rewrite: docs/research/cat-dst/note.md",
+            moved.display()
+        )),
+        "the notice is exact and direction-neutral: it may name the moved document itself"
+    );
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_writable_and_a_protected_link_to_one_target_keep_their_offsets() {
+    // Two references to ONE destination: the writable one is re-anchored,
+    // the protected copy to its right (later in offset order) stays
+    // byte-identical. Neither the label nor the bytes around either link
+    // shift into a corrupt state.
+    let vault = init_vault("reanchor-offsets");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-src/neighbour.md",
+        "NASK-nbr014",
+        "Neighbour",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-off001",
+        "Offsets",
+        "cat-src",
+        &["[Neighbour](neighbour.md)"],
+    );
+    append_comment_section(&note, "[Neighbour again](neighbour.md)");
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let moved = vault.docs_dir().join("research/cat-dst/note.md");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        text.contains("- [Neighbour](../cat-src/neighbour.md)"),
+        "the writable reference is re-anchored: {text}"
+    );
+    assert!(
+        text.contains("[Neighbour again](neighbour.md)"),
+        "the protected copy in the same file keeps its spelling: {text}"
+    );
+    assert_eq!(
+        text.matches("../cat-src/neighbour.md").count(),
+        1,
+        "exactly one of the two references moved: {text}"
+    );
+    assert_eq!(
+        text.matches("](neighbour.md)").count(),
+        1,
+        "exactly one of the two references kept its bytes: {text}"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/research/cat-dst/note.md".to_string()],
+        "the moved document is named for its protected copy: {report:?}"
+    );
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_destination_that_resolves_differently_after_the_move_aborts_it() {
+    // A dead destination the move would make live silently changes what
+    // the author's text names. The move refuses before its first write,
+    // naming the destination and the file it would come to name.
+    let vault = init_vault("reanchor-retarget");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-dst/neighbour.md",
+        "NASK-rtr001",
+        "Neighbour",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rtr002",
+        "Retarget",
+        "cat-src",
+        &["[Neighbour](neighbour.md)"],
+    );
+    let before_note = fs::read(&note).unwrap();
+    let before_neighbour = fs::read(vault.root.join("docs/research/cat-dst/neighbour.md")).unwrap();
+
+    let error = try_move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst")
+        .expect_err("a dead destination the move would make live must abort it");
+    let DocError::ReanchorRetargets {
+        path,
+        uri,
+        resolves_to,
+    } = doc_error_of(error)
+    else {
+        panic!("the abort is the typed retarget refusal");
+    };
+    assert_eq!(path, "docs/research/cat-src/note.md");
+    assert_eq!(
+        uri, "neighbour.md",
+        "the URI is named as the author wrote it"
+    );
+    assert_eq!(
+        resolves_to, "docs/research/cat-dst/neighbour.md",
+        "the abort names the file the URI would come to name"
+    );
+    assert_eq!(
+        fs::read(&note).unwrap(),
+        before_note,
+        "the source is byte-identical"
+    );
+    assert_eq!(
+        fs::read(vault.root.join("docs/research/cat-dst/neighbour.md")).unwrap(),
+        before_neighbour,
+        "no other file was written"
+    );
+    assert!(
+        !vault.docs_dir().join("research/cat-dst/note.md").exists(),
+        "the move never landed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_dead_destination_the_move_would_make_self_aborts_it() {
+    // The self arm of the same audit: a same-directory rename whose dead
+    // destination becomes the moved document's own new path.
+    let vault = init_vault("reanchor-retarget-self");
+    let note = write_doc_at(&vault, "docs/note.md", "NASK-rts001", "Note", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, format!("{text}\nSee [Moved](./renamed-note.md).\n")).unwrap();
+    let before = fs::read(&note).unwrap();
+
+    let error =
+        doc::doc_rename_checked(&vault, "docs/note.md", "renamed-note", &file_version(&note))
+            .expect_err("a dead destination the move would make self must abort it");
+    let DocError::ReanchorRetargets {
+        path,
+        uri,
+        resolves_to,
+    } = error
+    else {
+        panic!("the abort is the typed retarget refusal: {error:?}");
+    };
+    assert_eq!(path, "docs/note.md");
+    assert_eq!(uri, "./renamed-note.md");
+    assert_eq!(resolves_to, "docs/renamed-note.md");
+    assert_eq!(
+        fs::read(&note).unwrap(),
+        before,
+        "the source is byte-identical"
+    );
+    assert!(
+        !vault.docs_dir().join("renamed-note.md").exists(),
+        "the rename never landed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_preserves_a_fragment_and_title_through_each_sibling_category() {
+    // A `.md` destination carrying a fragment and a title keeps both
+    // byte-stable, and each sibling destination emits the form computed
+    // from ITS own directory — never a string shared between them.
+    for category in ["cat-dst1", "cat-dst2"] {
+        let vault = init_vault(&format!("reanchor-sibling-{category}"));
+        write_doc_at(
+            &vault,
+            "docs/research/cat-src/neighbour.md",
+            "NASK-nbr016",
+            "Neighbour",
+            None,
+        );
+        write_note_with_links(
+            &vault,
+            "docs/research/cat-src/note.md",
+            "NASK-rfr016",
+            "Fragment Note",
+            "cat-src",
+            &["[Neighbour](neighbour.md#details \"the neighbour\")"],
+        );
+
+        let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", category);
+        let rel = format!("docs/research/{category}/note.md");
+        let text = fs::read_to_string(vault.root.join(&rel)).unwrap();
+        assert!(
+            text.contains("- [Neighbour](../cat-src/neighbour.md#details \"the neighbour\")"),
+            "{category}: the fragment and title survive: {text}"
+        );
+        let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+        assert!(
+            graph.dangling_links(&rel).is_empty(),
+            "{category}: {:?}",
+            graph.dangling_links(&rel)
+        );
+        assert!(report.all_resolved, "{category}: {report:?}");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn a_moved_body_reanchors_a_link_to_a_registered_root_file() {
+    // A registered root file is a node, so a destination that names it
+    // resolves — and its emitted form is computed by `canonical_relative`,
+    // because `link_form::emit` leaves a bare name unchanged and would
+    // never move `README.md` to `../README.md`.
+    let vault = init_vault("reanchor-root-readme");
+    fs::write(vault.root.join("README.md"), "# Front door\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let note = write_doc_at(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-root01",
+        "Root Linker",
+        Some("[Front door](../../../README.md)"),
+    );
+    let pre_text = doc::read_doc(&vault, &note.display().to_string())
+        .unwrap()
+        .doc
+        .to_markdown();
+
+    let outcome = doc::doc_rename_checked_reporting(
+        &vault,
+        &note.display().to_string(),
+        "root-linker",
+        &file_version(&note),
+    )
+    .expect("the rename must land");
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &note,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: None,
+        },
+        &pre_text,
+    );
+
+    let text = fs::read_to_string(&outcome.path).unwrap();
+    assert!(
+        text.contains("- [Front door](../README.md)"),
+        "the root link is emitted from the destination: {text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/root-linker.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/root-linker.md")
+    );
+    assert!(report.all_resolved, "{report:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn managed_history_and_comments_protect_a_reference_while_a_register_entry_does_not() {
+    // Protection follows ownership, not the heading name: a link inside a
+    // managed `## History` or `## Comments` span is verbatim content the
+    // move may not rewrite (and the file is named), while the same link in
+    // an unowned register file's `## Comments` is repository-authored
+    // content and is re-anchored like any other.
+    let vault = init_vault("reanchor-span-ownership");
+    write_doc_at(
+        &vault,
+        "docs/span-target.md",
+        "NASK-spn018",
+        "Span Target",
+        None,
+    );
+    let history_linker = write_doc_at(
+        &vault,
+        "docs/history-linker.md",
+        "NASK-his018",
+        "History Linker",
+        None,
+    );
+    let text = fs::read_to_string(&history_linker).unwrap();
+    fs::write(
+        &history_linker,
+        format!(
+            "{text}\n## History\n\n- 2026-01-01T00:00:00Z updated: see [target](span-target.md)\n"
+        ),
+    )
+    .unwrap();
+    let comments_linker = write_comments_span_doc(
+        &vault,
+        "docs/comments-linker.md",
+        "NASK-cmt018",
+        "See [target](span-target.md) here.",
+    );
+    let registered = write_registered_comments_doc(&vault, "See [[span-target]] here.");
+    let before_history = fs::read(&history_linker).unwrap();
+    let before_comments = fs::read(&comments_linker).unwrap();
+    let before_registered = fs::read_to_string(&registered).unwrap();
+
+    let report = span_target_report(&vault);
+
+    assert_eq!(
+        fs::read(&history_linker).unwrap(),
+        before_history,
+        "a managed History link is byte-identical"
+    );
+    assert_eq!(
+        fs::read(&comments_linker).unwrap(),
+        before_comments,
+        "a managed Comments link is byte-identical"
+    );
+    let after_registered = fs::read_to_string(&registered).unwrap();
+    assert!(
+        after_registered.contains("[[span-target2]]"),
+        "an unowned register file's Comments link is re-anchored: {after_registered}"
+    );
+    assert_eq!(
+        after_registered,
+        before_registered.replace("[[span-target]]", "[[span-target2]]"),
+        "only the link bytes of the register file change"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec![
+            "docs/comments-linker.md".to_string(),
+            "docs/history-linker.md".to_string()
+        ],
+        "both managed-span files are named: {report:?}"
+    );
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (1, 2),
+        "the register file resolves back; the two managed spans do not: {report:?}"
+    );
+    assert!(!report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_leaves_non_vault_destinations_alone() {
+    // External, absolute, escaping, archived-record and non-`.md`
+    // destinations are outside the vault-link rules: the move leaves
+    // every one byte-identical and adds no entry for them.
+    let vault = init_vault("reanchor-non-targets");
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-nvt001",
+        "Non Targets",
+        "cat-src",
+        &[
+            "[Web](https://example.com/page.md)",
+            "[Absolute](/etc/passwd.md)",
+            "[Escape](../../../../escape.md)",
+            "[Archived](issues/.archive/closed.jsonl#NASK-gone01)",
+            "[Not markdown](notes.txt)",
+        ],
+    );
+    let before = fs::read_to_string(&note).unwrap();
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let after = fs::read_to_string(vault.docs_dir().join("research/cat-dst/note.md")).unwrap();
+
+    assert_eq!(
+        body_of(&after),
+        body_of(&before),
+        "every non-vault destination keeps its bytes"
+    );
+    assert_eq!(history_entries(&after), 0, "no body write, no entry");
+    assert!(report.all_resolved, "{report:?}");
+    assert_report_invariant(&report);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_moved_body_moved_back_restores_its_links_with_one_entry_per_body_change() {
+    // Out and back: each move changes the body (the destination form
+    // differs), so each appends exactly one History entry and moves
+    // `updated` once — and the return trip restores a destination that
+    // resolves, never a stale one.
+    let vault = init_vault("reanchor-round-trip");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-src/neighbour.md",
+        "NASK-nbr010",
+        "Neighbour",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rrt001",
+        "Round Trip",
+        "cat-src",
+        &["[Neighbour](./neighbour.md)"],
+    );
+    let original_updated = doc::read_doc(&vault, &note.display().to_string())
+        .unwrap()
+        .field_str("updated")
+        .unwrap();
+
+    let out = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+    let away = vault.docs_dir().join("research/cat-dst/note.md");
+    let away_text = fs::read_to_string(&away).unwrap();
+    assert!(
+        away_text.contains("- [Neighbour](../cat-src/neighbour.md)"),
+        "the outbound move re-anchors: {away_text}"
+    );
+    assert_eq!(history_entries(&away_text), 1, "{away_text}");
+    let back = move_note_to_category(&vault, "docs/research/cat-dst/note.md", "cat-src");
+    let back_text = fs::read_to_string(&note).unwrap();
+    assert!(
+        back_text.contains("- [Neighbour](./neighbour.md)"),
+        "the return trip restores the source-relative destination: {back_text}"
+    );
+    assert_eq!(
+        history_entries(&back_text),
+        2,
+        "one entry per body-changing move: {back_text}"
+    );
+    let last_entry = back_text
+        .lines()
+        .rfind(|line| line.trim_start().starts_with("- "))
+        .and_then(|line| line.trim_start().trim_start_matches("- ").split(' ').next())
+        .expect("the History section carries an entry");
+    let landed = doc::read_doc(&vault, &note.display().to_string()).unwrap();
+    assert_eq!(
+        landed.field_str("updated").as_deref(),
+        Some(last_entry),
+        "the updated field rides the last body write's stamp"
+    );
+    assert_ne!(
+        landed.field_str("updated"),
+        Some(original_updated),
+        "each body-changing move moves the stamp"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .dangling_links("docs/research/cat-src/note.md")
+            .is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/research/cat-src/note.md")
+    );
+    assert!(out.all_resolved && back.all_resolved);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Make `dir` unreadable-and-unwritable for the duration of `body`, then
+/// restore it — the failure-injection shape the permission tests share.
+#[cfg(unix)]
+fn with_readonly_dir<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(dir, permissions).unwrap();
+    let outcome = body();
+    let mut permissions = fs::metadata(dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(dir, permissions).unwrap();
+    outcome
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_forward_rewrite_reports_the_batch_and_the_retry_converges() {
+    // The batch's write phase commits the inbound linker and then fails on
+    // the moved body itself: the source stays at its old path with the
+    // pointer file rewritten, the progress is `1 of 2`, and the retry —
+    // with the token the partial reports — converges.
+    let vault = init_vault("reanchor-retry-batch");
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/projects/note.md",
+        "NASK-rbt001",
+        "Batch Retry",
+        "projects",
+        &["[Neighbour](neighbour.md)"],
+    );
+    write_doc_at(
+        &vault,
+        "docs/research/projects/neighbour.md",
+        "NASK-nbr021",
+        "Neighbour",
+        None,
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/a-linker.md",
+        "NASK-lnk021",
+        "A Linker",
+        Some("[[docs/research/projects/note]]"),
+    );
+    let before_note = fs::read(&note).unwrap();
+    let version = file_version(&note);
+
+    let error = with_readonly_dir(&vault.docs_dir().join("research/projects"), || {
+        doc::set_doc_category_checked(&vault, &note.display().to_string(), &version, "tooling")
+    })
+    .expect_err("the moved body cannot be written in a read-only directory");
+    let DocError::PartialMove(partial) = error else {
+        panic!("one committed write makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 2
+        },
+        "the linker committed; the moved body did not"
+    );
+    assert!(partial.completed.is_empty(), "the move never started");
+    assert_eq!(
+        fs::read(&note).unwrap(),
+        before_note,
+        "the source is unchanged"
+    );
+    assert!(
+        fs::read_to_string(&linker)
+            .unwrap()
+            .contains("docs/research/tooling/note"),
+        "the committed half is a real effect"
+    );
+
+    let retry_token = partial
+        .version
+        .clone()
+        .expect("the partial carries a token");
+    doc::set_doc_category_checked(&vault, &note.display().to_string(), &retry_token, "tooling")
+        .expect("the retry converges");
+    let moved = vault.docs_dir().join("research/tooling/note.md");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        text.contains("- [Neighbour](../projects/neighbour.md)"),
+        "the retry re-anchors the moved body: {text}"
+    );
+    assert_eq!(
+        history_entries(&text),
+        1,
+        "one body write, one entry: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_landing_failure_after_the_forward_rewrite_reports_the_phase_and_the_retry_converges() {
+    // The batch committed the moved body's re-anchoring, then the landing
+    // failed: the reported phases are `[InboundRewrites]` and the retry,
+    // with the carried token, converges on the same body.
+    let vault = init_vault("reanchor-retry-landing");
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/projects/note.md",
+        "NASK-rlt001",
+        "Landing Retry",
+        "projects",
+        &["[Neighbour](neighbour.md)"],
+    );
+    write_doc_at(
+        &vault,
+        "docs/research/projects/neighbour.md",
+        "NASK-nbr022",
+        "Neighbour",
+        None,
+    );
+    let version = file_version(&note);
+
+    let error = with_readonly_dir(&vault.docs_dir().join("research"), || {
+        doc::set_doc_category_checked(&vault, &note.display().to_string(), &version, "tooling")
+    })
+    .expect_err("the destination directory cannot be created");
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites],
+        "the batch committed; the move never ran"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        }
+    );
+    assert!(
+        fs::read_to_string(&note)
+            .unwrap()
+            .contains("../projects/neighbour.md"),
+        "the batch wrote the body at its old path, re-anchored from the destination"
+    );
+
+    let retry_token = partial
+        .version
+        .clone()
+        .expect("the partial carries a token");
+    doc::set_doc_category_checked(&vault, &note.display().to_string(), &retry_token, "tooling")
+        .expect("the retry converges");
+    let moved = vault.docs_dir().join("research/tooling/note.md");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(
+        text.contains("- [Neighbour](../projects/neighbour.md)"),
+        "the retry lands the already-re-anchored body: {text}"
+    );
+    assert_eq!(
+        history_entries(&text),
+        1,
+        "one body write, one entry: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_final_write_retries_in_place_without_a_second_history_entry() {
+    // The batch committed and the file landed; the category write then
+    // failed. The phases are `[InboundRewrites, Moved]`, and the retry
+    // takes the in-place arm — the file is already at its destination, so
+    // only the frontmatter changes and no second History entry appears.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("reanchor-retry-final");
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/projects/note.md",
+        "NASK-rft001",
+        "Final Retry",
+        "projects",
+        &["[Neighbour](neighbour.md)"],
+    );
+    write_doc_at(
+        &vault,
+        "docs/research/projects/neighbour.md",
+        "NASK-nbr023",
+        "Neighbour",
+        None,
+    );
+    let version = file_version(&note);
+    let destination_dir = vault.docs_dir().join("research/tooling");
+
+    let error = doc::set_doc_category_checked_with_move_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "tooling",
+        &|phase, landed| {
+            if phase == doc::MovePhase::Moved {
+                assert!(landed.is_file(), "the file landed before the hook");
+                let mut permissions = fs::metadata(landed.parent().unwrap())
+                    .unwrap()
+                    .permissions();
+                permissions.set_mode(0o555);
+                fs::set_permissions(landed.parent().unwrap(), permissions).unwrap();
+            }
+        },
+    )
+    .expect_err("the final write cannot land in a read-only directory");
+    let mut permissions = fs::metadata(&destination_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&destination_dir, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch and a landed file make the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved],
+        "the batch committed and the file landed"
+    );
+    assert!(
+        !vault.root.join("docs/research/projects/note.md").exists(),
+        "the source moved"
+    );
+    let landed = destination_dir.join("note.md");
+    assert!(landed.is_file(), "the file is at its destination");
+    let landed_text = fs::read_to_string(&landed).unwrap();
+    assert_eq!(
+        history_entries(&landed_text),
+        1,
+        "the batch's one body write appended one entry: {landed_text}"
+    );
+
+    let retry_token = partial
+        .version
+        .clone()
+        .expect("the partial carries a token");
+    doc::set_doc_category_checked(
+        &vault,
+        &landed.display().to_string(),
+        &retry_token,
+        "tooling",
+    )
+    .expect("the retry is the in-place arm and completes");
+    let retried = fs::read_to_string(&landed).unwrap();
+    assert_eq!(
+        history_entries(&retried),
+        1,
+        "the in-place retry adds no second entry: {retried}"
+    );
+    assert_eq!(
+        doc::doc_category(&vault, &landed.display().to_string()).unwrap(),
+        "tooling"
+    );
+    assert!(
+        retried.contains("- [Neighbour](../projects/neighbour.md)"),
+        "the re-anchored body survives the retry: {retried}"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
