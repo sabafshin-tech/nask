@@ -220,16 +220,16 @@ pub fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
     RegisterSnapshot::load(vault).membership(vault, path)
 }
 
-/// The number of `nask.yaml` reads this thread has performed — the
-/// counting seam for tests that pin how often a command consults the
-/// register.
+/// The number of `nask.yaml` reads this thread has performed through
+/// the shared config-read boundary ([`crate::config::read_text`] and the
+/// lossy reader the register helpers share) — the seam for tests that
+/// pin how often the register helpers open the file.
 ///
-/// This counts the REAL read boundary ([`crate::config::read_text`] and
-/// the lossy reader the register helpers share), not one abstraction:
-/// every accessor that opens the file is visible, whoever calls it. A
-/// command that reads the register once therefore reports exactly one,
-/// whatever its node count — and the claim is measured on the code path
-/// the command actually runs.
+/// It counts every accessor that reaches the boundary, whoever calls it.
+/// It does not count a read that bypasses that boundary —
+/// [`crate::doc::load_schema`] opens the same file directly — and it
+/// says nothing about transport pre-resolution, which runs before the
+/// transaction window opens.
 #[cfg(test)]
 pub(crate) fn register_read_count() -> usize {
     crate::config::config_read_count()

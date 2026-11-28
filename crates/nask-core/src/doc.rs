@@ -9480,13 +9480,13 @@ mod protected_account_tests {
         (vault, target, linker)
     }
 
-    /// One register read for the whole category command, whatever the
-    /// inbound count. The counter is the REAL config boundary
-    /// (`config::read_text`), not the snapshot abstraction, so this measures
-    /// the path the command runs: the transaction's snapshot is the only
-    /// `nask.yaml` open. The scales are the ones the cycle-4 review
-    /// measured as linear (42 / 141 / 581 opens for 1 / 10 / 50 inbound
-    /// files).
+    /// One register read inside the transaction window, whatever the
+    /// inbound count. The window is `set_doc_category_checked` plus
+    /// `rename_report`: in it the command reads once for a path subject and
+    /// twice for a bare name. Transport resolution
+    /// (`unified::edit_elements`'s two `target::resolve` calls,
+    /// `Target::protection_context`, `doc::read_doc`) and CLI/vault config
+    /// sit outside the window and predate the band.
     #[test]
     fn a_move_reads_the_register_once_whatever_the_inbound_count() {
         let mut command_reads = Vec::new();
@@ -9528,9 +9528,9 @@ mod protected_account_tests {
         );
     }
 
-    /// The rename arm reads the register once too, at the same scales and
-    /// through a different path: the inbound batch's checked writes, the
-    /// post-move confirmation read and the report's own graph.
+    /// The rename arm reads the register once inside the same window —
+    /// `doc_rename_checked_reporting` plus `rename_report` — through the
+    /// inbound checked writes, the confirmation read and the report graph.
     #[test]
     fn a_rename_reads_the_register_once_whatever_the_inbound_count() {
         let mut command_reads = Vec::new();

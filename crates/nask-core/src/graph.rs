@@ -1853,8 +1853,8 @@ pub struct RenameReport {
     /// emission"), so a reference that disappeared before the report was
     /// assembled is not listed.
     pub unresolved: Vec<String>,
-    /// Whether every covered inbound file resolves (`files_unresolved ==
-    /// 0`).
+    /// `files_unresolved == 0` and `verification_incomplete.is_none()`: a
+    /// degraded verification is still false, with both lists empty.
     pub all_resolved: bool,
     /// Whether a managed writer ran for at least one file the move
     /// rewrote — a nask doc or a live issue, whose auto-managed frontmatter
