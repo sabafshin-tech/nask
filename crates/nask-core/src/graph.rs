@@ -174,6 +174,18 @@ pub struct GraphNode {
     pub links: Vec<Wikilink>,
     /// All standard markdown links (`[label](uri)`) found in the file.
     pub markdown_links: Vec<MarkdownLink>,
+    /// The wikilinks a managed `## Comments` span masks out of the graph's
+    /// edges. A comment body is verbatim content, never a link edge and
+    /// never a rewrite target, so these are not `links` — but the move
+    /// planner's protected-reference account must see them, and reading
+    /// every node again to find them is the cost this retention removes.
+    /// Byte offsets map to the file's original text. Empty when the file
+    /// owns no masked span.
+    pub masked_links: Vec<Wikilink>,
+    /// The standard markdown links a managed `## Comments` span masks out
+    /// of the graph's edges — [`Self::masked_links`] for the markdown
+    /// form.
+    pub masked_markdown_links: Vec<MarkdownLink>,
     /// `related_issues` ids from the frontmatter — the RELATED traversal
     /// edges.
     pub related_issues: Vec<String>,
@@ -805,6 +817,51 @@ impl Graph {
         sources.sort();
         sources.dedup();
         sources
+    }
+
+    /// The nodes whose managed `## Comments` span carries a reference that
+    /// names `path` — the protected-reference account's candidate set.
+    ///
+    /// A managed span is masked out of the graph's edges, so a reference
+    /// inside one never reaches [`Self::inbound_files`]. These nodes are
+    /// the ones a move of `path` must re-check at report emission; each is
+    /// recorded because it carried, when the scan ran, at least one span
+    /// reference that resolved to `path` (the graph's unchanged
+    /// id/stem/path semantics) or named its path in markdown form.
+    /// Path-sorted and deduplicated. A reference added after the scan is
+    /// not here — the account's contract is "discovered at scan, confirmed
+    /// at emission".
+    #[must_use]
+    pub fn protected_candidates(&self, path: &str) -> Vec<String> {
+        let mut candidates: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                let wikilink_hit = node.masked_links.iter().any(|link| {
+                    self.index
+                        .resolve(&self.nodes, &self.archived, &link.target)
+                        .is_some_and(|resolved| resolved == path)
+                });
+                let markdown_hit = node
+                    .masked_markdown_links
+                    .iter()
+                    .any(|link| self.md_link_names_path(&link.uri, &node.path, path));
+                wikilink_hit || markdown_hit
+            })
+            .map(|node| node.path.clone())
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        candidates
+    }
+
+    /// Whether `path` is an issue-tree scan key under this graph's
+    /// configured issues root — the same `/`-separated prefix rule the node
+    /// builder uses. A path outside the tree is not an issue, whatever its
+    /// bytes say.
+    #[must_use]
+    pub fn is_issue_path(&self, path: &str) -> bool {
+        under_root(path, &self.issue_root)
     }
 
     /// Whether a link target resolves to a node in this graph — the same
@@ -1791,7 +1848,10 @@ pub struct RenameReport {
     pub files_unresolved: usize,
     /// The vault-relative paths counted by `files_unresolved`, sorted: the
     /// files the caller must look at. Empty when every covered file
-    /// resolves.
+    /// resolves. Each protected entry was confirmed against the file's
+    /// current bytes at emission ("discovered at scan, confirmed at
+    /// emission"), so a reference that disappeared before the report was
+    /// assembled is not listed.
     pub unresolved: Vec<String>,
     /// Whether every covered inbound file resolves (`files_unresolved ==
     /// 0`).
@@ -1834,12 +1894,21 @@ pub struct RenameReport {
 pub struct RenameCoverage<'a> {
     /// The vault-relative paths the move rewrote.
     pub rewritten: &'a [String],
-    /// The vault-relative paths whose only references sit inside a
-    /// managed `## Comments` span and are therefore never rewritten.
+    /// The vault-relative protected account the transaction carried out:
+    /// every path whose reference to the moved document sits inside a
+    /// managed `## Comments` span. These are candidates — the report
+    /// confirms each once at emission, so one whose reference disappeared
+    /// is not named.
     pub skipped: &'a [String],
     /// Whether any rewrite ran through the managed writer (a nask doc or a
     /// live issue).
     pub managed_write: bool,
+    /// The register view the move's transaction answered from, when the
+    /// caller carried it out. The protected account confirms its candidates
+    /// against this snapshot instead of reading `nask.yaml` again, so one
+    /// command reads the register exactly once. `None` — a caller reporting
+    /// on a move it did not run — makes the account load its own.
+    pub register: Option<&'a crate::target::RegisterSnapshot>,
 }
 
 impl<'a> RenameCoverage<'a> {
@@ -1851,6 +1920,7 @@ impl<'a> RenameCoverage<'a> {
             rewritten,
             skipped: &[],
             managed_write: false,
+            register: None,
         }
     }
 }
@@ -1873,6 +1943,15 @@ impl<'a> RenameCoverage<'a> {
 /// proven. A skipped (protected) path IS counted among the unresolved
 /// files: its reference is verbatim content the move may not rewrite, so
 /// it can be left dangling — reporting it is the point.
+///
+/// The protected account's as-of contract is **discovered at scan,
+/// confirmed at emission**: the plan names the candidates the graph scan
+/// found, and this function re-reads each one exactly once — after every
+/// lock the move held has been released — so a candidate whose reference
+/// disappeared before emission is not named. A reference added after the
+/// scan is not discovered; that bound is deliberate, and it is what keeps
+/// the account's cost proportional to the candidate count instead of the
+/// vault's node count.
 ///
 /// The link check uses a FRESH graph (never the cache — post-mutation
 /// state). Archived nodes' links are frozen records and are never
@@ -2008,17 +2087,38 @@ pub fn rename_report(
             }
         }
     }
-    // The plan's protected class: a reference inside a managed
+    // The plan's protected account: a reference inside a managed
     // `## Comments` span is verbatim content the move may not rewrite, so
-    // the file keeps naming the previous path. It is counted among the
-    // unresolved files — the report must not claim a clean move while a
-    // reference it saw is left dangling. A skipped path that is the moved
-    // document itself is reported at its destination: the file travels,
-    // its verbatim reference does not.
-    for path in coverage.skipped {
-        let path = if *path == from_rel { &to_rel } else { path };
-        if !unresolved.contains(path) {
-            unresolved.push(path.clone());
+    // the file keeps naming the previous path. The candidates are
+    // revalidated ONCE here — after every lock the move held is released —
+    // so a reference removed before emission is not named, and the cost is
+    // bounded by the candidate count rather than the node count. A
+    // candidate that is the moved document itself is reported at its
+    // destination: the file travels, its verbatim reference does not.
+    let confirmed: Vec<String> = match &graph {
+        Some(graph) => crate::doc::confirm_protected_candidates(
+            vault,
+            graph,
+            &from_rel,
+            &to_rel,
+            coverage.skipped,
+            coverage.register,
+        ),
+        None => coverage
+            .skipped
+            .iter()
+            .map(|path| {
+                if *path == from_rel {
+                    to_rel.clone()
+                } else {
+                    path.clone()
+                }
+            })
+            .collect(),
+    };
+    for path in confirmed {
+        if !unresolved.contains(&path) {
+            unresolved.push(path);
         }
     }
     unresolved.sort();
@@ -2242,8 +2342,30 @@ fn graph_node(
     issue_root: &str,
     declared_type: Option<&str>,
 ) -> GraphNode {
-    let masked = mask_managed_comments_span(path, text, docs_root, issue_root);
+    let span = managed_comments_span_range(path, text, docs_root, issue_root);
+    let masked = span.map(|(start, end)| mask_span_content(text, start, end));
     let body = masked.as_deref().unwrap_or(text);
+    // The mask hides the span's references from the edges, and a move's
+    // protected-reference account reads them from here: the extractors run
+    // once more over the original text, and the span range keeps exactly
+    // the references the mask removed. Offsets stay in original-text
+    // coordinates, like every other extracted link's.
+    let (masked_links, masked_markdown_links) = span.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |(start, end)| {
+            let in_span = |link_start: usize, link_end: usize| link_start < end && start < link_end;
+            (
+                extract_wikilinks(text)
+                    .into_iter()
+                    .filter(|link| in_span(link.start, link.end))
+                    .collect(),
+                extract_markdown_links(text)
+                    .into_iter()
+                    .filter(|link| in_span(link.start, link.end))
+                    .collect(),
+            )
+        },
+    );
     // A registered file's identity is its register entry: the entry carries
     // the type, and the file's own frontmatter is not the identity — a
     // stale block (a loader finding) contributes no id, status or traversal
@@ -2261,6 +2383,8 @@ fn graph_node(
         }),
         links: extract_wikilinks(body),
         markdown_links: extract_markdown_links(body),
+        masked_links,
+        masked_markdown_links,
         related_issues: frontmatter_edges(registered, text, "related_issues"),
         supersedes: frontmatter_edges(registered, text, "supersedes"),
         blocked_by: frontmatter_edges(registered, text, "blocked_by"),
@@ -2303,11 +2427,24 @@ pub(crate) fn mask_managed_comments_span(
     docs_root: &str,
     issue_root: &str,
 ) -> Option<String> {
+    let (start, end) = managed_comments_span_range(path, text, docs_root, issue_root)?;
+    Some(mask_span_content(text, start, end))
+}
+
+/// The byte range a managed `## Comments` span occupies in `text`, `None`
+/// when the file owns no managed span or carries none — the range form the
+/// node builder needs to retain the references the mask hides.
+#[must_use]
+fn managed_comments_span_range(
+    path: &str,
+    text: &str,
+    docs_root: &str,
+    issue_root: &str,
+) -> Option<(usize, usize)> {
     if !manages_comments_span(path, text, docs_root, issue_root) {
         return None;
     }
-    let (start, end) = crate::comment::comments_span(text)?;
-    Some(mask_span_content(text, start, end))
+    crate::comment::comments_span(text)
 }
 
 /// Whether a file owns a managed `## Comments` span: it parses as a

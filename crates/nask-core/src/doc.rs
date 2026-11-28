@@ -2597,12 +2597,32 @@ impl RegisteredRelocation {
 /// version check. The caller resolves first, so an ambiguous reference
 /// surfaces as [`crate::target::TargetError::Ambiguous`] rather than being
 /// reported as registered.
+#[cfg(test)]
 pub(crate) fn refuse_registered_relocation(
     vault: &Vault,
     operation: RegisteredRelocation,
     target: &Target,
 ) -> Result<(), DocError> {
-    if !target.protection_context(vault).is_registered() {
+    refuse_registered_relocation_with(
+        vault,
+        &crate::target::RegisterSnapshot::load(vault),
+        operation,
+        target,
+    )
+}
+
+/// [`refuse_registered_relocation`] answered from the command's register
+/// snapshot.
+pub(crate) fn refuse_registered_relocation_with(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    operation: RegisteredRelocation,
+    target: &Target,
+) -> Result<(), DocError> {
+    if !register
+        .context(vault, target.kind(), target.path())
+        .is_registered()
+    {
         return Ok(());
     }
     Err(DocError::RegisteredRelocation(format!(
@@ -3059,12 +3079,25 @@ fn write_doc_text_with_version_lockheld(
     expected_version: Option<&str>,
     text: &str,
 ) -> Result<Doc, DocError> {
+    write_doc_text_with_version_lockheld_with(vault, path, expected_version, text, None)
+}
+
+/// [`write_doc_text_with_version_lockheld`] answered from the command's
+/// register snapshot — the move's landing write takes this form, so the
+/// command's register view is the snapshot it loaded at entry.
+fn write_doc_text_with_version_lockheld_with(
+    vault: &Vault,
+    path: &Path,
+    expected_version: Option<&str>,
+    text: &str,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<Doc, DocError> {
     let current = read_doc(vault, &path.display().to_string())?;
     if let Some(expected_version) = expected_version {
         validate_version(&current, expected_version)?;
     }
     let current_text = current.doc.to_markdown();
-    let updated = prepare_doc_text(vault, &current.path, &current_text, text)?;
+    let updated = prepare_doc_text_with(vault, &current.path, &current_text, text, register)?;
     match crate::edit_batch::write_atomic_checked(
         &updated.path,
         &current_text,
@@ -3187,6 +3220,18 @@ pub(crate) fn prepare_doc_text(
     current_text: &str,
     text: &str,
 ) -> Result<Doc, DocError> {
+    prepare_doc_text_with(vault, path, current_text, text, None)
+}
+
+/// [`prepare_doc_text`] answered from the command's register snapshot: the
+/// same transformation, without a `nask.yaml` read for the register gate.
+fn prepare_doc_text_with(
+    vault: &Vault,
+    path: &Path,
+    current_text: &str,
+    text: &str,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<Doc, DocError> {
     let current = Document::parse(current_text)?;
     let current_doc = Doc {
         path: path.to_path_buf(),
@@ -3198,14 +3243,15 @@ pub(crate) fn prepare_doc_text(
     // refold, heading renumbering, the auto TOC, the auto History entry
     // and the auto fields) must not run. The write is the caller's bytes,
     // and the frontmatter invariant is checked on them.
-    if crate::target::context_for_path(vault, crate::target::TargetKind::ImportedDoc, path)
-        .is_registered()
-    {
-        crate::edit_batch::refuse_register_frontmatter(
-            crate::target::context_for_path(vault, crate::target::TargetKind::ImportedDoc, path),
-            text,
-        )
-        .map_err(DocError::RegisteredWrite)?;
+    let context = match register {
+        Some(register) => register.context(vault, crate::target::TargetKind::ImportedDoc, path),
+        None => {
+            crate::target::context_for_path(vault, crate::target::TargetKind::ImportedDoc, path)
+        }
+    };
+    if context.is_registered() {
+        crate::edit_batch::refuse_register_frontmatter(context, text)
+            .map_err(DocError::RegisteredWrite)?;
         return Ok(Doc {
             path: path.to_path_buf(),
             doc: parsed,
@@ -3408,11 +3454,29 @@ fn write_doc_body_checked_lockheld(
     expected_version: &str,
     body: &str,
 ) -> Result<Doc, DocError> {
+    write_doc_body_checked_lockheld_with(vault, path, expected_version, body, None)
+}
+
+/// [`write_doc_body_checked_lockheld`] answered from the command's
+/// register snapshot — the move's inbound batch takes this form.
+fn write_doc_body_checked_lockheld_with(
+    vault: &Vault,
+    path: &Path,
+    expected_version: &str,
+    body: &str,
+    register: Option<&crate::target::RegisterSnapshot>,
+) -> Result<Doc, DocError> {
     let current = read_doc(vault, &path.display().to_string())?;
     validate_version(&current, expected_version)?;
     let mut parsed = current.doc;
     parsed.body = body.to_string();
-    write_doc_text_with_version_lockheld(vault, path, Some(expected_version), &parsed.to_markdown())
+    write_doc_text_with_version_lockheld_with(
+        vault,
+        path,
+        Some(expected_version),
+        &parsed.to_markdown(),
+        register,
+    )
 }
 
 /// The result of converting one foreign doc into a nask doc.
@@ -4932,6 +4996,11 @@ pub struct CategoryChange {
     /// writer owns. A plan that touches plain Markdown only reports
     /// `false`: those rewrites change link bytes alone.
     pub managed_write: bool,
+    /// The register view this command answered from. The report's
+    /// protected account confirms its candidates against this snapshot, so
+    /// one command reads `nask.yaml` exactly once — never once per node,
+    /// and never a second time at report assembly.
+    pub register: crate::target::RegisterSnapshot,
 }
 
 /// Read the frontmatter `category` of a research-note doc.
@@ -5004,10 +5073,19 @@ pub fn set_doc_category(
     category: &str,
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
+    // One register read for the command: every membership question below —
+    // the refusal, the inbound-span decision, the plan's candidates — is
+    // answered from this snapshot.
+    let register = crate::target::RegisterSnapshot::load(vault);
     // A registered file has no category: its path is its identity, and a
     // category move would relocate it on the strength of a field it does
     // not carry. Refused before the type check and before any write.
-    refuse_registered_relocation(vault, RegisteredRelocation::Category, &doc_target(&doc))?;
+    refuse_registered_relocation_with(
+        vault,
+        &register,
+        RegisteredRelocation::Category,
+        &doc_target(&doc),
+    )?;
     let doc_type = doc.field_str("type").unwrap_or_default();
     if doc_type != "research-note" {
         return Err(DocError::CategoryType(doc_type));
@@ -5052,6 +5130,7 @@ pub fn set_doc_category(
                 rewritten: Vec::new(),
                 skipped: Vec::new(),
                 managed_write: false,
+                register,
             });
         }
         drop(dir_lock);
@@ -5064,6 +5143,7 @@ pub fn set_doc_category(
             rewritten: Vec::new(),
             skipped: Vec::new(),
             managed_write: false,
+            register,
         });
     }
     if target.exists() {
@@ -5080,6 +5160,7 @@ pub fn set_doc_category(
     // inbound link behind it.
     let plan = plan_inbound_rewrites(
         vault,
+        &register,
         &graph_normalize_path(vault, &doc.path),
         &graph_normalize_path(vault, &target),
     )?;
@@ -5123,7 +5204,7 @@ pub fn set_doc_category(
         return Err(DocError::Exists(target));
     }
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites)
+    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
         .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
     // The batch committed: from here on every failure is a partial effect,
     // reported with the phases that completed.
@@ -5193,6 +5274,7 @@ pub fn set_doc_category(
         rewritten,
         skipped,
         managed_write,
+        register,
     })
 }
 
@@ -5300,6 +5382,10 @@ pub fn set_doc_category_checked_with_move_hook_for_test(
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear transaction: validate, plan, lock, batch, land, write"
+)]
 fn set_doc_category_checked_inner(
     vault: &Vault,
     id_or_path: &str,
@@ -5309,10 +5395,19 @@ fn set_doc_category_checked_inner(
     after_move: &dyn Fn(MovePhase, &Path),
 ) -> Result<CategoryChange, DocError> {
     let doc = read_doc(vault, id_or_path)?;
+    // One register read for the command: every membership question below —
+    // the refusal, the inbound-span decision, the plan's candidates — is
+    // answered from this snapshot.
+    let register = crate::target::RegisterSnapshot::load(vault);
     // The register refusal is inadmissibility, not staleness: it answers
     // before the caller's token is even looked at, and before the
     // research-note check the type gate performs.
-    refuse_registered_relocation(vault, RegisteredRelocation::Category, &doc_target(&doc))?;
+    refuse_registered_relocation_with(
+        vault,
+        &register,
+        RegisteredRelocation::Category,
+        &doc_target(&doc),
+    )?;
     validate_version(&doc, expected_version)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
@@ -5359,6 +5454,7 @@ fn set_doc_category_checked_inner(
                 rewritten: Vec::new(),
                 skipped: Vec::new(),
                 managed_write: false,
+                register,
             });
         }
         drop(dir_lock);
@@ -5376,6 +5472,7 @@ fn set_doc_category_checked_inner(
             rewritten: Vec::new(),
             skipped: Vec::new(),
             managed_write: false,
+            register,
         });
     }
     if target.exists() {
@@ -5392,6 +5489,7 @@ fn set_doc_category_checked_inner(
         Some(plan) => plan,
         None => plan_inbound_rewrites(
             vault,
+            &register,
             &graph_normalize_path(vault, &doc.path),
             &graph_normalize_path(vault, &target),
         )?,
@@ -5432,10 +5530,11 @@ fn set_doc_category_checked_inner(
         return Err(DocError::Exists(target));
     }
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites)
+    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
         .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
     let landed = land_category_checked(
         vault,
+        &register,
         &doc.path,
         &target,
         target_parent,
@@ -5451,6 +5550,7 @@ fn set_doc_category_checked_inner(
         rewritten,
         skipped,
         managed_write,
+        register,
     })
 }
 
@@ -5469,8 +5569,13 @@ fn set_doc_category_checked_inner(
 /// the phases before it. The landed document is returned rather than
 /// re-read, so a destination that becomes unreadable after the commit does
 /// not turn a finished move into a failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one landing transaction: source, destination, category, progress, hook"
+)]
 fn land_category_checked(
     vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
     source: &Path,
     target: &Path,
     target_parent: &Path,
@@ -5541,11 +5646,16 @@ fn land_category_checked(
     after_move(MovePhase::Moved, target);
     let mut completed = completed;
     completed.push(MovePhase::Moved);
-    let landed =
-        write_doc_text_with_version_lockheld(vault, target, Some(&source_version), &with_category)
-            .map_err(|cause| {
-                partial_move_error(vault, source, target, inbound, completed.clone(), cause)
-            })?;
+    let landed = write_doc_text_with_version_lockheld_with(
+        vault,
+        target,
+        Some(&source_version),
+        &with_category,
+        Some(register),
+    )
+    .map_err(|cause| {
+        partial_move_error(vault, source, target, inbound, completed.clone(), cause)
+    })?;
     after_move(MovePhase::DestinationWritten, target);
     Ok(landed)
 }
@@ -5652,6 +5762,11 @@ pub struct DocRenameOutcome {
     /// writer owns. A plan that touches plain Markdown only reports
     /// `false`: those rewrites change link bytes alone.
     pub managed_write: bool,
+    /// The register view this command answered from. The report's
+    /// protected account confirms its candidates against this snapshot, so
+    /// one command reads `nask.yaml` exactly once — never once per node,
+    /// and never a second time at report assembly.
+    pub register: crate::target::RegisterSnapshot,
 }
 
 /// [`doc_rename_checked`] plus the plan's covered set, for a caller that
@@ -5742,7 +5857,15 @@ fn doc_rename_checked_inner(
     // naming nothing. Refused against the RESOLVED target (an ambiguous
     // reference has already surfaced as an ambiguity), before the
     // version check: an inadmissible target is never reported stale.
-    refuse_registered_relocation(vault, RegisteredRelocation::Rename, &doc_target(&current))?;
+    // One register read for the command: the refusal, the inbound-span
+    // decisions and the plan's candidates all answer from this snapshot.
+    let register = crate::target::RegisterSnapshot::load(vault);
+    refuse_registered_relocation_with(
+        vault,
+        &register,
+        RegisteredRelocation::Rename,
+        &doc_target(&current),
+    )?;
     if expected_version.is_empty() {
         return Err(DocError::Precondition(
             crate::mutation::PreconditionError::required(id_or_path),
@@ -5804,6 +5927,7 @@ fn doc_rename_checked_inner(
             rewritten: Vec::new(),
             skipped: Vec::new(),
             managed_write: false,
+            register,
         });
     }
     // Exists check (loud, exact-path): a different file at the target
@@ -5819,7 +5943,7 @@ fn doc_rename_checked_inner(
     // one writer formatter, with its fragment and label preserved.
     let old_rel = graph_normalize_path(vault, &current.path);
     let new_rel = graph_normalize_path(vault, &new_path);
-    let plan = plan_inbound_rewrites_with(vault, &old_rel, &new_rel, after_scan)?;
+    let plan = plan_inbound_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
@@ -5863,7 +5987,7 @@ fn doc_rename_checked_inner(
     // failure in the write phase is a partial effect and is reported as
     // one.
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites)
+    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
         .map_err(|error| inbound_batch_error(vault, &current.path, &new_path, planned, error))?;
     // The batch committed: from here on every failure is a partial effect,
     // reported with the phases that completed.
@@ -5935,6 +6059,7 @@ fn doc_rename_checked_inner(
         rewritten,
         skipped,
         managed_write,
+        register,
     })
 }
 
@@ -6038,10 +6163,13 @@ pub struct MovePlan {
     pub classification: Vec<(String, InboundClass)>,
     /// The rewrites: one entry per [`InboundClass::Planned`] path.
     pub rewrites: InboundPlan,
-    /// Live files the graph did not report but whose managed `## Comments`
-    /// span still names the moved document. The move may not rewrite a
-    /// verbatim span, so these are the probe's protected class.
-    pub protected_probe: Vec<String>,
+    /// The protected account's candidates: every file whose reference to
+    /// the moved document the move may not rewrite — the reported inbound
+    /// files classified protected, plus the live nodes whose masked
+    /// `## Comments` span carried a reference to it when the scan ran.
+    /// They are candidates, not a verdict: the report confirms each once at
+    /// emission, so a reference removed before then is not named.
+    pub protected_candidates: Vec<String>,
 }
 
 impl MovePlan {
@@ -6056,24 +6184,13 @@ impl MovePlan {
     }
 
     /// The vault-relative paths the plan leaves as written because a
-    /// reference the move would change sits inside a managed `## Comments`
-    /// span. The move completes; the caller's report names them among the
-    /// unresolved files.
+    /// reference the move may not rewrite sits in a managed `## Comments`
+    /// span — the protected account's candidates, sorted and deduplicated.
+    /// The transaction carries them out; the report confirms each once at
+    /// emission and names the ones still standing.
     #[must_use]
     pub fn skipped(&self) -> Vec<String> {
-        let mut skipped: Vec<String> = self
-            .classification
-            .iter()
-            .filter(|(_, class)| *class == InboundClass::Protected)
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in &self.protected_probe {
-            if !skipped.contains(path) {
-                skipped.push(path.clone());
-            }
-        }
-        skipped.sort();
-        skipped
+        self.protected_candidates.clone()
     }
 
     /// Whether any rewrite runs through the managed writer (a nask doc or
@@ -6225,10 +6342,11 @@ pub(crate) fn verify_planned_rewrites(
 /// classified as planned or as a named exception.
 fn plan_inbound_rewrites(
     vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
     old_rel: &str,
     new_rel: &str,
 ) -> Result<MovePlan, DocError> {
-    plan_inbound_rewrites_with(vault, old_rel, new_rel, &|| {})
+    plan_inbound_rewrites_with(vault, register, old_rel, new_rel, &|| {})
 }
 
 /// [`plan_inbound_rewrites`] with a hook run after the graph scan and
@@ -6236,10 +6354,11 @@ fn plan_inbound_rewrites(
 /// between the two, which is the state a concurrent move produces.
 #[expect(
     clippy::too_many_lines,
-    reason = "one linear plan: scan, classify, rewrite, probe the masked spans"
+    reason = "one linear plan: scan, classify, rewrite, collect the masked-span candidates"
 )]
 fn plan_inbound_rewrites_with(
     vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
     old_rel: &str,
     new_rel: &str,
     after_scan: &dyn Fn(),
@@ -6277,7 +6396,7 @@ fn plan_inbound_rewrites_with(
         // (plain Markdown, or a register entry) owns no managed span, so
         // its user `## Comments` links are graph edges like any other.
         let span = resolved.as_ref().map_or(SpanOwnership::Managed, |target| {
-            inbound_rewrite_span(vault, target)
+            inbound_rewrite_span_with(vault, register, target)
         });
         // A relative destination is emitted from where the rewritten body
         // will live. Every inbound file keeps its path, so its source is
@@ -6370,90 +6489,163 @@ fn plan_inbound_rewrites_with(
         let after = graph.relocated(old_rel, new_rel);
         verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
     }
-    let protected_probe = probe_protected_references(vault, &graph, old_rel, new_rel);
+    // The protected account's candidates come from the scan itself: the
+    // nodes whose masked `## Comments` span carried a reference to the
+    // moved document, plus any reported inbound file classified protected.
+    // Nothing is read here — the report confirms each candidate once at
+    // emission, after the transaction's locks are released.
+    let mut protected_candidates = graph.protected_candidates(old_rel);
+    for (path, class) in &classification {
+        if *class == InboundClass::Protected && !protected_candidates.contains(path) {
+            protected_candidates.push(path.clone());
+        }
+    }
+    protected_candidates.sort();
+    protected_candidates.dedup();
     Ok(MovePlan {
         classification,
         rewrites,
-        protected_probe,
+        protected_candidates,
     })
 }
 
-/// The protected-reference probe: every live node the graph did not report
-/// whose managed `## Comments` span names the moved document in a form the
-/// move would change.
+#[cfg(test)]
+thread_local! {
+    /// Candidate revalidations observed on this thread, for
+    /// [`protected_revalidation_count`].
+    static PROTECTED_REVALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_protected_revalidation() {
+    PROTECTED_REVALIDATIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+const fn record_protected_revalidation() {}
+
+/// The number of protected candidates this thread has revalidated — the
+/// counting seam for tests that pin the account's cost to the candidate
+/// count and its timing to report emission.
+#[cfg(test)]
+pub(crate) fn protected_revalidation_count() -> usize {
+    PROTECTED_REVALIDATIONS.with(std::cell::Cell::get)
+}
+
+/// Revalidate the scan's protected candidates once, at report emission.
 ///
-/// The graph masks a managed comment span, so a reference inside one never
-/// reaches `inbound_files`. The move may not rewrite verbatim comment
-/// content either, so the report must count the file among the unresolved
-/// ones. Files that cannot be resolved or read are skipped: the graph could
-/// not see their links either, and the probe never turns an unrelated
-/// malformed file into a move blocker.
-fn probe_protected_references(
+/// The move's plan never reads a candidate: the account is assembled here,
+/// after the transaction has released every key it held. Each candidate is
+/// inspected exactly once — the pass is bounded by the candidate count, not
+/// by the node count — and a candidate whose reference disappeared (or that
+/// no longer owns a managed span) is not named.
+///
+/// The reference question is the move's own: "would the move change this
+/// reference, and does it sit in a managed `## Comments` span?" The wikilink
+/// half resolves against the pre-move view (`graph.relocated(to_rel,
+/// from_rel)`): the moved document is back at `from_rel`, so a reference
+/// that named it before the move resolves to it again, and the written-form
+/// rule decides preservation exactly as the plan did. The markdown half
+/// reads the current bytes. A renamed document's stem reference therefore
+/// still counts, and a category move's unchanged stem reference is still a
+/// no-op.
+///
+/// The as-of contract, stated in the report doc, is "discovered at scan,
+/// confirmed at emission": a reference added after the scan is not
+/// discovered, and one removed before emission is not named.
+///
+/// `from_rel` and `to_rel` are vault-relative, `/`-separated paths. The
+/// returned paths are in report coordinates: the moved document is named at
+/// its new path.
+pub(crate) fn confirm_protected_candidates(
     vault: &Vault,
     graph: &crate::graph::Graph,
-    old_rel: &str,
-    new_rel: &str,
+    from_rel: &str,
+    to_rel: &str,
+    candidates: &[String],
+    register: Option<&crate::target::RegisterSnapshot>,
 ) -> Vec<String> {
-    let mut protected: Vec<String> = Vec::new();
-    // Every live node, reported or not: a file can carry a rewritten
-    // reference AND a verbatim one inside its managed span, and the
-    // account is per file, non-exclusive — such a file is resolved and
-    // unresolved at once. Skipping the reported set would hide exactly
-    // that case.
-    for node in graph.nodes() {
-        let source_os = vault
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    // The move's own register view when the caller carried it out of the
+    // transaction, so one command reads `nask.yaml` exactly once; a caller
+    // reporting on a move it did not run loads its own, once for the whole
+    // pass whatever the candidate count.
+    let loaded;
+    let register = if let Some(register) = register {
+        register
+    } else {
+        loaded = crate::target::RegisterSnapshot::load(vault);
+        &loaded
+    };
+    // The pre-move view the candidates were discovered against: resolution
+    // and the written-form rule need the moved document at its old path.
+    let pre_move = graph.relocated(to_rel, from_rel);
+    let mut confirmed: Vec<String> = Vec::new();
+    for candidate in candidates {
+        record_protected_revalidation();
+        // The moved document's body travels; every other candidate keeps
+        // its own path. Its current location is where the emission read
+        // looks, its source path is where the body's relative destinations
+        // were written.
+        let (current_rel, source_rel, emit_rel) = if candidate == from_rel {
+            (to_rel, from_rel, to_rel)
+        } else {
+            (candidate.as_str(), candidate.as_str(), candidate.as_str())
+        };
+        let path_os = vault
             .root
-            .join(node.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-        if !source_os.is_file() {
+            .join(current_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !path_os.is_file() {
             continue;
         }
-        let Ok(target) = crate::target::resolve(vault, &source_os.display().to_string()) else {
-            continue;
+        // A register entry and plain Markdown own no managed span: their
+        // `## Comments` content is repository-authored, so a reference in
+        // it is never protected. The snapshot answers the register half
+        // without a second read.
+        let kind = if graph.is_issue_path(current_rel) {
+            crate::target::TargetKind::LiveIssue
+        } else {
+            crate::target::TargetKind::ImportedDoc
         };
-        let span = inbound_rewrite_span(vault, &target);
-        if span == SpanOwnership::Unowned {
+        if !register
+            .context(vault, kind, &path_os)
+            .owns_managed_sections()
+        {
             continue;
         }
         // A live issue's managed `## Comments` span is masked out of the
-        // graph — its comment content is never a graph edge — and the issue
-        // writer replaces the Description body alone, so a comment
-        // reference can never be rewritten. Probing `issue.body` would
-        // therefore never see it; the span is what makes such a reference
-        // protected, so the probe reads the issue's whole file.
-        let body = if target.kind() == crate::target::TargetKind::LiveIssue {
-            match fs::read_to_string(target.path()) {
+        // graph and the issue writer replaces the Description body alone,
+        // so the span is what makes a comment reference protected: the
+        // whole file is the text the question is asked of.
+        let body = if kind == crate::target::TargetKind::LiveIssue {
+            match fs::read_to_string(&path_os) {
                 Ok(text) => text,
                 Err(_) => continue,
             }
         } else {
-            let Ok(inbound) = read_inbound_source(vault, &source_os, Some(&target), span) else {
-                continue;
-            };
-            inbound.body
-        };
-        // The moved document's own body travels to the destination, so its
-        // post-move spelling is emitted from where it will live — the same
-        // rule the plan applies to the self-edge. Every other body keeps
-        // its own path as the emit source.
-        let emit_source = if node.path == old_rel {
-            new_rel
-        } else {
-            node.path.as_str()
+            match read_doc_at(&path_os) {
+                Ok(doc) => doc.doc.body,
+                Err(_) => continue,
+            }
         };
         let probe = rewrite_inbound_links(
             &body,
-            &node.path,
-            emit_source,
-            old_rel,
-            new_rel,
-            graph,
-            span,
+            source_rel,
+            emit_rel,
+            from_rel,
+            to_rel,
+            &pre_move,
+            SpanOwnership::Managed,
         );
         if probe.protected > 0 {
-            protected.push(node.path.clone());
+            confirmed.push(current_rel.to_string());
         }
     }
-    protected
+    confirmed.sort();
+    confirmed.dedup();
+    confirmed
 }
 
 /// One graph-reported inbound source, read through its own kind: the
@@ -6527,8 +6719,19 @@ fn read_inbound_source(
 /// keeps its user `## Comments` links as ordinary content. A register entry
 /// also takes the verbatim writer: the doc writer would fold a managed
 /// tail, append a History entry and rewrite the repository front door.
+#[cfg(test)]
 fn inbound_rewrite_span(vault: &Vault, target: &Target) -> SpanOwnership {
     SpanOwnership::for_context(target.protection_context(vault))
+}
+
+/// [`inbound_rewrite_span`] answered from the command's register snapshot:
+/// the same question, without a register read per target.
+fn inbound_rewrite_span_with(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    target: &Target,
+) -> SpanOwnership {
+    SpanOwnership::for_context(register.context(vault, target.kind(), target.path()))
 }
 
 /// Commit precomputed inbound-link rewrites through the per-file checked
@@ -6575,7 +6778,7 @@ pub(crate) fn apply_inbound_rewrites(
         .collect::<Vec<_>>();
     let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
     let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, rewrites)?;
-    apply_inbound_rewrites_locked(vault, rewrites).map_err(InboundBatchError::into_error)
+    apply_inbound_rewrites_locked(vault, rewrites, None).map_err(InboundBatchError::into_error)
 }
 
 /// How the inbound-rewrite batch failed.
@@ -6616,6 +6819,7 @@ impl InboundBatchError {
 pub(crate) fn apply_inbound_rewrites_locked(
     vault: &Vault,
     rewrites: &InboundPlan,
+    register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<(), InboundBatchError> {
     for (address, version, _body) in rewrites {
         match address {
@@ -6650,7 +6854,8 @@ pub(crate) fn apply_inbound_rewrites_locked(
     for (written, (address, version, body)) in rewrites.iter().enumerate() {
         let outcome = match address {
             InboundRewrite::Doc(path) => {
-                write_doc_body_checked_lockheld(vault, path, version, body).map(|_landed| ())
+                write_doc_body_checked_lockheld_with(vault, path, version, body, register)
+                    .map(|_landed| ())
             }
             InboundRewrite::PlainMarkdown(path) => {
                 write_plain_markdown_checked_lockheld(path, version, body)
@@ -6752,7 +6957,34 @@ pub fn plan_inbound_rewrites_for_test(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<InboundPlan, DocError> {
-    Ok(plan_inbound_rewrites(vault, old_rel, new_rel)?.rewrites)
+    Ok(plan_inbound_rewrites(
+        vault,
+        &crate::target::RegisterSnapshot::load(vault),
+        old_rel,
+        new_rel,
+    )?
+    .rewrites)
+}
+
+/// Test-only seam exposing the emission-time confirmation of a plan's
+/// protected candidates against the vault's current bytes — the account the
+/// report assembles, without a move.
+///
+/// # Errors
+///
+/// [`DocError::Io`] when the graph scan fails.
+#[doc(hidden)]
+pub fn protected_candidates_confirmed_for_test(
+    vault: &Vault,
+    from_rel: &str,
+    to_rel: &str,
+    candidates: &[String],
+) -> Result<Vec<String>, DocError> {
+    let graph = crate::graph::build_vault_graph(vault)
+        .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
+    Ok(confirm_protected_candidates(
+        vault, &graph, from_rel, to_rel, candidates, None,
+    ))
 }
 
 /// Test-only seam exposing the classified move plan — the form the
@@ -6764,7 +6996,12 @@ pub fn move_plan_for_test(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<MovePlan, DocError> {
-    plan_inbound_rewrites(vault, old_rel, new_rel)
+    plan_inbound_rewrites(
+        vault,
+        &crate::target::RegisterSnapshot::load(vault),
+        old_rel,
+        new_rel,
+    )
 }
 
 /// Test-only seam exposing the classified inbound plan: every path the
@@ -6776,7 +7013,13 @@ pub fn inbound_classification_for_test(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<Vec<(String, InboundClass)>, DocError> {
-    Ok(plan_inbound_rewrites(vault, old_rel, new_rel)?.classification)
+    Ok(plan_inbound_rewrites(
+        vault,
+        &crate::target::RegisterSnapshot::load(vault),
+        old_rel,
+        new_rel,
+    )?
+    .classification)
 }
 
 /// Rewrite every wikilink and markdown link in `body` that names
@@ -9041,6 +9284,330 @@ mod tokenless_category_recompute_tests {
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod protected_account_tests {
+    //! The protected-reference account: one register read per command, the
+    //! scan's candidates carried out of the transaction, and one
+    //! revalidation at report emission — outside the move's directory key.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    use super::control_fixtures::{plain_doc_text, research_note_text};
+    use super::{
+        MovePhase, read_doc, set_doc_category_checked,
+        set_doc_category_checked_with_move_hook_for_test,
+    };
+    use crate::graph::{RenameCoverage, rename_report, vault_relative_path};
+    use crate::vault::Vault;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A vault whose only reference to the moved note sits inside a managed
+    /// `## Comments` span, path-spelled so a category move would change it.
+    /// `noise` further documents carry no reference at all: they are the
+    /// nodes the account must NOT walk.
+    fn account_vault(name: &str, noise: usize) -> (Vault, PathBuf, PathBuf) {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-protected-account-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK").unwrap();
+        fs::create_dir_all(vault.docs_dir().join("research/cat-src")).unwrap();
+        let target = vault.docs_dir().join("research/cat-src/account-target.md");
+        fs::write(
+            &target,
+            research_note_text("NASK-pa0001", "Account Target", "cat-src", "body"),
+        )
+        .unwrap();
+        let linker = vault.docs_dir().join("span-linker.md");
+        let section = crate::comment::comment_add(
+            "",
+            "See [[docs/research/cat-src/account-target]] for details.",
+            "Alice <alice@example.com>",
+            "2026-10-12T20:13:32Z",
+            None,
+        )
+        .unwrap()
+        .text;
+        fs::write(
+            &linker,
+            format!(
+                "---\nid: NASK-pa0002\ntype: doc\ntitle: Span Linker\n\
+                 created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+                 # Span Linker\n\n{section}"
+            ),
+        )
+        .unwrap();
+        for index in 0..noise {
+            fs::write(
+                vault.docs_dir().join(format!("noise-{index}.md")),
+                plain_doc_text(
+                    &format!("NASK-pa1{index:03}"),
+                    &format!("Noise {index}"),
+                    None,
+                ),
+            )
+            .unwrap();
+        }
+        (vault, target, linker)
+    }
+
+    /// One register read per command, whatever the node count: the
+    /// snapshot is loaded at the transaction's entry and every per-node
+    /// membership question is answered from it, then the report's account
+    /// confirms its candidates against that same snapshot. Ten times the
+    /// corpus, the same count.
+    #[test]
+    fn a_move_reads_the_register_once_whatever_the_corpus_size() {
+        let mut command_reads = Vec::new();
+        for (name, noise) in [("small", 2usize), ("large", 20)] {
+            let (vault, target, _linker) = account_vault(name, noise);
+            let old_rel = vault_relative_path(&vault, &target);
+            let new_rel = old_rel.replace("/cat-src/", "/cat-tgt/");
+            let plan = super::move_plan_for_test(&vault, &old_rel, &new_rel).unwrap();
+            assert_eq!(
+                plan.protected_candidates,
+                vec!["docs/span-linker.md".to_string()],
+                "the scan names the candidate without reading it"
+            );
+
+            let pre_text = fs::read_to_string(&target).unwrap();
+            let token = read_doc(&vault, &target.display().to_string())
+                .unwrap()
+                .version();
+            let register = crate::target::register_read_count();
+            let change =
+                set_doc_category_checked(&vault, &target.display().to_string(), &token, "cat-tgt")
+                    .unwrap();
+            let report = rename_report(
+                &vault,
+                &change.from,
+                &change.to,
+                RenameCoverage {
+                    rewritten: &change.rewritten,
+                    skipped: &change.skipped,
+                    managed_write: change.managed_write,
+                    register: Some(&change.register),
+                },
+                &pre_text,
+            );
+            assert_eq!(
+                report.unresolved,
+                vec!["docs/span-linker.md".to_string()],
+                "the standing candidate is named"
+            );
+            command_reads.push(crate::target::register_read_count() - register);
+            fs::remove_dir_all(&vault.root).ok();
+        }
+        assert_eq!(
+            command_reads,
+            vec![1, 1],
+            "one register read per command, ten times the corpus: {command_reads:?}"
+        );
+    }
+
+    /// The rename arm reads the register once too, through a different
+    /// path: a body rewrite (the inbound batch's checked write) and a
+    /// comment-span candidate, both answered from the transaction's one
+    /// snapshot.
+    #[test]
+    fn a_rename_reads_the_register_once_across_its_inbound_write() {
+        let (vault, target, linker) = account_vault("rename-one-read", 6);
+        // A body reference, so the move's inbound batch writes a file.
+        fs::write(
+            vault.docs_dir().join("body-linker.md"),
+            plain_doc_text(
+                "NASK-pa9001",
+                "Body Linker",
+                Some("[[docs/research/cat-src/account-target]]"),
+            ),
+        )
+        .unwrap();
+        let pre_text = fs::read_to_string(&target).unwrap();
+        let token = read_doc(&vault, &target.display().to_string())
+            .unwrap()
+            .version();
+        let candidate = vault_relative_path(&vault, &linker);
+        let register = crate::target::register_read_count();
+        let outcome = super::doc_rename_checked_reporting(
+            &vault,
+            &target.display().to_string(),
+            "account-target2",
+            &token,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.rewritten,
+            vec!["docs/body-linker.md".to_string()],
+            "the body reference is rewritten through the checked batch"
+        );
+        assert_eq!(
+            outcome.skipped,
+            vec![candidate.clone()],
+            "the span reference is carried as a candidate"
+        );
+        let report = rename_report(
+            &vault,
+            &target,
+            &outcome.path,
+            RenameCoverage {
+                rewritten: &outcome.rewritten,
+                skipped: &outcome.skipped,
+                managed_write: outcome.managed_write,
+                register: Some(&outcome.register),
+            },
+            &pre_text,
+        );
+        assert_eq!(
+            crate::target::register_read_count() - register,
+            1,
+            "one register read for the whole rename command"
+        );
+        assert_eq!(
+            report.unresolved,
+            vec![candidate],
+            "the standing candidate is named"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The account is assembled at report emission, after the transaction
+    /// has released its directory key: the pause hook — which runs while the
+    /// key is held — sees no revalidation, and the report performs exactly
+    /// one, bounded by the candidate count rather than the node count.
+    #[test]
+    fn the_account_runs_outside_the_moves_directory_key() {
+        let (vault, target, linker) = account_vault("pause", 24);
+        let pre_text = fs::read_to_string(&target).unwrap();
+        let token = read_doc(&vault, &target.display().to_string())
+            .unwrap()
+            .version();
+        let candidate = vault_relative_path(&vault, &linker);
+        let before = super::protected_revalidation_count();
+        let pauses = Cell::new(0usize);
+        let change = set_doc_category_checked_with_move_hook_for_test(
+            &vault,
+            &target.display().to_string(),
+            &token,
+            "cat-tgt",
+            &|phase, _path| {
+                pauses.set(pauses.get() + 1);
+                assert!(
+                    matches!(phase, MovePhase::Moved | MovePhase::DestinationWritten),
+                    "the hook observes a commit point: {phase:?}"
+                );
+                assert_eq!(
+                    super::protected_revalidation_count() - before,
+                    0,
+                    "no account work under the directory key ({phase:?})"
+                );
+            },
+        )
+        .unwrap();
+        assert!(pauses.get() > 0, "the hook ran under the held key");
+        assert_eq!(
+            change.skipped,
+            vec![candidate.clone()],
+            "the transaction carries the scan's candidate out"
+        );
+        assert_eq!(
+            super::protected_revalidation_count() - before,
+            0,
+            "the transaction performs no account work"
+        );
+
+        let register = crate::target::register_read_count();
+        let report = rename_report(
+            &vault,
+            &target,
+            &change.to,
+            RenameCoverage {
+                rewritten: &change.rewritten,
+                skipped: &change.skipped,
+                managed_write: change.managed_write,
+                register: Some(&change.register),
+            },
+            &pre_text,
+        );
+        assert_eq!(
+            crate::target::register_read_count() - register,
+            0,
+            "the account reuses the command's snapshot: no second register read"
+        );
+        assert_eq!(
+            super::protected_revalidation_count() - before,
+            1,
+            "one emission-time revalidation, bounded by the candidate count"
+        );
+        assert_eq!(
+            report.unresolved,
+            vec![candidate],
+            "the standing candidate is named"
+        );
+        assert!(
+            !report.all_resolved,
+            "a protected reference fails the check"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The emission revalidation is authoritative: a candidate whose
+    /// reference disappeared between the scan and the report is not named.
+    #[test]
+    fn a_candidate_whose_reference_disappears_before_emission_is_not_named() {
+        let (vault, target, linker) = account_vault("vanish", 2);
+        let pre_text = fs::read_to_string(&target).unwrap();
+        let token = read_doc(&vault, &target.display().to_string())
+            .unwrap()
+            .version();
+        let candidate = vault_relative_path(&vault, &linker);
+        let linker_text = fs::read_to_string(&linker).unwrap();
+        let change = set_doc_category_checked_with_move_hook_for_test(
+            &vault,
+            &target.display().to_string(),
+            &token,
+            "cat-tgt",
+            &|_phase, _path| {
+                // The pause window: the reference is gone before emission.
+                let without = linker_text.replace(
+                    "See [[docs/research/cat-src/account-target]] for details.",
+                    "The reference is gone.",
+                );
+                assert_ne!(without, linker_text, "the fixture carries the reference");
+                fs::write(&linker, without).unwrap();
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            change.skipped,
+            vec![candidate],
+            "the scan still names the candidate it saw"
+        );
+        let report = rename_report(
+            &vault,
+            &target,
+            &change.to,
+            RenameCoverage {
+                rewritten: &change.rewritten,
+                skipped: &change.skipped,
+                managed_write: change.managed_write,
+                register: None,
+            },
+            &pre_text,
+        );
+        assert_eq!(
+            report.unresolved,
+            Vec::<String>::new(),
+            "a reference that disappeared before emission is not named"
+        );
+        assert!(report.all_resolved, "the confirmed account is clean");
+        fs::remove_dir_all(&vault.root).ok();
     }
 }
 

@@ -4162,6 +4162,7 @@ fn span_target_report(vault: &Vault) -> nask_core::graph::RenameReport {
             rewritten: &outcome.rewritten,
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
+            register: None,
         },
         &pre_text,
     )
@@ -4765,6 +4766,7 @@ fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
             rewritten: &outcome.rewritten,
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
+            register: None,
         },
         &pre_text,
     );
@@ -4842,6 +4844,7 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
             rewritten: &outcome.rewritten,
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
+            register: None,
         },
         &pre_text,
     );
@@ -5670,8 +5673,22 @@ fn the_written_form_rule_moves_only_the_no_op_reference_out_of_the_protected_cla
     );
     assert_eq!(
         category.skipped(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "the scan names every span-referencing candidate, unread"
+    );
+    assert_eq!(
+        doc::protected_candidates_confirmed_for_test(
+            &vault,
+            "docs/research/tooling/span-target.md",
+            "docs/research/projects/span-target.md",
+            &category.skipped(),
+        )
+        .unwrap(),
         vec!["docs/path-linker.md".to_string()],
-        "the path-spelled span reference is the only protected one"
+        "the path-spelled span reference is the only protected one at emission"
     );
 
     let rename = doc::move_plan_for_test(
@@ -5687,6 +5704,20 @@ fn the_written_form_rule_moves_only_the_no_op_reference_out_of_the_protected_cla
     );
     assert_eq!(
         rename.skipped(),
+        vec![
+            "docs/path-linker.md".to_string(),
+            "docs/stem-linker.md".to_string()
+        ],
+        "the scan names the same candidates"
+    );
+    assert_eq!(
+        doc::protected_candidates_confirmed_for_test(
+            &vault,
+            "docs/research/tooling/span-target.md",
+            "docs/research/tooling/span-target2.md",
+            &rename.skipped(),
+        )
+        .unwrap(),
         vec![
             "docs/path-linker.md".to_string(),
             "docs/stem-linker.md".to_string()

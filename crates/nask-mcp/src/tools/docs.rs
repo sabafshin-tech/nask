@@ -636,6 +636,7 @@ impl NaskServer {
                 rewritten: &outcome.rewritten,
                 skipped: &outcome.skipped,
                 managed_write: outcome.managed_write,
+                register: Some(&outcome.register),
             },
             &pre_text,
         );

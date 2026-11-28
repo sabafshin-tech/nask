@@ -3404,6 +3404,7 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
             rewritten: &inbound,
             skipped: &[],
             managed_write: true,
+            register: None,
         },
         &anchor.doc.to_markdown(),
     );
@@ -3722,6 +3723,7 @@ fn rename_report_flags_a_self_referencing_documents_body_revision() {
             rewritten: &["docs/self-anchor.md".to_string()],
             skipped: &[],
             managed_write: true,
+            register: None,
         },
         &pre_text,
     );
@@ -3800,6 +3802,7 @@ fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
             rewritten: &["docs/self-runbook.md".to_string()],
             skipped: &[],
             managed_write: true,
+            register: None,
         },
         &pre_text,
     );
@@ -3862,6 +3865,7 @@ fn rename_report_counts_inbound_files_not_references() {
             rewritten: &inbound,
             skipped: &[],
             managed_write: true,
+            register: None,
         },
         &pre_text,
     );
@@ -3893,6 +3897,14 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
         None::<&str>,
     )
     .unwrap();
+    // The candidate is real: its only reference to the anchor sits inside
+    // its managed `## Comments` span, so the rename may not rewrite it.
+    let linker = managed_doc_with_comment(
+        &vault,
+        "Span Only Linker",
+        "# Span Only Linker\n",
+        "See [[anchor]] for details.",
+    );
     let old_path = anchor.path.clone();
     let pre_text = anchor.doc.to_markdown();
     let new_path = doc::doc_rename_checked(
@@ -3902,7 +3914,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
         &file_version(&old_path),
     )
     .expect("rename must succeed");
-    let skipped = vec!["docs/span-only-linker.md".to_string()];
+    let skipped = vec![linker];
     let report = nask_core::graph::rename_report(
         &vault,
         &old_path,
@@ -3911,6 +3923,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
             rewritten: &[],
             skipped: &skipped,
             managed_write: false,
+            register: None,
         },
         &pre_text,
     );
@@ -5946,4 +5959,102 @@ fn inbound_files_includes_a_live_self_edge() {
         "a document nobody references has an empty inbound set: {:?}",
         graph.inbound_files("docs/other.md")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Masked-span references: the scan's protected-candidate source
+// ---------------------------------------------------------------------------
+
+/// A managed `## Comments` span is masked out of the graph's edges, but its
+/// references are not thrown away: the node retains them, so a move can
+/// narrow its protected account to the files that actually carry one
+/// instead of reading every node.
+#[test]
+fn the_masked_span_references_are_retained_on_the_node() {
+    let dir = temp_dir("span-masked-retained");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let alpha = managed_doc_with_comment(
+        &vault,
+        "Alpha Doc",
+        "# Alpha Doc\n\nA body link to [[ghost-doc]].\n",
+        "See [[beta-doc]], [beta](docs/beta-doc.md) and [[ghost-doc]].",
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    let node = graph
+        .nodes()
+        .iter()
+        .find(|node| node.path == alpha)
+        .expect("alpha node present");
+    assert_eq!(
+        node.links
+            .iter()
+            .map(|link| link.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ghost-doc"],
+        "the graph still extracts the body link alone"
+    );
+    assert_eq!(
+        node.masked_links
+            .iter()
+            .map(|link| link.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["beta-doc", "ghost-doc"],
+        "the span's wikilinks are retained, in document order"
+    );
+    assert_eq!(
+        node.masked_markdown_links
+            .iter()
+            .map(|link| link.uri.as_str())
+            .collect::<Vec<_>>(),
+        vec!["docs/beta-doc.md"],
+        "the span's markdown links are retained too"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The scan aggregates the candidates: the graph names exactly the nodes
+/// whose managed span carries a reference that names the queried path, and
+/// nothing else.
+#[test]
+fn the_graph_aggregates_the_protected_candidates() {
+    let dir = temp_dir("span-masked-candidates");
+    let vault = Vault::init(&dir, "TEST").unwrap();
+    let beta = managed_doc_with_comment(&vault, "Beta Doc", "# Beta Doc\n", "no links here");
+    let stem_linker =
+        managed_doc_with_comment(&vault, "Stem Linker", "# Stem\n", "See [[beta-doc]].");
+    let path_linker =
+        managed_doc_with_comment(&vault, "Path Linker", "# Path\n", "See [[docs/beta-doc]].");
+    // A body reference reaches the graph's own inbound set; it is not a
+    // masked candidate.
+    let body_linker = managed_doc_with_comment(
+        &vault,
+        "Body Linker",
+        "# Body\n\nSee [[beta-doc]].\n",
+        "no links here",
+    );
+    // A span that names something else is not this move's candidate.
+    managed_doc_with_comment(
+        &vault,
+        "Other Linker",
+        "# Other\n",
+        "See [[somebody-else]].",
+    );
+
+    let graph = build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.protected_candidates(&beta),
+        vec![path_linker, stem_linker],
+        "the candidates are the span-referencing nodes, path-sorted"
+    );
+    assert!(
+        !graph.protected_candidates(&beta).contains(&body_linker),
+        "a body-only reference is not a masked candidate"
+    );
+    assert!(
+        graph.protected_candidates("docs/absent.md").is_empty(),
+        "a path nobody names has no candidates"
+    );
+    fs::remove_dir_all(&dir).ok();
 }

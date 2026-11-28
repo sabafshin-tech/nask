@@ -2960,6 +2960,7 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
             rewritten: &outcome.rewritten,
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
+            register: Some(&outcome.register),
         },
         &pre_text,
     );

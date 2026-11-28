@@ -211,16 +211,92 @@ pub fn context_for_path(vault: &Vault, kind: TargetKind, path: &Path) -> Protect
 ///
 /// The path may be absolute or vault-relative; both spellings name the
 /// same key. A configuration that cannot be read declares nothing.
+///
+/// A caller that asks this question for many paths — a move's per-node
+/// account — takes [`RegisterSnapshot`] instead and asks it once per
+/// command.
 #[must_use]
 pub fn register_membership(vault: &Vault, path: &Path) -> RegisterMembership {
-    let text = crate::config::read_text(vault).unwrap_or_default();
-    let register = crate::config::managed_paths_register(&text);
-    if register.is_empty() {
-        return RegisterMembership::Unregistered;
+    RegisterSnapshot::load(vault).membership(vault, path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Register reads observed on this thread, for [`register_read_count`].
+    static REGISTER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_register_read() {
+    REGISTER_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+#[cfg(not(test))]
+const fn record_register_read() {}
+
+/// The number of `nask.yaml` register reads this thread has performed —
+/// the counting seam for tests that pin how often a command consults the
+/// register.
+///
+/// Both accessors count: the one-shot [`register_membership`] and the
+/// snapshot a corpus operation takes ([`RegisterSnapshot::load`]). A
+/// command that reads the register once therefore reports exactly one,
+/// whatever its node count.
+#[cfg(test)]
+pub(crate) fn register_read_count() -> usize {
+    REGISTER_READS.with(std::cell::Cell::get)
+}
+
+/// The vault's `managed_paths:` register, read and parsed once for one
+/// command.
+///
+/// A command that asks register membership for many paths — the move
+/// planner asks once per graph node and once per candidate at report
+/// emission — takes this snapshot instead of re-reading and re-parsing
+/// `nask.yaml` for every question. It is deliberately not a process-wide
+/// cache: a new command loads its own snapshot, so a configuration edited
+/// between commands is never answered from stale state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegisterSnapshot {
+    register: crate::config::ManagedPaths,
+}
+
+impl RegisterSnapshot {
+    /// Read the vault's register once.
+    #[must_use]
+    pub fn load(vault: &Vault) -> Self {
+        record_register_read();
+        let text = crate::config::read_text(vault).unwrap_or_default();
+        Self {
+            register: crate::config::managed_paths_register(&text),
+        }
     }
-    match register_key(vault, path) {
-        Some(key) if register.get(&key).is_some() => RegisterMembership::Registered,
-        _ => RegisterMembership::Unregistered,
+
+    /// Whether the snapshot's register declares `path`. The path may be
+    /// absolute or vault-relative; both spellings name the same key.
+    #[must_use]
+    pub fn membership(&self, vault: &Vault, path: &Path) -> RegisterMembership {
+        if self.register.is_empty() {
+            return RegisterMembership::Unregistered;
+        }
+        match register_key(vault, path) {
+            Some(key) if self.register.get(&key).is_some() => RegisterMembership::Registered,
+            _ => RegisterMembership::Unregistered,
+        }
+    }
+
+    /// The protection context of a file the command holds by kind and
+    /// path, answered from this snapshot — the batch form of
+    /// [`context_for_path`].
+    #[must_use]
+    pub fn context(&self, vault: &Vault, kind: TargetKind, path: &Path) -> ProtectionContext {
+        ProtectionContext::new(kind, self.membership(vault, path))
+    }
+
+    /// The declared entries, in register order.
+    #[must_use]
+    pub fn entries(&self) -> &[crate::config::ManagedPathEntry] {
+        self.register.entries()
     }
 }
 
