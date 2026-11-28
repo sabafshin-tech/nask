@@ -11314,3 +11314,50 @@ fn a_failed_final_write_retries_in_place_without_a_second_history_entry() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+#[test]
+fn a_plain_markdown_moved_body_reanchors_through_the_verbatim_writer() {
+    // A file the vault does not manage owns no managed section, so its
+    // body is re-anchored through the verbatim writer: only the URI bytes
+    // change, and the move injects no frontmatter and no History entry —
+    // not even on the return trip.
+    let vault = init_vault("reanchor-plain-body");
+    fs::create_dir_all(vault.docs_dir().join("sub")).unwrap();
+    fs::write(vault.docs_dir().join("sub/neighbour.md"), "# Neighbour\n").unwrap();
+    let plain = vault.docs_dir().join("sub/note.md");
+    fs::write(&plain, "# Note\n\nSee [neighbour](neighbour.md).\n").unwrap();
+
+    let moved = doc::doc_rename_checked(
+        &vault,
+        "docs/sub/note.md",
+        "note-copy",
+        &file_version(&plain),
+    )
+    .expect("a plain docs file renames");
+    let text = fs::read_to_string(&moved).unwrap();
+    assert_eq!(
+        text, "# Note\n\nSee [neighbour](./sub/neighbour.md).\n",
+        "only the URI bytes change through the verbatim writer"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/note-copy.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/note-copy.md")
+    );
+
+    let back = doc::doc_rename_checked(&vault, "docs/note-copy.md", "note", &file_version(&moved))
+        .expect("the return trip renames back");
+    let round_trip = fs::read_to_string(&back).unwrap();
+    assert_eq!(
+        round_trip, "# Note\n\nSee [neighbour](./sub/neighbour.md).\n",
+        "the return trip injects no managed block and keeps the resolving form"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/sub/note.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/sub/note.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
