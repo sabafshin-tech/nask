@@ -132,8 +132,8 @@ only door: `edit` carries no comment-write element ops.
 
 ## Rename a file stem
 
-`doc_rename` moves a doc to a new file stem under `docs/` and rewrites
-every inbound wikilink and markdown link in the vault. The caller's
+`doc_rename` moves a doc to a new file stem under `docs/` and updates
+every inbound wikilink and markdown link it can relocate. The caller's
 version is validated before any change, and each inbound file is
 version-checked independently: a stale inbound-link file blocks the
 rename with no inbound file written, and the doc stays at its original
@@ -161,12 +161,11 @@ leaves the document at its previous path with its references already
 pointing at the new one; re-running the same rename completes it. A move
 that fails after its first write reports that state as a partial move —
 both paths, the phases that completed, and the version token to retry
-with — and never as a rejection that claims nothing was written. One
-class of reference is never rewritten: content inside a managed
-`## Comments` span is verbatim, so a reference there survives the move
-even when it names the old stem. The report finds such a reference even
-when the graph masks the span, counts the file among the unresolved ones,
-and the rename exits non-zero rather than claiming a clean move.
+with — and never as a rejection that claims nothing was written. A
+reference inside a managed `## Comments` span is never rewritten. If the
+move would have changed it — a rename, or a path-spelled reference in a
+category move — it is left as written and the report names the file. A
+reference the move leaves valid is not reported.
 
 ## Delete and restore
 

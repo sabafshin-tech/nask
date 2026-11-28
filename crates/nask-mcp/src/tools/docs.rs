@@ -577,10 +577,10 @@ impl NaskServer {
         Ok(Json(DocImportResult { files }))
     }
 
-    /// Rename a doc to a new stem under `docs/` and rewrite every inbound
-    /// `wikilink/markdown_link` that names it.
+    /// Rename a doc to a new stem under `docs/` and update the inbound
+    /// `wikilink/markdown_link` references the move can relocate.
     #[tool(
-        description = "Rename a doc's file stem and rewrite the inbound links that name it; version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        description = "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,

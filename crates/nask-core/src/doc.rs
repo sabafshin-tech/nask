@@ -430,6 +430,15 @@ impl PartialMove {
         !self.completed.is_empty() || self.inbound.written > 0
     }
 
+    /// The failure cause rendered exactly once, for a surface that prints
+    /// it on its own line: a wrapped I/O failure never repeats its
+    /// `io error:` prefix (`io error: io error:` is the defect this
+    /// avoids).
+    #[must_use]
+    pub fn cause_text(&self) -> String {
+        cause_text(&self.cause)
+    }
+
     /// One self-contained statement of the partial effect, naming both
     /// paths, the inbound progress, every completed phase, the retry token,
     /// and the cause. The cause is rendered once (a wrapped I/O error never
@@ -457,7 +466,7 @@ impl PartialMove {
             self.to.display(),
             self.inbound.written,
             self.inbound.planned,
-            cause_text(&self.cause),
+            self.cause_text(),
         )
     }
 
@@ -472,7 +481,7 @@ impl PartialMove {
             inbound: self.inbound,
             completed: self.completed.clone(),
             version: self.version.clone(),
-            error: cause_text(&self.cause),
+            error: self.cause_text(),
         }
     }
 }
@@ -8357,8 +8366,39 @@ mod tests {
     )]
 
     use super::{
-        RegisteredRelocation, inbound_rewrite_span, refuse_registered_relocation, trashed_base_stem,
+        DocError, RegisteredRelocation, cause_text, inbound_rewrite_span,
+        refuse_registered_relocation, trashed_base_stem,
     };
+
+    /// The partial-move cause is rendered once whatever shape it has: a
+    /// bare I/O failure loses the enum's own decoration, and a cause that
+    /// already reads as an I/O failure keeps exactly one prefix. The
+    /// CLI's `error:` line and the MCP payload both print this text.
+    #[test]
+    fn a_partial_move_cause_is_rendered_exactly_once() {
+        let wrapped = DocError::Io(std::io::Error::other(
+            DocError::Io(std::io::Error::from_raw_os_error(13)).to_string(),
+        ));
+        assert_eq!(
+            cause_text(&wrapped).matches("io error:").count(),
+            1,
+            "a wrapped I/O cause keeps one prefix: {}",
+            cause_text(&wrapped)
+        );
+        let bare = DocError::Io(std::io::Error::from_raw_os_error(13));
+        assert_eq!(
+            cause_text(&bare).matches("io error:").count(),
+            0,
+            "a bare I/O cause carries no decoration: {}",
+            cause_text(&bare)
+        );
+        let other = DocError::NotFound("docs/gone.md".to_string());
+        assert_eq!(
+            cause_text(&other),
+            other.to_string(),
+            "a non-I/O cause renders as the error's own text"
+        );
+    }
 
     /// The shared relocation predicate is membership-keyed, not kind-keyed:
     /// every operation that would compute a destination for a registered

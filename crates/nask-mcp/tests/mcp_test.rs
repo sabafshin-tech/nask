@@ -3856,6 +3856,127 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
 }
 
 #[tokio::test]
+async fn a_partial_move_payload_renders_a_wrapped_io_cause_with_one_prefix() -> anyhow::Result<()> {
+    // The batch's issue-keyed write is the failure: its directory is
+    // read-only, so the cause is already rendered as `io error: ...` and a
+    // second decoration would read `io error: io error:`. The payload
+    // carries the cause once.
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("rename-partial-io-prefix"), "TEST")?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Anchor",
+        Some("# Anchor\n\nbody\n"),
+        None::<&str>,
+    )?;
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Doc Linker",
+        Some("# Doc Linker\n\n[[anchor]]\n"),
+        None::<&str>,
+    )?;
+    let issue = nask_core::issue::create_issue(&vault, "Issue linker", Some("See [[anchor]]"))?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "anchor").await?;
+    let issue_dirs = issue_directories(&vault.root.join("issues"));
+    assert!(
+        !issue_dirs.is_empty(),
+        "the issues tree carries directories"
+    );
+    for (path, _) in &issue_dirs {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(path, permissions)?;
+    }
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor",
+                "new_stem": "anchor-new",
+                "expect_version": version
+            }))),
+        )
+        .await;
+    for (path, mode) in &issue_dirs {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(*mode);
+        fs::set_permissions(path, permissions)?;
+    }
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let payload = renamed
+        .structured_content
+        .clone()
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    let error = payload["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the payload carries the cause: {payload}"));
+    assert_eq!(
+        error.matches("io error:").count(),
+        1,
+        "the cause is rendered once: {error}"
+    );
+    let text = first_text(&renamed);
+    assert_eq!(
+        text.matches("io error:").count(),
+        1,
+        "the result text renders the cause once: {text}"
+    );
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.docs_dir().join("anchor.md").is_file(),
+        "the document never moved"
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vault, &issue.id)?.is_file(),
+        "the issue the batch refused to write is still on disk"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// Every directory under `root`, deepest last, as `(path, old mode)`.
+fn issue_directories(root: &std::path::Path) -> Vec<(std::path::PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(root: &std::path::Path, out: &mut Vec<(std::path::PathBuf, u32)>) {
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("issues entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                out.push((
+                    path.clone(),
+                    fs::metadata(&path)
+                        .expect("dir metadata")
+                        .permissions()
+                        .mode(),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
+}
+
+#[tokio::test]
 async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be_created()
 -> anyhow::Result<()> {
     // The delegated category move rewrites the inbound files before it

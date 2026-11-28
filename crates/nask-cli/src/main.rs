@@ -3030,7 +3030,7 @@ fn print_partial_move(partial: &doc::PartialMove) {
         Some(version) => println!("version: {version}"),
         None => println!("version: unreadable"),
     }
-    println!("error: {}", partial.cause);
+    println!("error: {}", partial.cause_text());
 }
 
 /// `doc category`: get or set the research-note category. `set` moves

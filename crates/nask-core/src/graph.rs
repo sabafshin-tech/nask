@@ -1856,11 +1856,17 @@ pub struct RenameReport {
     /// Whether every covered inbound file resolves (`files_unresolved ==
     /// 0`).
     pub all_resolved: bool,
-    /// Whether the move wrote through the managed writer — a nask doc or a
-    /// live issue, whose auto-managed frontmatter fields and History the
-    /// writer owns. A plan that touches plain Markdown only reports
-    /// `false`: those rewrites change link bytes alone. Managed
-    /// `## Comments` spans are never edited either way.
+    /// Whether a managed writer ran for at least one file the move
+    /// rewrote — a nask doc or a live issue, whose auto-managed frontmatter
+    /// fields and History that writer owns.
+    ///
+    /// The name records the field's history and is narrower than it reads:
+    /// it does **not** say that protected content was touched. A reference
+    /// inside a managed `## Comments` span is never rewritten, so no value
+    /// of this flag describes a comment body as edited. `true` means a
+    /// rewrite went through the managed writer; `false` means every
+    /// rewrite changed link bytes in plain Markdown alone. The wire name
+    /// is unchanged.
     pub protected_touched: bool,
     /// Whether the renamed document's body gained a `## History` entry,
     /// counted on the file before and after the transaction: the writer's

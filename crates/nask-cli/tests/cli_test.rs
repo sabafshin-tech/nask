@@ -20534,6 +20534,129 @@ fn doc_rename_reports_a_partial_move_when_the_landing_fails_after_the_rewrites()
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Every directory under `issues/`, deepest last, as `(path, old mode)`.
+fn issue_directories(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(root: &std::path::Path, out: &mut Vec<(std::path::PathBuf, u32)>) {
+        for entry in fs::read_dir(root).expect("issues directory reads") {
+            let path = entry.expect("issues entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                out.push((
+                    path.clone(),
+                    fs::metadata(&path)
+                        .expect("dir metadata")
+                        .permissions()
+                        .mode(),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&dir.join("issues"), &mut out);
+    out
+}
+
+#[test]
+fn a_partial_move_renders_a_wrapped_io_cause_with_one_prefix() {
+    // The batch's issue-keyed write is the failure: its directory is
+    // read-only, so the checked write reports an I/O cause that is itself
+    // already rendered as `io error: ...`. The CLI must print that cause
+    // ONCE — `io error: io error:` is the defect this pins.
+    let dir = temp_dir("doc-rename-cli-partial-io-prefix");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Doc Linker", "# Doc Linker\n\n[[anchor]]\n");
+    let issue = nask()
+        .current_dir(&dir)
+        .args([
+            "issue",
+            "create",
+            "--title",
+            "Issue linker",
+            "--body-file",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("no stdin"))?
+                .write_all(b"See [[anchor]]")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    let version = cli_doc_version(&dir, "anchor.md");
+
+    let directories = issue_directories(&dir);
+    assert!(
+        !directories.is_empty(),
+        "the issues tree carries directories"
+    );
+    let readonly = |path: &std::path::Path, mode: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(mode);
+        fs::set_permissions(path, permissions).expect("set mode");
+    };
+    for (path, _) in &directories {
+        readonly(path, 0o555);
+    }
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "anchor.md",
+            "--new-stem",
+            "anchor-new",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    for (path, mode) in &directories {
+        readonly(path, *mode);
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    let error_line = stdout
+        .lines()
+        .find(|line| line.starts_with("error: "))
+        .unwrap_or_else(|| panic!("the porcelain carries the cause: {stdout}"));
+    assert_eq!(
+        error_line.matches("io error:").count(),
+        1,
+        "the cause is rendered once: {error_line}"
+    );
+    assert_eq!(
+        stderr.matches("io error:").count(),
+        1,
+        "the notice renders the cause once: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_created() {
     // The category arm rewrites the inbound files before it creates the

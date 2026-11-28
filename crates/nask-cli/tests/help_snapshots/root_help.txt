@@ -617,8 +617,8 @@ Commands:
   import       Make foreign markdown files nask docs: adds the auto fields, preserves existing
                frontmatter keys and the body byte-for-byte (no section backfill by default).
                Explicit opt-in — `doctor --fix` never converts
-  rename       Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound
-               `wikilink/markdown_link` that names it
+  rename       Rename a doc to a new stem (file name under `docs/`) and update the inbound
+               `wikilink/markdown_link` references the move can relocate
   unmanage     Stop managing a file in place: remove its register entry and leave the file exactly
                as it is
   help         Print this message or the help of the given subcommand(s)
@@ -752,16 +752,20 @@ Options:
           Print version
 
 ===== nask doc rename =====
-Rename a doc to a new stem (file name under `docs/`) and rewrite every inbound
-`wikilink/markdown_link` that names it.
+Rename a doc to a new stem (file name under `docs/`) and update the inbound `wikilink/markdown_link`
+references the move can relocate.
+
+An id-spelled reference is left byte-identical. A reference inside a managed `## Comments` span is
+never rewritten: when the move would have invalidated it, it is left as written and the report names
+the file.
 
 The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot,
 no path separators. A new stem equal to the current stem is a no-op (returns the unchanged path).
 
-The multi-file operation is not atomic: the inbound links are rewritten before the rename, and a
-failure between the two is reported as a partial move with the completed phases and the version
+The multi-file operation is not atomic: the inbound references are rewritten before the rename, and
+a failure between the two is reported as a partial move with the completed phases and the version
 token to retry with. A per-file stale token on any inbound file blocks the rename before the first
-write, so the doc stays at its original path with every inbound link unchanged.
+write, so the doc stays at its original path with its inbound files unchanged.
 
 Usage: nask doc rename [OPTIONS] --new-stem <NEW_STEM> <ID>
 
