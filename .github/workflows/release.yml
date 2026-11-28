@@ -3,6 +3,9 @@ name: release
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore:
+      - ".github/workflows/**"
+      - "renovate.json"
   workflow_dispatch:
     inputs:
       version:
