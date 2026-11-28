@@ -7455,7 +7455,7 @@ fn rewrite_inbound_links(
         }
         relocated += 1;
         emitted.push(Emitted::Markdown(new_uri.clone()));
-        shift_rewritten_spans(&mut rewritten_spans, uri_open, uri_close, new_uri.len());
+        shift_rewritten_spans(&mut rewritten_spans, uri_open..uri_close, new_uri.len());
         rewritten_spans.push((uri_open, uri_open + new_uri.len()));
         out.replace_range(uri_open..uri_close, &new_uri);
     }
@@ -7519,8 +7519,7 @@ fn rewrite_inbound_links(
         });
         shift_rewritten_spans(
             &mut rewritten_spans,
-            target_open,
-            target_close,
+            target_open..target_close,
             replacement.len(),
         );
         out.replace_range(target_open..target_close, &replacement);
@@ -7638,7 +7637,7 @@ fn reanchor_forward_links(
             uri: reanchored.clone(),
             target: target.to_string(),
         });
-        shift_rewritten_spans(rewritten_spans, uri_open, uri_close, reanchored.len());
+        shift_rewritten_spans(rewritten_spans, uri_open..uri_close, reanchored.len());
         rewritten_spans.push((uri_open, uri_open + reanchored.len()));
         out.replace_range(uri_open..uri_close, &reanchored);
     }
@@ -7650,13 +7649,19 @@ fn reanchor_forward_links(
     }
 }
 
-/// Shift the recorded emission spans that sit to the right of a
-/// replacement, so every span keeps addressing the same bytes in the
-/// rewritten text. A replacement never overlaps a recorded span: each
-/// pass replaces a link's URI once, and a later pass works on other
-/// links.
-fn shift_rewritten_spans(spans: &mut [(usize, usize)], at: usize, old_len: usize, new_len: usize) {
-    let replaced_end = at + old_len;
+/// Shift the recorded emission spans that sit to the right of a replaced
+/// URI, so every span keeps addressing the same bytes in the rewritten
+/// text. `replaced` is the absolute byte range the replacement overwrote
+/// and `new_len` the length written back. A replacement never overlaps a
+/// recorded span: each pass replaces a link's URI once, and a later pass
+/// works on other links.
+fn shift_rewritten_spans(
+    spans: &mut [(usize, usize)],
+    replaced: std::ops::Range<usize>,
+    new_len: usize,
+) {
+    let replaced_end = replaced.end;
+    let old_len = replaced.len();
     for (start, end) in spans.iter_mut() {
         if *start < replaced_end {
             continue;
@@ -9253,10 +9258,12 @@ mod plan_gate_tests {
     /// from `docs/nested/old.md`.
     fn moved_check(text: &str, emitted: Vec<Emitted>) -> PlannedCheck {
         // The production rewrite records each emission's span as it writes
-        // it; the fixture derives the same spans from the text it hands the
-        // check. The first link carrying an emitted destination is the one
-        // the rewrite produced, which is exactly how a collision with the
-        // author's identical-looking link is told apart.
+        // it; the fixture starts from the final text, so it derives the same
+        // spans by locating each emitted destination. That is exact when the
+        // emitted texts are distinct and picks the first occurrence when two
+        // links share text — matching which link the rewrite produced. The
+        // fixture cannot reproduce a mis-shifted span (it starts after the
+        // shifts); the integration rows carry that half.
         let rewritten_spans = emitted
             .iter()
             .filter(|emitted| matches!(emitted, Emitted::Markdown(_) | Emitted::Reanchored { .. }))
@@ -9381,6 +9388,28 @@ mod plan_gate_tests {
             ),
             "got: {error:?}"
         );
+    }
+
+    #[test]
+    fn two_emitted_destinations_are_both_excluded_from_the_retarget_audit() {
+        // Two emissions in one body, each dead when read from the old
+        // directory and live from the destination. Each is excluded by its
+        // own recorded span; a missed span on either would refuse the move.
+        let text = "# Old\n\n- [Target](../target.md)\n- [Nested](./x.md)\n";
+        verify_moved(&[moved_check(
+            text,
+            vec![
+                Emitted::Reanchored {
+                    uri: "../target.md".to_string(),
+                    target: "docs/target.md".to_string(),
+                },
+                Emitted::Reanchored {
+                    uri: "./x.md".to_string(),
+                    target: "docs/nested/x.md".to_string(),
+                },
+            ],
+        )])
+        .expect("both emitted destinations are proved by identity");
     }
 
     #[test]

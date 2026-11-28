@@ -11497,44 +11497,114 @@ fn a_file_holding_a_live_reference_and_a_history_reference_is_named() {
 
 #[test]
 fn a_dead_destination_spelled_as_a_rewritten_links_emitted_form_aborts_the_move() {
-    // `[C]` resolves and the rewrite emits `./c.md`; `[Ghost](./c.md)`
-    // was dead before the move and would resolve to the same file after
-    // it. The emitted spelling must not mask the author's dead reference.
+    // `[A](x.md)` resolves beside the nested note, and the depth-changing
+    // rename emits `./a/x.md`; `[Ghost](./a/x.md)` was dead before the
+    // move (`docs/a/a/x.md`) and would resolve to `docs/a/x.md` after it.
+    // The emitted spelling must not mask the author's dead reference.
+    //
+    // The control note without the ghost proves this geometry really
+    // emits `./a/x.md`: a sibling category move would preserve its link
+    // under the resolution-identity predicate, never emit it.
     let vault = init_vault("reanchor-retarget-emitted");
-    write_doc_at(
-        &vault,
-        "docs/research/cat-dst/c.md",
-        "NASK-rte001",
-        "C",
-        None,
-    );
-    let note = write_note_with_links(
-        &vault,
-        "docs/research/cat-src/note.md",
-        "NASK-rte002",
-        "Retarget Emitted",
-        "cat-src",
-        &["[C](../cat-dst/c.md)", "[Ghost](./c.md)"],
-    );
+    write_doc_at(&vault, "docs/a/x.md", "NASK-rte001", "X", None);
+    let note = write_doc_at(&vault, "docs/a/note.md", "NASK-rte002", "Note", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(
+        &note,
+        format!("{text}\nSee [A](x.md) and [Ghost](./a/x.md).\n"),
+    )
+    .unwrap();
     let before = fs::read(&note).unwrap();
 
-    let error = try_move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst")
-        .expect_err("a dead destination the move would make live must abort it");
+    let error = doc::doc_rename_checked(&vault, "docs/a/note.md", "c", &file_version(&note))
+        .expect_err("a dead destination the rename would make live must abort it");
     let DocError::ReanchorRetargets {
         path,
         uri,
         resolves_to,
-    } = doc_error_of(error)
+    } = error
     else {
-        panic!("the abort is the typed retarget refusal");
+        panic!("the abort is the typed retarget refusal: {error:?}");
     };
-    assert_eq!(path, "docs/research/cat-src/note.md");
-    assert_eq!(uri, "./c.md", "the author's spelling is named");
-    assert_eq!(resolves_to, "docs/research/cat-dst/c.md");
+    assert_eq!(path, "docs/a/note.md");
+    assert_eq!(uri, "./a/x.md", "the author's spelling is named");
+    assert_eq!(resolves_to, "docs/a/x.md");
     assert_eq!(fs::read(&note).unwrap(), before, "nothing was written");
     assert!(
-        !vault.docs_dir().join("research/cat-dst/note.md").exists(),
-        "the move never landed"
+        !vault.docs_dir().join("c.md").exists(),
+        "the rename never landed"
+    );
+
+    let control = write_doc_at(&vault, "docs/a/note2.md", "NASK-rte003", "Note Two", None);
+    let text = fs::read_to_string(&control).unwrap();
+    fs::write(&control, format!("{text}\nSee [A](x.md).\n")).unwrap();
+    let landed = doc::doc_rename_checked(&vault, "docs/a/note2.md", "d", &file_version(&control))
+        .expect("an emitted destination alone is proved by identity");
+    let after = fs::read_to_string(&landed).unwrap();
+    assert!(
+        after.contains("See [A](./a/x.md)."),
+        "the first link is genuinely emitted as the ghost's spelling: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_rename_reanchors_every_forward_destination_in_one_travelling_body() {
+    // Two forward destinations both re-anchor and both grow. Right to
+    // left, the second replacement must shift the first recorded
+    // emission; a stale span makes the rewrite's own output look like the
+    // author's dead text and refuses the move.
+    let vault = init_vault("reanchor-two-forward-destinations");
+    write_doc_at(&vault, "docs/a/t.md", "NASK-twd001", "T", None);
+    write_doc_at(&vault, "docs/a/u.md", "NASK-twd002", "U", None);
+    let note = write_doc_at(&vault, "docs/a/note.md", "NASK-twd003", "Note", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, format!("{text}\nSee [T](t.md) and [U](u.md).\n")).unwrap();
+
+    let moved = doc::doc_rename_checked(&vault, "docs/a/note.md", "c", &file_version(&note))
+        .expect("both forward destinations re-anchor without a false retarget refusal");
+    let after = fs::read_to_string(&moved).unwrap();
+    assert!(
+        after.contains("See [T](./a/t.md) and [U](./a/u.md)."),
+        "both links land re-anchored: {after}"
+    );
+    assert!(
+        !vault.docs_dir().join("a/note.md").exists(),
+        "the source moved"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/c.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/c.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_rename_reanchors_every_self_reference_in_one_travelling_body() {
+    // A wikilink replacement to the left of a recorded markdown emission
+    // must shift that span; with a stale span the emitted `./c.md` reads
+    // as the author's dead destination and the move is refused.
+    let vault = init_vault("reanchor-two-self-references");
+    let note = write_doc_at(&vault, "docs/a/note.md", "NASK-tsr001", "Note", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(
+        &note,
+        format!("{text}\nSee [[note]] and [Self](./note.md).\n"),
+    )
+    .unwrap();
+
+    let moved = doc::doc_rename_checked(&vault, "docs/a/note.md", "c", &file_version(&note))
+        .expect("both self references re-anchor without a false retarget refusal");
+    let after = fs::read_to_string(&moved).unwrap();
+    assert!(
+        after.contains("[[c]]"),
+        "the wikilink follows the new stem: {after}"
+    );
+    assert!(
+        after.contains("[Self](./c.md)"),
+        "the markdown self link is emitted: {after}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
