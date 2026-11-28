@@ -9482,8 +9482,8 @@ mod protected_account_tests {
 
     /// One register read inside the transaction window, whatever the
     /// inbound count. The window is `set_doc_category_checked` plus
-    /// `rename_report`: in it the command reads once for a path subject and
-    /// twice for a bare name. Transport resolution
+    /// `rename_report`: in it the command reads once for a path or an id
+    /// subject, twice for a bare stem. Transport resolution
     /// (`unified::edit_elements`'s two `target::resolve` calls,
     /// `Target::protection_context`, `doc::read_doc`) and CLI/vault config
     /// sit outside the window and predate the band.
