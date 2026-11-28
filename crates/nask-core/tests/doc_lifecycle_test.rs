@@ -10978,11 +10978,13 @@ fn a_moved_body_leaves_non_vault_destinations_alone() {
 }
 
 #[test]
-fn a_moved_body_moved_back_restores_its_links_with_one_entry_per_body_change() {
-    // Out and back: each move changes the body (the destination form
-    // differs), so each appends exactly one History entry and moves
-    // `updated` once — and the return trip restores a destination that
-    // resolves, never a stale one.
+fn a_moved_body_moved_back_keeps_its_links_with_one_entry_per_body_change() {
+    // Out and back: the outbound move changes the destination's
+    // resolution, so it writes the body once and appends exactly one
+    // History entry. The return trip changes no destination's resolution
+    // — the outbound spelling still names the neighbour from the source
+    // directory — so it writes nothing, appends no second entry and moves
+    // no stamp, while every link still resolves.
     let vault = init_vault("reanchor-round-trip");
     write_doc_at(
         &vault,
@@ -11012,32 +11014,33 @@ fn a_moved_body_moved_back_restores_its_links_with_one_entry_per_body_change() {
         "the outbound move re-anchors: {away_text}"
     );
     assert_eq!(history_entries(&away_text), 1, "{away_text}");
+    let away_updated = doc::read_doc(&vault, &away.display().to_string())
+        .unwrap()
+        .field_str("updated")
+        .unwrap();
+
     let back = move_note_to_category(&vault, "docs/research/cat-dst/note.md", "cat-src");
     let back_text = fs::read_to_string(&note).unwrap();
     assert!(
-        back_text.contains("- [Neighbour](./neighbour.md)"),
-        "the return trip restores the source-relative destination: {back_text}"
+        back_text.contains("- [Neighbour](../cat-src/neighbour.md)"),
+        "the return trip keeps the destination the outbound move wrote, and it still \
+         resolves: {back_text}"
     );
     assert_eq!(
         history_entries(&back_text),
-        2,
-        "one entry per body-changing move: {back_text}"
+        1,
+        "the return trip is not body-changing, so it appends no entry: {back_text}"
     );
-    let last_entry = back_text
-        .lines()
-        .rfind(|line| line.trim_start().starts_with("- "))
-        .and_then(|line| line.trim_start().trim_start_matches("- ").split(' ').next())
-        .expect("the History section carries an entry");
     let landed = doc::read_doc(&vault, &note.display().to_string()).unwrap();
     assert_eq!(
-        landed.field_str("updated").as_deref(),
-        Some(last_entry),
-        "the updated field rides the last body write's stamp"
+        landed.field_str("updated"),
+        Some(away_updated),
+        "the return trip does not move the stamp"
     );
     assert_ne!(
         landed.field_str("updated"),
         Some(original_updated),
-        "each body-changing move moves the stamp"
+        "the outbound, body-changing move moved the stamp"
     );
     let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
     assert!(
@@ -11355,9 +11358,295 @@ fn a_plain_markdown_moved_body_reanchors_through_the_verbatim_writer() {
     );
     let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
     assert!(
-        graph.dangling_links("docs/sub/note.md").is_empty(),
+        graph.dangling_links("docs/note.md").is_empty(),
         "{:?}",
-        graph.dangling_links("docs/sub/note.md")
+        graph.dangling_links("docs/note.md")
     );
     fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_plain_markdown_same_directory_round_trip_keeps_every_byte() {
+    // R10's plain half: the rename API always lands at `docs/<stem>.md`,
+    // so an out-and-back for a plain file is a pair of same-directory
+    // renames. The destination's resolution does not change on either
+    // leg, so the body is never written and the returned bytes are the
+    // authored ones.
+    let vault = init_vault("reanchor-plain-round-trip");
+    fs::create_dir_all(vault.docs_dir().join("sub")).unwrap();
+    fs::write(vault.docs_dir().join("sub/neighbour.md"), "# Neighbour\n").unwrap();
+    let plain = vault.docs_dir().join("note.md");
+    let body = "# Note\n\nSee [neighbour](sub/neighbour.md).\n";
+    fs::write(&plain, body).unwrap();
+
+    let moved = doc::doc_rename_checked(&vault, "docs/note.md", "note-copy", &file_version(&plain))
+        .expect("the outbound rename lands");
+    assert_eq!(
+        fs::read_to_string(&moved).unwrap(),
+        body,
+        "no body write on the way out"
+    );
+
+    let back = doc::doc_rename_checked(&vault, "docs/note-copy.md", "note", &file_version(&moved))
+        .expect("the return rename lands");
+    assert_eq!(
+        fs::read_to_string(&back).unwrap(),
+        body,
+        "full-byte identity on the way back"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/note.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/note.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// G2a review findings: a span-protected reference is reported independently
+// of its file's class, the retarget audit reads the author's own dead
+// destinations rather than the rewrite's output, and a destination whose
+// resolution the move leaves alone keeps the author's spelling.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_file_holding_a_live_reference_and_a_history_reference_is_named() {
+    // The file's class is `Planned` (its Related link is rewritten), so a
+    // candidate set keyed on the class names nothing — while the History
+    // reference the move may not rewrite stays at its old spelling. The
+    // report must name the file, not let the rewrite mask the span.
+    let vault = init_vault("reanchor-history-candidate");
+    write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-hcn001",
+        "History Candidate",
+        "cat-src",
+        &[],
+    );
+    let linker = write_doc_at(
+        &vault,
+        "docs/research/cat-src/linked-note.md",
+        "NASK-hcn002",
+        "Linked Note",
+        Some("[Moved](note.md)"),
+    );
+    let history_entry =
+        "- 2026-01-01T00:00:00Z updated: see [moved](docs/research/cat-src/note.md) here";
+    let text = fs::read_to_string(&linker).unwrap();
+    fs::write(&linker, format!("{text}\n## History\n\n{history_entry}\n")).unwrap();
+
+    let report = move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst");
+
+    let after = fs::read_to_string(&linker).unwrap();
+    assert!(
+        after.contains("- [Moved](../cat-dst/note.md)"),
+        "the live reference is rewritten: {after}"
+    );
+    assert!(
+        after.contains(history_entry),
+        "the History reference stays byte-identical: {after}"
+    );
+    assert_eq!(
+        report.unresolved,
+        vec!["docs/research/cat-src/linked-note.md".to_string()],
+        "the file carrying the protected reference is named: {report:?}"
+    );
+    assert_eq!(
+        (report.files_resolved, report.files_unresolved),
+        (1, 1),
+        "the rewritten half resolves and the protected half is named: {report:?}"
+    );
+    assert!(!report.all_resolved, "{report:?}");
+    assert!(
+        nask_core::graph::move_verification_notice(
+            &vault.docs_dir().join("research/cat-dst/note.md"),
+            &report
+        )
+        .is_some_and(|notice| notice.contains("docs/research/cat-src/linked-note.md")),
+        "the notice names the file"
+    );
+    let findings: Vec<_> = lint_doc(&vault, &linker)
+        .into_iter()
+        .filter(|finding| finding.rule == "MARKDOWN-LINK")
+        .collect();
+    assert_eq!(
+        findings.len(),
+        1,
+        "the only link finding left is the protected History reference: {findings:?}"
+    );
+    assert!(
+        findings[0].line > 0
+            && after
+                .lines()
+                .nth(findings[0].line - 1)
+                .is_some_and(|line| line == history_entry || line.trim() == history_entry),
+        "the remaining finding is the protected line: {findings:?}"
+    );
+    let moved_lint: Vec<_> = lint_doc(&vault, &vault.docs_dir().join("research/cat-dst/note.md"))
+        .into_iter()
+        .filter(|finding| finding.rule == "MARKDOWN-LINK")
+        .collect();
+    assert!(
+        moved_lint.is_empty(),
+        "the moved document itself lints clean: {moved_lint:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_dead_destination_spelled_as_a_rewritten_links_emitted_form_aborts_the_move() {
+    // `[C]` resolves and the rewrite emits `./c.md`; `[Ghost](./c.md)`
+    // was dead before the move and would resolve to the same file after
+    // it. The emitted spelling must not mask the author's dead reference.
+    let vault = init_vault("reanchor-retarget-emitted");
+    write_doc_at(
+        &vault,
+        "docs/research/cat-dst/c.md",
+        "NASK-rte001",
+        "C",
+        None,
+    );
+    let note = write_note_with_links(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-rte002",
+        "Retarget Emitted",
+        "cat-src",
+        &["[C](../cat-dst/c.md)", "[Ghost](./c.md)"],
+    );
+    let before = fs::read(&note).unwrap();
+
+    let error = try_move_note_to_category(&vault, "docs/research/cat-src/note.md", "cat-dst")
+        .expect_err("a dead destination the move would make live must abort it");
+    let DocError::ReanchorRetargets {
+        path,
+        uri,
+        resolves_to,
+    } = doc_error_of(error)
+    else {
+        panic!("the abort is the typed retarget refusal");
+    };
+    assert_eq!(path, "docs/research/cat-src/note.md");
+    assert_eq!(uri, "./c.md", "the author's spelling is named");
+    assert_eq!(resolves_to, "docs/research/cat-dst/c.md");
+    assert_eq!(fs::read(&note).unwrap(), before, "nothing was written");
+    assert!(
+        !vault.docs_dir().join("research/cat-dst/note.md").exists(),
+        "the move never landed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_dead_destination_spelled_as_the_self_links_emitted_form_aborts_the_rename() {
+    // The rename rewrites `[Self](./a.md)` to `./c.md`; the author's
+    // `[Future](./c.md)` was dead before the move and would become the
+    // moved document itself. The emitted spelling must not mask it.
+    let vault = init_vault("reanchor-retarget-self-emitted");
+    let note = write_doc_at(&vault, "docs/a.md", "NASK-rse001", "A", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(
+        &note,
+        format!("{text}\nSee [Self](./a.md) and [Future](./c.md).\n"),
+    )
+    .unwrap();
+    let before = fs::read(&note).unwrap();
+
+    let error = doc::doc_rename_checked(&vault, "docs/a.md", "c", &file_version(&note))
+        .expect_err("a dead destination the rename would make self must abort it");
+    let DocError::ReanchorRetargets {
+        path,
+        uri,
+        resolves_to,
+    } = error
+    else {
+        panic!("the abort is the typed retarget refusal: {error:?}");
+    };
+    assert_eq!(path, "docs/a.md");
+    assert_eq!(uri, "./c.md");
+    assert_eq!(resolves_to, "docs/c.md");
+    assert_eq!(fs::read(&note).unwrap(), before, "nothing was written");
+    assert!(
+        !vault.docs_dir().join("c.md").exists(),
+        "the rename never landed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_emitted_spelling_alone_is_not_a_retarget() {
+    // The control: the rename rewrites `[Self](./a.md)` to `./c.md`,
+    // which is dead when read from the old stem and live from the
+    // destination — the audit's trigger shape. The rewrite's own emission
+    // is excluded by the span it recorded, so the move lands and the
+    // emitted form resolves from the destination.
+    let vault = init_vault("reanchor-emitted-control");
+    let note = write_doc_at(&vault, "docs/a.md", "NASK-rec001", "A", None);
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, format!("{text}\nSee [Self](./a.md).\n")).unwrap();
+
+    doc::doc_rename_checked(&vault, "docs/a.md", "c", &file_version(&note))
+        .expect("an emitted destination is proved by identity");
+
+    let after = fs::read_to_string(vault.docs_dir().join("c.md")).unwrap();
+    assert!(
+        after.contains("See [Self](./c.md)."),
+        "the destination is emitted from its own directory: {after}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/c.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/c.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_same_directory_rename_preserves_every_bare_forward_destination() {
+    // A rename that keeps the directory leaves every relative destination
+    // meaning exactly what it meant: the bare spelling is the author's and
+    // must not be re-spelled, the body must not be written, and no History
+    // entry may appear. The same holds one directory down.
+    for (name, link) in [
+        ("same-dir-preserved", "[B](b.md)"),
+        ("same-dir-preserved-sub", "[B](sub/b.md)"),
+    ] {
+        let vault = init_vault(name);
+        write_doc_at(&vault, "docs/b.md", "NASK-sdp002", "B", None);
+        write_doc_at(&vault, "docs/sub/b.md", "NASK-sdp003", "Sub B", None);
+        let a = write_doc_at(&vault, "docs/a.md", "NASK-sdp001", "A", None);
+        let text = fs::read_to_string(&a).unwrap();
+        fs::write(&a, format!("{text}\nSee {link}.\n")).unwrap();
+        let before = fs::read_to_string(&a).unwrap();
+
+        let moved = doc::doc_rename_checked(&vault, "docs/a.md", "c", &file_version(&a))
+            .expect("the rename must land");
+        let after = fs::read_to_string(&moved).unwrap();
+        assert_eq!(
+            body_of(&after),
+            body_of(&before),
+            "{name}: the body keeps every byte"
+        );
+        assert_eq!(
+            history_entries(&after),
+            0,
+            "{name}: no body write, no History entry: {after}"
+        );
+        let landed = doc::read_doc(&vault, &moved.display().to_string()).unwrap();
+        assert_eq!(
+            landed.field_str("updated").as_deref(),
+            Some("2026-01-01T00:00:00Z"),
+            "{name}: updated does not move"
+        );
+        let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+        assert!(
+            graph.dangling_links("docs/c.md").is_empty(),
+            "{name}: {:?}",
+            graph.dangling_links("docs/c.md")
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
 }

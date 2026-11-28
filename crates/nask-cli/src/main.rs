@@ -3070,8 +3070,9 @@ fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
                 println!("{line}");
             }
             // The move reports the same account the rename does: the
-            // transaction's touched files, parse/lint state, and the
-            // inbound files that still name its previous path.
+            // transaction's touched files, parse/lint state, and the files
+            // carrying a reference the move could not rewrite — the moved
+            // document itself may be among them, named at its destination.
             if let Some(report) = &outcome.verification {
                 print_move_report(report, &outcome.result.version);
                 if let Some(notice) =

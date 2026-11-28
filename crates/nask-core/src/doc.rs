@@ -6318,12 +6318,13 @@ pub(crate) enum Emitted {
 }
 
 impl Emitted {
-    /// The destination bytes this entry wrote, for a caller that compares a
-    /// link's URI against what the rewrite produced.
-    pub(crate) fn destination(&self) -> &str {
+    /// The destination bytes this entry wrote, when the entry is a
+    /// markdown link.
+    #[cfg(test)]
+    fn destination(&self) -> Option<&str> {
         match self {
-            Self::Markdown(uri) | Self::Reanchored { uri, .. } => uri,
-            Self::WikiPath(target) | Self::WikiStem(target) => target,
+            Self::Markdown(uri) | Self::Reanchored { uri, .. } => Some(uri),
+            Self::WikiPath(_) | Self::WikiStem(_) => None,
         }
     }
 }
@@ -6349,6 +6350,8 @@ pub(crate) struct PlannedCheck {
     pub(crate) text: String,
     /// Every destination the rewrite emitted.
     pub(crate) emitted: Vec<Emitted>,
+    /// Every markdown URI the rewrite replaced, as byte spans of `text`.
+    pub(crate) rewritten_spans: Vec<(usize, usize)>,
 }
 
 /// Check a move's plan before it writes a byte: every reference that names
@@ -6442,20 +6445,20 @@ pub(crate) fn verify_planned_rewrites(
 /// wrote a dead reference and the tool would hand back a live one to a
 /// file the author never named. The move aborts before its first write.
 ///
-/// Destinations the rewrite emitted are excluded: each is proved by
-/// identity, and its emitted spelling is expected to resolve from the
-/// destination and perhaps not from the old directory. A destination that
-/// is dead on both sides is left alone — the move did not change it.
+/// Destinations the rewrite emitted are excluded by the span the rewrite
+/// recorded for each replacement, never by destination text: two links in
+/// one body can share text at different positions — the emitted one and
+/// the author's dead one — and only the span tells them apart. A
+/// destination that is dead on both sides is left alone — the move did
+/// not change it.
 fn verify_reanchor_targets(
     graph: &crate::graph::Graph,
     after: &crate::graph::Graph,
     check: &PlannedCheck,
 ) -> Result<(), DocError> {
     for link in parse::extract_markdown_links(&check.text) {
-        let emitted = check.emitted.iter().any(|emitted| {
-            matches!(emitted, Emitted::Markdown(_) | Emitted::Reanchored { .. })
-                && emitted.destination() == link.uri.as_str()
-        });
+        let emitted = markdown_uri_span(&check.text, link.start, link.end)
+            .is_some_and(|span| check.rewritten_spans.contains(&span));
         if emitted {
             continue;
         }
@@ -6557,6 +6560,11 @@ fn plan_inbound_rewrites_with(
     // move may not touch.
     let mut moved_reported = false;
     let mut moved_protected = false;
+    // The protected account is keyed on what the rewrite did, not on the
+    // file's class: a file carrying a rewritten reference and a managed-span
+    // reference classifies by the rewrite (planned or preserved), yet still
+    // holds a reference the move may not touch.
+    let mut protected_rewrites: Vec<String> = Vec::new();
     for source_rel in reported {
         if graph.is_archived_path(&source_rel) {
             classification.push((source_rel, InboundClass::Archived));
@@ -6637,7 +6645,11 @@ fn plan_inbound_rewrites_with(
             preserved,
             protected,
             emitted,
+            rewritten_spans,
         } = rewritten;
+        if protected > 0 {
+            protected_rewrites.push(source_rel.clone());
+        }
         let class = if relocated > 0 {
             InboundClass::Planned
         } else if preserved > 0 {
@@ -6674,6 +6686,7 @@ fn plan_inbound_rewrites_with(
                 context,
                 text: text.clone(),
                 emitted,
+                rewritten_spans,
             });
         }
         if class == InboundClass::Planned {
@@ -6725,6 +6738,7 @@ fn plan_inbound_rewrites_with(
             relocated,
             protected,
             emitted,
+            rewritten_spans,
             ..
         } = rewrite_inbound_links(
             &inbound.body,
@@ -6744,6 +6758,7 @@ fn plan_inbound_rewrites_with(
             context,
             text: text.clone(),
             emitted,
+            rewritten_spans,
         });
         if relocated {
             let text = match inbound.verbatim {
@@ -6761,18 +6776,15 @@ fn plan_inbound_rewrites_with(
     // retarget, before anything is written.
     let after = graph.relocated(old_rel, new_rel);
     verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
-    // The protected account's candidates come from the scan itself: the
+    // The protected account's candidates come from the scan itself — the
     // nodes whose masked `## Comments` span carried a reference to the
-    // moved document, plus any reported inbound file classified
-    // protected and the moved body itself when its composed rewrite
-    // protected a forward destination. Nothing is read here — the report
-    // confirms each candidate once at emission.
+    // moved document — plus every reported inbound file whose composed
+    // rewrite protected at least one reference, whatever its class, and
+    // the moved body itself when its composed rewrite protected a
+    // forward destination. Nothing is read here — the report confirms
+    // each candidate once at emission.
     let mut protected_candidates = graph.protected_candidates(old_rel);
-    for (path, class) in &classification {
-        if *class == InboundClass::Protected && !protected_candidates.contains(path) {
-            protected_candidates.push(path.clone());
-        }
-    }
+    protected_candidates.extend(protected_rewrites);
     if moved_protected && !protected_candidates.iter().any(|path| path == old_rel) {
         protected_candidates.push(old_rel.to_string());
     }
@@ -7366,6 +7378,11 @@ pub fn inbound_classification_for_test(
 /// and any post-URI title byte-for-byte. A wikilink whose alias contains
 /// the old stem is left untouched (the alias is display text, not a
 /// resolution target — rewriting it would corrupt the rendered link).
+#[expect(
+    clippy::too_many_lines,
+    reason = "three sequential passes — inbound markdown, inbound wikilinks, then the travelling \
+              body's forward destinations — share one buffer and one emission record"
+)]
 fn rewrite_inbound_links(
     body: &str,
     source_path: &str,
@@ -7385,6 +7402,11 @@ fn rewrite_inbound_links(
     let mut preserved = 0usize;
     let mut protected = 0usize;
     let mut emitted: Vec<Emitted> = Vec::new();
+    // The identity of the links this rewrite produced: each replacement's
+    // URI span in the text as it stands at the end. The retarget audit
+    // excludes these by span, never by destination text — two links can
+    // share text at different positions.
+    let mut rewritten_spans: Vec<(usize, usize)> = Vec::new();
     // The protected ranges are re-derived per pass: a rewrite shifts the
     // offsets to its right, and right-to-left processing within a pass
     // keeps the extracted offsets valid against the ranges the same pass
@@ -7433,6 +7455,8 @@ fn rewrite_inbound_links(
         }
         relocated += 1;
         emitted.push(Emitted::Markdown(new_uri.clone()));
+        shift_rewritten_spans(&mut rewritten_spans, uri_open, uri_close, new_uri.len());
+        rewritten_spans.push((uri_open, uri_open + new_uri.len()));
         out.replace_range(uri_open..uri_close, &new_uri);
     }
     // Wikilinks (right-to-left).
@@ -7493,6 +7517,12 @@ fn rewrite_inbound_links(
                 Emitted::WikiStem(replacement.clone())
             }
         });
+        shift_rewritten_spans(
+            &mut rewritten_spans,
+            target_open,
+            target_close,
+            replacement.len(),
+        );
         out.replace_range(target_open..target_close, &replacement);
     }
     // The moved body's own forward destinations, read against where the
@@ -7505,7 +7535,7 @@ fn rewrite_inbound_links(
             old_path,
             graph,
             context,
-            &emitted,
+            &mut rewritten_spans,
         );
         out = forward.text;
         relocated += forward.relocated;
@@ -7518,6 +7548,7 @@ fn rewrite_inbound_links(
         preserved,
         protected,
         emitted,
+        rewritten_spans,
     }
 }
 
@@ -7535,15 +7566,22 @@ struct ForwardReanchor {
 }
 
 /// Re-anchor the forward destinations of a body that travels: every
-/// markdown destination that resolves against `source_path` — where the
-/// body was written — is re-emitted from `emit_source`, where it will
-/// live, as `canonical_relative(emit_source, target)` plus the fragment
-/// it already carried.
+/// markdown destination whose meaning the move changes — it resolves
+/// against `source_path` where the body was written, but resolves to a
+/// different target (or to nothing) from `emit_source` where it will
+/// live — is re-emitted as `canonical_relative(emit_source, target)` plus
+/// the fragment it already carried.
+///
+/// A destination whose resolution the move leaves alone keeps the
+/// author's spelling: canonical form is a stored-form property, not a
+/// resolution key, so a bare same-directory name is not re-spelled when
+/// the directory does not change.
 ///
 /// A destination the inbound pass owns is that pass's business: one that
 /// names `old_path` (the pass rewrites or protects it), and one the pass
-/// itself just wrote (its emitted spelling may resolve to nothing when
-/// read from the old directory — it is not the author's text).
+/// itself just wrote — identified by the span it recorded, because an
+/// emitted spelling may resolve to nothing when read from the old
+/// directory and is not the author's text.
 ///
 /// A destination that resolves to nothing is left alone rather than
 /// guessed at; the plan's retarget audit is what refuses a dead
@@ -7555,7 +7593,7 @@ fn reanchor_forward_links(
     old_path: &str,
     graph: &crate::graph::Graph,
     context: crate::target::ProtectionContext,
-    inbound_emitted: &[Emitted],
+    rewritten_spans: &mut Vec<(usize, usize)>,
 ) -> ForwardReanchor {
     let mut out = body.to_string();
     let mut relocated = 0usize;
@@ -7566,18 +7604,22 @@ fn reanchor_forward_links(
         if graph.md_link_names_path(&link.uri, source_path, old_path) {
             continue;
         }
-        if inbound_emitted.iter().any(|emitted| {
-            matches!(emitted, Emitted::Markdown(_)) && emitted.destination() == link.uri
-        }) {
+        // An unlocatable URI cannot be proven a no-op; it is left alone.
+        let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
+            continue;
+        };
+        if rewritten_spans.contains(&(uri_open, uri_close)) {
             continue;
         }
         let Some(target) = graph.resolve_md_uri(source_path, &link.uri) else {
             continue;
         };
-        // An unlocatable URI cannot be proven a no-op; it is left alone.
-        let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
+        // The move preserves a destination it does not re-point: when the
+        // same URI resolves to the same target from both directories, the
+        // author's spelling still means what it meant.
+        if graph.resolve_md_uri(emit_source, &link.uri) == Some(target) {
             continue;
-        };
+        }
         let written = out[uri_open..uri_close].to_string();
         let reanchored = format!(
             "{}{}",
@@ -7596,6 +7638,8 @@ fn reanchor_forward_links(
             uri: reanchored.clone(),
             target: target.to_string(),
         });
+        shift_rewritten_spans(rewritten_spans, uri_open, uri_close, reanchored.len());
+        rewritten_spans.push((uri_open, uri_open + reanchored.len()));
         out.replace_range(uri_open..uri_close, &reanchored);
     }
     ForwardReanchor {
@@ -7603,6 +7647,29 @@ fn reanchor_forward_links(
         relocated,
         protected,
         emitted,
+    }
+}
+
+/// Shift the recorded emission spans that sit to the right of a
+/// replacement, so every span keeps addressing the same bytes in the
+/// rewritten text. A replacement never overlaps a recorded span: each
+/// pass replaces a link's URI once, and a later pass works on other
+/// links.
+fn shift_rewritten_spans(spans: &mut [(usize, usize)], at: usize, old_len: usize, new_len: usize) {
+    let replaced_end = at + old_len;
+    for (start, end) in spans.iter_mut() {
+        if *start < replaced_end {
+            continue;
+        }
+        if new_len >= old_len {
+            let growth = new_len - old_len;
+            *start += growth;
+            *end += growth;
+        } else {
+            let shrink = old_len - new_len;
+            *start -= shrink;
+            *end -= shrink;
+        }
     }
 }
 
@@ -7624,6 +7691,11 @@ struct BodyRewrite {
     /// Every destination the rewrite emitted, for the plan's destination
     /// check.
     emitted: Vec<Emitted>,
+    /// Every markdown URI the rewrite replaced, as byte spans of `text`:
+    /// the identity of the links the rewrite produced, so the retarget
+    /// audit excludes its own emissions without comparing destination
+    /// text.
+    rewritten_spans: Vec<(usize, usize)>,
 }
 
 /// Re-qualify a path-spelled wikilink target to `new_path`, keeping the
@@ -8986,6 +9058,7 @@ mod plan_gate_tests {
             ),
             text: text.to_string(),
             emitted,
+            rewritten_spans: Vec::new(),
         }
     }
 
@@ -9179,6 +9252,22 @@ mod plan_gate_tests {
     /// The moved-body check: the body reads at `docs/old.md` and is written
     /// from `docs/nested/old.md`.
     fn moved_check(text: &str, emitted: Vec<Emitted>) -> PlannedCheck {
+        // The production rewrite records each emission's span as it writes
+        // it; the fixture derives the same spans from the text it hands the
+        // check. The first link carrying an emitted destination is the one
+        // the rewrite produced, which is exactly how a collision with the
+        // author's identical-looking link is told apart.
+        let rewritten_spans = emitted
+            .iter()
+            .filter(|emitted| matches!(emitted, Emitted::Markdown(_) | Emitted::Reanchored { .. }))
+            .filter_map(|emitted| {
+                let uri = emitted.destination()?;
+                let link = crate::parse::extract_markdown_links(text)
+                    .into_iter()
+                    .find(|link| link.uri == uri)?;
+                super::markdown_uri_span(text, link.start, link.end)
+            })
+            .collect();
         PlannedCheck {
             path: "docs/old.md".to_string(),
             resolution_source: "docs/old.md".to_string(),
@@ -9189,6 +9278,7 @@ mod plan_gate_tests {
             ),
             text: text.to_string(),
             emitted,
+            rewritten_spans,
         }
     }
 
@@ -9253,6 +9343,34 @@ mod plan_gate_tests {
 
         let error = verify_moved(&[moved_check(text, Vec::new())])
             .expect_err("an un-emitted destination that resolves differently aborts the move");
+        assert!(
+            matches!(
+                &error,
+                DocError::ReanchorRetargets { path, uri, resolves_to }
+                    if path == "docs/old.md"
+                        && uri == "../target.md"
+                        && resolves_to == "docs/target.md"
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_emitted_destination_does_not_mask_another_link_with_the_same_text() {
+        // The rewrite emits `../target.md` for `[C]`; the author's
+        // `[Ghost](../target.md)` was dead when read from the old
+        // directory and would name `docs/target.md` from the new one. The
+        // two links now read the same text, so only the recorded span
+        // tells the rewrite's output from the author's dead destination.
+        let text = "# Old\n\n- [C](../target.md)\n- [Ghost](../target.md)\n";
+        let error = verify_moved(&[moved_check(
+            text,
+            vec![Emitted::Reanchored {
+                uri: "../target.md".to_string(),
+                target: "docs/target.md".to_string(),
+            }],
+        )])
+        .expect_err("the author's dead destination must not be masked by the emitted text");
         assert!(
             matches!(
                 &error,
