@@ -124,17 +124,23 @@ fn the_served_editing_page_carries_the_authored_prose_verbatim() {
 }
 
 #[test]
-fn the_move_contract_states_the_managed_comment_span_truthfully() {
-    // The claim the surfaces must carry: a span reference is never
-    // rewritten, and the report names the file only when the move would
-    // have invalidated it. The overbroad predecessor ("survives the move
-    // even when it names the old stem") is gone.
-    let contract = "A reference inside a managed `## Comments` span is never rewritten. If the \
-                    move would have changed it — a rename, or a path-spelled reference in a \
-                    category move — it is left as written and the report names the file. A \
-                    reference the move leaves valid is not reported.";
+fn the_move_contract_states_the_managed_spans_and_the_retarget_refusal_truthfully() {
+    // The claims the surfaces must carry: a reference inside either
+    // managed span is never rewritten, the report names the file only when
+    // the move would have invalidated it, and a dead destination the move
+    // would make live refuses the move before its first write. The
+    // overbroad predecessor ("survives the move even when it names the old
+    // stem") is gone.
+    let contract = "A reference inside a managed `## History` or `## Comments` span is never \
+                    rewritten. If the move would have changed it — a rename, or a path-spelled \
+                    reference in a category move — it is left as written and the report names \
+                    the file. A reference the move leaves valid is not reported.";
+    let retarget = "The moving document's own body is proved the same way: a markdown \
+                    destination that resolves to nothing before the move but would resolve to a \
+                    file after it stops the move before its first write.";
     let flattened = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let contract = flattened(contract);
+    let retarget = flattened(retarget);
     for (label, text) in [
         ("the wiki source", wiki_page("guide/editing.md")),
         (
@@ -151,6 +157,14 @@ fn the_move_contract_states_the_managed_comment_span_truthfully() {
         assert!(
             prose.contains(&contract),
             "{label} must carry the move contract verbatim"
+        );
+        assert!(
+            prose.contains(&retarget),
+            "{label} must carry the retarget refusal verbatim"
+        );
+        assert!(
+            !prose.contains("A reference inside a managed `## Comments` span is never rewritten."),
+            "{label} must not state Comments-only protection"
         );
         assert!(
             !prose.contains("survives the move even when it names the old stem"),

@@ -153,7 +153,9 @@ update, and proves every reference it rewrites resolves after the move. A
 file it cannot complete — moved or edited while the rename was preparing,
 carrying no reference it can find, or holding one that would land
 ambiguous or dangling — stops the rename before any byte is written and
-names the file.
+names the file. The moving document's own body is proved the same way: a
+markdown destination that resolves to nothing before the move but would
+resolve to a file after it stops the move before its first write.
 
 The multi-file operation is not atomic. It rewrites the inbound files and
 then moves the document, so an I/O failure or a crash between the two
@@ -162,10 +164,10 @@ pointing at the new one; re-running the same rename completes it. A move
 that fails after its first write reports that state as a partial move —
 both paths, the phases that completed, and the version token to retry
 with — and never as a rejection that claims nothing was written. A
-reference inside a managed `## Comments` span is never rewritten. If the
-move would have changed it — a rename, or a path-spelled reference in a
-category move — it is left as written and the report names the file. A
-reference the move leaves valid is not reported.
+reference inside a managed `## History` or `## Comments` span is never
+rewritten. If the move would have changed it — a rename, or a
+path-spelled reference in a category move — it is left as written and the
+report names the file. A reference the move leaves valid is not reported.
 
 ## Delete and restore
 

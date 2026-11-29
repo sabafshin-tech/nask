@@ -3680,7 +3680,7 @@ fn a_degraded_report_names_no_unresolved_files() {
         "the notice names the reason: {notice}"
     );
     assert!(
-        !notice.contains("still reference"),
+        !notice.contains("still carry a reference"),
         "the notice makes no stale-file claim it did not verify: {notice}"
     );
     assert!(

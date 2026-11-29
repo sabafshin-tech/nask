@@ -1839,22 +1839,37 @@ pub struct RenameReport {
     /// document after the move. A file is counted once however many
     /// references it carries: the report's subject is the transaction's
     /// covered files, not the references inside them.
+    ///
+    /// The moved document's own forward references are counted in neither
+    /// direction: they are the move's second subject, proven by the
+    /// pre-commit gate, and a move that could not reconcile one of them
+    /// names the document in [`unresolved`](Self::unresolved) instead.
     pub files_resolved: usize,
-    /// Covered inbound files that do NOT resolve back to the renamed
-    /// document: a failed rewrite, or a reference the move may never
-    /// rewrite (a managed `## Comments` span). A non-zero count fails the
-    /// operation report (`all_resolved: false`) — the "unresolved inbound
-    /// references" fail condition of the rename AC.
+    /// The number of files in [`unresolved`](Self::unresolved): covered
+    /// files that carry a reference the move could not reconcile. A
+    /// non-zero count fails the operation report
+    /// (`all_resolved: false`).
     pub files_unresolved: usize,
     /// The vault-relative paths counted by `files_unresolved`, sorted: the
     /// files the caller must look at. Empty when every covered file
-    /// resolves. Each protected entry was confirmed against the file's
-    /// current bytes at emission ("discovered at scan, confirmed at
-    /// emission"), so a reference that disappeared before the report was
-    /// assembled is not listed.
+    /// resolves.
+    ///
+    /// An entry is either an inbound file still naming the document's
+    /// previous path through a reference the move may never rewrite (one
+    /// inside a managed History or Comments span), or — at its
+    /// **destination** — the moved document itself, when a forward
+    /// destination the move could not rewrite would no longer name the
+    /// file it named before the move. The directory is therefore not a
+    /// reliable discriminator: compare against the report's own document
+    /// path. Each protected entry was confirmed against the file's current
+    /// bytes at emission ("discovered at scan, confirmed at emission"), so
+    /// a reference that disappeared before the report was assembled is not
+    /// listed.
     pub unresolved: Vec<String>,
     /// `files_unresolved == 0` and `verification_incomplete.is_none()`: a
-    /// degraded verification is still false, with both lists empty.
+    /// degraded verification is still false, with both lists empty. It
+    /// states exactly those two facts — never that a protected reference
+    /// was repaired.
     pub all_resolved: bool,
     /// Whether a managed writer ran for at least one file the move
     /// rewrote — a nask doc or a live issue, whose auto-managed frontmatter
@@ -1862,8 +1877,8 @@ pub struct RenameReport {
     ///
     /// The name records the field's history and is narrower than it reads:
     /// it does **not** say that protected content was touched. A reference
-    /// inside a managed `## Comments` span is never rewritten, so no value
-    /// of this flag describes a comment body as edited. `true` means a
+    /// inside a managed History or Comments span is never rewritten, so no
+    /// value of this flag describes such content as edited. `true` means a
     /// rewrite went through the managed writer; `false` means every
     /// rewrite changed link bytes in plain Markdown alone. The wire name
     /// is unchanged.
@@ -1901,10 +1916,12 @@ pub struct RenameCoverage<'a> {
     /// The vault-relative paths the move rewrote.
     pub rewritten: &'a [String],
     /// The vault-relative protected account the transaction carried out:
-    /// every path whose reference to the moved document sits inside a
-    /// managed `## Comments` span. These are candidates — the report
-    /// confirms each once at emission, so one whose reference disappeared
-    /// is not named.
+    /// every path carrying a reference the move may not rewrite — one
+    /// inside a managed History or Comments span, inbound or in the moved
+    /// body itself. These are candidates — the report confirms each once
+    /// at emission, so one whose reference disappeared is not named. The
+    /// moved document is named here at its OLD path; the report emits it
+    /// at its destination.
     pub skipped: &'a [String],
     /// Whether any rewrite ran through the managed writer (a nask doc or a
     /// live issue).
@@ -2097,14 +2114,15 @@ pub fn rename_report(
             }
         }
     }
-    // The plan's protected account: a reference inside a managed
-    // `## Comments` span is verbatim content the move may not rewrite, so
-    // the file keeps naming the previous path. The candidates are
+    // The plan's protected account: a reference inside a managed History
+    // or Comments span is verbatim tool-owned content the move may not
+    // rewrite, so the file keeps the reference it had. The candidates are
     // revalidated ONCE here — after every lock the move held is released —
     // so a reference removed before emission is not named, and the cost is
     // bounded by the candidate count rather than the node count. A
     // candidate that is the moved document itself is reported at its
-    // destination: the file travels, its verbatim reference does not.
+    // destination: the file travels and its protected destination does
+    // not.
     let confirmed: Vec<String> = match &graph {
         Some(graph) => crate::doc::confirm_protected_candidates(
             vault,
@@ -2153,7 +2171,8 @@ pub fn rename_report(
 /// three shapes, and each says only what the report observed:
 ///
 /// - stale files present: the document's new path plus the files that were
-///   observed still naming its previous path;
+///   observed still carrying a reference the move could not rewrite — the
+///   list may name the moved document itself, at its destination;
 /// - verification incomplete and nothing observed unresolved: the
 ///   document's path plus the reason verification could not finish — no
 ///   stale-file claim, no empty list;
@@ -2192,7 +2211,7 @@ fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<S
     };
     if !report.unresolved.is_empty() {
         return Some(format!(
-            "{outcome}; these inbound files still reference its previous path: {}",
+            "{outcome}; these files still carry a reference the move could not rewrite: {}",
             report.unresolved.join(", ")
         ));
     }

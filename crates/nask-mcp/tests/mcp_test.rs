@@ -3496,6 +3496,107 @@ async fn edit_category_set_reports_the_reference_states_non_exclusively() -> any
     Ok(())
 }
 
+/// A research note at `docs/research/tooling/forward-note.md` whose
+/// `## Related` list carries a source-relative link to `neighbour.md`
+/// beside it, and whose managed `## Comments` section carries a copy of the
+/// same destination.
+fn write_forward_linked_note(vault: &Vault) -> anyhow::Result<()> {
+    let dir = vault.root.join("docs/research/tooling");
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("neighbour.md"),
+        "---\nid: NASK-nbr902\ntype: doc\ntitle: Neighbour\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-01T00:00:00Z\n---\n\n# Neighbour\n",
+    )?;
+    let section = nask_core::comment::comment_add(
+        "",
+        "[Neighbour copy](neighbour.md)",
+        "Alice <alice@example.com>",
+        "2026-10-12T20:13:32Z",
+        None,
+    )
+    .expect("build the comment section")
+    .text;
+    fs::write(
+        dir.join("forward-note.md"),
+        format!(
+            "---\nid: NASK-fwd902\ntype: research-note\ntitle: Forward Note\n\
+             category: tooling\ncreated: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n\n\
+             ## Forward Note\n\n### Summary\n\ns\n\n### Research Questions\n\nq\n\n\
+             ### Methodology\n\nm\n\n### Findings\n\nf\n\n### Recommendations\n\nr\n\n\
+             ### Trade-offs\n\nt\n\n### Open Questions\n\no\n\n### Sources\n\nsrc\n\n\
+             ## Related\n\n- [Neighbour](neighbour.md)\n\n{section}"
+        ),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_category_set_names_the_moved_document_unresolved_with_the_exact_notice()
+-> anyhow::Result<()> {
+    // The category move re-anchors the moved body's forward links in the
+    // same write; the managed `## Comments` copy keeps its bytes, so the
+    // MOVED DOCUMENT itself is the unresolved file — at its destination.
+    // The wire payload and the result text both say so.
+    let vault = Vault::init(&temp_vault("category-forward-reanchor"), "TEST")?;
+    write_forward_linked_note(&vault)?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = read_version(&client, "forward-note").await?;
+    let set = call_edit_elements(
+        &client,
+        "forward-note",
+        &version,
+        json!([{"op": "category_set", "category": "projects"}]),
+        false,
+    )
+    .await?;
+
+    assert_eq!(
+        set.is_error,
+        Some(true),
+        "a failed link check is an error result: {}",
+        first_text(&set)
+    );
+    let payload = set
+        .structured_content
+        .as_ref()
+        .expect("the move carries its payload");
+    let report = payload
+        .get("verification")
+        .unwrap_or_else(|| panic!("the move carries its report: {payload}"));
+    assert_eq!(report["files_resolved"], json!(0), "{report}");
+    assert_eq!(report["files_unresolved"], json!(1), "{report}");
+    assert_eq!(
+        report["unresolved"],
+        json!(["docs/research/projects/forward-note.md"]),
+        "the moved document is named once, at its destination: {report}"
+    );
+    assert_eq!(report["all_resolved"], json!(false), "{report}");
+    let landed = vault.docs_dir().join("research/projects/forward-note.md");
+    let expected = format!(
+        "the move committed: the document is at {}; these files still carry a reference the move \
+         could not rewrite: docs/research/projects/forward-note.md",
+        landed.display()
+    );
+    assert_eq!(
+        first_text(&set),
+        expected,
+        "the notice is exact and direction-neutral"
+    );
+    let text = fs::read_to_string(&landed)?;
+    assert!(
+        text.contains("- [Neighbour](../tooling/neighbour.md)"),
+        "the writable forward link is re-anchored: {text}"
+    );
+    assert!(
+        text.contains("[Neighbour copy](neighbour.md)"),
+        "the managed comment copy stays byte-identical: {text}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn edit_category_set_preserves_a_stem_reference_in_a_masked_span() -> anyhow::Result<()> {
     // A category move never changes the stem, so a stem-spelled reference
@@ -4132,7 +4233,7 @@ async fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() -> anyho
         "the text names the no-op and the reason: {text}"
     );
     assert!(
-        !text.contains("committed") && !text.contains("still reference"),
+        !text.contains("committed") && !text.contains("still carry a reference"),
         "the text claims no commit and no stale file: {text}"
     );
     teardown(server_handle, client).await;

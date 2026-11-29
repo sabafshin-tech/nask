@@ -30,7 +30,6 @@ use serde_yaml::{Mapping, Value};
 use thiserror::Error;
 
 use crate::conformance;
-use crate::edit_ops::SpanOwnership;
 use crate::issue;
 use crate::parse::{self, Document, ParseError};
 use crate::schema::{self, AUTO_FIELDS, DocSchema, FieldKind, SchemaError};
@@ -246,6 +245,25 @@ pub enum DocError {
         class: InboundClass,
         /// What is wrong with the inbound path, in user terms.
         problem: &'static str,
+    },
+    /// A move that changes the document's directory would silently
+    /// retarget a reference the author wrote: a markdown destination that
+    /// resolved to nothing before the move resolves to a file after it.
+    /// The move writes nothing and names the destination, because the
+    /// alternative is a reference whose meaning changed without the author
+    /// touching it.
+    #[error(
+        "cannot move {path}: the destination {uri} does not resolve before the move but would \
+         resolve to {resolves_to} after it; nothing was written"
+    )]
+    ReanchorRetargets {
+        /// The document the move relocates.
+        path: String,
+        /// The markdown destination, as the author wrote it.
+        uri: String,
+        /// The vault-relative path the destination would name after the
+        /// move.
+        resolves_to: String,
     },
     /// A comment element (`### comment-<id>` / `#### comment-<id>`) sits
     /// outside the `## Comments` section, after the section has ended.
@@ -5022,11 +5040,12 @@ pub struct CategoryChange {
     /// arms, which repoint nothing.
     pub rewritten: Vec<String>,
     /// The plan's protected account: the vault-relative paths that carry
-    /// at least one reference to the moved document inside a managed
-    /// `## Comments` span. Such a reference is never rewritten, so the
-    /// report counts the file among the unresolved ones — alongside any
-    /// rewritten reference the same file may also carry (the account is per
-    /// file, not exclusive).
+    /// at least one reference the move may not rewrite inside a managed
+    /// History or Comments span — including the moved document itself, at
+    /// its old path, when a forward destination in its body is protected.
+    /// Such a reference is never rewritten, so the report counts the file
+    /// among the unresolved ones — alongside any rewritten reference the
+    /// same file may also carry (the account is per file, not exclusive).
     pub skipped: Vec<String>,
     /// Whether any rewrite ran through the managed writer — a nask doc or
     /// a live issue, whose auto-managed frontmatter fields and History the
@@ -5065,11 +5084,11 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
 /// The move is the point of the operation: the category subdir IS the
 /// category, so a category change relocates the doc. The frontmatter is
 /// updated through the canonical write path (auto fields refreshed,
-/// auto History entry per the type rule). Links to the doc keep resolving —
-/// graph resolution is stem-based and the filename does not change, so
-/// both wikilinks and path-form links resolve at the new location (the
-/// old path text still resolves through the stem fallback; only the
-/// human-readable path is stale).
+/// auto History entry per the type rule). Every inbound reference the move
+/// can relocate is rewritten, and the moved body's own source-relative
+/// markdown destinations are re-anchored against its destination — a body
+/// that travels must not keep destinations that read from its old
+/// directory.
 ///
 /// Category names must be a single safe path segment: non-empty, no
 /// whitespace, no `/` or `\`, no `..`, no leading dot. Any safe name is
@@ -5705,11 +5724,17 @@ fn land_category_checked(
 /// address; a reference the move leaves valid — an id-spelled one, or one
 /// whose post-move written form is byte-identical — is preserved
 /// untouched; a reference the move would change that sits inside a
-/// managed `## Comments` span is *protected*: it is never rewritten (a
-/// comment body is verbatim content), and the verification report names
-/// the file. The three outcomes are per file, not exclusive: a file may
-/// carry a rewritten reference and a protected one, and then appears both
-/// in `rewritten` and in `skipped`.
+/// managed History or Comments span is *protected*: it is never rewritten
+/// (those sections are verbatim tool-owned content), and the verification
+/// report names the file. The three outcomes are per file, not exclusive:
+/// a file may carry a rewritten reference and a protected one, and then
+/// appears both in `rewritten` and in `skipped`.
+///
+/// A body that travels — the moved document itself — is also re-anchored:
+/// every markdown destination it resolves today is re-emitted from the
+/// destination directory in the same body, captured version and write as
+/// its self references, and a destination the move would silently
+/// retarget aborts the move ([`DocError::ReanchorRetargets`]).
 ///
 /// This is the canonical "graph-aware rename" seam: the caller's
 /// `expected_version` is validated against the
@@ -5737,6 +5762,12 @@ fn land_category_checked(
 /// a named exception aborts the move naming the file. The post-move check
 /// therefore only detects a contract violation; it never compensates for
 /// one.
+///
+/// When the move changes the document's directory, the plan also re-anchors
+/// the moved body's own source-relative markdown destinations, appending
+/// the moved document as a synthetic entry after the coverage check when the
+/// graph does not already report it. The body is written zero times when it
+/// owns no destination the move changes.
 ///
 /// Duplicate-stem aliasing (the exact-path contract): the
 /// rename binds to the resolved `current.path` (exact path under
@@ -5805,11 +5836,12 @@ pub struct DocRenameOutcome {
     /// coverage, not a second graph snapshot.
     pub rewritten: Vec<String>,
     /// The plan's protected account: the vault-relative paths that carry
-    /// at least one reference to the document inside a managed `## Comments`
-    /// span. Such a reference is never rewritten, so the report counts the
-    /// file among the unresolved ones — alongside any rewritten reference
-    /// the same file may also carry (the account is per file, not
-    /// exclusive).
+    /// at least one reference the move may not rewrite inside a managed
+    /// History or Comments span — including the moved document itself, at
+    /// its old path, when a forward destination in its body is protected.
+    /// Such a reference is never rewritten, so the report counts the file
+    /// among the unresolved ones — alongside any rewritten reference the
+    /// same file may also carry (the account is per file, not exclusive).
     pub skipped: Vec<String>,
     /// Whether any rewrite ran through the managed writer — a nask doc or
     /// a live issue, whose auto-managed frontmatter fields and History the
@@ -6192,16 +6224,18 @@ pub enum InboundClass {
     /// The path is a closed-archived record, not a file. History is
     /// immutable, so there is nothing to rewrite.
     Archived,
-    /// Every reference the move would change sits inside a managed
-    /// `## Comments` span, which is verbatim content the rewrite never
-    /// touches.
+    /// Every reference the move would change sits inside a managed History
+    /// or Comments span, which is verbatim content the rewrite never
+    /// touches. A repository-authored file owns no managed section, so its
+    /// authored `## Comments` links are ordinary content and never land
+    /// here for that reason.
     Protected,
     /// Every reference already names the document by an address the move
     /// keeps — its id, or a spelling the move's own emitter leaves
     /// byte-identical (a stem on a category move, say). Decided before
     /// [`Protected`](Self::Protected): a file carrying both a preserved
-    /// reference and one inside a managed comment span is `Preserved`, and
-    /// the comment content is left as written with it.
+    /// reference and one inside a managed History or Comments span is
+    /// `Preserved`, and the span content is left as written with it.
     Preserved,
     /// A live node the graph named, and the file is not there: a
     /// concurrent move relocated it between the scan and the plan read.
@@ -6218,10 +6252,12 @@ pub struct MovePlan {
     pub classification: Vec<(String, InboundClass)>,
     /// The rewrites: one entry per [`InboundClass::Planned`] path.
     pub rewrites: InboundPlan,
-    /// The protected account's candidates: every file whose reference to
-    /// the moved document the move may not rewrite — the reported inbound
-    /// files classified protected, plus the live nodes whose masked
-    /// `## Comments` span carried a reference to it when the scan ran.
+    /// The protected account's candidates: every file carrying a reference
+    /// the move may not rewrite — the reported inbound files classified
+    /// protected, the live nodes whose masked `## Comments` span carried a
+    /// reference to the moved document when the scan ran, and the moved
+    /// body itself when its composed rewrite protected a forward
+    /// destination.
     /// They are candidates, not a verdict: the report confirms each once at
     /// emission, so a reference removed before then is not named.
     pub protected_candidates: Vec<String>,
@@ -6239,10 +6275,12 @@ impl MovePlan {
     }
 
     /// The vault-relative paths the plan leaves as written because a
-    /// reference the move may not rewrite sits in a managed `## Comments`
-    /// span — the protected account's candidates, sorted and deduplicated.
-    /// The transaction carries them out; the report confirms each once at
-    /// emission and names the ones still standing.
+    /// reference the move may not rewrite sits in a managed History or
+    /// Comments span — the protected account's candidates, sorted and
+    /// deduplicated. The moved document is named here at its old path when
+    /// a forward destination in its body is protected; the report emits it
+    /// at its destination. The transaction carries them out; the report
+    /// confirms each once at emission and names the ones still standing.
     #[must_use]
     pub fn skipped(&self) -> Vec<String> {
         self.protected_candidates.clone()
@@ -6268,6 +6306,27 @@ pub(crate) enum Emitted {
     WikiPath(String),
     /// A wikilink target naming the moved document by its new stem.
     WikiStem(String),
+    /// A forward destination in the moved body, re-anchored against the
+    /// directory the body will live in: the emitted URI and the
+    /// vault-relative target it must resolve to.
+    Reanchored {
+        /// The emitted source-relative destination, fragment included.
+        uri: String,
+        /// The vault-relative path the destination must name.
+        target: String,
+    },
+}
+
+impl Emitted {
+    /// The destination bytes this entry wrote, when the entry is a
+    /// markdown link.
+    #[cfg(test)]
+    fn destination(&self) -> Option<&str> {
+        match self {
+            Self::Markdown(uri) | Self::Reanchored { uri, .. } => Some(uri),
+            Self::WikiPath(_) | Self::WikiStem(_) => None,
+        }
+    }
 }
 
 /// One planned rewrite as the pre-commit gate reads it: the rewritten
@@ -6283,12 +6342,16 @@ pub(crate) struct PlannedCheck {
     /// where the body will live. The two differ for the moved document
     /// itself.
     pub(crate) emit_source: String,
-    /// Whether the body owns a managed `## Comments` span.
-    pub(crate) span: SpanOwnership,
+    /// The body's protection context: which managed sections it owns, so
+    /// the check and the rewrite agree on the ranges a move may not
+    /// touch.
+    pub(crate) context: crate::target::ProtectionContext,
     /// The rewritten body.
     pub(crate) text: String,
     /// Every destination the rewrite emitted.
     pub(crate) emitted: Vec<Emitted>,
+    /// Every markdown URI the rewrite replaced, as byte spans of `text`.
+    pub(crate) rewritten_spans: Vec<(usize, usize)>,
 }
 
 /// Check a move's plan before it writes a byte: every reference that names
@@ -6304,14 +6367,21 @@ pub(crate) struct PlannedCheck {
 /// mis-emitted reference. Either aborts the move before its first write.
 ///
 /// The named exceptions are the ones the classification uses: a reference
-/// inside a managed comment span is verbatim content and is never a
-/// rewrite target.
+/// inside a managed History or Comments span is verbatim content and is
+/// never a rewrite target.
+///
+/// The moved body's entry — the one whose resolution source and emit
+/// source differ — is also audited for retargeting: a markdown destination
+/// that resolved to nothing before the move and resolves to a file after
+/// it would silently change what the author's text names.
 ///
 /// `old_rel` and `new_rel` are vault-relative, `/`-separated paths.
 ///
 /// # Errors
 ///
-/// [`DocError::InboundIncomplete`] naming the planned file.
+/// [`DocError::InboundIncomplete`] naming the planned file, and
+/// [`DocError::ReanchorRetargets`] naming the destination a move would
+/// silently retarget.
 pub(crate) fn verify_planned_rewrites(
     graph: &crate::graph::Graph,
     after: &crate::graph::Graph,
@@ -6320,21 +6390,18 @@ pub(crate) fn verify_planned_rewrites(
     planned: &[PlannedCheck],
 ) -> Result<(), DocError> {
     for check in planned {
-        let span = match check.span {
-            SpanOwnership::Managed => crate::comment::comments_span(&check.text),
-            SpanOwnership::Unowned => None,
-        };
+        let spans = protected_link_spans(&check.text, check.context);
         let markdown_residue = parse::extract_markdown_links(&check.text)
             .iter()
             .any(|link| {
                 graph.md_link_names_path(&link.uri, &check.resolution_source, old_rel)
-                    && !after.md_link_names_path(&link.uri, &check.resolution_source, new_rel)
-                    && !in_comments_span(span, link.start, link.end)
+                    && !after.md_link_names_path(&link.uri, &check.emit_source, new_rel)
+                    && !in_protected_span(&spans, link.start, link.end)
             });
         let wikilink_residue = parse::extract_wikilinks(&check.text).iter().any(|link| {
             graph.resolve_target(&link.target) == Some(old_rel)
                 && after.resolve_target(&link.target) != Some(new_rel)
-                && !in_comments_span(span, link.start, link.end)
+                && !in_protected_span(&spans, link.start, link.end)
         });
         if markdown_residue || wikilink_residue {
             return Err(DocError::InboundIncomplete {
@@ -6349,6 +6416,9 @@ pub(crate) fn verify_planned_rewrites(
             Emitted::WikiPath(target) | Emitted::WikiStem(target) => {
                 after.resolve_target(target) != Some(new_rel)
             }
+            Emitted::Reanchored { uri, target } => {
+                !after.md_link_names_path(uri, &check.emit_source, target)
+            }
         });
         if misemitted {
             return Err(DocError::InboundIncomplete {
@@ -6357,6 +6427,52 @@ pub(crate) fn verify_planned_rewrites(
                 class: InboundClass::Unmatched,
                 problem: "was rewritten to a destination that does not resolve to the document \
                          after the move",
+            });
+        }
+        // The moved body's own entry reads at one path and is written from
+        // another; every other entry keeps its path, so nothing can
+        // retarget there.
+        if check.resolution_source != check.emit_source {
+            verify_reanchor_targets(graph, after, check)?;
+        }
+    }
+    Ok(())
+}
+
+/// The retarget audit for one body that travels: a markdown destination
+/// that resolved to nothing before the move and resolves to a file after
+/// it would silently change what the author's text names — the author
+/// wrote a dead reference and the tool would hand back a live one to a
+/// file the author never named. The move aborts before its first write.
+///
+/// Destinations the rewrite emitted are excluded by the span the rewrite
+/// recorded for each replacement, never by destination text: two links in
+/// one body can share text at different positions — the emitted one and
+/// the author's dead one — and only the span tells them apart. A
+/// destination that is dead on both sides is left alone — the move did
+/// not change it.
+fn verify_reanchor_targets(
+    graph: &crate::graph::Graph,
+    after: &crate::graph::Graph,
+    check: &PlannedCheck,
+) -> Result<(), DocError> {
+    for link in parse::extract_markdown_links(&check.text) {
+        let emitted = markdown_uri_span(&check.text, link.start, link.end)
+            .is_some_and(|span| check.rewritten_spans.contains(&span));
+        if emitted {
+            continue;
+        }
+        if graph
+            .resolve_md_uri(&check.resolution_source, &link.uri)
+            .is_some()
+        {
+            continue;
+        }
+        if let Some(target) = after.resolve_md_uri(&check.emit_source, &link.uri) {
+            return Err(DocError::ReanchorRetargets {
+                path: check.path.clone(),
+                uri: link.uri.clone(),
+                resolves_to: target.to_string(),
             });
         }
     }
@@ -6389,12 +6505,23 @@ pub(crate) fn verify_planned_rewrites(
 /// move with a stale link behind it while every operation reported
 /// success.
 ///
+/// The moved document is a second subject. When the graph already reports
+/// it (a self reference), its single entry carries both the inbound
+/// rewrite and the re-anchoring of its own forward destinations. When it
+/// does not, its body is read after the coverage check as a SYNTHETIC
+/// entry — never a member of the reported set — and is written only when a
+/// forward destination the move changes survives: one whose spelling the
+/// move leaves alone adds no write, and one the move may not rewrite (a
+/// managed History or Comments span) is named in the protected account.
+///
 /// # Errors
 ///
 /// [`DocError::Io`] when the graph scan fails, the read errors of the
-/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]), and
+/// inbound files ([`DocError::NotFound`], [`DocError::Parse`]),
 /// [`DocError::InboundIncomplete`] when a reported path cannot be
-/// classified as planned or as a named exception.
+/// classified as planned or as a named exception, and
+/// [`DocError::ReanchorRetargets`] when the move would make an unresolved
+/// destination resolve to a file.
 fn plan_inbound_rewrites(
     vault: &Vault,
     register: &crate::target::RegisterSnapshot,
@@ -6428,6 +6555,16 @@ fn plan_inbound_rewrites_with(
     let mut classification: Vec<(String, InboundClass)> = Vec::with_capacity(reported.len());
     let mut rewrites: InboundPlan = Vec::new();
     let mut planned: Vec<PlannedCheck> = Vec::new();
+    // Whether the moved document is among the reported paths (it names
+    // itself), and whether its composed rewrite left a destination the
+    // move may not touch.
+    let mut moved_reported = false;
+    let mut moved_protected = false;
+    // The protected account is keyed on what the rewrite did, not on the
+    // file's class: a file carrying a rewritten reference and a managed-span
+    // reference classifies by the rewrite (planned or preserved), yet still
+    // holds a reference the move may not touch.
+    let mut protected_rewrites: Vec<String> = Vec::new();
     for source_rel in reported {
         if graph.is_archived_path(&source_rel) {
             classification.push((source_rel, InboundClass::Archived));
@@ -6452,13 +6589,17 @@ fn plan_inbound_rewrites_with(
         let resolved =
             crate::target::resolve_with(vault, &source_os.display().to_string(), register);
         // The rewrite scope is the source target's protection context: a
-        // managed body's `## Comments` span is verbatim comment content
-        // and is never a rewrite target; a repository-authored file
-        // (plain Markdown, or a register entry) owns no managed span, so
-        // its user `## Comments` links are graph edges like any other.
-        let span = resolved.as_ref().map_or(SpanOwnership::Managed, |target| {
-            inbound_rewrite_span_with(vault, register, target)
-        });
+        // managed body's History and Comments spans are verbatim content
+        // and are never rewrite targets; a repository-authored file
+        // (plain Markdown, or a register entry) owns no managed section,
+        // so its user `## Comments` links are graph edges like any other.
+        let context = resolved.as_ref().map_or(
+            crate::target::ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
+            |target| inbound_rewrite_context_with(vault, register, target),
+        );
         // A relative destination is emitted from where the rewritten body
         // will live. Every inbound file keeps its path, so its source is
         // also its emit source — except the moved document itself, whose
@@ -6473,7 +6614,8 @@ fn plan_inbound_rewrites_with(
         // when the rewrite must be written back whole: the doc writer would
         // recompute auto fields, fold the tail and append a managed History
         // entry, injecting managed blocks into a file nask does not own.
-        let inbound = match read_inbound_source(vault, &source_os, resolved.as_ref().ok(), span) {
+        let inbound = match read_inbound_source(vault, &source_os, resolved.as_ref().ok(), context)
+        {
             Ok(inbound) => inbound,
             // A planned inbound file that vanished between the planning
             // read and this one is the completeness failure, not a parse
@@ -6495,13 +6637,24 @@ fn plan_inbound_rewrites_with(
             old_rel,
             new_rel,
             &graph,
-            span,
+            context,
         );
-        let class = if rewritten.relocated > 0 {
+        let BodyRewrite {
+            text,
+            relocated,
+            preserved,
+            protected,
+            emitted,
+            rewritten_spans,
+        } = rewritten;
+        if protected > 0 {
+            protected_rewrites.push(source_rel.clone());
+        }
+        let class = if relocated > 0 {
             InboundClass::Planned
-        } else if rewritten.preserved > 0 {
+        } else if preserved > 0 {
             InboundClass::Preserved
-        } else if rewritten.protected > 0 {
+        } else if protected > 0 {
             InboundClass::Protected
         } else {
             InboundClass::Unmatched
@@ -6514,21 +6667,35 @@ fn plan_inbound_rewrites_with(
                 problem: "carries no reference to the moved document",
             });
         }
-        if class == InboundClass::Planned {
+        if source_rel == old_rel {
+            // The moved document is in its own inbound set (a self
+            // reference): its single entry carries both the inbound
+            // rewrite and the forward re-anchor the rewrite already
+            // composed, classified once.
+            moved_reported = true;
+            moved_protected = protected > 0;
+        }
+        // The check list carries every rewrite, plus the moved body's own
+        // entry whether or not it is written: the retarget audit runs over
+        // its final bytes either way.
+        if class == InboundClass::Planned || source_rel == old_rel {
             planned.push(PlannedCheck {
                 path: source_rel.clone(),
                 resolution_source: source_rel.clone(),
                 emit_source: emit_source.to_string(),
-                span,
-                text: rewritten.text.clone(),
-                emitted: rewritten.emitted,
+                context,
+                text: text.clone(),
+                emitted,
+                rewritten_spans,
             });
+        }
+        if class == InboundClass::Planned {
             let text = match inbound.verbatim {
                 Some(mut parsed) => {
-                    parsed.body = rewritten.text;
+                    parsed.body = text;
                     parsed.to_markdown()
                 }
-                None => rewritten.text,
+                None => text,
             };
             rewrites.push((inbound.address, inbound.version, text));
         }
@@ -6544,22 +6711,82 @@ fn plan_inbound_rewrites_with(
         reported_len,
         "every reported inbound path must be classified exactly once"
     );
-    if !planned.is_empty() {
-        // The prospective view proves every rewritten spelling resolves to
-        // the destination once the move lands, before anything is written.
-        let after = graph.relocated(old_rel, new_rel);
-        verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
-    }
-    // The protected account's candidates come from the scan itself: the
-    // nodes whose masked `## Comments` span carried a reference to the
-    // moved document, plus any reported inbound file classified protected.
-    // Nothing is read here — the report confirms each candidate once at
-    // emission, after the transaction's locks are released.
-    let mut protected_candidates = graph.protected_candidates(old_rel);
-    for (path, class) in &classification {
-        if *class == InboundClass::Protected && !protected_candidates.contains(path) {
-            protected_candidates.push(path.clone());
+    // The moved body's own forward destinations are the move's second
+    // subject: a source-relative destination resolves against the
+    // directory of the file that carries it, so a body that travels is
+    // re-anchored with it. The graph's reported set is the completeness
+    // subject and is never widened: when the moved document is not
+    // already reported, its body is a SYNTHETIC entry appended here — a
+    // body that owns no destination adds no rewrite, and one written zero
+    // times still carries its check for the audit below.
+    if !moved_reported {
+        let moved_os = vault
+            .root
+            .join(old_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let resolved =
+            crate::target::resolve_with(vault, &moved_os.display().to_string(), register);
+        let context = resolved.as_ref().map_or(
+            crate::target::ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
+            |target| inbound_rewrite_context_with(vault, register, target),
+        );
+        let inbound = read_inbound_source(vault, &moved_os, resolved.as_ref().ok(), context)?;
+        let BodyRewrite {
+            text,
+            relocated,
+            protected,
+            emitted,
+            rewritten_spans,
+            ..
+        } = rewrite_inbound_links(
+            &inbound.body,
+            old_rel,
+            new_rel,
+            old_rel,
+            new_rel,
+            &graph,
+            context,
+        );
+        moved_protected = protected > 0;
+        let relocated = relocated > 0;
+        planned.push(PlannedCheck {
+            path: old_rel.to_string(),
+            resolution_source: old_rel.to_string(),
+            emit_source: new_rel.to_string(),
+            context,
+            text: text.clone(),
+            emitted,
+            rewritten_spans,
+        });
+        if relocated {
+            let text = match inbound.verbatim {
+                Some(mut parsed) => {
+                    parsed.body = text;
+                    parsed.to_markdown()
+                }
+                None => text,
+            };
+            rewrites.push((inbound.address, inbound.version, text));
         }
+    }
+    // The prospective view proves every written destination resolves once
+    // the move lands, and refuses a destination the move would silently
+    // retarget, before anything is written.
+    let after = graph.relocated(old_rel, new_rel);
+    verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
+    // The protected account's candidates come from the scan itself — the
+    // nodes whose masked `## Comments` span carried a reference to the
+    // moved document — plus every reported inbound file whose composed
+    // rewrite protected at least one reference, whatever its class, and
+    // the moved body itself when its composed rewrite protected a
+    // forward destination. Nothing is read here — the report confirms
+    // each candidate once at emission.
+    let mut protected_candidates = graph.protected_candidates(old_rel);
+    protected_candidates.extend(protected_rewrites);
+    if moved_protected && !protected_candidates.iter().any(|path| path == old_rel) {
+        protected_candidates.push(old_rel.to_string());
     }
     protected_candidates.sort();
     protected_candidates.dedup();
@@ -6602,14 +6829,17 @@ pub(crate) fn protected_revalidation_count() -> usize {
 /// no longer owns a managed span) is not named.
 ///
 /// The reference question is the move's own: "would the move change this
-/// reference, and does it sit in a managed `## Comments` span?" The wikilink
-/// half resolves against the pre-move view (`graph.relocated(to_rel,
-/// from_rel)`): the moved document is back at `from_rel`, so a reference
-/// that named it before the move resolves to it again, and the written-form
-/// rule decides preservation exactly as the plan did. The markdown half
-/// reads the current bytes. A renamed document's stem reference therefore
-/// still counts, and a category move's unchanged stem reference is still a
-/// no-op.
+/// reference, and does it sit in a managed History or Comments span?" The
+/// probe runs the same composed rewrite the plan runs — the inbound pass
+/// and the moved body's forward re-anchor — so a protected forward
+/// destination in the moved document is confirmed exactly as a protected
+/// inbound reference is. The wikilink half resolves against the pre-move
+/// view (`graph.relocated(to_rel, from_rel)`): the moved document is back
+/// at `from_rel`, so a reference that named it before the move resolves to
+/// it again, and the written-form rule decides preservation exactly as the
+/// plan did. The markdown half reads the current bytes. A renamed
+/// document's stem reference therefore still counts, and a category move's
+/// unchanged stem reference is still a no-op.
 ///
 /// The as-of contract, stated in the report doc, is "discovered at scan,
 /// confirmed at emission": a reference added after the scan is not
@@ -6661,19 +6891,17 @@ pub(crate) fn confirm_protected_candidates(
         if !path_os.is_file() {
             continue;
         }
-        // A register entry and plain Markdown own no managed span: their
-        // `## Comments` content is repository-authored, so a reference in
-        // it is never protected. The snapshot answers the register half
-        // without a second read.
+        // A register entry and plain Markdown own no managed section:
+        // their `## Comments` content is repository-authored, so a
+        // reference in it is never protected. The snapshot answers the
+        // register half without a second read.
         let kind = if graph.is_issue_path(current_rel) {
             crate::target::TargetKind::LiveIssue
         } else {
             crate::target::TargetKind::ImportedDoc
         };
-        if !register
-            .context(vault, kind, &path_os)
-            .owns_managed_sections()
-        {
+        let context = register.context(vault, kind, &path_os);
+        if !context.owns_managed_sections() {
             continue;
         }
         // A live issue's managed `## Comments` span is masked out of the
@@ -6692,13 +6920,7 @@ pub(crate) fn confirm_protected_candidates(
             }
         };
         let probe = rewrite_inbound_links(
-            &body,
-            source_rel,
-            emit_rel,
-            from_rel,
-            to_rel,
-            &pre_move,
-            SpanOwnership::Managed,
+            &body, source_rel, emit_rel, from_rel, to_rel, &pre_move, context,
         );
         if probe.protected > 0 {
             confirmed.push(current_rel.to_string());
@@ -6737,7 +6959,7 @@ fn read_inbound_source(
     vault: &Vault,
     source_os: &Path,
     resolved: Option<&Target>,
-    span: SpanOwnership,
+    context: crate::target::ProtectionContext,
 ) -> Result<InboundRead, DocError> {
     match resolved {
         Some(target) if target.kind() == crate::target::TargetKind::LiveIssue => {
@@ -6750,7 +6972,7 @@ fn read_inbound_source(
                 verbatim: None,
             })
         }
-        Some(_) if span == SpanOwnership::Unowned => {
+        Some(_) if !context.owns_managed_sections() => {
             let source_doc = read_doc_at(source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::PlainMarkdown(source_os.to_path_buf()),
@@ -6774,25 +6996,25 @@ fn read_inbound_source(
 /// The rewrite scope of one inbound source: the target's protection
 /// context, not its kind.
 ///
-/// A managed body's `## Comments` span is verbatim comment content and is
-/// never a rewrite target; a repository-authored file — plain Markdown, or
-/// a register entry, which is a doc kind that owns no managed section —
+/// A managed body's History and Comments spans are verbatim content and
+/// are never a rewrite target; a repository-authored file — plain Markdown,
+/// or a register entry, which is a doc kind that owns no managed section —
 /// keeps its user `## Comments` links as ordinary content. A register entry
 /// also takes the verbatim writer: the doc writer would fold a managed
 /// tail, append a History entry and rewrite the repository front door.
 #[cfg(test)]
-fn inbound_rewrite_span(vault: &Vault, target: &Target) -> SpanOwnership {
-    SpanOwnership::for_context(target.protection_context(vault))
+fn inbound_rewrite_context(vault: &Vault, target: &Target) -> crate::target::ProtectionContext {
+    target.protection_context(vault)
 }
 
-/// [`inbound_rewrite_span`] answered from the command's register snapshot:
-/// the same question, without a register read per target.
-fn inbound_rewrite_span_with(
+/// [`inbound_rewrite_context`] answered from the command's register
+/// snapshot: the same question, without a register read per target.
+fn inbound_rewrite_context_with(
     vault: &Vault,
     register: &crate::target::RegisterSnapshot,
     target: &Target,
-) -> SpanOwnership {
-    SpanOwnership::for_context(register.context(vault, target.kind(), target.path()))
+) -> crate::target::ProtectionContext {
+    register.context(vault, target.kind(), target.path())
 }
 
 /// Commit precomputed inbound-link rewrites through the per-file checked
@@ -7114,23 +7336,35 @@ pub fn inbound_classification_for_test(
 /// the match uses, so a rewrite and a lint finding cannot disagree about
 /// which link names the target.
 ///
-/// A managed `## Comments` span (`span` is [`SpanOwnership::Managed`]) is
-/// never a rewrite target: a comment body is verbatim comment content,
-/// and the rewrite's mandate is the graph's inbound set, which carries no
-/// span links. Links overlapping the span — a straddling link included —
-/// are skipped, so a span-only-link file and the span portion of an
-/// outside-inbound file are treated identically. A plain file's user
-/// `## Comments` section ([`SpanOwnership::Unowned`]) is ordinary content
-/// and its links are rewritten like any other.
+/// A managed History or Comments span is never a rewrite target: those
+/// sections hold verbatim tool-owned content, and the rewrite's mandate is
+/// the graph's inbound set, which carries no span links. Links overlapping
+/// a span — a straddling link included — are skipped, so a span-only-link
+/// file and the span portion of an outside-inbound file are treated
+/// identically. A context that owns no managed section (plain Markdown, or
+/// a register entry) keeps its authored `## Comments` links as ordinary
+/// content, and they are rewritten like any other.
 ///
-/// The decision is written-form first, so the span protects only what the
+/// The decision is written-form first, so a span protects only what the
 /// move would actually invalidate: an id-spelled target is preserved (the
 /// id is the durable address), and every other reference is computed to
 /// its post-move spelling with the same formatter the rewrite applies. A
 /// spelling the move leaves byte-identical is preserved — inside a
 /// managed span or not — while only a reference whose form would change
-/// and which lies inside the span is protected. A reference that does not
+/// and which lies inside a span is protected. A reference that does not
 /// resolve to `old_path` is not counted.
+///
+/// A body that travels (`source_path != emit_source`) is also re-anchored:
+/// every markdown destination that resolves against `source_path` to a
+/// target other than `old_path` is re-emitted from `emit_source` through
+/// [`crate::link_form::canonical_relative`] with its fragment preserved.
+/// The forward pass skips what the inbound pass owns — a destination that
+/// names `old_path` in any accepted form, and every destination the
+/// inbound pass emitted — so the two effects are disjoint and compose into
+/// one body, one captured version, and one write. `link_form::emit` is
+/// deliberately not the forward emitter: it returns a bare name unchanged,
+/// so a root-level target written as `README.md` would keep a spelling
+/// that only resolves from the vault root.
 ///
 /// The replacement preserves byte offsets where possible: the rewrite is
 /// applied right-to-left so earlier offsets stay valid. The trimmed field
@@ -7144,6 +7378,11 @@ pub fn inbound_classification_for_test(
 /// and any post-URI title byte-for-byte. A wikilink whose alias contains
 /// the old stem is left untouched (the alias is display text, not a
 /// resolution target — rewriting it would corrupt the rendered link).
+#[expect(
+    clippy::too_many_lines,
+    reason = "three sequential passes — inbound markdown, inbound wikilinks, then the travelling \
+              body's forward destinations — share one buffer and one emission record"
+)]
 fn rewrite_inbound_links(
     body: &str,
     source_path: &str,
@@ -7151,7 +7390,7 @@ fn rewrite_inbound_links(
     old_path: &str,
     new_path: &str,
     graph: &crate::graph::Graph,
-    span: SpanOwnership,
+    context: crate::target::ProtectionContext,
 ) -> BodyRewrite {
     let new_stem = std::path::Path::new(new_path)
         .file_stem()
@@ -7163,17 +7402,19 @@ fn rewrite_inbound_links(
     let mut preserved = 0usize;
     let mut protected = 0usize;
     let mut emitted: Vec<Emitted> = Vec::new();
-    // The managed span's range is re-derived per pass: a rewrite to the
-    // left of the span shifts its offsets, and right-to-left processing
-    // within a pass keeps the extracted offsets valid against the range
-    // the same pass read.
-    let managed_span = |text: &str| match span {
-        SpanOwnership::Managed => crate::comment::comments_span(text),
-        SpanOwnership::Unowned => None,
-    };
+    // The identity of the links this rewrite produced: each replacement's
+    // URI span in the text as it stands at the end. The retarget audit
+    // excludes these by span, never by destination text — two links can
+    // share text at different positions.
+    let mut rewritten_spans: Vec<(usize, usize)> = Vec::new();
+    // The protected ranges are re-derived per pass: a rewrite shifts the
+    // offsets to its right, and right-to-left processing within a pass
+    // keeps the extracted offsets valid against the ranges the same pass
+    // read.
+    let protected_spans = |text: &str| protected_link_spans(text, context);
     // Markdown links first (right-to-left to keep earlier offsets valid).
     let md_links = parse::extract_markdown_links(&out);
-    let md_span = managed_span(&out);
+    let md_spans = protected_spans(&out);
     for link in md_links.iter().rev() {
         if !graph.md_link_names_path(&link.uri, source_path, old_path) {
             continue;
@@ -7190,7 +7431,7 @@ fn rewrite_inbound_links(
         // preserved. An unlocatable URI cannot be proven a no-op, so a
         // span keeps protecting it.
         let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
-            if in_comments_span(md_span, link.start, link.end) {
+            if in_protected_span(&md_spans, link.start, link.end) {
                 protected += 1;
             }
             continue;
@@ -7208,17 +7449,19 @@ fn rewrite_inbound_links(
             preserved += 1;
             continue;
         }
-        if in_comments_span(md_span, link.start, link.end) {
+        if in_protected_span(&md_spans, link.start, link.end) {
             protected += 1;
             continue;
         }
         relocated += 1;
         emitted.push(Emitted::Markdown(new_uri.clone()));
+        shift_rewritten_spans(&mut rewritten_spans, uri_open..uri_close, new_uri.len());
+        rewritten_spans.push((uri_open, uri_open + new_uri.len()));
         out.replace_range(uri_open..uri_close, &new_uri);
     }
     // Wikilinks (right-to-left).
     let wikilinks = parse::extract_wikilinks(&out);
-    let wiki_span = managed_span(&out);
+    let wiki_spans = protected_spans(&out);
     for link in wikilinks.iter().rev() {
         // The class is decided by HOW the target resolves against the
         // pre-move graph, never by the shape of the string: a target that
@@ -7263,7 +7506,7 @@ fn rewrite_inbound_links(
             preserved += 1;
             continue;
         }
-        if in_comments_span(wiki_span, link.start, link.end) {
+        if in_protected_span(&wiki_spans, link.start, link.end) {
             protected += 1;
             continue;
         }
@@ -7274,7 +7517,29 @@ fn rewrite_inbound_links(
                 Emitted::WikiStem(replacement.clone())
             }
         });
+        shift_rewritten_spans(
+            &mut rewritten_spans,
+            target_open..target_close,
+            replacement.len(),
+        );
         out.replace_range(target_open..target_close, &replacement);
+    }
+    // The moved body's own forward destinations, read against where the
+    // body was written and emitted from where it will live.
+    if source_path != emit_source {
+        let forward = reanchor_forward_links(
+            &out,
+            source_path,
+            emit_source,
+            old_path,
+            graph,
+            context,
+            &mut rewritten_spans,
+        );
+        out = forward.text;
+        relocated += forward.relocated;
+        protected += forward.protected;
+        emitted.extend(forward.emitted);
     }
     BodyRewrite {
         text: out,
@@ -7282,6 +7547,134 @@ fn rewrite_inbound_links(
         preserved,
         protected,
         emitted,
+        rewritten_spans,
+    }
+}
+
+/// What re-anchoring a travelling body's forward destinations changed.
+struct ForwardReanchor {
+    /// The body with every resolved destination re-emitted.
+    text: String,
+    /// Destinations rewritten to their destination-relative form.
+    relocated: usize,
+    /// Destinations the move would change that sit in a managed History or
+    /// Comments span.
+    protected: usize,
+    /// Every destination the pass emitted.
+    emitted: Vec<Emitted>,
+}
+
+/// Re-anchor the forward destinations of a body that travels: every
+/// markdown destination whose meaning the move changes — it resolves
+/// against `source_path` where the body was written, but resolves to a
+/// different target (or to nothing) from `emit_source` where it will
+/// live — is re-emitted as `canonical_relative(emit_source, target)` plus
+/// the fragment it already carried.
+///
+/// A destination whose resolution the move leaves alone keeps the
+/// author's spelling: canonical form is a stored-form property, not a
+/// resolution key, so a bare same-directory name is not re-spelled when
+/// the directory does not change.
+///
+/// A destination the inbound pass owns is that pass's business: one that
+/// names `old_path` (the pass rewrites or protects it), and one the pass
+/// itself just wrote — identified by the span it recorded, because an
+/// emitted spelling may resolve to nothing when read from the old
+/// directory and is not the author's text.
+///
+/// A destination that resolves to nothing is left alone rather than
+/// guessed at; the plan's retarget audit is what refuses a dead
+/// destination the move would make live.
+fn reanchor_forward_links(
+    body: &str,
+    source_path: &str,
+    emit_source: &str,
+    old_path: &str,
+    graph: &crate::graph::Graph,
+    context: crate::target::ProtectionContext,
+    rewritten_spans: &mut Vec<(usize, usize)>,
+) -> ForwardReanchor {
+    let mut out = body.to_string();
+    let mut relocated = 0usize;
+    let mut protected = 0usize;
+    let mut emitted: Vec<Emitted> = Vec::new();
+    let spans = protected_link_spans(&out, context);
+    for link in parse::extract_markdown_links(&out).iter().rev() {
+        if graph.md_link_names_path(&link.uri, source_path, old_path) {
+            continue;
+        }
+        // An unlocatable URI cannot be proven a no-op; it is left alone.
+        let Some((uri_open, uri_close)) = markdown_uri_span(&out, link.start, link.end) else {
+            continue;
+        };
+        if rewritten_spans.contains(&(uri_open, uri_close)) {
+            continue;
+        }
+        let Some(target) = graph.resolve_md_uri(source_path, &link.uri) else {
+            continue;
+        };
+        // The move preserves a destination it does not re-point: when the
+        // same URI resolves to the same target from both directories, the
+        // author's spelling still means what it meant.
+        if graph.resolve_md_uri(emit_source, &link.uri) == Some(target) {
+            continue;
+        }
+        let written = out[uri_open..uri_close].to_string();
+        let reanchored = format!(
+            "{}{}",
+            crate::link_form::canonical_relative(emit_source, target),
+            fragment_of(&link.uri)
+        );
+        if reanchored == written {
+            continue;
+        }
+        if in_protected_span(&spans, link.start, link.end) {
+            protected += 1;
+            continue;
+        }
+        relocated += 1;
+        emitted.push(Emitted::Reanchored {
+            uri: reanchored.clone(),
+            target: target.to_string(),
+        });
+        shift_rewritten_spans(rewritten_spans, uri_open..uri_close, reanchored.len());
+        rewritten_spans.push((uri_open, uri_open + reanchored.len()));
+        out.replace_range(uri_open..uri_close, &reanchored);
+    }
+    ForwardReanchor {
+        text: out,
+        relocated,
+        protected,
+        emitted,
+    }
+}
+
+/// Shift the recorded emission spans that sit to the right of a replaced
+/// URI, so every span keeps addressing the same bytes in the rewritten
+/// text. `replaced` is the absolute byte range the replacement overwrote
+/// and `new_len` the length written back. A replacement never overlaps a
+/// recorded span: each pass replaces a link's URI once, and a later pass
+/// works on other links.
+fn shift_rewritten_spans(
+    spans: &mut [(usize, usize)],
+    replaced: std::ops::Range<usize>,
+    new_len: usize,
+) {
+    let replaced_end = replaced.end;
+    let old_len = replaced.len();
+    for (start, end) in spans.iter_mut() {
+        if *start < replaced_end {
+            continue;
+        }
+        if new_len >= old_len {
+            let growth = new_len - old_len;
+            *start += growth;
+            *end += growth;
+        } else {
+            let shrink = old_len - new_len;
+            *start -= shrink;
+            *end -= shrink;
+        }
     }
 }
 
@@ -7297,12 +7690,17 @@ struct BodyRewrite {
     /// References already naming the document by an address the move
     /// keeps, left byte-identical.
     preserved: usize,
-    /// References the move would change that sit inside the managed
-    /// `## Comments` span, which the rewrite never touches.
+    /// References the move would change that sit inside a managed History
+    /// or Comments span, which the rewrite never touches.
     protected: usize,
     /// Every destination the rewrite emitted, for the plan's destination
     /// check.
     emitted: Vec<Emitted>,
+    /// Every markdown URI the rewrite replaced, as byte spans of `text`:
+    /// the identity of the links the rewrite produced, so the retarget
+    /// audit excludes its own emissions without comparing destination
+    /// text.
+    rewritten_spans: Vec<(usize, usize)>,
 }
 
 /// Re-qualify a path-spelled wikilink target to `new_path`, keeping the
@@ -7325,12 +7723,37 @@ fn requalified_wikilink_target(written: &str, new_path: &str) -> String {
     }
 }
 
-/// Whether a link range overlaps the managed comments span — wholly or
-/// partly, so a link straddling the span boundary is skipped too (its
-/// replacement bytes could land inside the span). `None` means the body
-/// owns no managed span and every link is rewritable.
-fn in_comments_span(span: Option<(usize, usize)>, start: usize, end: usize) -> bool {
-    span.is_some_and(|(span_start, span_end)| start < span_end && span_start < end)
+/// The byte ranges a move's rewrite may not touch: a managed body's
+/// History and Comments spans, folded or bare. Empty for a context that
+/// owns no managed section — plain Markdown and every register entry,
+/// whose sections are repository-authored content.
+///
+/// `Related` is a managed section the tool appends, but its links are
+/// authored destinations the move must re-anchor, so it is deliberately
+/// not a protected range here.
+fn protected_link_spans(
+    body: &str,
+    context: crate::target::ProtectionContext,
+) -> Vec<(usize, usize)> {
+    crate::fold::managed_section_spans(body, context)
+        .into_iter()
+        .filter(|span| {
+            matches!(
+                span.section,
+                crate::target::ManagedSection::History | crate::target::ManagedSection::Comments
+            )
+        })
+        .map(|span| (span.start, span.end))
+        .collect()
+}
+
+/// Whether a link range overlaps one of the protected ranges — wholly or
+/// partly, so a link straddling a range boundary is skipped too (its
+/// replacement bytes could land inside the range).
+fn in_protected_span(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
+    spans
+        .iter()
+        .any(|(span_start, span_end)| start < *span_end && *span_start < end)
 }
 
 /// The fragment of a markdown destination (`#section`, `""` when it
@@ -8417,7 +8840,7 @@ mod tests {
     )]
 
     use super::{
-        DocError, RegisteredRelocation, cause_text, inbound_rewrite_span,
+        DocError, RegisteredRelocation, cause_text, inbound_rewrite_context,
         refuse_registered_relocation, trashed_base_stem,
     };
 
@@ -8524,7 +8947,6 @@ mod tests {
     /// repository front door through the doc writer.
     #[test]
     fn inbound_rewrite_scope_follows_the_protection_context() {
-        use crate::edit_ops::SpanOwnership;
         use crate::target::Target;
 
         let dir =
@@ -8545,23 +8967,22 @@ mod tests {
             path: vault.root.join("README.md"),
             id: None,
         };
-        assert_eq!(
-            inbound_rewrite_span(&vault, &registered),
-            SpanOwnership::Unowned,
+        assert!(
+            !inbound_rewrite_context(&vault, &registered).owns_managed_sections(),
             "a register entry's text is written back verbatim"
         );
         let docs_doc = Target::ImportedDoc {
             path: vault.docs_dir().join("a.md"),
             id: Some("NASK-aaaaaa".to_string()),
         };
-        assert_eq!(
-            inbound_rewrite_span(&vault, &docs_doc),
-            SpanOwnership::Managed
+        assert!(
+            inbound_rewrite_context(&vault, &docs_doc).owns_managed_sections(),
+            "a docs-tree document owns its managed sections"
         );
         let plain = Target::PlainMarkdown {
             path: vault.root.join("NOTES.md"),
         };
-        assert_eq!(inbound_rewrite_span(&vault, &plain), SpanOwnership::Unowned);
+        assert!(!inbound_rewrite_context(&vault, &plain).owns_managed_sections());
         std::fs::remove_dir_all(&vault.root).ok();
     }
 
@@ -8609,10 +9030,9 @@ mod plan_gate_tests {
         reason = "tests exercise failure paths and expect freely"
     )]
 
-    use super::{
-        DocError, Emitted, InboundClass, PlannedCheck, SpanOwnership, verify_planned_rewrites,
-    };
+    use super::{DocError, Emitted, InboundClass, PlannedCheck, verify_planned_rewrites};
     use crate::graph::build_graph;
+    use crate::target::ProtectionContext;
 
     fn graph() -> crate::graph::Graph {
         build_graph(&[
@@ -8637,9 +9057,13 @@ mod plan_gate_tests {
             path: "docs/linker.md".to_string(),
             resolution_source: "docs/linker.md".to_string(),
             emit_source: "docs/linker.md".to_string(),
-            span: SpanOwnership::Managed,
+            context: ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
             text: text.to_string(),
             emitted,
+            rewritten_spans: Vec::new(),
         }
     }
 
@@ -8809,6 +9233,210 @@ mod plan_gate_tests {
             matches!(error, DocError::InboundIncomplete { .. }),
             "got: {error:?}"
         );
+    }
+
+    /// A graph with the moved document, a third-file target beside it, and
+    /// a target that only exists inside the destination directory.
+    fn reanchor_graph() -> crate::graph::Graph {
+        build_graph(&[
+            (
+                "docs/old.md".to_string(),
+                "---\nid: TEST-old02\ntype: doc\ntitle: Old\n---\n\n# Old\n".to_string(),
+            ),
+            (
+                "docs/target.md".to_string(),
+                "---\nid: TEST-tgt01\ntype: doc\ntitle: Target\n---\n\n# Target\n".to_string(),
+            ),
+            (
+                "docs/nested/x.md".to_string(),
+                "---\nid: TEST-nst01\ntype: doc\ntitle: Nested\n---\n\n# Nested\n".to_string(),
+            ),
+        ])
+    }
+
+    /// The moved-body check: the body reads at `docs/old.md` and is written
+    /// from `docs/nested/old.md`.
+    fn moved_check(text: &str, emitted: Vec<Emitted>) -> PlannedCheck {
+        // The production rewrite records each emission's span as it writes
+        // it; the fixture starts from the final text, so it derives the same
+        // spans by locating each emitted destination. That is exact when the
+        // emitted texts are distinct and picks the first occurrence when two
+        // links share text — matching which link the rewrite produced. The
+        // fixture cannot reproduce a mis-shifted span (it starts after the
+        // shifts); the integration rows carry that half.
+        let rewritten_spans = emitted
+            .iter()
+            .filter(|emitted| matches!(emitted, Emitted::Markdown(_) | Emitted::Reanchored { .. }))
+            .filter_map(|emitted| {
+                let uri = emitted.destination()?;
+                let link = crate::parse::extract_markdown_links(text)
+                    .into_iter()
+                    .find(|link| link.uri == uri)?;
+                super::markdown_uri_span(text, link.start, link.end)
+            })
+            .collect();
+        PlannedCheck {
+            path: "docs/old.md".to_string(),
+            resolution_source: "docs/old.md".to_string(),
+            emit_source: "docs/nested/old.md".to_string(),
+            context: ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
+            text: text.to_string(),
+            emitted,
+            rewritten_spans,
+        }
+    }
+
+    fn verify_moved(planned: &[PlannedCheck]) -> Result<(), DocError> {
+        let before = reanchor_graph();
+        let after = before.relocated("docs/old.md", "docs/nested/old.md");
+        verify_planned_rewrites(
+            &before,
+            &after,
+            "docs/old.md",
+            "docs/nested/old.md",
+            planned,
+        )
+    }
+
+    #[test]
+    fn a_reanchored_destination_is_proved_against_the_target_it_names() {
+        // The moved body's forward destination is proved by the target it
+        // resolves to — never by the moved document, which it does not
+        // name.
+        verify_moved(&[moved_check(
+            "# Old\n\n- [Target](../target.md)\n",
+            vec![Emitted::Reanchored {
+                uri: "../target.md".to_string(),
+                target: "docs/target.md".to_string(),
+            }],
+        )])
+        .expect("a re-anchored destination names its own target");
+
+        let error = verify_moved(&[moved_check(
+            "# Old\n\n- [Target](../target.md)\n",
+            vec![Emitted::Reanchored {
+                uri: "../target.md".to_string(),
+                target: "docs/elsewhere.md".to_string(),
+            }],
+        )])
+        .expect_err("a re-anchored destination must resolve to the target it claims");
+        assert!(
+            matches!(
+                &error,
+                DocError::InboundIncomplete { path, .. } if path == "docs/old.md"
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_emitted_destination_is_excluded_from_the_retarget_audit() {
+        // `../target.md` is dead when read from the old directory and live
+        // from the new one — the audit's trigger shape. Emitted, it is
+        // proved by identity and excluded; the same bytes without the
+        // emitted proof abort the move.
+        let text = "# Old\n\n- [Target](../target.md)\n";
+        verify_moved(&[moved_check(
+            text,
+            vec![Emitted::Reanchored {
+                uri: "../target.md".to_string(),
+                target: "docs/target.md".to_string(),
+            }],
+        )])
+        .expect("an emitted destination is proved by identity");
+
+        let error = verify_moved(&[moved_check(text, Vec::new())])
+            .expect_err("an un-emitted destination that resolves differently aborts the move");
+        assert!(
+            matches!(
+                &error,
+                DocError::ReanchorRetargets { path, uri, resolves_to }
+                    if path == "docs/old.md"
+                        && uri == "../target.md"
+                        && resolves_to == "docs/target.md"
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_emitted_destination_does_not_mask_another_link_with_the_same_text() {
+        // The rewrite emits `../target.md` for `[C]`; the author's
+        // `[Ghost](../target.md)` was dead when read from the old
+        // directory and would name `docs/target.md` from the new one. The
+        // two links now read the same text, so only the recorded span
+        // tells the rewrite's output from the author's dead destination.
+        let text = "# Old\n\n- [C](../target.md)\n- [Ghost](../target.md)\n";
+        let error = verify_moved(&[moved_check(
+            text,
+            vec![Emitted::Reanchored {
+                uri: "../target.md".to_string(),
+                target: "docs/target.md".to_string(),
+            }],
+        )])
+        .expect_err("the author's dead destination must not be masked by the emitted text");
+        assert!(
+            matches!(
+                &error,
+                DocError::ReanchorRetargets { path, uri, resolves_to }
+                    if path == "docs/old.md"
+                        && uri == "../target.md"
+                        && resolves_to == "docs/target.md"
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn two_emitted_destinations_are_both_excluded_from_the_retarget_audit() {
+        // Two emissions in one body, each dead when read from the old
+        // directory and live from the destination. Each is excluded by its
+        // own recorded span; a missed span on either would refuse the move.
+        let text = "# Old\n\n- [Target](../target.md)\n- [Nested](./x.md)\n";
+        verify_moved(&[moved_check(
+            text,
+            vec![
+                Emitted::Reanchored {
+                    uri: "../target.md".to_string(),
+                    target: "docs/target.md".to_string(),
+                },
+                Emitted::Reanchored {
+                    uri: "./x.md".to_string(),
+                    target: "docs/nested/x.md".to_string(),
+                },
+            ],
+        )])
+        .expect("both emitted destinations are proved by identity");
+    }
+
+    #[test]
+    fn a_destination_the_move_would_make_live_aborts_the_audit() {
+        // Dead from the old directory, live from the destination: the
+        // author's text would silently come to name another file.
+        let error = verify_moved(&[moved_check("# Old\n\n- [Nested](x.md)\n", Vec::new())])
+            .expect_err("a dead destination the move would make live aborts it");
+        assert!(
+            matches!(
+                &error,
+                DocError::ReanchorRetargets { path, uri, resolves_to }
+                    if path == "docs/old.md"
+                        && uri == "x.md"
+                        && resolves_to == "docs/nested/x.md"
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_dead_destination_that_stays_dead_is_left_alone() {
+        verify_moved(&[moved_check(
+            "# Old\n\n- [Missing](missing.md)\n",
+            Vec::new(),
+        )])
+        .expect("dead before and dead after is not a retarget");
     }
 }
 
