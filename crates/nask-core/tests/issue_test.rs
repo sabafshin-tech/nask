@@ -3127,7 +3127,7 @@ fn layout_findings_detect_loose_files_and_fix_moves_them() {
     assert_eq!(findings[0].id, issue.id);
     assert_eq!(findings[0].status, "open");
 
-    let moved = nask_core::issue::fix_layout(&vault, &findings).unwrap();
+    let moved = nask_core::issue::fix_layout(&vault).unwrap().moved;
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].1, vault.issues_dir().join("open").join(&filename));
     assert!(vault.issues_dir().join("open").join(&filename).is_file());
@@ -3155,7 +3155,7 @@ fn layout_findings_detect_dir_status_mismatch_and_fix_repairs() {
         findings[0].kind
     );
 
-    nask_core::issue::fix_layout(&vault, &findings).unwrap();
+    nask_core::issue::fix_layout(&vault).unwrap();
     assert!(
         vault
             .issues_dir()
@@ -3188,7 +3188,7 @@ fn layout_fix_keeps_legacy_short_id_slug_stem() {
         "the id stops at the slug dash, not the full stem"
     );
 
-    let moved = nask_core::issue::fix_layout(&vault, &findings).unwrap();
+    let moved = nask_core::issue::fix_layout(&vault).unwrap().moved;
     let target = vault.issues_dir().join("open").join(format!("{stem}.md"));
     assert_eq!(moved, vec![(loose, target.clone())]);
     assert!(target.is_file(), "the original stem is kept");
@@ -3217,7 +3217,7 @@ fn layout_fix_keeps_six_char_id_slug_stem() {
 
     let findings = nask_core::issue::layout_findings(&vault).unwrap();
     assert_eq!(findings[0].id, "NASK-ab12cd");
-    let moved = nask_core::issue::fix_layout(&vault, &findings).unwrap();
+    let moved = nask_core::issue::fix_layout(&vault).unwrap().moved;
     assert_eq!(
         moved[0].1,
         vault.issues_dir().join("open").join(format!("{stem}.md"))
@@ -3280,7 +3280,7 @@ fn slug_migration_handles_quoted_and_unquoted_legacy_ids() {
     .unwrap();
 
     let renamed = nask_core::issue::fix_slug_migration(&vault).expect("migration runs");
-    let targets: Vec<std::path::PathBuf> = renamed.iter().map(|(_, to)| to.clone()).collect();
+    let targets: Vec<std::path::PathBuf> = renamed.moved.iter().map(|(_, to)| to.clone()).collect();
     assert!(
         targets.contains(&open.join("NASK-a1b2c3-first-probe.md")),
         "the unquoted legacy stem migrates: {targets:?}"
@@ -6348,5 +6348,619 @@ fn retired_archive_key_fails_issue_writes_before_any_byte() {
         "a refused comment must leave the markdown byte-identical"
     );
 
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The doctor repairs refuse an occupied destination, compare the complete
+// re-derived path, and converge to a fixpoint
+// ---------------------------------------------------------------------------
+
+/// The minimum a legacy id-only issue file carries: enough frontmatter for
+/// `slug_migration_candidates` (id, title, status) plus a body.
+fn legacy_stem_text(id: &str, title: &str) -> String {
+    format!(
+        "---\nid: \"{id}\"\ntitle: \"{title}\"\ntype: \"task\"\nstatus: \"open\"\n\
+         priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+         updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody {title}\n"
+    )
+}
+
+/// The repair area under test in the occupancy matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepairArea {
+    Layout,
+    Slugs,
+}
+
+impl RepairArea {
+    const ALL: [Self; 2] = [Self::Layout, Self::Slugs];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Layout => "layout",
+            Self::Slugs => "slugs",
+        }
+    }
+
+    fn run(self, vault: &Vault) -> Result<nask_core::issue::RepairOutcome, IssueError> {
+        match self {
+            Self::Layout => nask_core::issue::fix_layout(vault),
+            Self::Slugs => nask_core::issue::fix_slug_migration(vault),
+        }
+    }
+}
+
+/// Set one file's mtime to a fixed base plus `offset_secs` (negative
+/// offsets go before the epoch-less base).
+fn set_mtime(path: &std::path::Path, offset_secs: i64) {
+    use std::time::{Duration, SystemTime};
+    let base = SystemTime::UNIX_EPOCH + Duration::from_hours(500_000);
+    let stamp = if offset_secs >= 0 {
+        base + Duration::from_secs(offset_secs.unsigned_abs())
+    } else {
+        base - Duration::from_secs(offset_secs.unsigned_abs())
+    };
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(fs::FileTimes::new().set_accessed(stamp).set_modified(stamp))
+        .unwrap();
+}
+
+/// Copy `from`'s mtime onto `to` — the "equal timestamp" cell of the
+/// matrix (the refusal must not depend on it).
+fn copy_mtime(from: &std::path::Path, to: &std::path::Path) {
+    let mtime = fs::metadata(from).unwrap().modified().unwrap();
+    let file = fs::OpenOptions::new().write(true).open(to).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+}
+
+/// One occupancy case: build a vault holding the repair's source and an
+/// occupant at its canonical destination of the named `kind`, plus the
+/// occupant's bytes for the regular-file kinds.
+fn occupancy_case(area: RepairArea, kind: &str) -> (Vault, std::path::PathBuf, std::path::PathBuf) {
+    let vault = temp_vault(&format!("occupancy-{}-{kind}", area.label()));
+    let (source, destination, other_bytes) = match area {
+        RepairArea::Layout => {
+            // Misplaced: frontmatter `open`, hand-placed in `closed/`, so
+            // the canonical destination is `issues/open/<ID>.md`.
+            let closed = vault.issues_dir().join("closed");
+            fs::create_dir_all(&closed).unwrap();
+            let source = closed.join("NASK-ca5e01.md");
+            fs::write(
+                &source,
+                render_issue(&fixture_issue("NASK-ca5e01", IssueStatus::Open)),
+            )
+            .unwrap();
+            let mut other = fixture_issue("NASK-ca5e01", IssueStatus::Open);
+            other.title = "The occupant".to_string();
+            (
+                source,
+                vault.issues_dir().join("open").join("NASK-ca5e01.md"),
+                render_issue(&other).into_bytes(),
+            )
+        }
+        RepairArea::Slugs => {
+            // Legacy id-only stem: `slug_migration_candidates` targets
+            // `issues/open/<ID>-first-probe.md`.
+            let open = vault.issues_dir().join("open");
+            fs::create_dir_all(&open).unwrap();
+            let source = open.join("NASK-a1b2c3.md");
+            fs::write(&source, legacy_stem_text("NASK-a1b2c3", "First probe")).unwrap();
+            (
+                source,
+                open.join("NASK-a1b2c3-first-probe.md"),
+                legacy_stem_text("NASK-a1b2c3", "The occupant").into_bytes(),
+            )
+        }
+    };
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    match kind {
+        "dangling_symlink" => {
+            std::os::unix::fs::symlink("no-such-target", &destination).unwrap();
+        }
+        "directory" => {
+            fs::create_dir(&destination).unwrap();
+        }
+        "hardlink" => {
+            fs::hard_link(&source, &destination).unwrap();
+        }
+        "identical_bytes_equal_mtime" => {
+            fs::copy(&source, &destination).unwrap();
+            copy_mtime(&source, &destination);
+        }
+        "different_bytes_newer_mtime" => {
+            fs::write(&destination, &other_bytes).unwrap();
+            set_mtime(&destination, 3_600);
+        }
+        "different_bytes_older_mtime" => {
+            fs::write(&destination, &other_bytes).unwrap();
+            set_mtime(&destination, -3_600);
+        }
+        "different_bytes_equal_mtime" => {
+            fs::write(&destination, &other_bytes).unwrap();
+            copy_mtime(&source, &destination);
+        }
+        other => panic!("unknown occupancy kind {other:?}"),
+    }
+    (vault, source, destination)
+}
+
+/// D11 — the occupancy matrix: every occupant kind refuses, path-exact,
+/// with no mtime and no byte rule. A dangling symlink counts as occupied
+/// (`symlink_metadata`), where `Path::exists()` would report it absent.
+#[test]
+fn d11_occupancy_matrix_refuses_every_occupant_kind() {
+    for area in RepairArea::ALL {
+        for kind in [
+            "dangling_symlink",
+            "directory",
+            "hardlink",
+            "identical_bytes_equal_mtime",
+            "different_bytes_newer_mtime",
+            "different_bytes_older_mtime",
+            "different_bytes_equal_mtime",
+        ] {
+            let (vault, source, destination) = occupancy_case(area, kind);
+            let source_bytes = fs::read(&source).unwrap();
+            let occupant_bytes = if matches!(kind, "dangling_symlink" | "directory") {
+                None
+            } else if matches!(kind, "hardlink" | "identical_bytes_equal_mtime") {
+                Some(source_bytes.clone())
+            } else {
+                Some(fs::read(&destination).unwrap())
+            };
+            let occupant_type = fs::symlink_metadata(&destination).unwrap().file_type();
+
+            let outcome = area.run(&vault).unwrap_or_else(|error| {
+                panic!("{} / {kind}: the repair runs: {error}", area.label())
+            });
+            assert!(
+                outcome.moved.is_empty(),
+                "{} / {kind}: an occupied destination moves nothing, got {:?}",
+                area.label(),
+                outcome.moved
+            );
+            assert_eq!(
+                outcome.refused,
+                vec![(source.clone(), destination.clone())],
+                "{} / {kind}: the refusal names the source and the destination",
+                area.label()
+            );
+            assert_eq!(
+                fs::read(&source).unwrap(),
+                source_bytes,
+                "{} / {kind}: the source survives byte-identical",
+                area.label()
+            );
+            let after_type = fs::symlink_metadata(&destination).unwrap().file_type();
+            assert_eq!(
+                after_type,
+                occupant_type,
+                "{} / {kind}: the occupant keeps its file type",
+                area.label()
+            );
+            if let Some(expected) = occupant_bytes {
+                assert_eq!(
+                    fs::read(&destination).unwrap(),
+                    expected,
+                    "{} / {kind}: the occupant's bytes are untouched",
+                    area.label()
+                );
+            }
+            // A second run is identical: the refusal is idempotent, never a
+            // partial repair.
+            let again = area.run(&vault).unwrap();
+            assert_eq!(
+                again,
+                outcome,
+                "{} / {kind}: a second refusal is identical",
+                area.label()
+            );
+            fs::remove_dir_all(&vault.root).ok();
+        }
+    }
+}
+
+/// D10 — a destination whose slug changes after planning while the
+/// directory does not (a title change inside one status directory): the
+/// guard defers the stale plan and the next pass lands the fresh
+/// destination.
+#[test]
+fn d10_slug_migration_defers_when_the_title_changes_after_planning() {
+    let vault = temp_vault("d10-slug");
+    let open = vault.issues_dir().join("open");
+    fs::create_dir_all(&open).unwrap();
+    let source = open.join("NASK-a1b2c3.md");
+    fs::write(&source, legacy_stem_text("NASK-a1b2c3", "First probe")).unwrap();
+
+    let stale = open.join("NASK-a1b2c3-first-probe.md");
+    let fresh = open.join("NASK-a1b2c3-second-probe.md");
+    let passes = std::cell::Cell::new(0usize);
+    let rewrites = std::cell::Cell::new(0usize);
+    let outcome = nask_core::issue::fix_slug_migration_with_hooks_for_test(
+        &vault,
+        &nask_core::issue::RepairHooks {
+            after_plan: &|_pass| {
+                passes.set(passes.get() + 1);
+                if rewrites.get() == 0 {
+                    rewrites.set(1);
+                    // The title lands AFTER the plan derived the destination:
+                    // the planned `<ID>-first-probe.md` is now stale while the
+                    // directory is unchanged.
+                    fs::write(&source, legacy_stem_text("NASK-a1b2c3", "Second probe")).unwrap();
+                }
+            },
+            after_pass: &|_pass| {},
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        outcome.moved,
+        vec![(source.clone(), fresh.clone())],
+        "the deferral lands the fresh destination on the next pass"
+    );
+    assert_eq!(outcome.refused, vec![]);
+    assert!(
+        !stale.exists(),
+        "the stale planned destination is never written"
+    );
+    assert!(fresh.is_file());
+    assert!(!source.exists());
+    assert!(
+        passes.get() >= 2,
+        "the stale plan costs one deferral pass: {}",
+        passes.get()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D10 (layout variant) — a status change after planning moves the
+/// destination's directory: the guard re-derives the whole path under the
+/// holds and defers the stale one.
+#[test]
+fn d10_layout_defers_when_the_status_changes_after_planning() {
+    let vault = temp_vault("d10-layout");
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    let source = vault.issues_dir().join("NASK-5a7a01.md");
+    fs::write(
+        &source,
+        render_issue(&fixture_issue("NASK-5a7a01", IssueStatus::Blocked)),
+    )
+    .unwrap();
+    let stale = vault.issues_dir().join("blocked").join("NASK-5a7a01.md");
+    let fresh = vault.issues_dir().join("open").join("NASK-5a7a01.md");
+
+    let rewrites = std::cell::Cell::new(0usize);
+    let passes = std::cell::Cell::new(0usize);
+    let outcome = nask_core::issue::fix_layout_with_hooks_for_test(
+        &vault,
+        &nask_core::issue::RepairHooks {
+            after_plan: &|_pass| {
+                passes.set(passes.get() + 1);
+                if rewrites.get() == 0 {
+                    rewrites.set(1);
+                    // The writer moves the issue to `open` between the plan
+                    // and the rename.
+                    fs::write(
+                        &source,
+                        render_issue(&fixture_issue("NASK-5a7a01", IssueStatus::Open)),
+                    )
+                    .unwrap();
+                }
+            },
+            after_pass: &|_pass| {},
+        },
+    )
+    .unwrap();
+
+    assert_eq!(outcome.moved, vec![(source, fresh.clone())]);
+    assert!(
+        !stale.exists(),
+        "the stale status destination is never written"
+    );
+    assert!(fresh.is_file());
+    assert!(passes.get() >= 2, "one deferral pass: {}", passes.get());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A source that vanishes between the plan and the move defers silently
+/// (it is not an error, and nothing is created in its place).
+#[test]
+fn layout_fix_defers_a_source_that_vanished_after_planning() {
+    let vault = temp_vault("vanish");
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    let source = vault.issues_dir().join("NASK-9a11e1.md");
+    fs::write(
+        &source,
+        render_issue(&fixture_issue("NASK-9a11e1", IssueStatus::Open)),
+    )
+    .unwrap();
+    let removed = std::cell::Cell::new(false);
+    let outcome = nask_core::issue::fix_layout_with_hooks_for_test(
+        &vault,
+        &nask_core::issue::RepairHooks {
+            after_plan: &|_pass| {
+                if !removed.get() {
+                    removed.set(true);
+                    fs::remove_file(&source).unwrap();
+                }
+            },
+            after_pass: &|_pass| {},
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.moved, vec![]);
+    assert_eq!(outcome.refused, vec![]);
+    assert!(
+        !vault
+            .issues_dir()
+            .join("open")
+            .join("NASK-9a11e1.md")
+            .exists()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D12 — the `a → b, b → c` chain converges to `c` in either traversal
+/// order: the scan-order-independent fixpoint, not a single pass.
+#[test]
+fn d12_layout_chain_converges_in_either_scan_order() {
+    // Order 1: the pair whose destination is still occupied is scanned
+    // first (`issues/blocked` sorts before `issues/closed`), so the chain
+    // only lands on the second pass.
+    let vault = temp_vault("d12-chain-opposing");
+    let blocked = vault.issues_dir().join("blocked");
+    let closed = vault.issues_dir().join("closed");
+    let deferred = vault.issues_dir().join("deferred");
+    for dir in [&blocked, &closed, &deferred] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        blocked.join("NASK-cha1n1.md"),
+        render_issue(&fixture_issue("NASK-cha1n1", IssueStatus::Closed)),
+    )
+    .unwrap();
+    fs::write(
+        closed.join("NASK-cha1n1.md"),
+        render_issue(&fixture_issue("NASK-cha1n1", IssueStatus::Deferred)),
+    )
+    .unwrap();
+    let outcome = nask_core::issue::fix_layout(&vault).unwrap();
+    assert_eq!(outcome.refused, vec![], "the chain is not a refusal");
+    assert_eq!(outcome.moved.len(), 2, "both links of the chain move");
+    assert!(
+        !blocked.join("NASK-cha1n1.md").exists(),
+        "the misplaced head of the chain left its directory"
+    );
+    assert!(
+        closed.join("NASK-cha1n1.md").is_file(),
+        "the head landed at b once b was freed"
+    );
+    assert!(
+        deferred.join("NASK-cha1n1.md").is_file(),
+        "the tail landed at c"
+    );
+    assert_eq!(nask_core::issue::layout_findings(&vault).unwrap(), []);
+    fs::remove_dir_all(&vault.root).ok();
+
+    // Order 2: the pair whose destination is free is scanned first
+    // (`issues/closed` sorts before `issues/deferred`), so the chain
+    // lands in one pass — the same final state.
+    let vault = temp_vault("d12-chain-aligned");
+    let blocked = vault.issues_dir().join("blocked");
+    let closed = vault.issues_dir().join("closed");
+    let deferred = vault.issues_dir().join("deferred");
+    for dir in [&blocked, &closed, &deferred] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        closed.join("NASK-cha1n2.md"),
+        render_issue(&fixture_issue("NASK-cha1n2", IssueStatus::Blocked)),
+    )
+    .unwrap();
+    fs::write(
+        deferred.join("NASK-cha1n2.md"),
+        render_issue(&fixture_issue("NASK-cha1n2", IssueStatus::Closed)),
+    )
+    .unwrap();
+    let outcome = nask_core::issue::fix_layout(&vault).unwrap();
+    assert_eq!(outcome.refused, vec![]);
+    assert_eq!(outcome.moved.len(), 2);
+    assert!(
+        !deferred.join("NASK-cha1n2.md").exists(),
+        "the misplaced tail of the chain left its directory"
+    );
+    assert!(
+        closed.join("NASK-cha1n2.md").is_file(),
+        "the tail landed at b"
+    );
+    assert!(
+        blocked.join("NASK-cha1n2.md").is_file(),
+        "the head landed at c"
+    );
+    assert_eq!(nask_core::issue::layout_findings(&vault).unwrap(), []);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D12 — the symmetric `a ↔ b` case never converges: both destinations
+/// stay occupied and both residuals are refusals, not a chosen winner.
+#[test]
+fn d12_layout_symmetric_duplicates_never_converge() {
+    let vault = temp_vault("d12-symmetric");
+    let blocked = vault.issues_dir().join("blocked");
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&blocked).unwrap();
+    fs::create_dir_all(&closed).unwrap();
+    fs::write(
+        blocked.join("NASK-5ymm01.md"),
+        render_issue(&fixture_issue("NASK-5ymm01", IssueStatus::Closed)),
+    )
+    .unwrap();
+    fs::write(
+        closed.join("NASK-5ymm01.md"),
+        render_issue(&fixture_issue("NASK-5ymm01", IssueStatus::Blocked)),
+    )
+    .unwrap();
+    let outcome = nask_core::issue::fix_layout(&vault).unwrap();
+    assert_eq!(outcome.moved, vec![]);
+    assert_eq!(outcome.refused.len(), 2, "both directions stay refused");
+    assert!(blocked.join("NASK-5ymm01.md").is_file());
+    assert!(closed.join("NASK-5ymm01.md").is_file());
+    assert_eq!(nask_core::issue::layout_findings(&vault).unwrap().len(), 2);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D13 — repeated deferral with no progress: a pass that moves nothing
+/// ends the loop normally; a finding re-created after every pass exceeds
+/// the bound and is a loud error, never a silent loop.
+#[test]
+fn d13_layout_bound_exhaustion_is_an_error() {
+    let vault = temp_vault("d13-bound");
+    let blocked = vault.issues_dir().join("blocked");
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&blocked).unwrap();
+    fs::create_dir_all(&closed).unwrap();
+    let misplaced = closed.join("NASK-b0und1.md");
+    fs::write(
+        &misplaced,
+        render_issue(&fixture_issue("NASK-b0und1", IssueStatus::Blocked)),
+    )
+    .unwrap();
+
+    // Re-create the finding after every pass: the misplaced set never
+    // shrinks, which is exactly what the bound exists to catch.
+    let error = nask_core::issue::fix_layout_with_hooks_for_test(
+        &vault,
+        &nask_core::issue::RepairHooks {
+            after_plan: &|_pass| {},
+            after_pass: &|_pass| {
+                let landed = blocked.join("NASK-b0und1.md");
+                if landed.is_file() {
+                    fs::rename(&landed, &misplaced).unwrap();
+                }
+            },
+        },
+    )
+    .expect_err("a re-created finding must exhaust the bound");
+    assert!(
+        matches!(error, IssueError::RepairNotConverging { .. }),
+        "the bound is an observable repair error: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A vault whose finding set cannot shrink for an I/O reason is not a
+/// bound problem: an unreadable source is skipped by the planner, so the
+/// loop ends normally.
+#[test]
+fn d13_a_clean_vault_needs_no_pass() {
+    let vault = temp_vault("d13-clean");
+    let outcome = nask_core::issue::fix_layout(&vault).unwrap();
+    assert_eq!(outcome.moved, vec![]);
+    assert_eq!(outcome.refused, vec![]);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D14 — a genuine I/O failure after an earlier successful repair: the
+/// repair aborts loudly and the earlier move stays landed.
+#[test]
+fn d14_layout_io_failure_after_a_successful_move_keeps_the_first_landed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let vault = temp_vault("d14-io");
+    fs::create_dir_all(vault.issues_dir()).unwrap();
+    let first = vault.issues_dir().join("NASK-i0f1a1.md");
+    let second = vault.issues_dir().join("NASK-i0f1a2.md");
+    fs::write(
+        &first,
+        render_issue(&fixture_issue("NASK-i0f1a1", IssueStatus::Open)),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        render_issue(&fixture_issue("NASK-i0f1a2", IssueStatus::Deferred)),
+    )
+    .unwrap();
+    let read_only = vault.issues_dir().join("deferred");
+    fs::create_dir_all(&read_only).unwrap();
+    let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&read_only, permissions).unwrap();
+
+    let error =
+        nask_core::issue::fix_layout(&vault).expect_err("the rename into a read-only dir fails");
+    assert!(
+        matches!(error, IssueError::Io(_)),
+        "a genuine I/O failure: {error}"
+    );
+    assert!(
+        vault
+            .issues_dir()
+            .join("open")
+            .join("NASK-i0f1a1.md")
+            .is_file(),
+        "the earlier successful move stays landed"
+    );
+    assert!(
+        second.is_file(),
+        "the failed move leaves its source in place"
+    );
+
+    let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&read_only, permissions).unwrap();
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D15 — a concurrent in-place `issue:<id>` write during the repair
+/// loses no content, and a second run converges (the residual
+/// interleaving's idempotence).
+#[test]
+fn d15_slug_migration_converges_after_a_concurrent_issue_write() {
+    let vault = temp_vault("d15-writer");
+    let open = vault.issues_dir().join("open");
+    fs::create_dir_all(&open).unwrap();
+    let source = open.join("NASK-a1b2c3.md");
+    fs::write(&source, legacy_stem_text("NASK-a1b2c3", "First probe")).unwrap();
+    let alpha = open.join("NASK-a1b2c3-first-probe.md");
+
+    // The in-place `issue:<id>` writer lands after the repair's first pass
+    // and retitles the file without renaming it: the landed stem keeps its
+    // slug while the title moves on (the accepted interleaving).
+    let writes = std::cell::Cell::new(0usize);
+    let outcome = nask_core::issue::fix_slug_migration_with_hooks_for_test(
+        &vault,
+        &nask_core::issue::RepairHooks {
+            after_plan: &|_pass| {},
+            after_pass: &|_pass| {
+                if writes.get() == 0 {
+                    writes.set(1);
+                    let mut issue = nask_core::issue::read_issue(&vault, "NASK-a1b2c3")
+                        .expect("the landed issue reads back");
+                    issue.title = "Second probe".to_string();
+                    nask_core::issue::write_issue(&vault, &issue)
+                        .expect("the in-place writer lands");
+                }
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.moved, vec![(source, alpha.clone())]);
+    assert_eq!(outcome.refused, vec![]);
+    assert!(
+        alpha.is_file(),
+        "the writer writes in place at the landed stem"
+    );
+
+    // No content loss: the writer's title survives and the body is intact.
+    let landed = nask_core::issue::read_issue(&vault, "NASK-a1b2c3").unwrap();
+    assert_eq!(landed.title, "Second probe");
+    assert!(landed.body.contains("body First probe"));
+
+    // A second run converges: nothing to move, nothing refused.
+    let again = nask_core::issue::fix_slug_migration(&vault).unwrap();
+    assert_eq!(again.moved, vec![]);
+    assert_eq!(again.refused, vec![]);
     fs::remove_dir_all(&vault.root).ok();
 }

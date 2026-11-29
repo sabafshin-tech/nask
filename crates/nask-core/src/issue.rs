@@ -677,6 +677,17 @@ pub enum IssueError {
         /// The valid columns, comma-separated.
         valid: String,
     },
+    /// A repair kept landing files up to its fixpoint bound: the finding
+    /// set is not shrinking, so something is re-creating it underneath the
+    /// repair. The run stops loudly (doctor exits 2) instead of looping.
+    #[error(
+        "repair did not reach a fixpoint within {bound} passes: the issue tree is changing \
+         underneath the repair — re-run once the tree is quiescent"
+    )]
+    RepairNotConverging {
+        /// The pass bound the run exhausted (`initial findings + 1`).
+        bound: usize,
+    },
 }
 
 impl From<crate::ids::IdsError> for IssueError {
@@ -2738,7 +2749,12 @@ pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>
         let Some(dir) = path.parent().and_then(|p| p.file_name()) else {
             continue;
         };
-        let Some(status) = frontmatter_status(&path) else {
+        // A walked path that cannot be read is a scan failure, not a silent
+        // skip: the same tree aborts the full scan, and a repair that
+        // skipped it would report a refusal row beside a state the check
+        // cannot read. A path that vanished between the walk and the read
+        // is the one case that is not a failure.
+        let Some(status) = frontmatter_status(&path)? else {
             continue;
         };
         // An unknown status has no canonical directory — the value checks
@@ -2755,28 +2771,7 @@ pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>
         } else {
             continue;
         };
-        let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
-        // Extract the ID from slug-based filenames.
-        // Stem is either `<PREFIX>-<code>` (legacy, any code length) or
-        // `<PREFIX>-<code>-<slug>` (slug-based). The ID is the prefix +
-        // the FIRST alphanumeric run after the prefix dash — stopping at
-        // the slug's first dash (a legacy 4/5-char ID with a slug must
-        // not be read as the whole stem, or `fix_layout` would append
-        // the slug a second time). A run of 6+ chars takes the 6-char
-        // fast path (truncate to [`crate::ids::DEFAULT_ID_LENGTH`]).
-        let id = if let Some(rest) = stem.split_once('-') {
-            let code = &rest.1;
-            let code_len = code.chars().take_while(char::is_ascii_alphanumeric).count();
-            if code_len >= crate::ids::DEFAULT_ID_LENGTH {
-                format!("{}-{}", rest.0, &code[..crate::ids::DEFAULT_ID_LENGTH])
-            } else if code_len > 0 {
-                format!("{}-{}", rest.0, &code[..code_len])
-            } else {
-                stem.to_string()
-            }
-        } else {
-            stem.to_string()
-        };
+        let id = layout_id_from_stem(path.file_stem().and_then(OsStr::to_str).unwrap_or_default());
         findings.push(LayoutFinding {
             path,
             id,
@@ -2787,106 +2782,569 @@ pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>
     Ok(findings)
 }
 
-/// Repair the layout per `findings`: move each file to its canonical status
-/// directory. Returns the source→target path pairs of the files actually
-/// moved. Idempotent — re-running on the same findings only moves files
-/// that are still misplaced.
+/// The id a misplaced file's stem carries.
+///
+/// The stem is either `<PREFIX>-<code>` (legacy, any code length) or
+/// `<PREFIX>-<code>-<slug>` (slug-based). The id is the prefix plus the
+/// FIRST alphanumeric run after the prefix dash — stopping at the slug's
+/// first dash (a legacy 4/5-char ID with a slug must not be read as the
+/// whole stem, or a repair would append the slug a second time). A run of
+/// 6+ chars takes the 6-char fast path (truncate to
+/// [`crate::ids::DEFAULT_ID_LENGTH`]).
+fn layout_id_from_stem(stem: &str) -> String {
+    let Some((prefix, code)) = stem.split_once('-') else {
+        return stem.to_string();
+    };
+    let code_len = code.chars().take_while(char::is_ascii_alphanumeric).count();
+    if code_len >= crate::ids::DEFAULT_ID_LENGTH {
+        format!("{prefix}-{}", &code[..crate::ids::DEFAULT_ID_LENGTH])
+    } else if code_len > 0 {
+        format!("{prefix}-{}", &code[..code_len])
+    } else {
+        stem.to_string()
+    }
+}
+
+/// The outcome of one repair area's fixpoint run.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RepairOutcome {
+    /// Every landed move as `(source, destination)`, in pass order.
+    pub moved: Vec<(PathBuf, PathBuf)>,
+    /// The residual planned moves whose destination is occupied — the
+    /// refusals a run leaves behind, in the final plan's order. A refusal
+    /// an earlier pass could not land but a later pass could is not
+    /// residual and never appears here.
+    pub refused: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Test-only seams around one repair's fixpoint. Production callers use
+/// [`RepairHooks::default`], whose hooks do nothing.
+///
+/// The hooks exist because the two states the contract pins — a
+/// destination that goes stale between the plan and the move, and a
+/// finding set that never shrinks — cannot be produced by the repair
+/// itself. They are the same seam shape as the doc move transaction's
+/// `doc_rename_checked_with_hook_for_test`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RepairHooks<'a> {
+    /// Run after each pass derives its plan and before its first move.
+    pub after_plan: &'a dyn Fn(usize),
+    /// Run after each pass that landed at least one move.
+    pub after_pass: &'a dyn Fn(usize),
+}
+
+impl Default for RepairHooks<'_> {
+    fn default() -> Self {
+        Self {
+            after_plan: &|_pass| {},
+            after_pass: &|_pass| {},
+        }
+    }
+}
+
+/// Whether `path` is occupied — decided by path existence alone.
+///
+/// `fs::symlink_metadata` answers for the directory entry itself, so a
+/// **dangling symlink counts as occupied** where `Path::exists` (which
+/// follows the link) reports it absent (ADR-0033 O8). No mtime and no byte
+/// comparison exists: an identical-bytes copy is occupied too.
+///
+/// # The case-folding boundary
+///
+/// The comparison is byte-exact, so the answer is the *filesystem's*: on a
+/// case-sensitive filesystem a destination that differs from an existing
+/// entry only by letter case is free, and the move lands beside it — two
+/// case-variant copies, named by the report-only duplicate check
+/// (`[ID-DUPLICATE]`) and by the portability check (`[COLLISION]`). On a
+/// case-insensitive filesystem the same destination is occupied and the
+/// move is refused. This repair does not fold case: naming the boundary
+/// is honest about the outcome, and folding would decide a collision the
+/// user has not decided (the same reason no repair picks an authority
+/// between two copies). Case-insensitive collision detection is its own
+/// decision, not a detail of this guard.
+pub(crate) fn is_occupied(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// The state of one planned repair move.
+enum MoveState {
+    /// The file landed at its planned canonical destination.
+    Moved,
+    /// The destination is occupied: the repair refuses, path-exact.
+    Refused,
+    /// The source vanished, or its re-derived destination is no longer the
+    /// planned one: the holds are released and the next pass re-plans.
+    Deferred,
+}
+
+/// Move one issue file to its planned canonical destination, guarded, in
+/// the vault's landing-key order — the landing directory first, then the file
+/// class ascending:
+///
+/// 1. `path:<destination dir>` — the name namespace the landing allocates
+///    in (a directory that does not exist yet is still lockable: the key
+///    file lives in `.nask/locks/`, and the directory is created only after
+///    the occupancy check).
+/// 2. `[source, destination]` as one ascending, deduplicated file-key pass.
+///
+/// Under both holds the source is re-read and the destination **re-derived
+/// from its current bytes**. The re-derived path must equal the planned
+/// `PathBuf` exactly — a changed slug or title inside an unchanged
+/// directory defers just as a changed status or project does — so a repair
+/// never acts on a key set that does not cover the destination it uses.
+/// The occupancy check and the rename then run in the same critical
+/// section.
+///
+/// # The boundary of "never replace"
+///
+/// The refusal holds against **cooperating vault writers**: every writer
+/// that can land in the directory takes the directory key, and every
+/// path-keyed writer takes the same file keys, so no other nask process can
+/// land between the check and the rename. It does not hold against a writer
+/// that takes no key at all (a hand-run `mv`, an editor's save): no
+/// portable primitive makes check-then-rename atomic against one, and
+/// `hard_link` + `unlink` would trade the move's single-step crash
+/// atomicity for that exclusion. The repair keeps `fs::rename`.
+fn guarded_move(
+    vault: &crate::vault::Vault,
+    source: &Path,
+    planned: &Path,
+    rederive: &dyn Fn(&Path, &str) -> Option<PathBuf>,
+) -> Result<MoveState, IssueError> {
+    if planned == source {
+        return Ok(MoveState::Deferred);
+    }
+    let Some(destination_dir) = planned.parent() else {
+        return Ok(MoveState::Deferred);
+    };
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, destination_dir)?;
+    let _file_locks = crate::edit_batch::lock_path_keys_sorted(
+        vault,
+        &[source.to_path_buf(), planned.to_path_buf()],
+    )?;
+    let Ok(text) = fs::read_to_string(source) else {
+        // The source vanished under the hold: the next pass re-plans.
+        return Ok(MoveState::Deferred);
+    };
+    if rederive(source, &text).as_deref() != Some(planned) {
+        return Ok(MoveState::Deferred);
+    }
+    if is_occupied(planned) {
+        return Ok(MoveState::Refused);
+    }
+    fs::create_dir_all(destination_dir)?;
+    fs::rename(source, planned)?;
+    Ok(MoveState::Moved)
+}
+
+/// Run one repair area to its fixpoint: re-plan, guarded-move each entry,
+/// repeat while a pass changes anything.
+///
+/// The bound is the initial plan's length plus one. Every landing strictly
+/// shrinks the misplaced set, so a run that still has work on the pass after
+/// the bound means something is re-creating findings underneath the repair —
+/// a loud [`IssueError::RepairNotConverging`], never a silent loop. A pass
+/// that lands nothing ends the loop normally **unless** a deferral changed
+/// the plan, in which case the fresh plan is the next pass's work.
+fn run_repair(
+    vault: &crate::vault::Vault,
+    plan: &dyn Fn() -> Result<Vec<(PathBuf, PathBuf)>, IssueError>,
+    rederive: &dyn Fn(&Path, &str) -> Option<PathBuf>,
+    hooks: &RepairHooks<'_>,
+) -> Result<RepairOutcome, IssueError> {
+    let mut outcome = RepairOutcome::default();
+    let mut pending = plan()?;
+    // The contract's bound: the initial finding count plus one.
+    let bound = pending.len().saturating_add(1);
+    let mut pass = 0usize;
+    loop {
+        if pending.is_empty() {
+            break;
+        }
+        pass += 1;
+        if pass > bound {
+            return Err(IssueError::RepairNotConverging { bound });
+        }
+        (hooks.after_plan)(pass);
+        let mut landed = Vec::new();
+        for (source, destination) in &pending {
+            match guarded_move(vault, source, destination, rederive)? {
+                MoveState::Moved => landed.push((source.clone(), destination.clone())),
+                MoveState::Refused | MoveState::Deferred => {}
+            }
+        }
+        if landed.is_empty() {
+            let replanned = plan()?;
+            if replanned == pending {
+                pending = replanned;
+                break;
+            }
+            pending = replanned;
+            continue;
+        }
+        outcome.moved.extend(landed);
+        (hooks.after_pass)(pass);
+        pending = plan()?;
+    }
+    // The residuals are the final plan's occupied destinations: a refusal an
+    // earlier pass could not land but a later pass could is not residual.
+    outcome.refused = pending
+        .into_iter()
+        .filter(|(_, destination)| is_occupied(destination))
+        .collect();
+    Ok(outcome)
+}
+
+/// The canonical destination a misplaced issue file deserves, derived from
+/// its current bytes: the frontmatter status, slug and project, with the id
+/// its stem carries. `None` when the file yields no destination (it does not
+/// parse, or carries an unknown status) — the repair defers.
+fn layout_destination(vault: &crate::vault::Vault, source: &Path, text: &str) -> Option<PathBuf> {
+    let issue = parse_issue(&source.display().to_string(), text).ok()?;
+    let id = layout_id_from_stem(
+        source
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default(),
+    );
+    Some(issue_path_for(
+        vault,
+        issue.project.as_deref(),
+        issue.status,
+        &id,
+        &issue.slug,
+    ))
+}
+
+/// The planned moves of the `layout` repair: every finding's source and the
+/// canonical destination its bytes derive — the read-only half a dry run
+/// projects.
+///
+/// The derivation reads only the source's bytes and the id its stem carries,
+/// and a repair never edits a file, so a file landed at its canonical
+/// destination is never itself a finding and the plan is unchanged by the
+/// repair's own moves. That is what makes the dry-run projection exact.
 ///
 /// # Errors
 ///
-/// [`IssueError::Io`] on filesystem errors.
-pub fn fix_layout(
+/// [`IssueError::Io`] / [`IssueError::Index`] on filesystem or walk errors.
+pub fn layout_move_plan(
     vault: &crate::vault::Vault,
     findings: &[LayoutFinding],
 ) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
-    let mut moved = Vec::new();
+    let mut plan = Vec::new();
     for finding in findings {
-        let Ok(status) = IssueStatus::from_str(&finding.status) else {
+        let Ok(text) = fs::read_to_string(&finding.path) else {
             continue;
         };
-        // Read the file to extract the slug and project for constructing
-        // the correct target path (slug-aware filenames).
-        let (slug, project) = match fs::read_to_string(&finding.path) {
-            Ok(text) => {
-                let parsed = parse_issue(&finding.path.display().to_string(), &text);
-                match parsed {
-                    Ok(issue) => (issue.slug, issue.project),
-                    Err(_) => (String::new(), None),
-                }
-            }
-            Err(_) => (String::new(), None),
-        };
-        let target = issue_path_for(vault, project.as_deref(), status, &finding.id, &slug);
-        if target == finding.path {
+        let Some(destination) = layout_destination(vault, &finding.path, &text) else {
             continue;
+        };
+        if destination != finding.path {
+            plan.push((finding.path.clone(), destination));
         }
-        fs::create_dir_all(
-            target
-                .parent()
-                .ok_or_else(|| IssueError::Io(std::io::Error::other("issue path has no parent")))?,
-        )?;
-        fs::rename(&finding.path, &target)?;
-        moved.push((finding.path.clone(), target));
     }
-    Ok(moved)
+    Ok(plan)
 }
 
-/// Doctor migration: rename legacy `issues/<status>/<ID>.md`
-/// files to `<ID>-<slug>.md` by deriving the slug from the frontmatter
-/// title. Files that already carry a slug (stem has more than the ID
-/// prefix) are skipped. Only files whose stem is exactly the ID (no slug
-/// portion) are candidates. Returns the list of (old, new) paths.
+/// The read-only simulated tree a dry run projects against: the path
+/// relocations the planned repairs would land, layered over the real tree.
+///
+/// A dry run writes nothing, so the overlay carries the moves alone — a
+/// vacated path is absent although its file is still on disk, and a created
+/// path is present with the bytes of the file it came from. Because a
+/// repair moves a file and never edits it, every simulated path resolves to
+/// bytes that are still readable at their original location.
+///
+/// The overlay is what lets one area's projection be the next area's input:
+/// the checks read the tree through it, so the composed run is projected in
+/// the order the fix runs.
+#[derive(Debug, Default, Clone)]
+pub struct TreeOverlay {
+    /// Paths a projected move vacated.
+    removed: std::collections::BTreeSet<PathBuf>,
+    /// Projected paths, each mapped to the real path its bytes live at.
+    added: std::collections::BTreeMap<PathBuf, PathBuf>,
+}
+
+impl TreeOverlay {
+    /// Whether the projection landed no move, so the simulated tree IS the
+    /// real one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+
+    /// Whether `path` is present — or occupied — in the simulated tree.
+    ///
+    /// A path the projection created is present even though no file exists
+    /// there yet; a path it vacated is absent even though the file is still
+    /// on disk; anything else is the real filesystem's answer.
+    #[must_use]
+    pub fn occupies(&self, path: &Path) -> bool {
+        if self.added.contains_key(path) {
+            true
+        } else if self.removed.contains(path) {
+            false
+        } else {
+            is_occupied(path)
+        }
+    }
+
+    /// Record one projected move. A path that was itself projected is
+    /// relocated in place, so a chain keeps resolving to bytes on disk.
+    fn land(&mut self, source: &Path, destination: &Path) {
+        let origin = self
+            .added
+            .remove(source)
+            .unwrap_or_else(|| source.to_path_buf());
+        self.removed.insert(source.to_path_buf());
+        self.added.insert(destination.to_path_buf(), origin);
+    }
+
+    /// The real path holding the bytes a simulated path carries.
+    fn origin<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.added.get(path).map_or(path, PathBuf::as_path)
+    }
+}
+
+/// The read-only projection of one repair plan's fixpoint: the moves the fix
+/// would land, and the residual pairs it could not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RepairProjection {
+    /// The moves the fix would land, in fixpoint order.
+    pub movable: Vec<(PathBuf, PathBuf)>,
+    /// The residual pairs. Every one's destination is occupied in the
+    /// projected state, so a dry run never projects a repair the fix cannot
+    /// perform.
+    pub residual: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Project a repair plan's fixpoint read-only: simulate each move (vacate
+/// the source, occupy the destination) and repeat until no pair can land.
+///
+/// A movable `a → b, b → c` chain projects clean because the simulation
+/// frees `b` when `b → c` lands — the same fixpoint the fix reaches. Every
+/// landed move is also applied to `overlay`, so the caller's next area
+/// projects against the tree this one ends on; pass a fresh overlay for an
+/// area the run projects alone.
+#[must_use]
+pub fn project_repair_plan(
+    plan: &[(PathBuf, PathBuf)],
+    overlay: &mut TreeOverlay,
+) -> RepairProjection {
+    let mut moved = Vec::new();
+    let mut pending = plan.to_vec();
+    loop {
+        let mut progress = false;
+        let mut next = Vec::new();
+        for (source, destination) in pending {
+            if overlay.occupies(&destination) {
+                next.push((source, destination));
+            } else {
+                overlay.land(&source, &destination);
+                moved.push((source, destination));
+                progress = true;
+            }
+        }
+        pending = next;
+        if !progress {
+            break;
+        }
+    }
+    RepairProjection {
+        movable: moved,
+        residual: pending,
+    }
+}
+
+/// Repair the layout: move each misplaced issue file to its canonical status
+/// directory, refusing an occupied destination.
+///
+/// Each pass re-plans from the tree, so the chain `a → b, b → c` converges to
+/// `c` whichever order the scan reaches it in, and the symmetric `a ↔ b`
+/// case converges to two refusals rather than a chosen winner. Idempotent —
+/// re-running on a converged tree moves nothing.
+///
+/// A destination is **refused**, never replaced: occupancy is path existence
+/// (`fs::symlink_metadata`, so a dangling symlink counts), no mtime is read
+/// and no bytes are compared, and an identical-bytes copy is refused too. The
+/// comparison is byte-exact, so its answer is the filesystem's: a destination
+/// differing from an existing entry only by letter case is free on a
+/// case-sensitive filesystem and occupied on a case-insensitive one. The
+/// guarantee holds against cooperating vault writers, which take the
+/// destination directory key and the source/destination file keys around the
+/// check and the rename; it does not hold against a writer that takes no key
+/// at all (see `guarded_move`).
 ///
 /// # Errors
 ///
-/// [`IssueError::Io`] on filesystem errors.
-pub fn fix_slug_migration(
+/// [`IssueError::Io`] on filesystem errors; [`IssueError::RepairNotConverging`]
+/// when the finding set does not shrink within the fixpoint bound.
+pub fn fix_layout(vault: &crate::vault::Vault) -> Result<RepairOutcome, IssueError> {
+    fix_layout_hooked(vault, &RepairHooks::default())
+}
+
+/// [`fix_layout`] with the test hooks (see [`RepairHooks`]).
+#[doc(hidden)]
+pub fn fix_layout_with_hooks_for_test(
     vault: &crate::vault::Vault,
-) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
-    let candidates = slug_migration_candidates(vault)?;
-    let mut renamed = Vec::new();
-    for (path, new_path) in candidates {
-        fs::rename(&path, &new_path)?;
-        renamed.push((path, new_path));
+    hooks: &RepairHooks<'_>,
+) -> Result<RepairOutcome, IssueError> {
+    fix_layout_hooked(vault, hooks)
+}
+
+pub(crate) fn fix_layout_hooked(
+    vault: &crate::vault::Vault,
+    hooks: &RepairHooks<'_>,
+) -> Result<RepairOutcome, IssueError> {
+    run_repair(
+        vault,
+        &|| layout_move_plan(vault, &layout_findings(vault)?),
+        &|source, text| layout_destination(vault, source, text),
+        hooks,
+    )
+}
+
+/// Doctor migration: rename legacy `issues/<status>/<ID>.md` files to
+/// `<ID>-<slug>.md` by deriving the slug from the frontmatter title, refusing
+/// an occupied destination.
+///
+/// The same refusal rule as [`fix_layout`] applies — path-exact occupancy via
+/// `symlink_metadata`, no mtime, no byte comparison, no replace — and the
+/// same guarded critical section (destination directory key first, then the
+/// source and destination file keys), with the destination re-derived from
+/// the source's current title under the holds. A title that changes after the
+/// plan leaves the planned filename stale inside an unchanged directory, so
+/// the whole re-derived `PathBuf` is compared, not its parent.
+///
+/// # Errors
+///
+/// [`IssueError::Io`] on filesystem errors; [`IssueError::RepairNotConverging`]
+/// when the candidate set does not shrink within the fixpoint bound.
+pub fn fix_slug_migration(vault: &crate::vault::Vault) -> Result<RepairOutcome, IssueError> {
+    fix_slug_migration_hooked(vault, &RepairHooks::default())
+}
+
+/// [`fix_slug_migration`] with the test hooks (see [`RepairHooks`]).
+#[doc(hidden)]
+pub fn fix_slug_migration_with_hooks_for_test(
+    vault: &crate::vault::Vault,
+    hooks: &RepairHooks<'_>,
+) -> Result<RepairOutcome, IssueError> {
+    fix_slug_migration_hooked(vault, hooks)
+}
+
+pub(crate) fn fix_slug_migration_hooked(
+    vault: &crate::vault::Vault,
+    hooks: &RepairHooks<'_>,
+) -> Result<RepairOutcome, IssueError> {
+    run_repair(
+        vault,
+        &|| slug_migration_candidates(vault),
+        &slug_destination,
+        hooks,
+    )
+}
+
+/// The `<ID>-<slug>.md` destination a legacy id-only stem deserves, derived
+/// from its current title. `None` when the file yields no destination (no
+/// frontmatter, no title, a title that slugifies to nothing, or a destination
+/// equal to the source) — the repair defers.
+fn slug_destination(source: &Path, text: &str) -> Option<PathBuf> {
+    let id = source.file_stem().and_then(OsStr::to_str)?;
+    let (frontmatter, _) = split_frontmatter(text)?;
+    let yaml: Mapping = serde_yaml::from_str(frontmatter).ok()?;
+    let title = yaml
+        .get(Value::String("title".to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let slug = crate::ids::slugify(title);
+    if slug.is_empty() {
+        return None;
     }
-    Ok(renamed)
+    let destination = source
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(crate::ids::issue_filename(id, &slug));
+    (destination != source).then_some(destination)
 }
 
 /// The legacy ID-only issue stems doctor's slug migration would rename,
 /// as `(current, target)` pairs — the read-only half of
-/// [`fix_slug_migration`] (the `slugs` area's check).
+/// [`fix_slug_migration`] (the `slugs` area's check and the dry run's plan).
 ///
 /// # Errors
 ///
-/// [`IssueError::Io`] on filesystem errors.
+/// [`IssueError::Io`] on filesystem errors — including an entry the walk
+/// returned but the read cannot open (a symlink loop), which is a scan
+/// failure rather than a silent skip.
 pub fn slug_migration_candidates(
     vault: &crate::vault::Vault,
 ) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
+    slug_migration_candidates_in(vault, &TreeOverlay::default())
+}
+
+/// [`slug_migration_candidates`] over a simulated tree: a path a projected
+/// move vacated is absent, and a path a projected move created is enumerated
+/// with the bytes of the file it came from.
+///
+/// This is what composes the two areas' projections. The fix runs the layout
+/// fixpoint first and re-enumerates these candidates from the tree it leaves,
+/// so the projection must enumerate them from the layout overlay's tree —
+/// otherwise a relocated candidate is projected at the directory it is about
+/// to leave.
+///
+/// # Errors
+///
+/// [`IssueError::Io`] on filesystem errors — including an entry the walk
+/// returned but the read cannot open (a symlink loop), which is a scan
+/// failure rather than a silent skip.
+pub fn slug_migration_candidates_in(
+    vault: &crate::vault::Vault,
+    overlay: &TreeOverlay,
+) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
+    let issues_dir = vault.issues_dir();
+    let mut files: Vec<PathBuf> = crate::index::markdown_files(vault, &issues_dir)?
+        .into_iter()
+        .filter(|path| !overlay.removed.contains(path))
+        .collect();
+    files.extend(
+        overlay
+            .added
+            .keys()
+            .filter(|path| path.starts_with(&issues_dir))
+            .cloned(),
+    );
+    files.sort();
     let mut candidates = Vec::new();
-    let files = crate::index::markdown_files(vault, &vault.issues_dir())?;
     for path in files {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        let Some(stem) = path.file_stem().and_then(OsStr::to_str).map(str::to_string) else {
             continue;
         };
-        // The ID is `<PREFIX>-<6-base36>`. If the stem is already longer
-        // than that, it already has a slug — skip.
-        let id = stem;
-        // Verify this is a legacy ID-only stem: starts with a prefix,
-        // followed by a dash, then exactly 6 base36 chars, and nothing
-        // more.
+        // The ID is `<PREFIX>-<6-base36>`. A stem with a slug already has a
+        // third dash-separated part — skip.
+        let id = stem.as_str();
         let parts: Vec<&str> = stem.splitn(3, '-').collect();
         if parts.len() != 2 {
-            continue; // Already has a slug (3+ parts with dashes)
+            continue;
         }
         let code = parts[1];
         if code.len() != crate::ids::DEFAULT_ID_LENGTH
             || !code.chars().all(|c| c.is_ascii_alphanumeric())
         {
-            continue; // Not a valid 6-char base36 ID
-        }
-        // Read the file for frontmatter checks.
-        let Ok(text) = fs::read_to_string(&path) else {
             continue;
+        }
+        // Read the file for frontmatter checks. A path that vanished
+        // between the walk and the read is skipped; any other read failure
+        // is a scan failure, because the full scan aborts on the same tree
+        // and the repair must not call the rest of it healthy.
+        let text = match fs::read_to_string(overlay.origin(&path)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(IssueError::Io(error)),
         };
         // Compare the PARSED frontmatter values, never raw bytes:
         // nask's own writer quotes scalar strings
@@ -2898,7 +3356,7 @@ pub fn slug_migration_candidates(
         let Some((frontmatter, _)) = split_frontmatter(&text) else {
             continue;
         };
-        let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter) else {
+        let Ok(yaml) = serde_yaml::from_str::<Mapping>(frontmatter) else {
             continue;
         };
         // Only rename if the stem matches the frontmatter `id` field
@@ -2913,30 +3371,15 @@ pub fn slug_migration_candidates(
         if id_from_fm != id {
             continue;
         }
-        // Skip files whose code portion (after prefix dash) looks like a
-        // word rather than a random base36 code. Random
-        // base36 strings of length 6 almost always contain at least one
-        // digit; a 6-letter word without digits is likely a test fixture.
         if !code.chars().any(|c| c.is_ascii_digit()) {
             continue;
         }
-        let title = yaml
-            .get(Value::String("title".to_string()))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if title.is_empty() {
+        // The destination derivation is the guarded move's — one function,
+        // so the read-only candidate list and the under-hold re-derivation
+        // can never disagree about the target.
+        let Some(new_path) = slug_destination(&path, &text) else {
             continue;
-        }
-        let slug = crate::ids::slugify(title);
-        if slug.is_empty() {
-            continue;
-        }
-        let filename = crate::ids::issue_filename(id, &slug);
-        let new_path = path.parent().unwrap_or(Path::new(".")).join(&filename);
-        if new_path == path {
-            continue;
-        }
+        };
         candidates.push((path, new_path));
     }
     Ok(candidates)
@@ -2945,13 +3388,28 @@ pub fn slug_migration_candidates(
 /// The frontmatter `status` string of a file, when the frontmatter parses
 /// and carries a scalar status. `None` for anything else (doctor's other
 /// checks own those reports).
-fn frontmatter_status(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let (frontmatter, _) = split_frontmatter(&text)?;
-    let yaml: serde_yaml::Mapping = serde_yaml::from_str(frontmatter).ok()?;
-    yaml.get(Value::String("status".to_string()))
+///
+/// # Errors
+///
+/// [`IssueError::Io`] when the entry exists but cannot be read — a symlink
+/// loop is the case: the full scan aborts on the same tree, so the repair
+/// must not skip the path and call the rest of it healthy.
+fn frontmatter_status(path: &Path) -> Result<Option<String>, IssueError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(IssueError::Io(error)),
+    };
+    let Some((frontmatter, _)) = split_frontmatter(&text) else {
+        return Ok(None);
+    };
+    let Ok(yaml) = serde_yaml::from_str::<Mapping>(frontmatter) else {
+        return Ok(None);
+    };
+    Ok(yaml
+        .get(Value::String("status".to_string()))
         .and_then(Value::as_str)
-        .map(str::to_string)
+        .map(str::to_string))
 }
 
 /// Read a live issue from the exact path the shared resolver chose.
@@ -5165,5 +5623,122 @@ mod repair_lock_tests {
             .unwrap()
             .expect("repair succeeds after release");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Run `repair` on another thread and prove it cannot complete while
+    /// `hold` is live, then that it lands once the hold is released.
+    ///
+    /// This is also the lock-removal control: strip the matching acquisition
+    /// from [`guarded_move`] and the first leg reports a completed repair
+    /// instead of timing out.
+    fn assert_repair_waits_for(
+        vault: &crate::vault::Vault,
+        hold: std::fs::File,
+        repair: fn(&crate::vault::Vault) -> Result<RepairOutcome, IssueError>,
+    ) {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let root = vault.root.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let result = crate::vault::Vault::discover(&root)
+                .map_err(|error| error.to_string())
+                .and_then(|vault| repair(&vault).map_err(|error| error.to_string()));
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(Duration::from_secs(1)) {
+            Ok(result) => panic!("the repair completed while the key was held: {result:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the repair panicked before reporting")
+            }
+        }
+        drop(hold);
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(_)) => {}
+            Ok(Err(message)) => panic!("the repair failed after release: {message}"),
+            Err(error) => panic!("the repair did not report: {error}"),
+        }
+        handle.join().expect("the repair thread joins");
+    }
+
+    /// The canonical issue fixture (the integration suite's shape).
+    const FIXTURE: &str = "---\nid: NASK-zz99\ntitle: 'A: colon title'\ntype: task\nstatus: in_progress\npriority: Medium\nlabels:\n  - bug\n  - ui\ncreated_at: 2026-08-01T10:00:00Z\nupdated_at: 2026-08-01T11:00:00Z\n---\n\n## Description\n\nBody **here**.\n";
+
+    /// One misplaced issue file in `closed/` whose frontmatter says `open`.
+    fn misplaced_issue_vault(name: &str) -> (crate::vault::Vault, PathBuf) {
+        let dir =
+            crate::test_support::scratch_path(format!("nask-g2b-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let closed = vault.issues_dir().join("closed");
+        fs::create_dir_all(&closed).unwrap();
+        let mut issue = parse_issue("NASK-1ay0u7", FIXTURE).unwrap();
+        issue.id = "NASK-1ay0u7".to_string();
+        issue.status = IssueStatus::Open;
+        let source = closed.join("NASK-1ay0u7.md");
+        fs::write(&source, render_issue(&issue)).unwrap();
+        (vault, source)
+    }
+
+    /// D4 — the layout repair's critical section takes the destination
+    /// directory key (`path:<issues>/<status>`), so a cooperating writer
+    /// holding it blocks the move.
+    #[test]
+    fn fix_layout_waits_for_the_destination_directory_key() {
+        let (vault, _source) = misplaced_issue_vault("layout-dir-key");
+        let hold =
+            crate::edit_batch::lock_target_path(&vault, &vault.issues_dir().join("open")).unwrap();
+        assert_repair_waits_for(&vault, hold, fix_layout);
+        assert!(
+            vault
+                .issues_dir()
+                .join("open")
+                .join("NASK-1ay0u7.md")
+                .is_file(),
+            "the move lands once the directory key is released"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// D4 — the same critical section takes the SOURCE file key: the
+    /// destination is derived from the source's bytes, so a writer holding
+    /// the source serialises against the repair.
+    #[test]
+    fn fix_layout_waits_for_the_source_file_key() {
+        let (vault, source) = misplaced_issue_vault("layout-file-key");
+        let hold = crate::edit_batch::lock_target_path(&vault, &source).unwrap();
+        assert_repair_waits_for(&vault, hold, fix_layout);
+        assert!(
+            !source.exists(),
+            "the source left once the key was released"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// D4 — the slug migration takes its destination directory (the
+    /// source's own parent) under the same key class.
+    #[test]
+    fn fix_slug_migration_waits_for_the_destination_directory_key() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-g2b-slugs-dir-key-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let open = vault.issues_dir().join("open");
+        fs::create_dir_all(&open).unwrap();
+        fs::write(
+            open.join("NASK-a1b2c3.md"),
+            "---\nid: \"NASK-a1b2c3\"\ntitle: \"First probe\"\ntype: \"task\"\nstatus: \"open\"\npriority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\nupdated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n",
+        )
+        .unwrap();
+        let hold = crate::edit_batch::lock_target_path(&vault, &open).unwrap();
+        assert_repair_waits_for(&vault, hold, fix_slug_migration);
+        assert!(
+            open.join("NASK-a1b2c3-first-probe.md").is_file(),
+            "the rename lands once the directory key is released"
+        );
+        fs::remove_dir_all(&vault.root).ok();
     }
 }

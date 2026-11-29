@@ -242,11 +242,31 @@ pub enum DoctorError {
 ///
 /// [`DoctorError::PathsWithVaultArea`] for a forbidden `paths` + `--only`
 /// combination, and the underlying core errors of the checks/repairs.
+pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRun, DoctorError> {
+    doctor_run_with_hooks(vault, options, &issue::RepairHooks::default())
+}
+
+/// [`doctor_run`] with the repair test hooks (see [`issue::RepairHooks`]):
+/// the only way to drive the repair fixpoint's deferral and bound states,
+/// which the repairs cannot produce by themselves.
+#[doc(hidden)]
+pub fn doctor_run_with_repair_hooks_for_test(
+    vault: &Vault,
+    options: &DoctorOptions<'_>,
+    hooks: &issue::RepairHooks<'_>,
+) -> Result<DoctorRun, DoctorError> {
+    doctor_run_with_hooks(vault, options, hooks)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the doctor check catalogue is one flat sequence of independent checks"
 )]
-pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRun, DoctorError> {
+fn doctor_run_with_hooks(
+    vault: &Vault,
+    options: &DoctorOptions<'_>,
+    hooks: &issue::RepairHooks<'_>,
+) -> Result<DoctorRun, DoctorError> {
     let document_scope = !options.paths.is_empty();
     if document_scope && let Some(area) = options.only.iter().find(|area| area.is_vault_level()) {
         return Err(DoctorError::PathsWithVaultArea {
@@ -558,11 +578,18 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
     }
 
     // ── Layout + slugs ──────────────────────────────────────────────────
+    // The two areas share ONE simulated tree: the layout projection lands its
+    // moves on it before the slugs candidates are enumerated and projected,
+    // which is the order and the fixpoint the fix itself runs. A dry run that
+    // projected each area against the pre-fix tree would promise a rename out
+    // of a directory layout is about to vacate, and would miss the refusals
+    // the composed run reports.
+    let mut projected = issue::TreeOverlay::default();
     if selected(DoctorArea::Layout) {
-        layout_check(vault, &mut b, &mut all_docs)?;
+        layout_check(vault, &mut b, &mut all_docs, hooks, &mut projected)?;
     }
     if selected(DoctorArea::Slugs) {
-        slugs_check(vault, &mut b)?;
+        slugs_check(vault, &mut b, hooks, &mut projected)?;
         // The live slice alone: an archive record has no markdown stem to
         // address, and a hydrated issue keeps a live file whose stem is the
         // one under test.
@@ -661,6 +688,11 @@ struct ReportBuilder<'a> {
     full: bool,
     events: Vec<DoctorEvent>,
     healthy: bool,
+    /// Whether a recorded repair writes a file the derived index
+    /// fingerprints. The index check is the last area, so at that point this
+    /// is the run's own answer to "will the repairs move the index's
+    /// staleness inputs?" — the plan, not one area's projection.
+    index_source_writes: bool,
 }
 
 impl<'a> ReportBuilder<'a> {
@@ -670,6 +702,7 @@ impl<'a> ReportBuilder<'a> {
             full,
             events: Vec::new(),
             healthy: true,
+            index_source_writes: false,
         }
     }
 
@@ -720,8 +753,25 @@ impl<'a> ReportBuilder<'a> {
         self.push_check(id, None, true, line, Vec::new(), false);
     }
 
-    /// Record a repair action (or its dry-run plan).
+    /// Record a repair action (or its dry-run plan) whose write lands on a
+    /// source the derived index fingerprints: a file under a content root,
+    /// a closed-archive log, or a registered file.
     fn push_repair(&mut self, area: Option<DoctorArea>, line: String) {
+        self.index_source_writes = true;
+        self.push_repair_event(area, line);
+    }
+
+    /// Record a repair action (or its dry-run plan) confined to files the
+    /// derived index does not fingerprint — `nask.yaml` and the template
+    /// tree. Such a write cannot move the index's staleness inputs, so the
+    /// dry run keeps the real freshness reading for it.
+    fn push_unindexed_repair(&mut self, area: Option<DoctorArea>, line: String) {
+        self.push_repair_event(area, line);
+    }
+
+    /// Append one repair event; the caller says whether its write is an
+    /// index source.
+    fn push_repair_event(&mut self, area: Option<DoctorArea>, line: String) {
         self.events.push(DoctorEvent {
             id: area.map_or_else(
                 || "hygiene".to_string(),
@@ -731,6 +781,13 @@ impl<'a> ReportBuilder<'a> {
             kind: DoctorEventKind::Repair,
             lines: vec![line],
         });
+    }
+
+    /// Whether a recorded repair writes a source the derived index
+    /// fingerprints: under a dry run a write the fix will perform, under a
+    /// fix run one it has performed.
+    const fn writes_index_sources(&self) -> bool {
+        self.index_source_writes
     }
 
     /// The report's final health. A dry run projects: findings that the
@@ -798,7 +855,7 @@ fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
         return;
     }
     if b.dry_run() {
-        b.push_repair(
+        b.push_unindexed_repair(
             Some(DoctorArea::Workflow),
             "workflow: would pin explicit status config (status_fsm: true + the simple \
              sequence/exit rules)"
@@ -816,7 +873,7 @@ fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
     }
     match vault.pin_workflow_config() {
         Ok(true) => {
-            b.push_repair(
+            b.push_unindexed_repair(
                 Some(DoctorArea::Workflow),
                 "workflow: pinned explicit status config (status_fsm: true + the simple \
                  sequence/exit rules)"
@@ -894,12 +951,12 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                 if b.dry_run() {
                     let (_, notes) = crate::tool_filter::normalize_gating_config(config);
                     for note in &notes {
-                        b.push_repair(
+                        b.push_unindexed_repair(
                             Some(DoctorArea::Gating),
                             format!("tools gating: would normalize {note}"),
                         );
                     }
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Gating),
                         "tools gating: would rewrite nask.yaml (the rewrite does not preserve \
                          comments; unknown keys inside `tools:` are dropped)"
@@ -908,14 +965,14 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                 } else {
                     let (normalized, notes) = crate::tool_filter::normalize_gating_config(config);
                     for note in &notes {
-                        b.push_repair(
+                        b.push_unindexed_repair(
                             Some(DoctorArea::Gating),
                             format!("tools gating: normalized {note}"),
                         );
                     }
                     match rewrite_nask_yaml_tools(vault, &normalized) {
                         Ok(()) => {
-                            b.push_repair(
+                            b.push_unindexed_repair(
                                 Some(DoctorArea::Gating),
                                 "tools gating: nask.yaml rewritten (rewrite does not preserve \
                                  comments; unknown keys inside `tools:` are dropped)"
@@ -1067,70 +1124,176 @@ fn paths_checks(vault: &Vault, b: &mut ReportBuilder<'_>) {
     }
 }
 
+/// The plain `[LAYOUT]` row of one finding: its detail, no occupancy claim.
+fn layout_finding_row(finding: &issue::LayoutFinding) -> String {
+    let detail = match finding.kind {
+        issue::LayoutFindingKind::FlatLayout => {
+            format!("expected issues/{}/", finding.status)
+        }
+        issue::LayoutFindingKind::DirStatusMismatch => format!(
+            "in issues/{}/ but status is {}",
+            finding
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            finding.status
+        ),
+    };
+    format!("[LAYOUT] {}: {detail}", finding.path.display())
+}
+
+/// The residual rows of one layout pass: one per remaining finding — never
+/// one per planned move, because a finding the plan cannot express (a file
+/// that does not fully parse has no derivable destination) still has a row.
+/// A finding whose planned destination is occupied states the refusal
+/// (`nothing was moved`); one with no landable plan keeps the plain row.
+/// Dry run and fix build their rows here with only the occupancy predicate
+/// differing, so the two texts cannot drift.
+fn layout_residual_rows(
+    findings: &[issue::LayoutFinding],
+    plan: &[(PathBuf, PathBuf)],
+    occupied: &dyn Fn(&Path) -> bool,
+) -> Vec<String> {
+    let planned: std::collections::HashMap<&Path, &Path> = plan
+        .iter()
+        .map(|(source, destination)| (source.as_path(), destination.as_path()))
+        .collect();
+    findings
+        .iter()
+        .map(|finding| {
+            let row = layout_finding_row(finding);
+            planned
+                .get(finding.path.as_path())
+                .filter(|destination| occupied(destination))
+                .map_or(row.clone(), |destination| {
+                    format!(
+                        "{row}; destination {} is occupied — nothing was moved. Decide which \
+                         copy is authoritative, then re-run.",
+                        destination.display()
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Project the layout plan on `overlay` and build the rows the projection
+/// leaves: the findings it cannot land, never the plan's leftovers alone — a
+/// finding the plan cannot express keeps its row too.
+///
+/// ONE builder for the dry run's rows and the diagnose face's `fixable`, so
+/// the two faces cannot disagree about what a fix run would repair. The
+/// projection IS the fixpoint: a chain that the fix could land must plan
+/// clean, so a movable `a → b, b → c` is never reported unfixable merely
+/// because `b` starts occupied.
+fn layout_projected_rows(
+    findings: &[issue::LayoutFinding],
+    planned: &[(PathBuf, PathBuf)],
+    overlay: &mut issue::TreeOverlay,
+) -> (issue::RepairProjection, Vec<String>) {
+    let projection = issue::project_repair_plan(planned, overlay);
+    let landed: HashSet<&Path> = projection
+        .movable
+        .iter()
+        .map(|(from, _)| from.as_path())
+        .collect();
+    let remaining: Vec<issue::LayoutFinding> = findings
+        .iter()
+        .filter(|finding| !landed.contains(finding.path.as_path()))
+        .cloned()
+        .collect();
+    let rows = layout_residual_rows(&remaining, planned, &|path| overlay.occupies(path));
+    (projection, rows)
+}
+
 /// The layout check + moves/scaffold repairs (area `layout`).
+///
+/// `projected` is the run's ONE simulated tree. A dry run lands its projected
+/// moves on it, so the next area's projection starts from the tree this one
+/// ends on; a fix leaves it untouched, because it mutates the real tree and
+/// every later area reads that.
 fn layout_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &mut Vec<PathBuf>,
+    hooks: &issue::RepairHooks<'_>,
+    projected: &mut issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
-    let layout_findings = issue::layout_findings(vault)?;
-    let layout_errors: Vec<String> = layout_findings
-        .iter()
-        .map(|finding| {
-            let detail = match finding.kind {
-                issue::LayoutFindingKind::FlatLayout => {
-                    format!("expected issues/{}/", finding.status)
-                }
-                issue::LayoutFindingKind::DirStatusMismatch => format!(
-                    "in issues/{}/ but status is {}",
-                    finding
-                        .path
-                        .parent()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    finding.status
-                ),
-            };
-            format!("[LAYOUT] {}: {detail}", finding.path.display())
-        })
-        .collect();
+    let findings = issue::layout_findings(vault)?;
+    let planned = issue::layout_move_plan(vault, &findings)?;
 
-    if b.fix() && !layout_errors.is_empty() {
-        if b.dry_run() {
-            for finding in &layout_findings {
-                b.push_repair(
-                    Some(DoctorArea::Layout),
-                    format!(
-                        "layout: would move {} into issues/{}/",
-                        finding.path.display(),
-                        finding.status
-                    ),
-                );
-            }
-        } else {
-            for (from, to) in issue::fix_layout(vault, &layout_findings)? {
-                b.push_repair(
-                    Some(DoctorArea::Layout),
-                    format!("layout: moved {} to {}", from.display(), to.display()),
-                );
-            }
+    if !b.fix() {
+        // A fix run's verdict is the projected fixpoint, so the diagnose
+        // face derives `fixable` from the same projection the dry run
+        // reports: a finding the plan cannot express, or one whose
+        // destination the projection cannot land on, is not repairable.
+        // The rows stay the plain findings — nothing was attempted.
+        let rows: Vec<String> = findings.iter().map(layout_finding_row).collect();
+        let healthy = rows.is_empty();
+        let (_, projected_rows) =
+            layout_projected_rows(&findings, &planned, &mut issue::TreeOverlay::default());
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            projected_rows.is_empty(),
+        );
+    } else if b.dry_run() {
+        // The projection IS the fixpoint: a chain that the fix could land
+        // must plan clean, so a movable `a → b, b → c` is never reported
+        // unfixable merely because `b` starts occupied. The landed moves go
+        // onto the shared simulated tree, so the next area projects against
+        // the tree this one ends on.
+        let (projection, rows) = layout_projected_rows(&findings, &planned, projected);
+        for (from, to) in &projection.movable {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: would move {} to {}", from.display(), to.display()),
+            );
+        }
+        let healthy = rows.is_empty();
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            healthy,
+        );
+    } else {
+        let outcome = issue::fix_layout_hooked(vault, hooks)?;
+        for (from, to) in &outcome.moved {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: moved {} to {}", from.display(), to.display()),
+            );
+        }
+        if !outcome.moved.is_empty() {
             // The migration moved files; re-walk the tree so later passes
             // see live paths.
             all_docs.clear();
             all_docs.extend(doctor_doc_paths(vault)?);
             all_docs.extend(index::markdown_files(vault, &vault.issues_dir())?);
         }
+        // The verdict is the residual state, never "a repair ran": an
+        // occupied destination leaves the finding, and a finding the plan
+        // cannot express keeps its row. Both make the run exit 1.
+        let remaining = issue::layout_findings(vault)?;
+        let plan = issue::layout_move_plan(vault, &remaining)?;
+        let rows = layout_residual_rows(&remaining, &plan, &issue::is_occupied);
+        let healthy = rows.is_empty();
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            healthy,
+        );
     }
-    let repaired = b.fix() && !b.dry_run();
-    b.push_check(
-        "layout",
-        Some(DoctorArea::Layout),
-        layout_errors.is_empty() || repaired,
-        "layout: ok".to_string(),
-        layout_errors,
-        true,
-    );
 
     // Per-machine status-dir scaffolding: `fix`
     // materialises ONLY the vault machine's reachable status dirs that are
@@ -1169,33 +1332,84 @@ fn layout_check(
     Ok(())
 }
 
-/// The slug migration check + repair (area `slugs`).
-fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
-    let candidates = issue::slug_migration_candidates(vault)?;
-    let rows: Vec<String> = candidates
+/// The plain `[SLUG]` row of one planned rename.
+fn slug_row(from: &Path, to: &Path) -> String {
+    format!(
+        "[SLUG] {}: legacy id-only stem; target {}",
+        from.display(),
+        to.display()
+    )
+}
+
+/// The residual `[SLUG]` rows: a candidate whose destination is occupied
+/// states the refusal (`nothing was renamed`); one still pending for any
+/// other reason keeps the plain row. Dry run and fix build their rows here
+/// with only the occupancy predicate differing, so the two texts cannot
+/// drift.
+fn slug_residual_rows(
+    residual: &[(PathBuf, PathBuf)],
+    occupied: &dyn Fn(&Path) -> bool,
+) -> Vec<String> {
+    residual
         .iter()
         .map(|(from, to)| {
-            format!(
-                "[SLUG] {}: legacy id-only stem; target {}",
-                from.display(),
-                to.display()
-            )
+            let row = slug_row(from, to);
+            if occupied(to) {
+                format!(
+                    "{row} is occupied — nothing was renamed. Decide which copy is \
+                     authoritative, then re-run."
+                )
+            } else {
+                row
+            }
         })
+        .collect()
+}
+
+/// The slug migration check + repair (area `slugs`).
+///
+/// `projected` is the run's shared simulated tree: a dry run enumerates the
+/// candidates from it, so a layout projection has already relocated them to
+/// the directories the fix will leave them in, and lands its own projected
+/// renames on it so the areas after slugs read the tree this one ends on.
+/// Fix mode leaves it untouched — the real tree carries the same
+/// information.
+fn slugs_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    hooks: &issue::RepairHooks<'_>,
+    projected: &mut issue::TreeOverlay,
+) -> Result<(), DoctorError> {
+    let candidates = issue::slug_migration_candidates_in(vault, projected)?;
+    let plain_rows: Vec<String> = candidates
+        .iter()
+        .map(|(from, to)| slug_row(from, to))
         .collect();
     if !b.fix() {
-        let healthy = rows.is_empty();
+        // `fixable` is the projection's verdict, never a literal: a
+        // candidate the projected fixpoint cannot land is not repairable.
+        let mut overlay = issue::TreeOverlay::default();
+        let projection = issue::project_repair_plan(&candidates, &mut overlay);
+        let fixable =
+            slug_residual_rows(&projection.residual, &|path| overlay.occupies(path)).is_empty();
+        let healthy = plain_rows.is_empty();
         b.push_check(
             "slugs",
             Some(DoctorArea::Slugs),
             healthy,
             "slugs: ok".to_string(),
-            rows,
-            true,
+            plain_rows,
+            fixable,
         );
         return Ok(());
     }
     if b.dry_run() {
-        for (from, to) in &candidates {
+        // The landings go on the run's shared simulated tree, so the areas
+        // after slugs — the index's freshness decision among them — read
+        // the tree the fix will leave. A local clone would hide a
+        // slugs-only projection from every later area.
+        let projection = issue::project_repair_plan(&candidates, projected);
+        for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Slugs),
                 format!(
@@ -1205,6 +1419,7 @@ fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
                 ),
             );
         }
+        let rows = slug_residual_rows(&projection.residual, &|path| projected.occupies(path));
         let healthy = rows.is_empty();
         b.push_check(
             "slugs",
@@ -1212,34 +1427,28 @@ fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
             healthy,
             "slugs: ok".to_string(),
             rows,
-            true,
+            healthy,
         );
         return Ok(());
     }
-    for (from, to) in issue::fix_slug_migration(vault)? {
+    let outcome = issue::fix_slug_migration_hooked(vault, hooks)?;
+    for (from, to) in &outcome.moved {
         b.push_repair(
             Some(DoctorArea::Slugs),
             format!("slug-migration: {} -> {}", from.display(), to.display()),
         );
     }
+    // The verdict is the residual state, never "a repair ran".
     let remaining = issue::slug_migration_candidates(vault)?;
-    let healthy = remaining.is_empty();
-    let rows: Vec<String> = remaining
-        .iter()
-        .map(|(from, _)| {
-            format!(
-                "[SLUG] {}: legacy id-only stem (unmigrated)",
-                from.display()
-            )
-        })
-        .collect();
+    let rows = slug_residual_rows(&remaining, &issue::is_occupied);
+    let healthy = rows.is_empty();
     b.push_check(
         "slugs",
         Some(DoctorArea::Slugs),
         healthy,
         "slugs: ok".to_string(),
         rows,
-        false,
+        healthy,
     );
     Ok(())
 }
@@ -1371,11 +1580,28 @@ fn sections_check(
         }
     }
 
+    // The projection the dry run and the `fixable` face share: the same
+    // pure backfill the fix runs, so a required section the type's template
+    // skeleton cannot supply is never promised as a repair — or as the
+    // index rebuild a repair implies. A fix run reads the real outcome
+    // back, so it needs no projection.
+    let unbackfillable: HashSet<PathBuf> = if b.fix() && !b.dry_run() {
+        HashSet::new()
+    } else {
+        backfill_candidates
+            .iter()
+            .filter(|path| !backfill_would_write(vault, path))
+            .cloned()
+            .collect()
+    };
     if b.fix() && !backfill_candidates.is_empty() {
         let mut backfilled = 0usize;
         let mut backfill_failures: Vec<PathBuf> = Vec::new();
         for path in &backfill_candidates {
             if b.dry_run() {
+                if unbackfillable.contains(path) {
+                    continue;
+                }
                 b.push_repair(
                     Some(DoctorArea::Sections),
                     format!(
@@ -1455,12 +1681,14 @@ fn sections_check(
     }
 
     // Repairable = every finding is a missing-required-section finding
-    // whose doc is a backfill candidate (a fix run would repair them).
+    // whose doc is a backfill candidate the projection can actually insert
+    // into (a fix run would repair them).
     let fixable = !findings.is_empty()
         && findings.iter().all(|(path, rule, message)| {
             rule == "SECTIONS"
                 && message.starts_with("missing required section")
                 && backfill_candidates.contains(path)
+                && !unbackfillable.contains(path)
         });
     let healthy = findings.is_empty();
     let rows: Vec<String> = findings
@@ -1672,6 +1900,38 @@ pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorE
     Ok(true)
 }
 
+/// Whether the sections backfill would change `path`'s text: the pure
+/// projection the fix's write runs ([`conformance::backfill_missing_sections`]
+/// over the same template skeleton), so a dry run records the repair only
+/// when it will happen. A required section the skeleton does not carry is
+/// reported by the fix, never inserted; a read, parse, schema or template
+/// failure projects as "no write" — the projection never promises a repair
+/// it cannot establish.
+fn backfill_would_write(vault: &Vault, path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(parsed) = Document::parse(&text) else {
+        return false;
+    };
+    let empty = Mapping::new();
+    let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+    let Some(doc_type) = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let Ok(schema) = doc::load_schema(vault) else {
+        return false;
+    };
+    let Ok(source) = template::resolve_template(vault, doc_type) else {
+        return false;
+    };
+    conformance::backfill_missing_sections(&schema, doc_type, &text, &source)
+        .is_some_and(|next| next != text)
+}
+
 /// The templates check + legacy-flat move repair (area `templates`).
 fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&DocSchema>) {
     let mut template_findings: Vec<String> = Vec::new();
@@ -1695,7 +1955,7 @@ fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&Doc
     if b.fix() && !findings.is_empty() {
         if b.dry_run() {
             for finding in &findings {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Templates),
                     format!(
                         "templates: would move {} (legacy flat)",
@@ -1717,7 +1977,7 @@ fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&Doc
         match template::fix_legacy_flat_templates(vault) {
             Ok(moves) => {
                 for (from, to) in moves {
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Templates),
                         format!("templates: moved {} to {}", from.display(), to.display()),
                     );
@@ -1891,7 +2151,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                 retired.iter().map(|key| vec!["archive", key.key]).collect();
             let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
             for key in &retired {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Archive),
                     format!("archive config: would remove archive.{}", key.key),
                 );
@@ -1920,7 +2180,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
         match crate::config_edit::remove_key_routes(vault, &borrowed) {
             Ok(removed) => {
                 for route in &removed {
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Archive),
                         format!("archive config: removed {route}"),
                     );
@@ -2052,7 +2312,7 @@ fn plan_archive_repairs(
                     }
                     projected = projection.current;
                 }
-                Err(error) => b.push_repair(
+                Err(error) => b.push_unindexed_repair(
                     Some(DoctorArea::Archive),
                     format!(
                         "archive compact: {} would fail ({error})",
@@ -2090,7 +2350,7 @@ fn plan_archive_repairs(
                 ),
             ),
             Ok(_) => {}
-            Err(error) => b.push_repair(
+            Err(error) => b.push_unindexed_repair(
                 Some(DoctorArea::Archive),
                 format!("archive seal: {} would fail ({error})", current.display()),
             ),
@@ -2570,6 +2830,24 @@ fn updated_history_check(
     Ok(())
 }
 
+/// Whether a hygiene repair's write lands where the derived index
+/// fingerprints: `<docs>/.gitignore` and `<issues>/.gitignore` move their
+/// tree aggregate's directory mtime, while `.nask/.gitignore` and the
+/// repository-root `.gitignore` sit outside the walk.
+fn hygiene_write_is_index_source(vault: &Vault, path: &Path) -> bool {
+    path == vault.docs_dir().join(".gitignore") || path == vault.issues_dir().join(".gitignore")
+}
+
+/// Record one hygiene repair against the target it writes: the content
+/// roots' scoped files move the index's staleness inputs, the rest do not.
+fn push_hygiene_repair(vault: &Vault, b: &mut ReportBuilder<'_>, path: &Path, line: String) {
+    if hygiene_write_is_index_source(vault, path) {
+        b.push_repair(None, line);
+    } else {
+        b.push_unindexed_repair(None, line);
+    }
+}
+
 /// The scoped ignore-file hygiene check + reconcile/migrate repairs
 /// (cross-cutting). Repairs carry no area: hygiene is not
 /// one of the eight `--only` areas.
@@ -2583,14 +2861,16 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             Ok(notes) => {
                 for note in &notes {
                     match &note.outcome {
-                        crate::hygiene::ScopedWrite::Created => {
-                            b.push_repair(
-                                None,
-                                format!("gitignore: wrote {}", note.path.display()),
-                            );
-                        }
-                        crate::hygiene::ScopedWrite::Appended => b.push_repair(
-                            None,
+                        crate::hygiene::ScopedWrite::Created => push_hygiene_repair(
+                            vault,
+                            b,
+                            &note.path,
+                            format!("gitignore: wrote {}", note.path.display()),
+                        ),
+                        crate::hygiene::ScopedWrite::Appended => push_hygiene_repair(
+                            vault,
+                            b,
+                            &note.path,
                             format!(
                                 "gitignore: appended the nask section to {}",
                                 note.path.display()
@@ -2638,8 +2918,10 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             Ok(notes) => {
                 for note in &notes {
                     if note.outcome == crate::hygiene::MigrationOutcome::Removed {
-                        b.push_repair(
-                            None,
+                        push_hygiene_repair(
+                            vault,
+                            b,
+                            &vault.root.join(".gitignore"),
                             format!("gitignore: removed legacy root section ({})", note.label),
                         );
                     }
@@ -2660,8 +2942,10 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     if b.fix() && b.dry_run() {
         let findings = crate::hygiene::findings(vault)?;
         for finding in findings.iter().filter(|finding| finding.fixable) {
-            b.push_repair(
-                None,
+            push_hygiene_repair(
+                vault,
+                b,
+                &finding.path,
                 format!("gitignore: would reconcile {}", finding.path.display()),
             );
         }
@@ -2690,6 +2974,15 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
 }
 
 /// The derived-index check + rebuild repair (area `index`).
+///
+/// The freshness claim is declined exactly when the run has recorded a
+/// repair that writes a source the index fingerprints: freshness is a
+/// fingerprint of the on-disk sources, and no read-only projection can
+/// compute the fingerprint the post-repair tree will carry. The predicate
+/// reads the run's own plan, never one area's projection, so archive
+/// compaction, sections backfill, layout scaffolding and a projected move are
+/// all treated the same way. The honest row names the rebuild the fix will
+/// perform.
 fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
     if !b.fix() {
         if let Some(hint) = reindex::reindex_hint(reindex::freshness(vault)) {
@@ -2715,6 +3008,26 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
         return Ok(());
     }
     if b.dry_run() {
+        if b.writes_index_sources() {
+            // The planned repairs write a source the index fingerprints, so
+            // its staleness inputs move with them. The fix rebuilds after
+            // its repairs; the projection cannot see the state the writes
+            // will leave, so it declines the freshness claim rather than
+            // making one it cannot establish.
+            b.push_check(
+                "index",
+                Some(DoctorArea::Index),
+                false,
+                String::new(),
+                vec![
+                    "index: would rebuild after the planned repairs (freshness is read from the \
+                     tree they leave, which a dry run cannot fingerprint)"
+                        .to_string(),
+                ],
+                true,
+            );
+            return Ok(());
+        }
         let fresh = reindex::freshness(vault) == reindex::IndexFreshness::Fresh;
         b.push_check(
             "index",
@@ -2745,9 +3058,9 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
     match index::build(vault) {
         Ok(report) => {
             if report.skipped.is_empty() {
-                b.push_repair(Some(DoctorArea::Index), "index: built".to_string());
+                b.push_unindexed_repair(Some(DoctorArea::Index), "index: built".to_string());
             } else {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Index),
                     format!("index: built ({} file(s) skipped)", report.skipped.len()),
                 );
