@@ -1580,11 +1580,28 @@ fn sections_check(
         }
     }
 
+    // The projection the dry run and the `fixable` face share: the same
+    // pure backfill the fix runs, so a required section the type's template
+    // skeleton cannot supply is never promised as a repair — or as the
+    // index rebuild a repair implies. A fix run reads the real outcome
+    // back, so it needs no projection.
+    let unbackfillable: HashSet<PathBuf> = if b.fix() && !b.dry_run() {
+        HashSet::new()
+    } else {
+        backfill_candidates
+            .iter()
+            .filter(|path| !backfill_would_write(vault, path))
+            .cloned()
+            .collect()
+    };
     if b.fix() && !backfill_candidates.is_empty() {
         let mut backfilled = 0usize;
         let mut backfill_failures: Vec<PathBuf> = Vec::new();
         for path in &backfill_candidates {
             if b.dry_run() {
+                if unbackfillable.contains(path) {
+                    continue;
+                }
                 b.push_repair(
                     Some(DoctorArea::Sections),
                     format!(
@@ -1664,12 +1681,14 @@ fn sections_check(
     }
 
     // Repairable = every finding is a missing-required-section finding
-    // whose doc is a backfill candidate (a fix run would repair them).
+    // whose doc is a backfill candidate the projection can actually insert
+    // into (a fix run would repair them).
     let fixable = !findings.is_empty()
         && findings.iter().all(|(path, rule, message)| {
             rule == "SECTIONS"
                 && message.starts_with("missing required section")
                 && backfill_candidates.contains(path)
+                && !unbackfillable.contains(path)
         });
     let healthy = findings.is_empty();
     let rows: Vec<String> = findings
@@ -1879,6 +1898,38 @@ pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorE
     // docs/ (stem re-resolution hazard).
     doc::write_doc_text(vault, &path.display().to_string(), &backfilled)?;
     Ok(true)
+}
+
+/// Whether the sections backfill would change `path`'s text: the pure
+/// projection the fix's write runs ([`conformance::backfill_missing_sections`]
+/// over the same template skeleton), so a dry run records the repair only
+/// when it will happen. A required section the skeleton does not carry is
+/// reported by the fix, never inserted; a read, parse, schema or template
+/// failure projects as "no write" — the projection never promises a repair
+/// it cannot establish.
+fn backfill_would_write(vault: &Vault, path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(parsed) = Document::parse(&text) else {
+        return false;
+    };
+    let empty = Mapping::new();
+    let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+    let Some(doc_type) = frontmatter
+        .get(Value::String("type".to_string()))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let Ok(schema) = doc::load_schema(vault) else {
+        return false;
+    };
+    let Ok(source) = template::resolve_template(vault, doc_type) else {
+        return false;
+    };
+    conformance::backfill_missing_sections(&schema, doc_type, &text, &source)
+        .is_some_and(|next| next != text)
 }
 
 /// The templates check + legacy-flat move repair (area `templates`).
@@ -2779,6 +2830,24 @@ fn updated_history_check(
     Ok(())
 }
 
+/// Whether a hygiene repair's write lands where the derived index
+/// fingerprints: `<docs>/.gitignore` and `<issues>/.gitignore` move their
+/// tree aggregate's directory mtime, while `.nask/.gitignore` and the
+/// repository-root `.gitignore` sit outside the walk.
+fn hygiene_write_is_index_source(vault: &Vault, path: &Path) -> bool {
+    path == vault.docs_dir().join(".gitignore") || path == vault.issues_dir().join(".gitignore")
+}
+
+/// Record one hygiene repair against the target it writes: the content
+/// roots' scoped files move the index's staleness inputs, the rest do not.
+fn push_hygiene_repair(vault: &Vault, b: &mut ReportBuilder<'_>, path: &Path, line: String) {
+    if hygiene_write_is_index_source(vault, path) {
+        b.push_repair(None, line);
+    } else {
+        b.push_unindexed_repair(None, line);
+    }
+}
+
 /// The scoped ignore-file hygiene check + reconcile/migrate repairs
 /// (cross-cutting). Repairs carry no area: hygiene is not
 /// one of the eight `--only` areas.
@@ -2792,14 +2861,16 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             Ok(notes) => {
                 for note in &notes {
                     match &note.outcome {
-                        crate::hygiene::ScopedWrite::Created => {
-                            b.push_repair(
-                                None,
-                                format!("gitignore: wrote {}", note.path.display()),
-                            );
-                        }
-                        crate::hygiene::ScopedWrite::Appended => b.push_repair(
-                            None,
+                        crate::hygiene::ScopedWrite::Created => push_hygiene_repair(
+                            vault,
+                            b,
+                            &note.path,
+                            format!("gitignore: wrote {}", note.path.display()),
+                        ),
+                        crate::hygiene::ScopedWrite::Appended => push_hygiene_repair(
+                            vault,
+                            b,
+                            &note.path,
                             format!(
                                 "gitignore: appended the nask section to {}",
                                 note.path.display()
@@ -2847,8 +2918,10 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             Ok(notes) => {
                 for note in &notes {
                     if note.outcome == crate::hygiene::MigrationOutcome::Removed {
-                        b.push_repair(
-                            None,
+                        push_hygiene_repair(
+                            vault,
+                            b,
+                            &vault.root.join(".gitignore"),
                             format!("gitignore: removed legacy root section ({})", note.label),
                         );
                     }
@@ -2869,8 +2942,10 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
     if b.fix() && b.dry_run() {
         let findings = crate::hygiene::findings(vault)?;
         for finding in findings.iter().filter(|finding| finding.fixable) {
-            b.push_repair(
-                None,
+            push_hygiene_repair(
+                vault,
+                b,
+                &finding.path,
                 format!("gitignore: would reconcile {}", finding.path.display()),
             );
         }

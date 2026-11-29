@@ -2848,6 +2848,16 @@ fn repair_rows(run: &nask_core::doctor::DoctorRun, area: DoctorArea) -> Vec<Stri
         .collect()
 }
 
+/// Every repair row of the run, whatever its area — the hygiene repairs
+/// carry none.
+fn all_repair_rows(run: &nask_core::doctor::DoctorRun) -> Vec<String> {
+    run.events
+        .iter()
+        .filter(|event| event.kind == DoctorEventKind::Repair)
+        .flat_map(|event| event.lines.clone())
+        .collect()
+}
+
 /// The move (or planned move) rows of the layout area — the scaffold
 /// repairs share the area and are not moves.
 fn layout_move_rows(run: &nask_core::doctor::DoctorRun) -> Vec<String> {
@@ -4246,11 +4256,10 @@ fn assert_index_declines_then_settles(vault: &Vault, areas: &[DoctorArea], label
     );
 }
 
-/// NASK-nskvm7 — archive compaction rewrites a closed log the index
-/// fingerprints (one entry per archive file), so the dry run must decline
-/// the freshness claim instead of calling the index fresh. The prior
-/// reproduction used an area with no repair to perform, which writes
-/// nothing and cannot expose the defect.
+/// Archive compaction rewrites a closed log the index fingerprints (one
+/// entry per archive file), so the dry run must decline the freshness claim
+/// instead of calling the index fresh. An area with no repair to perform
+/// writes nothing and cannot expose the defect.
 #[test]
 fn index_decline_covers_archive_compaction() {
     let vault = init_vault("g2b-index-archive");
@@ -4277,11 +4286,10 @@ fn index_decline_covers_archive_compaction() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// NASK-nskvm7 — the sections backfill writes a document the index
-/// fingerprints (the docs tree's per-tree aggregate). The fixture deletes a
-/// required section, so the repair INSERTS a heading; an empty section is
-/// report-only and writes nothing, which is why the first reproduction could
-/// not see the defect.
+/// The sections backfill writes a document the index fingerprints (the docs
+/// tree's per-tree aggregate). The fixture deletes a required section, so
+/// the repair INSERTS a heading; an empty section is report-only and writes
+/// nothing.
 #[test]
 fn index_decline_covers_sections_backfill() {
     let vault = init_vault("g2b-index-sections");
@@ -4309,10 +4317,10 @@ fn index_decline_covers_sections_backfill() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// NASK-nskvm7 — the layout scaffold creates status directories and their
-/// `.gitkeep` markers under the issues tree, which the index fingerprints
-/// through the tree aggregate. The fixture starts from a vault with no issue
-/// tree at all, so the scaffold is the only repair the run plans.
+/// The layout scaffold creates status directories and their `.gitkeep`
+/// markers under the issues tree, which the index fingerprints through the
+/// tree aggregate. The fixture starts from a vault with no issue tree at
+/// all, so the scaffold is the only repair the run plans.
 #[test]
 fn index_decline_covers_layout_scaffold() {
     let vault = init_vault("g2b-index-scaffold");
@@ -4365,6 +4373,155 @@ fn index_decline_ignores_config_only_repairs() {
         repair_rows(&fixed, DoctorArea::Index).is_empty(),
         "the fix does not rebuild an index the write cannot stale: {:?}",
         repair_rows(&fixed, DoctorArea::Index)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The hygiene repair is classified per target: `.nask/.gitignore` and the
+/// repository-root `.gitignore` sit outside the index's walk, so reconciling
+/// one must keep the freshness claim and the fix must not rebuild. The
+/// content roots' own `.gitignore` files are the other half — their writes
+/// move the tree aggregate — and the writing-area rows pin that side.
+#[test]
+fn index_decline_ignores_a_nask_tree_gitignore_repair() {
+    let vault = init_vault("g2b-index-nask-gitignore");
+    // Settle every repair the fresh vault plans, so the ignore-file
+    // reconcile is the only repair the control run arms.
+    let settled = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(settled.healthy, "{:?}", settled.events);
+    let nask_ignore = vault.root.join(".nask").join(".gitignore");
+    assert!(nask_ignore.is_file(), "the settle run writes it");
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh
+    );
+    fs::remove_file(&nask_ignore).unwrap();
+
+    let planned = doctor_run(&vault, &area_options(&[], true, true)).unwrap();
+    assert!(
+        all_repair_rows(&planned)
+            .iter()
+            .any(|row| row.starts_with("gitignore: would reconcile ")
+                && row.ends_with(".nask/.gitignore")),
+        "the fixture arms the `.nask` ignore-file repair: {:?}",
+        all_repair_rows(&planned)
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(index.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "a `.nask/.gitignore` write cannot move the fingerprint: {index:?}"
+    );
+    assert_eq!(index.lines, vec!["index: built".to_string()]);
+
+    let fixed = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert!(nask_ignore.is_file(), "the fix writes it");
+    assert!(
+        !all_repair_rows(&fixed)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "the fix does not rebuild an index the write cannot stale: {:?}",
+        all_repair_rows(&fixed)
+    );
+    assert_eq!(
+        check_event(&fixed, "index").lines,
+        vec!["index: ok (fresh)".to_string()]
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The sections repair is projected with the same pure backfill the fix
+/// runs: a required section the type's template skeleton cannot supply is
+/// reported by the fix, never written, so the dry run must name no repair
+/// and must not promise the index rebuild a repair would imply.
+#[test]
+fn index_decline_ignores_an_unbackfillable_section() {
+    let vault = init_vault("g2b-index-unbackfillable");
+    // A registered type whose manifest requires a section its template
+    // skeleton does not carry: the finding is a backfill candidate, but the
+    // projection cannot insert anything.
+    write_doc_sections_config(
+        &vault,
+        "doc_types:\n  probe:\n    fields:\n      title:\n        kind: mandatory\n    sections:\n      - name: \"Nonsense\"\n        kind: required",
+    );
+    let template = vault
+        .root
+        .join(".nask")
+        .join("templates")
+        .join("docs")
+        .join("probe")
+        .join("probe.md");
+    fs::create_dir_all(template.parent().unwrap()).unwrap();
+    fs::write(
+        &template,
+        "---\ntitle: \"{{ title }}\"\ntype: probe\n---\n\n# {{ title }}\n\n## Summary\n\n<summary>\n",
+    )
+    .unwrap();
+    let doc = doc::create_doc(&vault, "probe", "Probe doc", None).unwrap();
+    let body = fs::read_to_string(&doc.path).unwrap();
+    assert!(
+        !body.contains("Nonsense"),
+        "the template skeleton does not carry the required section: {body}"
+    );
+
+    let areas = [DoctorArea::Sections, DoctorArea::Index];
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh
+    );
+
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        !all_repair_rows(&planned)
+            .iter()
+            .any(|row| row.starts_with("conformance: would backfill")),
+        "the skeleton cannot supply the section, so the plan names no repair: {:?}",
+        all_repair_rows(&planned)
+    );
+    let sections = check_event(&planned, "conformance");
+    assert!(
+        matches!(
+            sections.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "a fix cannot repair the finding, so it is not fixable: {sections:?}"
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(index.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "no write is planned, so the freshness claim stands: {index:?}"
+    );
+    assert_eq!(index.lines, vec!["index: built".to_string()]);
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert!(
+        check_event(&fixed, "conformance")
+            .lines
+            .iter()
+            .any(|row| row.contains("could not backfill missing sections")),
+        "the fix reports the section it cannot insert: {:?}",
+        check_event(&fixed, "conformance").lines
+    );
+    assert_eq!(
+        fs::read_to_string(&doc.path).unwrap(),
+        body,
+        "the fix wrote nothing"
+    );
+    assert!(
+        !all_repair_rows(&fixed)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "the fix does not rebuild an index no write can stale: {:?}",
+        all_repair_rows(&fixed)
+    );
+    assert_eq!(
+        check_event(&fixed, "index").lines,
+        vec!["index: ok (fresh)".to_string()]
     );
     fs::remove_dir_all(&vault.root).ok();
 }
