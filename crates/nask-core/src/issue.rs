@@ -3096,7 +3096,7 @@ pub fn project_repair_plan(plan: &[(PathBuf, PathBuf)]) -> RepairProjection {
 /// guarantee holds against cooperating vault writers, which take the
 /// destination directory key and the source/destination file keys around the
 /// check and the rename; it does not hold against a writer that takes no key
-/// at all (see [`guarded_move`]).
+/// at all (see `guarded_move`).
 ///
 /// # Errors
 ///
