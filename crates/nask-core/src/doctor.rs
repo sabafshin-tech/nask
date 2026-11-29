@@ -589,7 +589,7 @@ fn doctor_run_with_hooks(
         layout_check(vault, &mut b, &mut all_docs, hooks, &mut projected)?;
     }
     if selected(DoctorArea::Slugs) {
-        slugs_check(vault, &mut b, hooks, &projected)?;
+        slugs_check(vault, &mut b, hooks, &mut projected)?;
         // The live slice alone: an archive record has no markdown stem to
         // address, and a hydrated issue keeps a live file whose stem is the
         // one under test.
@@ -1148,6 +1148,35 @@ fn layout_residual_rows(
         .collect()
 }
 
+/// Project the layout plan on `overlay` and build the rows the projection
+/// leaves: the findings it cannot land, never the plan's leftovers alone — a
+/// finding the plan cannot express keeps its row too.
+///
+/// ONE builder for the dry run's rows and the diagnose face's `fixable`, so
+/// the two faces cannot disagree about what a fix run would repair. The
+/// projection IS the fixpoint: a chain that the fix could land must plan
+/// clean, so a movable `a → b, b → c` is never reported unfixable merely
+/// because `b` starts occupied.
+fn layout_projected_rows(
+    findings: &[issue::LayoutFinding],
+    planned: &[(PathBuf, PathBuf)],
+    overlay: &mut issue::TreeOverlay,
+) -> (issue::RepairProjection, Vec<String>) {
+    let projection = issue::project_repair_plan(planned, overlay);
+    let landed: HashSet<&Path> = projection
+        .movable
+        .iter()
+        .map(|(from, _)| from.as_path())
+        .collect();
+    let remaining: Vec<issue::LayoutFinding> = findings
+        .iter()
+        .filter(|finding| !landed.contains(finding.path.as_path()))
+        .cloned()
+        .collect();
+    let rows = layout_residual_rows(&remaining, planned, &|path| overlay.occupies(path));
+    (projection, rows)
+}
+
 /// The layout check + moves/scaffold repairs (area `layout`).
 ///
 /// `projected` is the run's ONE simulated tree. A dry run lands its projected
@@ -1165,15 +1194,22 @@ fn layout_check(
     let planned = issue::layout_move_plan(vault, &findings)?;
 
     if !b.fix() {
+        // A fix run's verdict is the projected fixpoint, so the diagnose
+        // face derives `fixable` from the same projection the dry run
+        // reports: a finding the plan cannot express, or one whose
+        // destination the projection cannot land on, is not repairable.
+        // The rows stay the plain findings — nothing was attempted.
         let rows: Vec<String> = findings.iter().map(layout_finding_row).collect();
         let healthy = rows.is_empty();
+        let (_, projected_rows) =
+            layout_projected_rows(&findings, &planned, &mut issue::TreeOverlay::default());
         b.push_check(
             "layout",
             Some(DoctorArea::Layout),
             healthy,
             "layout: ok".to_string(),
             rows,
-            true,
+            projected_rows.is_empty(),
         );
     } else if b.dry_run() {
         // The projection IS the fixpoint: a chain that the fix could land
@@ -1181,27 +1217,13 @@ fn layout_check(
         // unfixable merely because `b` starts occupied. The landed moves go
         // onto the shared simulated tree, so the next area projects against
         // the tree this one ends on.
-        let projection = issue::project_repair_plan(&planned, projected);
+        let (projection, rows) = layout_projected_rows(&findings, &planned, projected);
         for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Layout),
                 format!("layout: would move {} to {}", from.display(), to.display()),
             );
         }
-        // The rows are the findings the projection cannot land — never the
-        // plan's leftovers alone: a finding the plan cannot express keeps its
-        // row too.
-        let landed: HashSet<&Path> = projection
-            .movable
-            .iter()
-            .map(|(from, _)| from.as_path())
-            .collect();
-        let remaining: Vec<issue::LayoutFinding> = findings
-            .iter()
-            .filter(|finding| !landed.contains(finding.path.as_path()))
-            .cloned()
-            .collect();
-        let rows = layout_residual_rows(&remaining, &planned, &|path| projected.occupies(path));
         let healthy = rows.is_empty();
         b.push_check(
             "layout",
@@ -1318,13 +1340,15 @@ fn slug_residual_rows(
 ///
 /// `projected` is the run's shared simulated tree: a dry run enumerates the
 /// candidates from it, so a layout projection has already relocated them to
-/// the directories the fix will leave them in. Fix mode receives it
-/// untouched — the real tree carries the same information.
+/// the directories the fix will leave them in, and lands its own projected
+/// renames on it so the areas after slugs read the tree this one ends on.
+/// Fix mode leaves it untouched — the real tree carries the same
+/// information.
 fn slugs_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     hooks: &issue::RepairHooks<'_>,
-    projected: &issue::TreeOverlay,
+    projected: &mut issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let candidates = issue::slug_migration_candidates_in(vault, projected)?;
     let plain_rows: Vec<String> = candidates
@@ -1332,6 +1356,12 @@ fn slugs_check(
         .map(|(from, to)| slug_row(from, to))
         .collect();
     if !b.fix() {
+        // `fixable` is the projection's verdict, never a literal: a
+        // candidate the projected fixpoint cannot land is not repairable.
+        let mut overlay = issue::TreeOverlay::default();
+        let projection = issue::project_repair_plan(&candidates, &mut overlay);
+        let fixable =
+            slug_residual_rows(&projection.residual, &|path| overlay.occupies(path)).is_empty();
         let healthy = plain_rows.is_empty();
         b.push_check(
             "slugs",
@@ -1339,13 +1369,16 @@ fn slugs_check(
             healthy,
             "slugs: ok".to_string(),
             plain_rows,
-            true,
+            fixable,
         );
         return Ok(());
     }
     if b.dry_run() {
-        let mut overlay = projected.clone();
-        let projection = issue::project_repair_plan(&candidates, &mut overlay);
+        // The landings go on the run's shared simulated tree, so the areas
+        // after slugs — the index's freshness decision among them — read
+        // the tree the fix will leave. A local clone would hide a
+        // slugs-only projection from every later area.
+        let projection = issue::project_repair_plan(&candidates, projected);
         for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Slugs),
@@ -1356,7 +1389,7 @@ fn slugs_check(
                 ),
             );
         }
-        let rows = slug_residual_rows(&projection.residual, &|path| overlay.occupies(path));
+        let rows = slug_residual_rows(&projection.residual, &|path| projected.occupies(path));
         let healthy = rows.is_empty();
         b.push_check(
             "slugs",
@@ -1370,9 +1403,16 @@ fn slugs_check(
     }
     let outcome = issue::fix_slug_migration_hooked(vault, hooks)?;
     for (from, to) in &outcome.moved {
+        // The same shape the dry run's arm uses, with the mode carried by
+        // the verb alone: one action, one grammar, so the two modes' rows
+        // compare as text.
         b.push_repair(
             Some(DoctorArea::Slugs),
-            format!("slug-migration: {} -> {}", from.display(), to.display()),
+            format!(
+                "slug-migration: renamed {} to {}",
+                from.display(),
+                to.display()
+            ),
         );
     }
     // The verdict is the residual state, never "a repair ran".

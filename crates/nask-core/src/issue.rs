@@ -2855,9 +2855,10 @@ impl Default for RepairHooks<'_> {
 /// The comparison is byte-exact, so the answer is the *filesystem's*: on a
 /// case-sensitive filesystem a destination that differs from an existing
 /// entry only by letter case is free, and the move lands beside it — two
-/// case-variant copies, which only the report-only duplicate check names.
-/// On a case-insensitive filesystem the same destination is occupied and
-/// the move is refused. This repair does not fold case: naming the boundary
+/// case-variant copies, named by the report-only duplicate check
+/// (`[ID-DUPLICATE]`) and by the portability check (`[COLLISION]`). On a
+/// case-insensitive filesystem the same destination is occupied and the
+/// move is refused. This repair does not fold case: naming the boundary
 /// is honest about the outcome, and folding would decide a collision the
 /// user has not decided (the same reason no repair picks an authority
 /// between two copies). Case-insensitive collision detection is its own

@@ -3459,16 +3459,18 @@ fn layout_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)
         .collect()
 }
 
-/// The `(source, destination)` pairs of the slugs area's repair rows, in the
-/// dry run's `would rename … to …` form and the fix's `… -> …` form.
+/// The `(source, destination)` pairs of the slugs area's repair rows. Both
+/// modes use ONE grammar — `would rename … to …` / `renamed … to …` — so a
+/// single token strips the mode's verb before the pair is split.
 fn slug_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)> {
     repair_rows(run, DoctorArea::Slugs)
         .into_iter()
         .filter_map(|row| {
             let rest = row.strip_prefix("slug-migration: ")?;
-            let rest = rest.strip_prefix("would rename ").unwrap_or(rest);
+            let rest = rest
+                .strip_prefix("would rename ")
+                .or_else(|| rest.strip_prefix("renamed "))?;
             rest.split_once(" to ")
-                .or_else(|| rest.split_once(" -> "))
                 .map(|(from, to)| (from.to_string(), to.to_string()))
         })
         .collect()
@@ -3635,6 +3637,47 @@ fn d3_doctor_dry_run_projects_the_composed_post_layout_slug_path() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The slugs repair logs one action in ONE grammar: the mode is carried by
+/// the verb (`would rename … to …` / `renamed … to …`), never by a different
+/// separator, so the two modes' rows differ in nothing but the verb and a
+/// comparison row can assert the source and destination paths as text.
+#[test]
+fn slug_action_rows_carry_one_grammar_in_both_modes() {
+    let vault = init_vault("g2b-slug-grammar");
+    let open = vault.issues_dir().join("open");
+    let id = "NASK-g2b001";
+    write_titled_issue(&open, id, id, IssueStatus::Open, "Grammar probe");
+
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], true, true)).unwrap();
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], true, false)).unwrap();
+    assert!(fixed.healthy, "the fix converges: {:?}", fixed.events);
+
+    let planned_rows = repair_rows(&planned, DoctorArea::Slugs);
+    let fixed_rows = repair_rows(&fixed, DoctorArea::Slugs);
+    assert_eq!(planned_rows.len(), 1, "{planned_rows:?}");
+    assert_eq!(fixed_rows.len(), 1, "{fixed_rows:?}");
+    let planned_rest = planned_rows[0]
+        .strip_prefix("slug-migration: would rename ")
+        .unwrap_or_else(|| panic!("the dry run's row uses the one grammar: {planned_rows:?}"));
+    let fixed_rest = fixed_rows[0]
+        .strip_prefix("slug-migration: renamed ")
+        .unwrap_or_else(|| panic!("the fix's row uses the one grammar: {fixed_rows:?}"));
+    assert_eq!(
+        planned_rest, fixed_rest,
+        "the mode is the verb alone: {planned_rows:?} vs {fixed_rows:?}"
+    );
+    assert_eq!(
+        planned_rest,
+        format!(
+            "{} to {}",
+            open.join(format!("{id}.md")).display(),
+            open.join("NASK-g2b001-grammar-probe.md").display()
+        ),
+        "the shared remainder is the source and the destination"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// D6 (rewritten) — the terminal state of a converged same-id two-copy
 /// family is TWO correctly placed copies plus a report-only finding: a full
 /// catalogue keeps `[ID-DUPLICATE]` and is never healthy (the CLI exits 1)
@@ -3739,8 +3782,15 @@ fn layout_doctor_fix_reports_a_finding_the_move_plan_cannot_express() {
     assert!(!fixed.healthy, "the finding remains");
     let layout = check_event(&fixed, "layout");
     assert!(
-        matches!(layout.kind, DoctorEventKind::Check { healthy: false, .. }),
-        "the check reports the finding, never `layout: ok`: {layout:?}"
+        matches!(
+            layout.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "the check reports the finding, never `layout: ok`, and the fix cannot repair it: \
+         {layout:?}"
     );
     assert_eq!(layout.lines.len(), 1, "{:?}", layout.lines);
     assert!(
@@ -3754,6 +3804,33 @@ fn layout_doctor_fix_reports_a_finding_the_move_plan_cannot_express() {
         check_event(&planned, "layout").lines,
         layout.lines,
         "the dry run reports the same row"
+    );
+    assert!(
+        matches!(
+            check_event(&planned, "layout").kind,
+            DoctorEventKind::Check { fixable: false, .. }
+        ),
+        "the dry run agrees the finding is not repairable: {:?}",
+        check_event(&planned, "layout")
+    );
+
+    // The diagnose face derives the same verdict: the JSON `fixable` field
+    // is the projection's answer, not a third one.
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    let diagnosed = check_event(&diagnose, "layout");
+    assert!(
+        matches!(
+            diagnosed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "diagnose must not claim the fix repairs this finding: {diagnosed:?}"
+    );
+    assert_eq!(
+        diagnosed.lines, layout.lines,
+        "the diagnose rows stay the plain finding, without the fix-run refusal clause"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3916,6 +3993,103 @@ fn d3_doctor_dry_run_index_row_follows_the_projected_moves() {
     );
 
     // With the moves landed and the index rebuilt, nothing is projected and
+    // the freshness claim is the real one again.
+    let again = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(again.healthy);
+    let index_again = check_event(&again, "index");
+    assert!(
+        matches!(
+            index_again.kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the settled tree reports the built index: {index_again:?}"
+    );
+    assert_eq!(index_again.lines, vec!["index: built".to_string()]);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D3 (index, slugs arm) — the freshness decline reaches the index area from
+/// a SLUGS projection too, not only from a layout one. A slug-only projected
+/// move makes the dry run decline the freshness claim and name the rebuild
+/// the fix will perform; the fix rebuilds; a second dry run on the settled
+/// tree reports the built index.
+#[test]
+fn d3_doctor_dry_run_index_row_follows_a_slugs_move() {
+    let vault = init_vault("g2b-index-slug-projection");
+    let open = vault.issues_dir().join("open");
+    // A slug-only finding: the frontmatter status matches its directory, so
+    // the layout area has nothing to project, and the id-only stem is a
+    // slug-migration candidate.
+    write_titled_issue(
+        &open,
+        "NASK-s1ug01",
+        "NASK-s1ug01",
+        IssueStatus::Open,
+        "Legacy probe",
+    );
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh,
+        "the index starts fresh"
+    );
+
+    let areas = [DoctorArea::Slugs, DoctorArea::Index];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert_eq!(
+        slug_move_pairs(&planned).len(),
+        1,
+        "the run projects one slug rename: {:?}",
+        planned.events
+    );
+    assert!(
+        planned.healthy,
+        "the projected rebuild is a fixable plan, not a finding: {:?}",
+        planned.events
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(
+            index.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "the dry run declines the freshness claim: {index:?}"
+    );
+    assert!(
+        index
+            .lines
+            .iter()
+            .any(|row| row.contains("would rebuild after the planned repairs")),
+        "the row names the rebuild the fix will perform: {:?}",
+        index.lines
+    );
+    assert!(
+        index
+            .lines
+            .iter()
+            .all(|row| !row.contains("index: built") && !row.contains("index: ok")),
+        "no freshness is claimed against a tree the move will replace: {:?}",
+        index.lines
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert!(fixed.healthy, "the fix converges: {:?}", fixed.events);
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "the fix rebuilds the index the dry run named: {:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+    assert!(
+        open.join("NASK-s1ug01-legacy-probe.md").is_file(),
+        "the fix performs the projected rename"
+    );
+
+    // With the move landed and the index rebuilt, nothing is projected and
     // the freshness claim is the real one again.
     let again = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
     assert!(again.healthy);

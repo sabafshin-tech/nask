@@ -11199,6 +11199,83 @@ fn vault_doctor_fixable_agrees_across_diagnose_and_dry_run() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// The layout arm of the same rule: a finding whose destination is occupied
+/// is a `finding` with `fixable: false` in ALL THREE modes. The diagnose
+/// face must not report a third answer for one finding.
+#[test]
+fn vault_doctor_layout_fixable_agrees_across_every_mode() {
+    let dir = temp_dir("vault-doctor-layout-fixable");
+    init_ok(&dir);
+    let id = "NASK-occ001";
+    // The finding: frontmatter `blocked`, sitting in `open/`.
+    write_issue_fixture(&dir, "open", id, id, "blocked", "Occupied probe");
+    // The occupant at the canonical destination.
+    write_issue_fixture(&dir, "blocked", id, id, "blocked", "Occupied probe");
+
+    let layout_check = |parsed: &serde_json::Value| -> serde_json::Value {
+        parsed["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "layout")
+            .unwrap_or_else(|| panic!("the layout check is reported: {parsed}"))
+            .clone()
+    };
+
+    let diagnose = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "--json"])
+        .output()
+        .unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&diagnose.stdout).expect("doctor --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(
+        layout["fixable"], false,
+        "diagnose must not claim the fix repairs an occupied destination: {parsed}"
+    );
+
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "layout",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(
+        layout["fixable"], false,
+        "the dry run agrees with diagnose: {parsed}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(fixed.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&fixed.stdout).expect("doctor fix --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(
+        layout["fixable"], false,
+        "the fix agrees with the two planning faces: {parsed}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Paths select the document scope; combining them with a vault-level
 /// `--only` area is a loud error.
 #[test]
@@ -30390,6 +30467,174 @@ fn vault_doctor_fix_dry_run_projects_the_path_the_fix_writes() {
         migrated.is_file(),
         "the fix writes the projected path: {}",
         String::from_utf8_lossy(&fixed.stderr)
+    );
+    // One action, one grammar: the fix's row carries the identical
+    // `from to to` remainder the dry run's row does, so the mode is the verb
+    // alone and the rows compare as text.
+    let fixed_stdout = String::from_utf8_lossy(&fixed.stdout);
+    let fixed_row = fixed_stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("slug-migration: renamed "))
+        .unwrap_or_else(|| panic!("the fix's row uses the one grammar: {fixed_stdout}"));
+    assert_eq!(
+        fixed_row,
+        planned_row
+            .strip_prefix("slug-migration: would rename ")
+            .unwrap_or_else(|| panic!("the dry run's row uses the one grammar: {planned_row}")),
+        "the two modes' rows differ in the verb alone"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The index area's claim follows a SLUGS-only projection end to end. Both
+/// modes exit 0, so the exit code cannot carry the difference: the
+/// structured face must. The dry run reports an `index` finding whose plan
+/// names the rebuild; the fix reports the rebuild as a repair, never as a
+/// freshness check; the settled tree reports the built index again.
+#[test]
+fn vault_doctor_fix_dry_run_index_claim_follows_a_slugs_move() {
+    let dir = temp_dir("doctor-index-slug-claim");
+    init_ok(&dir);
+    let id = "NASK-s1ug02";
+    // The frontmatter status matches its directory: a slug-only finding.
+    write_issue_fixture(&dir, "open", id, id, "open", "Legacy probe");
+    // Settle the index on the current tree; the run below must not inherit a
+    // stale index of its own making.
+    let settled = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "index"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        settled.status.code(),
+        Some(0),
+        "the index settles: {}",
+        String::from_utf8_lossy(&settled.stderr)
+    );
+
+    let planned = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "slugs",
+            "--only",
+            "index",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        planned.status.code(),
+        Some(0),
+        "the projected rebuild is a fixable plan: {}",
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    let planned: serde_json::Value = serde_json::from_slice(&planned.stdout)
+        .unwrap_or_else(|error| panic!("dry run JSON: {error}"));
+    let planned_index = planned["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "index")
+        .unwrap_or_else(|| panic!("the dry run reports the index check: {planned}"));
+    assert_eq!(
+        planned_index["status"].as_str(),
+        Some("finding"),
+        "the dry run declines the freshness claim: {planned_index}"
+    );
+    assert_eq!(
+        planned_index["fixable"].as_bool(),
+        Some(true),
+        "the rebuild is planned, not resourceless: {planned_index}"
+    );
+    assert!(
+        planned_index["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("would rebuild after the planned repairs"),
+        "the row names the rebuild the fix will perform: {planned_index}"
+    );
+    assert!(
+        !planned["repairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|repair| repair["area"] == "index"),
+        "the dry run plans the rebuild but performs none: {planned}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args([
+            "vault", "doctor", "fix", "--only", "slugs", "--only", "index", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(fixed.status.code(), Some(0));
+    let fixed: serde_json::Value =
+        serde_json::from_slice(&fixed.stdout).unwrap_or_else(|error| panic!("fix JSON: {error}"));
+    assert!(
+        fixed["repairs"].as_array().unwrap().iter().any(|repair| {
+            repair["area"] == "index"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("index: built"))
+        }),
+        "the fix performs the rebuild the dry run named: {fixed}"
+    );
+    assert!(
+        !fixed["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["id"] == "index"),
+        "the fix never claims a freshness check beside its rebuild: {fixed}"
+    );
+    assert!(
+        dir.join("issues")
+            .join("open")
+            .join("NASK-s1ug02-legacy-probe.md")
+            .is_file(),
+        "the fix performs the projected rename"
+    );
+
+    let again = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "slugs",
+            "--only",
+            "index",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(0));
+    let again: serde_json::Value = serde_json::from_slice(&again.stdout)
+        .unwrap_or_else(|error| panic!("second dry run: {error}"));
+    let again_index = again["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "index")
+        .unwrap_or_else(|| panic!("the settled dry run reports the index: {again}"));
+    assert_eq!(
+        again_index["status"].as_str(),
+        Some("ok"),
+        "the settled tree reports the built index: {again_index}"
+    );
+    assert_eq!(again_index["detail"].as_str(), Some("index: built"));
+    assert!(
+        again["repairs"].as_array().unwrap().is_empty(),
+        "nothing is left to plan: {again}"
     );
     fs::remove_dir_all(&dir).ok();
 }
