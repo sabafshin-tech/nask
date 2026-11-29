@@ -676,7 +676,7 @@ fn doctor_run_with_hooks(
 
     // ── Index ───────────────────────────────────────────────────────────
     if selected(DoctorArea::Index) {
-        index_check(vault, &mut b, &projected)?;
+        index_check(vault, &mut b)?;
     }
 
     Ok(b.finish())
@@ -688,6 +688,11 @@ struct ReportBuilder<'a> {
     full: bool,
     events: Vec<DoctorEvent>,
     healthy: bool,
+    /// Whether a recorded repair writes a file the derived index
+    /// fingerprints. The index check is the last area, so at that point this
+    /// is the run's own answer to "will the repairs move the index's
+    /// staleness inputs?" — the plan, not one area's projection.
+    index_source_writes: bool,
 }
 
 impl<'a> ReportBuilder<'a> {
@@ -697,6 +702,7 @@ impl<'a> ReportBuilder<'a> {
             full,
             events: Vec::new(),
             healthy: true,
+            index_source_writes: false,
         }
     }
 
@@ -747,8 +753,25 @@ impl<'a> ReportBuilder<'a> {
         self.push_check(id, None, true, line, Vec::new(), false);
     }
 
-    /// Record a repair action (or its dry-run plan).
+    /// Record a repair action (or its dry-run plan) whose write lands on a
+    /// source the derived index fingerprints: a file under a content root,
+    /// a closed-archive log, or a registered file.
     fn push_repair(&mut self, area: Option<DoctorArea>, line: String) {
+        self.index_source_writes = true;
+        self.push_repair_event(area, line);
+    }
+
+    /// Record a repair action (or its dry-run plan) confined to files the
+    /// derived index does not fingerprint — `nask.yaml` and the template
+    /// tree. Such a write cannot move the index's staleness inputs, so the
+    /// dry run keeps the real freshness reading for it.
+    fn push_unindexed_repair(&mut self, area: Option<DoctorArea>, line: String) {
+        self.push_repair_event(area, line);
+    }
+
+    /// Append one repair event; the caller says whether its write is an
+    /// index source.
+    fn push_repair_event(&mut self, area: Option<DoctorArea>, line: String) {
         self.events.push(DoctorEvent {
             id: area.map_or_else(
                 || "hygiene".to_string(),
@@ -758,6 +781,13 @@ impl<'a> ReportBuilder<'a> {
             kind: DoctorEventKind::Repair,
             lines: vec![line],
         });
+    }
+
+    /// Whether a recorded repair writes a source the derived index
+    /// fingerprints: under a dry run a write the fix will perform, under a
+    /// fix run one it has performed.
+    const fn writes_index_sources(&self) -> bool {
+        self.index_source_writes
     }
 
     /// The report's final health. A dry run projects: findings that the
@@ -825,7 +855,7 @@ fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
         return;
     }
     if b.dry_run() {
-        b.push_repair(
+        b.push_unindexed_repair(
             Some(DoctorArea::Workflow),
             "workflow: would pin explicit status config (status_fsm: true + the simple \
              sequence/exit rules)"
@@ -843,7 +873,7 @@ fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
     }
     match vault.pin_workflow_config() {
         Ok(true) => {
-            b.push_repair(
+            b.push_unindexed_repair(
                 Some(DoctorArea::Workflow),
                 "workflow: pinned explicit status config (status_fsm: true + the simple \
                  sequence/exit rules)"
@@ -921,12 +951,12 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                 if b.dry_run() {
                     let (_, notes) = crate::tool_filter::normalize_gating_config(config);
                     for note in &notes {
-                        b.push_repair(
+                        b.push_unindexed_repair(
                             Some(DoctorArea::Gating),
                             format!("tools gating: would normalize {note}"),
                         );
                     }
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Gating),
                         "tools gating: would rewrite nask.yaml (the rewrite does not preserve \
                          comments; unknown keys inside `tools:` are dropped)"
@@ -935,14 +965,14 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                 } else {
                     let (normalized, notes) = crate::tool_filter::normalize_gating_config(config);
                     for note in &notes {
-                        b.push_repair(
+                        b.push_unindexed_repair(
                             Some(DoctorArea::Gating),
                             format!("tools gating: normalized {note}"),
                         );
                     }
                     match rewrite_nask_yaml_tools(vault, &normalized) {
                         Ok(()) => {
-                            b.push_repair(
+                            b.push_unindexed_repair(
                                 Some(DoctorArea::Gating),
                                 "tools gating: nask.yaml rewritten (rewrite does not preserve \
                                  comments; unknown keys inside `tools:` are dropped)"
@@ -1874,7 +1904,7 @@ fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&Doc
     if b.fix() && !findings.is_empty() {
         if b.dry_run() {
             for finding in &findings {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Templates),
                     format!(
                         "templates: would move {} (legacy flat)",
@@ -1896,7 +1926,7 @@ fn templates_check(vault: &Vault, b: &mut ReportBuilder<'_>, schema: Option<&Doc
         match template::fix_legacy_flat_templates(vault) {
             Ok(moves) => {
                 for (from, to) in moves {
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Templates),
                         format!("templates: moved {} to {}", from.display(), to.display()),
                     );
@@ -2070,7 +2100,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                 retired.iter().map(|key| vec!["archive", key.key]).collect();
             let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
             for key in &retired {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Archive),
                     format!("archive config: would remove archive.{}", key.key),
                 );
@@ -2099,7 +2129,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
         match crate::config_edit::remove_key_routes(vault, &borrowed) {
             Ok(removed) => {
                 for route in &removed {
-                    b.push_repair(
+                    b.push_unindexed_repair(
                         Some(DoctorArea::Archive),
                         format!("archive config: removed {route}"),
                     );
@@ -2870,16 +2900,15 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
 
 /// The derived-index check + rebuild repair (area `index`).
 ///
-/// `projected` is the run's shared simulated tree. A dry run that landed
-/// moves on it must not claim the index is fresh: freshness is a fingerprint
-/// of on-disk mtimes and register keys, the repairs' writes change both, and
-/// no read-only projection can compute the fingerprint the post-repair tree
-/// will carry. The honest row names the rebuild the fix will perform.
-fn index_check(
-    vault: &Vault,
-    b: &mut ReportBuilder<'_>,
-    projected: &issue::TreeOverlay,
-) -> Result<(), DoctorError> {
+/// The freshness claim is declined exactly when the run has recorded a
+/// repair that writes a source the index fingerprints: freshness is a
+/// fingerprint of the on-disk sources, and no read-only projection can
+/// compute the fingerprint the post-repair tree will carry. The predicate
+/// reads the run's own plan, never one area's projection, so archive
+/// compaction, sections backfill, layout scaffolding and a projected move are
+/// all treated the same way. The honest row names the rebuild the fix will
+/// perform.
+fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
     if !b.fix() {
         if let Some(hint) = reindex::reindex_hint(reindex::freshness(vault)) {
             b.push_check(
@@ -2904,12 +2933,12 @@ fn index_check(
         return Ok(());
     }
     if b.dry_run() {
-        if !projected.is_empty() {
-            // The planned repairs move sources, and the index's fingerprint
-            // carries the directory mtimes and register keys those moves
-            // change. The fix rebuilds after its repairs; the projection
-            // cannot see the mtimes the writes will set, so it declines the
-            // freshness claim rather than making one it cannot establish.
+        if b.writes_index_sources() {
+            // The planned repairs write a source the index fingerprints, so
+            // its staleness inputs move with them. The fix rebuilds after
+            // its repairs; the projection cannot see the state the writes
+            // will leave, so it declines the freshness claim rather than
+            // making one it cannot establish.
             b.push_check(
                 "index",
                 Some(DoctorArea::Index),
@@ -2954,9 +2983,9 @@ fn index_check(
     match index::build(vault) {
         Ok(report) => {
             if report.skipped.is_empty() {
-                b.push_repair(Some(DoctorArea::Index), "index: built".to_string());
+                b.push_unindexed_repair(Some(DoctorArea::Index), "index: built".to_string());
             } else {
-                b.push_repair(
+                b.push_unindexed_repair(
                     Some(DoctorArea::Index),
                     format!("index: built ({} file(s) skipped)", report.skipped.len()),
                 );

@@ -4167,3 +4167,279 @@ fn d3_doctor_dry_run_index_row_follows_a_slugs_move() {
     assert_eq!(index_again.lines, vec!["index: built".to_string()]);
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The index decline is keyed on the run's plan, not on one area's
+/// projection: a repair that writes a source the derived index fingerprints
+/// makes the dry run decline the freshness claim whatever area plans it.
+/// Each row runs the whole cycle against its own fixture: the area arms a
+/// repair, the dry run declines, the fix rebuilds, and a second dry run on
+/// the settled tree claims freshness again.
+fn assert_index_declines_then_settles(vault: &Vault, areas: &[DoctorArea], label: &str) {
+    nask_core::index::build(vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(vault),
+        nask_core::reindex::IndexFreshness::Fresh,
+        "{label}: the index starts fresh"
+    );
+
+    let planned = doctor_run(vault, &area_options(areas, true, true)).unwrap();
+    let planned_repairs: Vec<String> = areas
+        .iter()
+        .filter(|area| **area != DoctorArea::Index)
+        .flat_map(|area| repair_rows(&planned, *area))
+        .collect();
+    assert!(
+        !planned_repairs.is_empty(),
+        "{label}: the fixture arms a repair: {:?}",
+        planned.events
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(
+            index.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "{label}: the dry run declines the freshness claim: {index:?}"
+    );
+    assert!(
+        index
+            .lines
+            .iter()
+            .any(|row| row.contains("would rebuild after the planned repairs")),
+        "{label}: the row names the rebuild the fix performs: {:?}",
+        index.lines
+    );
+    assert!(
+        index
+            .lines
+            .iter()
+            .all(|row| !row.contains("index: built") && !row.contains("index: ok")),
+        "{label}: no freshness is claimed against a tree the repairs will write: {:?}",
+        index.lines
+    );
+
+    let fixed = doctor_run(vault, &area_options(areas, true, false)).unwrap();
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "{label}: the fix rebuilds the index the dry run named: {:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+
+    let again = doctor_run(vault, &area_options(areas, true, true)).unwrap();
+    let index_again = check_event(&again, "index");
+    assert!(
+        matches!(
+            index_again.kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "{label}: the settled tree reports the built index: {index_again:?}"
+    );
+    assert_eq!(
+        index_again.lines,
+        vec!["index: built".to_string()],
+        "{label}: the freshness claim is the real one again"
+    );
+}
+
+/// NASK-nskvm7 — archive compaction rewrites a closed log the index
+/// fingerprints (one entry per archive file), so the dry run must decline
+/// the freshness claim instead of calling the index fresh. The prior
+/// reproduction used an area with no repair to perform, which writes
+/// nothing and cannot expose the defect.
+#[test]
+fn index_decline_covers_archive_compaction() {
+    let vault = init_vault("g2b-index-archive");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    let template = closed_template(&vault, "Superseded template");
+    // One superseded snapshot among three lines: the reclaim term fires the
+    // compaction and the repair rewrites the log.
+    let lines: Vec<String> = ["NASK-u0000A", "NASK-u0000A", "NASK-u0000B"]
+        .iter()
+        .map(|id| snapshot_line(&template, id, 600))
+        .collect();
+    write_closed_log(&vault, "closed.jsonl", &lines);
+
+    assert_index_declines_then_settles(
+        &vault,
+        &[DoctorArea::Archive, DoctorArea::Index],
+        "archive compaction",
+    );
+    let total_lines: usize = archive_shape(&vault)
+        .iter()
+        .map(|(_, bytes, _)| String::from_utf8_lossy(bytes).lines().count())
+        .sum();
+    assert_eq!(total_lines, 2, "the fix reclaims the superseded snapshot");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// NASK-nskvm7 — the sections backfill writes a document the index
+/// fingerprints (the docs tree's per-tree aggregate). The fixture deletes a
+/// required section, so the repair INSERTS a heading; an empty section is
+/// report-only and writes nothing, which is why the first reproduction could
+/// not see the defect.
+#[test]
+fn index_decline_covers_sections_backfill() {
+    let vault = init_vault("g2b-index-sections");
+    let doc = doc::create_doc(&vault, "doc", "Backfill probe", None).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let start = text
+        .find("## Details")
+        .expect("the built-in doc template ships `## Details`");
+    let end = text
+        .find("## Open questions")
+        .expect("the built-in doc template ships `## Open questions`");
+    fs::write(&doc.path, format!("{}{}", &text[..start], &text[end..])).unwrap();
+
+    assert_index_declines_then_settles(
+        &vault,
+        &[DoctorArea::Sections, DoctorArea::Index],
+        "sections backfill",
+    );
+    assert!(
+        fs::read_to_string(&doc.path)
+            .unwrap()
+            .contains("## Details"),
+        "the fix inserts the missing section"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// NASK-nskvm7 — the layout scaffold creates status directories and their
+/// `.gitkeep` markers under the issues tree, which the index fingerprints
+/// through the tree aggregate. The fixture starts from a vault with no issue
+/// tree at all, so the scaffold is the only repair the run plans.
+#[test]
+fn index_decline_covers_layout_scaffold() {
+    let vault = init_vault("g2b-index-scaffold");
+    assert!(
+        !vault.issues_dir().is_dir(),
+        "a fresh vault carries no issue tree for the scaffold to find"
+    );
+
+    assert_index_declines_then_settles(
+        &vault,
+        &[DoctorArea::Layout, DoctorArea::Index],
+        "layout scaffold",
+    );
+    assert!(
+        vault.issues_dir().join("open").join(".gitkeep").is_file(),
+        "the fix scaffolds the reachable status directories"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The other side of the class: a repair confined to files the index does
+/// not fingerprint (`nask.yaml`) cannot move the staleness inputs, so the
+/// dry run keeps the real freshness reading. A decline keyed on "any repair
+/// at all" would promise a rebuild the fix does not perform.
+#[test]
+fn index_decline_ignores_config_only_repairs() {
+    let vault = init_vault("g2b-index-config-only");
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh
+    );
+
+    let areas = [DoctorArea::Workflow, DoctorArea::Index];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        !repair_rows(&planned, DoctorArea::Workflow).is_empty(),
+        "the fixture arms a config-only repair: {:?}",
+        planned.events
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(index.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "a config-only repair keeps the freshness claim: {index:?}"
+    );
+    assert_eq!(index.lines, vec!["index: built".to_string()]);
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index).is_empty(),
+        "the fix does not rebuild an index the write cannot stale: {:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The `slugs` counterpart of
+/// `layout_doctor_fix_reports_a_finding_the_move_plan_cannot_express`:
+/// `fixable` is the projection's verdict, never a literal. A candidate whose
+/// destination is occupied cannot be landed, so diagnose and dry run both
+/// decline to call it repairable; a free destination is reported repairable,
+/// so a literal in either direction turns a row red.
+#[test]
+fn slugs_doctor_diagnose_fixable_is_the_projection_verdict() {
+    let vault = init_vault("g2b-slugs-fixable");
+    let open = vault.issues_dir().join("open");
+    fs::create_dir_all(&open).unwrap();
+    let id = "NASK-f1xab1";
+    let source = open.join(format!("{id}.md"));
+    write_titled_issue(&open, id, id, IssueStatus::Open, "First probe");
+    write_titled_issue(
+        &open,
+        "NASK-f1xab1-first-probe",
+        id,
+        IssueStatus::Open,
+        "First probe",
+    );
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], false, false)).unwrap();
+    assert!(!diagnose.healthy);
+    let diagnosed = check_event(&diagnose, "slugs");
+    assert!(
+        matches!(
+            diagnosed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "the occupied destination is not repairable: {diagnosed:?}"
+    );
+    assert_eq!(diagnosed.lines.len(), 1, "{:?}", diagnosed.lines);
+    assert!(
+        diagnosed.lines[0].starts_with("[SLUG] ")
+            && diagnosed.lines[0].contains(&source.display().to_string()),
+        "the diagnose row is the plain finding: {:?}",
+        diagnosed.lines
+    );
+
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], true, true)).unwrap();
+    let planned_slugs = check_event(&planned, "slugs");
+    assert!(
+        matches!(
+            planned_slugs.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "the dry run agrees the refusal is not repairable: {planned_slugs:?}"
+    );
+
+    // The positive direction: with the destination free the same geometry is
+    // repairable, so the assertion above is not satisfied by a literal.
+    fs::remove_file(open.join("NASK-f1xab1-first-probe.md")).unwrap();
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], false, false)).unwrap();
+    assert!(!diagnose.healthy);
+    let diagnosed = check_event(&diagnose, "slugs");
+    assert!(
+        matches!(
+            diagnosed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "a free destination is repairable: {diagnosed:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
