@@ -3325,3 +3325,75 @@ fn d2_doctor_layout_repairs_a_free_destination() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// D5 — a half-migrated vault repairs BOTH areas in one run, reports
+/// healthy, and a second run performs no move and no rename.
+#[test]
+fn d5_doctor_repairs_layout_and_slugs_in_one_run() {
+    let vault = init_vault("g2b-both-areas");
+    // Layout's finding: frontmatter `open`, hand-placed in `closed/`. Its
+    // stem already carries a slug, so the slug migration never claims it.
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&closed).unwrap();
+    fs::write(
+        closed.join("NASK-l4y0u1-loose-item.md"),
+        "---\nid: \"NASK-l4y0u1\"\ntitle: \"Loose item\"\ntype: \"task\"\nstatus: \"open\"\n\
+         priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+         updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n",
+    )
+    .unwrap();
+    // Slugs' finding: an id-only legacy stem whose status directory already
+    // matches its frontmatter, so layout has nothing to say about it.
+    let in_progress = vault.issues_dir().join("in_progress");
+    fs::create_dir_all(&in_progress).unwrap();
+    fs::write(
+        in_progress.join("NASK-b2b2b2.md"),
+        "---\nid: \"NASK-b2b2b2\"\ntitle: \"Third probe\"\ntype: \"task\"\nstatus: \"in_progress\"\n\
+         priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+         updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n",
+    )
+    .unwrap();
+
+    let run = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, false),
+    )
+    .unwrap();
+    assert!(run.healthy, "both areas repaired: {:?}", run.events);
+    assert_eq!(
+        check_event(&run, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    assert_eq!(
+        check_event(&run, "slugs").lines,
+        vec!["slugs: ok".to_string()]
+    );
+    assert!(
+        vault
+            .issues_dir()
+            .join("open")
+            .join("NASK-l4y0u1-loose-item.md")
+            .is_file(),
+        "the misplaced issue landed with its stem preserved"
+    );
+    assert!(
+        in_progress.join("NASK-b2b2b2-third-probe.md").is_file(),
+        "the legacy stem migrated"
+    );
+    assert!(!in_progress.join("NASK-b2b2b2.md").exists());
+
+    // A second run moves nothing and renames nothing.
+    let again = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, false),
+    )
+    .unwrap();
+    assert!(again.healthy, "the second run is healthy");
+    assert_eq!(layout_move_rows(&again), Vec::<String>::new());
+    assert_eq!(
+        repair_rows(&again, DoctorArea::Slugs),
+        Vec::<String>::new(),
+        "a converged slugs area performs no rename"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
