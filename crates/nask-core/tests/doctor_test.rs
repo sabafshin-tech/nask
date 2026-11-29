@@ -2913,9 +2913,11 @@ fn write_issue_file(dir: &std::path::Path, stem: &str, status: IssueStatus) {
     fs::write(dir.join(format!("{stem}.md")), issue_text(stem, status)).unwrap();
 }
 
-/// D12 — the converging `a → b, b → c` chain leaves no finding after the
-/// fix, and a second run performs no move. Both scan orders converge; the
-/// layout check's `healthy` is the residual state, never "a repair ran".
+/// D12 — the converging `a → b, b → c` chain leaves no LAYOUT finding after
+/// the fix, and a second run performs no move. Both scan orders converge; the
+/// layout check's `healthy` is the residual state, never "a repair ran". A
+/// full-catalogue run still reports the surviving pair (`[ID-DUPLICATE]`);
+/// `d12_doctor_full_run_reports_the_converged_duplicate` pins that face.
 #[test]
 fn d12_doctor_layout_chain_leaves_no_finding() {
     // `markdown_files` sorts by path, so the two chain orders are the two
@@ -2978,8 +2980,9 @@ fn d12_doctor_layout_chain_leaves_no_finding() {
 
 /// D12 — the symmetric `a ↔ b` case: both residuals stay reported, each
 /// with the occupancy clause, and the run does not abort on the first
-/// refusal. No issue duplicate-id check exists (`is_declared_doc`), so the
-/// layout residuals alone carry the finding.
+/// refusal. The area-scoped run is scoped to the layout residuals alone; a
+/// full-catalogue run additionally reports the surviving pair through the
+/// issue duplicate check (a different check from the docs-only one).
 #[test]
 fn d12_doctor_symmetric_duplicates_stay_findings_with_the_occupancy_clause() {
     let vault = init_vault("g2b-symmetric");
@@ -3019,20 +3022,39 @@ fn d12_doctor_symmetric_duplicates_stay_findings_with_the_occupancy_clause() {
             "the row carries the occupancy clause: {row}"
         );
     }
-    assert!(
-        run.events
-            .iter()
-            .all(|event| event.id != "doc-id-duplicates"),
-        "issue files never enter the duplicate-id check: {:?}",
-        run.events
-            .iter()
-            .map(|event| event.id.as_str())
-            .collect::<Vec<_>>()
-    );
     assert_eq!(
         tree_snapshot(&vault.root),
         before,
         "a refusal writes nothing"
+    );
+
+    // The cross-cutting duplicate checks run only in a full catalogue. The
+    // ISSUE check reports the surviving pair — the terminal state has no
+    // repair; the DOCS-only check is a different check and does not fire
+    // for issue files.
+    let full = doctor_run(&vault, &full_options(false, false)).unwrap();
+    let duplicate = full
+        .events
+        .iter()
+        .find(|event| event.id == "issue-id-duplicates")
+        .expect("a full run runs the issue duplicate check");
+    assert!(
+        matches!(
+            duplicate.kind,
+            DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "the surviving pair is the finding: {duplicate:?}"
+    );
+    assert!(
+        full.events
+            .iter()
+            .filter(|event| event.id == "doc-id-duplicates")
+            .all(|event| matches!(event.kind, DoctorEventKind::Check { healthy: true, .. })),
+        "issue files never enter the docs-only duplicate check: {:?}",
+        full.events
+            .iter()
+            .map(|event| event.id.as_str())
+            .collect::<Vec<_>>()
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3395,5 +3417,516 @@ fn d5_doctor_repairs_layout_and_slugs_in_one_run() {
         Vec::<String>::new(),
         "a converged slugs area performs no rename"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// The dry run projects the COMPOSED repair run, not each area against the
+// pre-fix tree: layout's projected moves are the tree the slugs candidates
+// and their destinations are read from
+// ---------------------------------------------------------------------------
+
+/// Write one issue file at `dir/<stem>.md` whose frontmatter carries an
+/// explicit `id` and `title` — the pair the slug migration derives from.
+fn write_titled_issue(
+    dir: &std::path::Path,
+    stem: &str,
+    id: &str,
+    status: IssueStatus,
+    title: &str,
+) {
+    fs::create_dir_all(dir).unwrap();
+    let text = format!(
+        "---\nid: \"{id}\"\ntitle: \"{title}\"\ntype: \"task\"\nstatus: \"{}\"\n\
+         priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+         updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody {id}\n",
+        issue::status_dir(status)
+    );
+    fs::write(dir.join(format!("{stem}.md")), text).unwrap();
+}
+
+/// The `(source, destination)` pairs of the layout area's move rows, in the
+/// dry run's `would move … to …` form and the fix's `moved … to …` form.
+fn layout_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)> {
+    layout_move_rows(run)
+        .into_iter()
+        .filter_map(|row| {
+            let rest = row
+                .strip_prefix("layout: would move ")
+                .or_else(|| row.strip_prefix("layout: moved "))?;
+            rest.split_once(" to ")
+                .map(|(from, to)| (from.to_string(), to.to_string()))
+        })
+        .collect()
+}
+
+/// The `(source, destination)` pairs of the slugs area's repair rows, in the
+/// dry run's `would rename … to …` form and the fix's `… -> …` form.
+fn slug_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)> {
+    repair_rows(run, DoctorArea::Slugs)
+        .into_iter()
+        .filter_map(|row| {
+            let rest = row.strip_prefix("slug-migration: ")?;
+            let rest = rest.strip_prefix("would rename ").unwrap_or(rest);
+            rest.split_once(" to ")
+                .or_else(|| rest.split_once(" -> "))
+                .map(|(from, to)| (from.to_string(), to.to_string()))
+        })
+        .collect()
+}
+
+/// D3 composed — one file that is both a layout finding and a slug
+/// candidate, with an occupant at its POST-layout slug destination. The dry
+/// run must project the fix's composed run: the layout move first, then the
+/// refusal at the moved path — never a rename of the pre-layout path to a
+/// directory the file leaves, and never `health: ok` where the fix refuses.
+#[test]
+fn d3_doctor_dry_run_projects_the_composed_refusal_the_fix_reports() {
+    let vault = init_vault("g2b-composed-refusal");
+    let open = vault.issues_dir().join("open");
+    let blocked = vault.issues_dir().join("blocked");
+    fs::create_dir_all(&open).unwrap();
+    fs::create_dir_all(&blocked).unwrap();
+    let id = "NASK-c0m9s1";
+    // The finding: frontmatter `blocked`, sitting in `open/`, id-only stem —
+    // a layout finding AND a slug-migration candidate.
+    write_titled_issue(&open, id, id, IssueStatus::Blocked, "Legacy probe");
+    // The occupant at the post-layout slug destination.
+    write_titled_issue(
+        &blocked,
+        "NASK-c0m9s1-legacy-probe",
+        id,
+        IssueStatus::Blocked,
+        "Legacy probe",
+    );
+    let post_layout = blocked.join(format!("{id}.md"));
+    let occupant = blocked.join("NASK-c0m9s1-legacy-probe.md");
+
+    let before = tree_snapshot(&vault.root);
+    let planned = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, true),
+    )
+    .unwrap();
+    assert_eq!(
+        tree_snapshot(&vault.root),
+        before,
+        "a dry run writes nothing"
+    );
+    assert!(
+        !planned.healthy,
+        "the composed run refuses: {:?}",
+        planned.events
+    );
+    assert_eq!(
+        check_event(&planned, "layout").lines,
+        vec!["layout: ok".to_string()],
+        "the layout move itself lands"
+    );
+    let planned_slug_rows = check_event(&planned, "slugs").lines.clone();
+    assert_eq!(
+        planned_slug_rows.len(),
+        1,
+        "one refusal, no projected rename: {planned_slug_rows:?}"
+    );
+    assert!(
+        planned_slug_rows[0].contains(&post_layout.display().to_string())
+            && planned_slug_rows[0].contains(&occupant.display().to_string()),
+        "the refusal names the POST-layout source and the occupant: {planned_slug_rows:?}"
+    );
+    assert!(
+        planned_slug_rows[0].contains("is occupied — nothing was renamed"),
+        "{planned_slug_rows:?}"
+    );
+    assert!(
+        !planned_slug_rows[0].contains(&open.display().to_string()),
+        "no projection names the directory the file leaves: {planned_slug_rows:?}"
+    );
+    assert_eq!(
+        slug_move_pairs(&planned),
+        Vec::<(String, String)>::new(),
+        "no mutually exclusive rename is projected: {:?}",
+        repair_rows(&planned, DoctorArea::Slugs)
+    );
+
+    let fixed = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, false),
+    )
+    .unwrap();
+    assert!(!fixed.healthy, "the fix refuses");
+    assert_eq!(
+        check_event(&fixed, "layout").lines,
+        check_event(&planned, "layout").lines,
+        "the layout rows agree"
+    );
+    assert_eq!(
+        check_event(&fixed, "slugs").lines,
+        planned_slug_rows,
+        "the slug refusal row is identical in --dry-run and --fix"
+    );
+    assert_eq!(
+        layout_move_pairs(&planned),
+        layout_move_pairs(&fixed),
+        "the projected moves are exactly the fix's moves"
+    );
+    assert!(
+        post_layout.is_file(),
+        "the fix lands the move at the path the projection named"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D3 composed — the converging shape: the dry run projects the slug rename
+/// at the POST-layout path, which is exactly the path the fix writes.
+#[test]
+fn d3_doctor_dry_run_projects_the_composed_post_layout_slug_path() {
+    let vault = init_vault("g2b-composed-move");
+    let open = vault.issues_dir().join("open");
+    let in_progress = vault.issues_dir().join("in_progress");
+    fs::create_dir_all(&open).unwrap();
+    fs::create_dir_all(&in_progress).unwrap();
+    let id = "NASK-p0s7l1";
+    write_titled_issue(&open, id, id, IssueStatus::InProgress, "Moving legacy");
+    let post_layout = in_progress.join(format!("{id}.md"));
+    let migrated = in_progress.join("NASK-p0s7l1-moving-legacy.md");
+
+    let before = tree_snapshot(&vault.root);
+    let planned = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, true),
+    )
+    .unwrap();
+    assert!(
+        planned.healthy,
+        "the projection converges: {:?}",
+        planned.events
+    );
+    assert_eq!(
+        tree_snapshot(&vault.root),
+        before,
+        "a dry run writes nothing"
+    );
+    assert_eq!(
+        slug_move_pairs(&planned),
+        vec![(
+            post_layout.display().to_string(),
+            migrated.display().to_string()
+        )],
+        "the projection renames the post-layout path"
+    );
+
+    let fixed = doctor_run(
+        &vault,
+        &area_options(&[DoctorArea::Layout, DoctorArea::Slugs], true, false),
+    )
+    .unwrap();
+    assert!(fixed.healthy);
+    assert_eq!(
+        slug_move_pairs(&fixed),
+        slug_move_pairs(&planned),
+        "the projected rename is exactly the fix's rename"
+    );
+    assert_eq!(
+        layout_move_pairs(&fixed),
+        layout_move_pairs(&planned),
+        "the projected moves are exactly the fix's moves"
+    );
+    assert!(migrated.is_file(), "the fix writes the projected path");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D6 (rewritten) — the terminal state of a converged same-id two-copy
+/// family is TWO correctly placed copies plus a report-only finding: a full
+/// catalogue keeps `[ID-DUPLICATE]` and is never healthy (the CLI exits 1)
+/// until an operator merges or deletes one copy. Both geometries are pinned:
+/// the asymmetric chain converges (`--only layout` healthy), the symmetric
+/// pair stays two refusals (`--only layout` unhealthy) — and both keep the
+/// duplicate finding under a full run.
+#[test]
+fn d6_doctor_full_run_reports_the_duplicate_in_both_geometries() {
+    let id = "NASK-ii0009";
+    for (name, first, second) in [
+        // Asymmetric chain: each copy's frontmatter names the other's
+        // directory, so both land where they belong.
+        (
+            "asymmetric",
+            ("blocked", IssueStatus::Closed),
+            ("closed", IssueStatus::Deferred),
+        ),
+        // Symmetric pair: each frontmatter names the other copy's directory,
+        // so both destinations are occupied and neither move lands.
+        (
+            "symmetric",
+            ("blocked", IssueStatus::Closed),
+            ("closed", IssueStatus::Blocked),
+        ),
+    ] {
+        let vault = init_vault(&format!("g2b-d6-{name}"));
+        for dir in ["blocked", "closed", "deferred"] {
+            fs::create_dir_all(vault.issues_dir().join(dir)).unwrap();
+        }
+        write_issue_file(&vault.issues_dir().join(first.0), id, first.1);
+        write_issue_file(&vault.issues_dir().join(second.0), id, second.1);
+
+        let layout = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+        if name == "asymmetric" {
+            assert!(layout.healthy, "{name}: the chain converges, no residual");
+        } else {
+            assert!(
+                !layout.healthy,
+                "{name}: both destinations are occupied, the residuals stay"
+            );
+        }
+
+        // The full catalogue is the face that keeps the finding. `healthy`
+        // false is the CLI's exit 1.
+        let full = doctor_run(&vault, &full_options(false, false)).unwrap();
+        assert!(!full.healthy, "{name}: a full run keeps the surviving pair");
+        let duplicate = full
+            .events
+            .iter()
+            .find(|event| event.id == "issue-id-duplicates")
+            .unwrap_or_else(|| panic!("{name}: a full run runs the duplicate check"));
+        assert!(
+            matches!(
+                duplicate.kind,
+                DoctorEventKind::Check { healthy: false, .. }
+            ),
+            "{name}: the duplicate check is the finding: {duplicate:?}"
+        );
+        assert!(
+            duplicate
+                .lines
+                .iter()
+                .any(|row| row.contains("[ID-DUPLICATE]") && row.contains(id)),
+            "{name}: the row names the id: {:?}",
+            duplicate.lines
+        );
+        // The docs-only duplicate check is a different check and stays
+        // silent for issue files.
+        assert!(
+            full.events
+                .iter()
+                .filter(|event| event.id == "doc-id-duplicates")
+                .all(|event| matches!(event.kind, DoctorEventKind::Check { healthy: true, .. })),
+            "{name}: issue files never enter the docs-only duplicate check"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+/// M11 — the fix path's layout rows derive from the finding set, not the
+/// move plan: a finding the plan cannot express (an issue file that does
+/// not fully parse has no derivable destination) still has a row, and the
+/// dry run reports the same one.
+#[test]
+fn layout_doctor_fix_reports_a_finding_the_move_plan_cannot_express() {
+    let vault = init_vault("g2b-unplannable");
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&closed).unwrap();
+    // Missing the mandatory `type`: the frontmatter `status` still parses,
+    // so the file is a layout finding, but no canonical destination can be
+    // derived from bytes that do not parse as an issue.
+    fs::write(
+        closed.join("NASK-xx0024-no-type.md"),
+        "---\nid: \"NASK-xx0024\"\ntitle: \"No type\"\nstatus: \"open\"\n\
+         priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+         updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nx\n",
+    )
+    .unwrap();
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(!fixed.healthy, "the finding remains");
+    let layout = check_event(&fixed, "layout");
+    assert!(
+        matches!(layout.kind, DoctorEventKind::Check { healthy: false, .. }),
+        "the check reports the finding, never `layout: ok`: {layout:?}"
+    );
+    assert_eq!(layout.lines.len(), 1, "{:?}", layout.lines);
+    assert!(
+        layout.lines[0].starts_with("[LAYOUT] ") && layout.lines[0].contains("NASK-xx0024-no-type"),
+        "the row is the finding: {:?}",
+        layout.lines
+    );
+
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    assert_eq!(
+        check_event(&planned, "layout").lines,
+        layout.lines,
+        "the dry run reports the same row"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// M9/M11 — a symlink loop under `issues/` makes the full scan fail, so the
+/// repair fails with the same error instead of skipping the path and
+/// reporting a refusal row beside a tree the check cannot read.
+#[cfg(unix)]
+#[test]
+fn layout_doctor_fix_surfaces_the_scan_error_a_symlink_loop_causes() {
+    let vault = init_vault("g2b-loop");
+    let open = vault.issues_dir().join("open");
+    fs::create_dir_all(&open).unwrap();
+    write_issue_file(&vault.issues_dir(), "NASK-l00p01", IssueStatus::Open);
+    // A self-referential link: every read of it is ELOOP.
+    std::os::unix::fs::symlink("NASK-l00p01.md", open.join("NASK-l00p01.md")).unwrap();
+
+    let error = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false))
+        .expect_err("the repair must not paper over a tree the scan cannot read");
+    assert!(
+        matches!(
+            error,
+            DoctorError::Issue(nask_core::issue::IssueError::Io(_))
+        ),
+        "the scan failure surfaces as an error, not a refusal: {error}"
+    );
+    // The dry run sees the same tree and fails the same way.
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true));
+    assert!(
+        matches!(
+            planned,
+            Err(DoctorError::Issue(nask_core::issue::IssueError::Io(_)))
+        ),
+        "the projection fails on the same tree"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D3 — the composition applies only when both areas run: `--only slugs`
+/// alone still enumerates the candidates from the real tree, and
+/// `--only layout` alone still projects the layout plan alone.
+#[test]
+fn d3_doctor_dry_run_of_one_area_projects_that_area_alone() {
+    let vault = init_vault("g2b-area-isolation");
+    let open = vault.issues_dir().join("open");
+    let blocked = vault.issues_dir().join("blocked");
+    fs::create_dir_all(&open).unwrap();
+    fs::create_dir_all(&blocked).unwrap();
+    let id = "NASK-i501at";
+    write_titled_issue(&open, id, id, IssueStatus::Blocked, "Legacy probe");
+    write_titled_issue(
+        &blocked,
+        "NASK-i501at-legacy-probe",
+        id,
+        IssueStatus::Blocked,
+        "Legacy probe",
+    );
+
+    let slugs = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], true, true)).unwrap();
+    assert!(
+        slugs.healthy,
+        "the era alone sees a free destination: {:?}",
+        slugs.events
+    );
+    assert_eq!(
+        slug_move_pairs(&slugs),
+        vec![(
+            open.join(format!("{id}.md")).display().to_string(),
+            open.join("NASK-i501at-legacy-probe.md")
+                .display()
+                .to_string()
+        )],
+        "the slugs area alone projects the pre-layout rename"
+    );
+    assert_eq!(
+        layout_move_rows(&slugs),
+        Vec::<String>::new(),
+        "no layout row is produced when the layout area is not selected"
+    );
+
+    let layout = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    assert!(layout.healthy);
+    assert_eq!(
+        layout_move_pairs(&layout),
+        vec![(
+            open.join(format!("{id}.md")).display().to_string(),
+            blocked.join(format!("{id}.md")).display().to_string()
+        )],
+        "the layout area alone projects its own plan"
+    );
+    assert_eq!(
+        slug_move_pairs(&layout),
+        Vec::<(String, String)>::new(),
+        "no slug row is produced when the slugs area is not selected"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// D3 (index) — the derived index is the third area on the composed run. A
+/// fresh index cannot stay fresh across the repairs' moves (its fingerprint
+/// carries directory mtimes and register keys the moves change), and no
+/// read-only projection can compute the post-repair fingerprint. So the dry
+/// run must not claim freshness once it projects a move: it names the
+/// rebuild, the fix performs it, and a second dry run on the repaired tree
+/// reports the built index.
+#[test]
+fn d3_doctor_dry_run_index_row_follows_the_projected_moves() {
+    let vault = init_vault("g2b-index-projection");
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&closed).unwrap();
+    // A layout finding whose destination is free: the repair moves it.
+    write_issue_file(&closed, "NASK-1ndex1", IssueStatus::Open);
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh,
+        "the index starts fresh"
+    );
+
+    let areas = [DoctorArea::Layout, DoctorArea::Slugs, DoctorArea::Index];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        planned.healthy,
+        "the projection is healthy: {:?}",
+        planned.events
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(
+            index.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "the dry run declines the freshness claim: {index:?}"
+    );
+    assert!(
+        index.lines.iter().any(|row| row.contains("would rebuild")),
+        "the row names the rebuild: {:?}",
+        index.lines
+    );
+    assert!(
+        index
+            .lines
+            .iter()
+            .all(|row| !row.contains("index: built") && !row.contains("index: ok")),
+        "no freshness is claimed against a tree the moves will replace: {:?}",
+        index.lines
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert!(fixed.healthy, "the fix converges: {:?}", fixed.events);
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "the fix rebuilds the index the dry run named: {:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+
+    // With the moves landed and the index rebuilt, nothing is projected and
+    // the freshness claim is the real one again.
+    let again = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(again.healthy);
+    let index_again = check_event(&again, "index");
+    assert!(
+        matches!(
+            index_again.kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the settled tree reports the built index: {index_again:?}"
+    );
+    assert_eq!(index_again.lines, vec!["index: built".to_string()]);
     fs::remove_dir_all(&vault.root).ok();
 }

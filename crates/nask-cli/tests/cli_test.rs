@@ -30182,3 +30182,358 @@ fn vault_doctor_fix_refuses_an_occupied_destination_and_exits_1() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The dry run projects the COMPOSED repair run across areas, and the exit
+// contract agrees with `--fix`
+// ---------------------------------------------------------------------------
+
+/// Write one hand-made issue file at `issues/<status_dir>/<stem>.md`.
+fn write_issue_fixture(
+    dir: &std::path::Path,
+    status_dir: &str,
+    stem: &str,
+    id: &str,
+    status: &str,
+    title: &str,
+) {
+    let target = dir.join("issues").join(status_dir);
+    fs::create_dir_all(&target).unwrap();
+    fs::write(
+        target.join(format!("{stem}.md")),
+        format!(
+            "---\nid: \"{id}\"\ntitle: \"{title}\"\ntype: \"task\"\nstatus: \"{status}\"\n\
+             priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+             updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The `[SLUG]` rows out of one doctor run's stderr.
+fn slug_rows(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.starts_with("[SLUG]"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// One file that is both a layout finding and a slug candidate, with an
+/// occupant at its post-layout slug destination: `--dry-run` must report the
+/// same refusal row as `--fix` and exit 1, never `health: ok` and exit 0.
+#[test]
+fn vault_doctor_fix_dry_run_reports_the_composed_refusal_the_fix_reports() {
+    let dir = temp_dir("doctor-composed-refusal");
+    init_ok(&dir);
+    let id = "NASK-c0m9s2";
+    // Frontmatter `blocked`, sitting in `open/`, id-only stem.
+    write_issue_fixture(&dir, "open", id, id, "blocked", "Legacy probe");
+    // The occupant at the post-layout slug destination.
+    write_issue_fixture(
+        &dir,
+        "blocked",
+        "NASK-c0m9s2-legacy-probe",
+        id,
+        "blocked",
+        "Legacy probe",
+    );
+    let post_layout = dir.join("issues").join("blocked").join(format!("{id}.md"));
+    let occupant = dir
+        .join("issues")
+        .join("blocked")
+        .join("NASK-c0m9s2-legacy-probe.md");
+
+    let before = tree_snapshot(&dir);
+    let planned = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "layout",
+            "--only",
+            "slugs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "a dry run writes nothing, refusal or not"
+    );
+    assert_eq!(
+        planned.status.code(),
+        Some(1),
+        "the projection refuses exactly where the fix does: {}{}",
+        String::from_utf8_lossy(&planned.stdout),
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    let planned_rows = slug_rows(&planned.stderr);
+    assert_eq!(planned_rows.len(), 1, "one refusal: {planned_rows:?}");
+    assert!(
+        planned_rows[0].contains(&post_layout.display().to_string())
+            && planned_rows[0].contains(&occupant.display().to_string())
+            && planned_rows[0].contains("is occupied — nothing was renamed"),
+        "the refusal names the post-layout source and the occupant: {planned_rows:?}"
+    );
+    let planned_stdout = String::from_utf8_lossy(&planned.stdout);
+    assert!(
+        !planned_stdout.contains("slug-migration: would rename"),
+        "no rename is projected out of the directory the file leaves: {planned_stdout}"
+    );
+    assert!(
+        planned_stdout.contains("layout: would move")
+            && planned_stdout.contains(&post_layout.display().to_string()),
+        "the layout move is projected: {planned_stdout}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args([
+            "vault", "doctor", "fix", "--only", "layout", "--only", "slugs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(1),
+        "the fix refuses: {}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    assert_eq!(
+        slug_rows(&fixed.stderr),
+        planned_rows,
+        "--dry-run and --fix emit the same refusal row"
+    );
+    assert!(post_layout.is_file(), "the layout move landed");
+
+    // A second dry run over the converged-by-refusal tree agrees again.
+    let again = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "layout",
+            "--only",
+            "slugs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    assert_eq!(
+        slug_rows(&again.stderr),
+        planned_rows,
+        "the refusal is idempotent across modes"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The converging shape end to end: the dry run's projected rename is the
+/// path the fix writes, and both exit 0.
+#[test]
+fn vault_doctor_fix_dry_run_projects_the_path_the_fix_writes() {
+    let dir = temp_dir("doctor-composed-move");
+    init_ok(&dir);
+    let id = "NASK-p0s7l2";
+    write_issue_fixture(&dir, "open", id, id, "in_progress", "Moving legacy");
+    let migrated = dir
+        .join("issues")
+        .join("in_progress")
+        .join("NASK-p0s7l2-moving-legacy.md");
+
+    let planned = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "layout",
+            "--only",
+            "slugs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        planned.status.code(),
+        Some(0),
+        "the projection converges: {}{}",
+        String::from_utf8_lossy(&planned.stdout),
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    let planned_stdout = String::from_utf8_lossy(&planned.stdout);
+    let planned_row = planned_stdout
+        .lines()
+        .find(|line| line.starts_with("slug-migration: would rename "))
+        .unwrap_or_else(|| panic!("no projected rename: {planned_stdout}"));
+    assert!(
+        planned_row.contains(&migrated.display().to_string()),
+        "the projection names the post-layout destination: {planned_row}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args([
+            "vault", "doctor", "fix", "--only", "layout", "--only", "slugs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(fixed.status.code(), Some(0));
+    assert!(
+        migrated.is_file(),
+        "the fix writes the projected path: {}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// D6 (rewritten) — a converged same-id two-copy family is never healthy:
+/// a full run exits 1 with the report-only `[ID-DUPLICATE]` row until an
+/// operator merges or deletes one copy, in BOTH geometries — the asymmetric
+/// chain (`--only layout` exits 0) and the symmetric pair (it exits 1 on its
+/// own residuals).
+#[test]
+fn d6_vault_doctor_full_run_exits_1_on_a_converged_duplicate_family() {
+    let id = "NASK-ii0009";
+    for (name, first_status, second_status, layout_exit) in [
+        ("asymmetric", "closed", "deferred", 0),
+        ("symmetric", "closed", "blocked", 1),
+    ] {
+        let dir = temp_dir(&format!("doctor-d6-{name}"));
+        init_ok(&dir);
+        write_issue_fixture(
+            &dir,
+            "blocked",
+            &format!("{id}-one"),
+            id,
+            first_status,
+            "One",
+        );
+        write_issue_fixture(
+            &dir,
+            "closed",
+            &format!("{id}-one"),
+            id,
+            second_status,
+            "One",
+        );
+
+        let layout = nask()
+            .current_dir(&dir)
+            .args(["vault", "doctor", "fix", "--only", "layout"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            layout.status.code(),
+            Some(layout_exit),
+            "{name}: --only layout's exit is the residual state: {}{}",
+            String::from_utf8_lossy(&layout.stdout),
+            String::from_utf8_lossy(&layout.stderr)
+        );
+
+        let full = nask()
+            .current_dir(&dir)
+            .arg("vault")
+            .arg("doctor")
+            .output()
+            .unwrap();
+        assert_eq!(
+            full.status.code(),
+            Some(1),
+            "{name}: the full run keeps the duplicate finding: {}{}",
+            String::from_utf8_lossy(&full.stdout),
+            String::from_utf8_lossy(&full.stderr)
+        );
+        let duplicate_rows: Vec<String> = String::from_utf8_lossy(&full.stderr)
+            .lines()
+            .filter(|line| line.starts_with("[ID-DUPLICATE]"))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(duplicate_rows.len(), 1, "{name}: {duplicate_rows:?}");
+        assert!(
+            duplicate_rows[0].contains(id),
+            "{name}: the row names the id: {duplicate_rows:?}"
+        );
+
+        // The operator's remedy — drop one copy — clears the duplicate
+        // finding.
+        fs::remove_file(
+            dir.join("issues")
+                .join("closed")
+                .join(format!("{id}-one.md")),
+        )
+        .unwrap();
+        let resolved = nask()
+            .current_dir(&dir)
+            .arg("vault")
+            .arg("doctor")
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&resolved.stderr)
+                .lines()
+                .all(|line| !line.starts_with("[ID-DUPLICATE]")),
+            "{name}: dropping one copy clears the finding: {}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// M9/M11 — a symlink loop under `issues/` fails BOTH faces with the same
+/// error and the same exit code (2): the check cannot read the tree, and the
+/// repair must not paper over it with a refusal row beside it.
+#[cfg(unix)]
+#[test]
+fn vault_doctor_and_doctor_fix_agree_on_a_symlink_loop() {
+    let dir = temp_dir("doctor-symlink-loop");
+    init_ok(&dir);
+    let id = "NASK-l00p02";
+    write_issue_fixture(&dir, "open", id, id, "open", "Loop");
+    // The flat source stays a regular file; the status-directory entry is a
+    // self-referential symlink, so every read of it is ELOOP.
+    fs::rename(
+        dir.join("issues").join("open").join(format!("{id}.md")),
+        dir.join("issues").join(format!("{id}.md")),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        format!("{id}.md"),
+        dir.join("issues").join("open").join(format!("{id}.md")),
+    )
+    .unwrap();
+
+    let diagnose = nask()
+        .current_dir(&dir)
+        .arg("vault")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert_eq!(
+        diagnose.status.code(),
+        Some(2),
+        "the full scan cannot read the loop: {}",
+        String::from_utf8_lossy(&diagnose.stderr)
+    );
+
+    let repair = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        repair.status.code(),
+        Some(2),
+        "the repair reports the same scan failure, not a refusal: {}{}",
+        String::from_utf8_lossy(&repair.stdout),
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}

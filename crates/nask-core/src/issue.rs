@@ -2749,7 +2749,12 @@ pub fn layout_findings(vault: &crate::vault::Vault) -> Result<Vec<LayoutFinding>
         let Some(dir) = path.parent().and_then(|p| p.file_name()) else {
             continue;
         };
-        let Some(status) = frontmatter_status(&path) else {
+        // A walked path that cannot be read is a scan failure, not a silent
+        // skip: the same tree aborts the full scan, and a repair that
+        // skipped it would report a refusal row beside a state the check
+        // cannot read. A path that vanished between the walk and the read
+        // is the one case that is not a failure.
+        let Some(status) = frontmatter_status(&path)? else {
             continue;
         };
         // An unknown status has no canonical directory — the value checks
@@ -2844,6 +2849,19 @@ impl Default for RepairHooks<'_> {
 /// **dangling symlink counts as occupied** where `Path::exists` (which
 /// follows the link) reports it absent (ADR-0033 O8). No mtime and no byte
 /// comparison exists: an identical-bytes copy is occupied too.
+///
+/// # The case-folding boundary
+///
+/// The comparison is byte-exact, so the answer is the *filesystem's*: on a
+/// case-sensitive filesystem a destination that differs from an existing
+/// entry only by letter case is free, and the move lands beside it — two
+/// case-variant copies, which only the report-only duplicate check names.
+/// On a case-insensitive filesystem the same destination is occupied and
+/// the move is refused. This repair does not fold case: naming the boundary
+/// is honest about the outcome, and folding would decide a collision the
+/// user has not decided (the same reason no repair picks an authority
+/// between two copies). Case-insensitive collision detection is its own
+/// decision, not a detail of this guard.
 pub(crate) fn is_occupied(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
@@ -3029,44 +3047,102 @@ pub fn layout_move_plan(
     Ok(plan)
 }
 
+/// The read-only simulated tree a dry run projects against: the path
+/// relocations the planned repairs would land, layered over the real tree.
+///
+/// A dry run writes nothing, so the overlay carries the moves alone — a
+/// vacated path is absent although its file is still on disk, and a created
+/// path is present with the bytes of the file it came from. Because a
+/// repair moves a file and never edits it, every simulated path resolves to
+/// bytes that are still readable at their original location.
+///
+/// The overlay is what lets one area's projection be the next area's input:
+/// the checks read the tree through it, so the composed run is projected in
+/// the order the fix runs.
+#[derive(Debug, Default, Clone)]
+pub struct TreeOverlay {
+    /// Paths a projected move vacated.
+    removed: std::collections::BTreeSet<PathBuf>,
+    /// Projected paths, each mapped to the real path its bytes live at.
+    added: std::collections::BTreeMap<PathBuf, PathBuf>,
+}
+
+impl TreeOverlay {
+    /// Whether the projection landed no move, so the simulated tree IS the
+    /// real one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+
+    /// Whether `path` is present — or occupied — in the simulated tree.
+    ///
+    /// A path the projection created is present even though no file exists
+    /// there yet; a path it vacated is absent even though the file is still
+    /// on disk; anything else is the real filesystem's answer.
+    #[must_use]
+    pub fn occupies(&self, path: &Path) -> bool {
+        if self.added.contains_key(path) {
+            true
+        } else if self.removed.contains(path) {
+            false
+        } else {
+            is_occupied(path)
+        }
+    }
+
+    /// Record one projected move. A path that was itself projected is
+    /// relocated in place, so a chain keeps resolving to bytes on disk.
+    fn land(&mut self, source: &Path, destination: &Path) {
+        let origin = self
+            .added
+            .remove(source)
+            .unwrap_or_else(|| source.to_path_buf());
+        self.removed.insert(source.to_path_buf());
+        self.added.insert(destination.to_path_buf(), origin);
+    }
+
+    /// The real path holding the bytes a simulated path carries.
+    fn origin<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.added.get(path).map_or(path, PathBuf::as_path)
+    }
+}
+
 /// The read-only projection of one repair plan's fixpoint: the moves the fix
 /// would land, and the residual pairs it could not.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RepairProjection {
     /// The moves the fix would land, in fixpoint order.
     pub movable: Vec<(PathBuf, PathBuf)>,
-    /// The residual pairs. Every one's destination is occupied, so a dry run
-    /// never projects a repair the fix cannot perform.
+    /// The residual pairs. Every one's destination is occupied in the
+    /// projected state, so a dry run never projects a repair the fix cannot
+    /// perform.
     pub residual: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Project a repair plan's fixpoint read-only: simulate each move (remove
-/// the source, occupy the destination) and re-scan until no pair can land.
+/// Project a repair plan's fixpoint read-only: simulate each move (vacate
+/// the source, occupy the destination) and repeat until no pair can land.
 ///
 /// A movable `a → b, b → c` chain projects clean because the simulation
-/// frees `b` when `b → c` lands — the same fixpoint the fix reaches.
+/// frees `b` when `b → c` lands — the same fixpoint the fix reaches. Every
+/// landed move is also applied to `overlay`, so the caller's next area
+/// projects against the tree this one ends on; pass a fresh overlay for an
+/// area the run projects alone.
 #[must_use]
-pub fn project_repair_plan(plan: &[(PathBuf, PathBuf)]) -> RepairProjection {
+pub fn project_repair_plan(
+    plan: &[(PathBuf, PathBuf)],
+    overlay: &mut TreeOverlay,
+) -> RepairProjection {
     let mut moved = Vec::new();
-    let mut added = std::collections::HashSet::new();
-    let mut removed = std::collections::HashSet::new();
     let mut pending = plan.to_vec();
     loop {
         let mut progress = false;
         let mut next = Vec::new();
         for (source, destination) in pending {
-            let occupied = if added.contains(&destination) {
-                true
-            } else if removed.contains(&destination) {
-                false
-            } else {
-                is_occupied(&destination)
-            };
-            if occupied {
+            if overlay.occupies(&destination) {
                 next.push((source, destination));
             } else {
-                removed.insert(source.clone());
-                added.insert(destination.clone());
+                overlay.land(&source, &destination);
                 moved.push((source, destination));
                 progress = true;
             }
@@ -3093,6 +3169,9 @@ pub fn project_repair_plan(plan: &[(PathBuf, PathBuf)]) -> RepairProjection {
 /// A destination is **refused**, never replaced: occupancy is path existence
 /// (`fs::symlink_metadata`, so a dangling symlink counts), no mtime is read
 /// and no bytes are compared, and an identical-bytes copy is refused too. The
+/// comparison is byte-exact, so its answer is the filesystem's: a destination
+/// differing from an existing entry only by letter case is free on a
+/// case-sensitive filesystem and occupied on a case-insensitive one. The
 /// guarantee holds against cooperating vault writers, which take the
 /// destination directory key and the source/destination file keys around the
 /// check and the rename; it does not hold against a writer that takes no key
@@ -3198,12 +3277,48 @@ fn slug_destination(source: &Path, text: &str) -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// [`IssueError::Io`] on filesystem errors.
+/// [`IssueError::Io`] on filesystem errors — including an entry the walk
+/// returned but the read cannot open (a symlink loop), which is a scan
+/// failure rather than a silent skip.
 pub fn slug_migration_candidates(
     vault: &crate::vault::Vault,
 ) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
+    slug_migration_candidates_in(vault, &TreeOverlay::default())
+}
+
+/// [`slug_migration_candidates`] over a simulated tree: a path a projected
+/// move vacated is absent, and a path a projected move created is enumerated
+/// with the bytes of the file it came from.
+///
+/// This is what composes the two areas' projections. The fix runs the layout
+/// fixpoint first and re-enumerates these candidates from the tree it leaves,
+/// so the projection must enumerate them from the layout overlay's tree —
+/// otherwise a relocated candidate is projected at the directory it is about
+/// to leave.
+///
+/// # Errors
+///
+/// [`IssueError::Io`] on filesystem errors — including an entry the walk
+/// returned but the read cannot open (a symlink loop), which is a scan
+/// failure rather than a silent skip.
+pub fn slug_migration_candidates_in(
+    vault: &crate::vault::Vault,
+    overlay: &TreeOverlay,
+) -> Result<Vec<(PathBuf, PathBuf)>, IssueError> {
+    let issues_dir = vault.issues_dir();
+    let mut files: Vec<PathBuf> = crate::index::markdown_files(vault, &issues_dir)?
+        .into_iter()
+        .filter(|path| !overlay.removed.contains(path))
+        .collect();
+    files.extend(
+        overlay
+            .added
+            .keys()
+            .filter(|path| path.starts_with(&issues_dir))
+            .cloned(),
+    );
+    files.sort();
     let mut candidates = Vec::new();
-    let files = crate::index::markdown_files(vault, &vault.issues_dir())?;
     for path in files {
         let Some(stem) = path.file_stem().and_then(OsStr::to_str).map(str::to_string) else {
             continue;
@@ -3221,9 +3336,14 @@ pub fn slug_migration_candidates(
         {
             continue;
         }
-        // Read the file for frontmatter checks.
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
+        // Read the file for frontmatter checks. A path that vanished
+        // between the walk and the read is skipped; any other read failure
+        // is a scan failure, because the full scan aborts on the same tree
+        // and the repair must not call the rest of it healthy.
+        let text = match fs::read_to_string(overlay.origin(&path)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(IssueError::Io(error)),
         };
         // Compare the PARSED frontmatter values, never raw bytes:
         // nask's own writer quotes scalar strings
@@ -3267,13 +3387,28 @@ pub fn slug_migration_candidates(
 /// The frontmatter `status` string of a file, when the frontmatter parses
 /// and carries a scalar status. `None` for anything else (doctor's other
 /// checks own those reports).
-fn frontmatter_status(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let (frontmatter, _) = split_frontmatter(&text)?;
-    let yaml: serde_yaml::Mapping = serde_yaml::from_str(frontmatter).ok()?;
-    yaml.get(Value::String("status".to_string()))
+///
+/// # Errors
+///
+/// [`IssueError::Io`] when the entry exists but cannot be read — a symlink
+/// loop is the case: the full scan aborts on the same tree, so the repair
+/// must not skip the path and call the rest of it healthy.
+fn frontmatter_status(path: &Path) -> Result<Option<String>, IssueError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(IssueError::Io(error)),
+    };
+    let Some((frontmatter, _)) = split_frontmatter(&text) else {
+        return Ok(None);
+    };
+    let Ok(yaml) = serde_yaml::from_str::<Mapping>(frontmatter) else {
+        return Ok(None);
+    };
+    Ok(yaml
+        .get(Value::String("status".to_string()))
         .and_then(Value::as_str)
-        .map(str::to_string)
+        .map(str::to_string))
 }
 
 /// Read a live issue from the exact path the shared resolver chose.

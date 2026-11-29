@@ -578,11 +578,18 @@ fn doctor_run_with_hooks(
     }
 
     // ── Layout + slugs ──────────────────────────────────────────────────
+    // The two areas share ONE simulated tree: the layout projection lands its
+    // moves on it before the slugs candidates are enumerated and projected,
+    // which is the order and the fixpoint the fix itself runs. A dry run that
+    // projected each area against the pre-fix tree would promise a rename out
+    // of a directory layout is about to vacate, and would miss the refusals
+    // the composed run reports.
+    let mut projected = issue::TreeOverlay::default();
     if selected(DoctorArea::Layout) {
-        layout_check(vault, &mut b, &mut all_docs, hooks)?;
+        layout_check(vault, &mut b, &mut all_docs, hooks, &mut projected)?;
     }
     if selected(DoctorArea::Slugs) {
-        slugs_check(vault, &mut b, hooks)?;
+        slugs_check(vault, &mut b, hooks, &projected)?;
         // The live slice alone: an archive record has no markdown stem to
         // address, and a hydrated issue keeps a live file whose stem is the
         // one under test.
@@ -669,7 +676,7 @@ fn doctor_run_with_hooks(
 
     // ── Index ───────────────────────────────────────────────────────────
     if selected(DoctorArea::Index) {
-        index_check(vault, &mut b)?;
+        index_check(vault, &mut b, &projected)?;
     }
 
     Ok(b.finish())
@@ -1107,43 +1114,52 @@ fn layout_finding_row(finding: &issue::LayoutFinding) -> String {
     format!("[LAYOUT] {}: {detail}", finding.path.display())
 }
 
-/// The residual rows of one layout pass: every planned move that did not
-/// land. An occupied destination states the refusal (`nothing was moved`);
-/// a pair still pending for any other reason keeps the plain row. Dry run
-/// and fix build their rows here, so the two texts cannot drift.
+/// The residual rows of one layout pass: one per remaining finding — never
+/// one per planned move, because a finding the plan cannot express (a file
+/// that does not fully parse has no derivable destination) still has a row.
+/// A finding whose planned destination is occupied states the refusal
+/// (`nothing was moved`); one with no landable plan keeps the plain row.
+/// Dry run and fix build their rows here with only the occupancy predicate
+/// differing, so the two texts cannot drift.
 fn layout_residual_rows(
     findings: &[issue::LayoutFinding],
-    residual: &[(PathBuf, PathBuf)],
+    plan: &[(PathBuf, PathBuf)],
+    occupied: &dyn Fn(&Path) -> bool,
 ) -> Vec<String> {
-    residual
+    let planned: std::collections::HashMap<&Path, &Path> = plan
         .iter()
-        .map(|(source, destination)| {
-            let detail = findings
-                .iter()
-                .find(|finding| finding.path == *source)
-                .map_or_else(
-                    || format!("[LAYOUT] {}", source.display()),
-                    layout_finding_row,
-                );
-            if issue::is_occupied(destination) {
-                format!(
-                    "{detail}; destination {} is occupied — nothing was moved. Decide which \
-                     copy is authoritative, then re-run.",
-                    destination.display()
-                )
-            } else {
-                detail
-            }
+        .map(|(source, destination)| (source.as_path(), destination.as_path()))
+        .collect();
+    findings
+        .iter()
+        .map(|finding| {
+            let row = layout_finding_row(finding);
+            planned
+                .get(finding.path.as_path())
+                .filter(|destination| occupied(destination))
+                .map_or(row.clone(), |destination| {
+                    format!(
+                        "{row}; destination {} is occupied — nothing was moved. Decide which \
+                         copy is authoritative, then re-run.",
+                        destination.display()
+                    )
+                })
         })
         .collect()
 }
 
 /// The layout check + moves/scaffold repairs (area `layout`).
+///
+/// `projected` is the run's ONE simulated tree. A dry run lands its projected
+/// moves on it, so the next area's projection starts from the tree this one
+/// ends on; a fix leaves it untouched, because it mutates the real tree and
+/// every later area reads that.
 fn layout_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &mut Vec<PathBuf>,
     hooks: &issue::RepairHooks<'_>,
+    projected: &mut issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let findings = issue::layout_findings(vault)?;
     let planned = issue::layout_move_plan(vault, &findings)?;
@@ -1162,15 +1178,30 @@ fn layout_check(
     } else if b.dry_run() {
         // The projection IS the fixpoint: a chain that the fix could land
         // must plan clean, so a movable `a → b, b → c` is never reported
-        // unfixable merely because `b` starts occupied.
-        let projection = issue::project_repair_plan(&planned);
+        // unfixable merely because `b` starts occupied. The landed moves go
+        // onto the shared simulated tree, so the next area projects against
+        // the tree this one ends on.
+        let projection = issue::project_repair_plan(&planned, projected);
         for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Layout),
                 format!("layout: would move {} to {}", from.display(), to.display()),
             );
         }
-        let rows = layout_residual_rows(&findings, &projection.residual);
+        // The rows are the findings the projection cannot land — never the
+        // plan's leftovers alone: a finding the plan cannot express keeps its
+        // row too.
+        let landed: HashSet<&Path> = projection
+            .movable
+            .iter()
+            .map(|(from, _)| from.as_path())
+            .collect();
+        let remaining: Vec<issue::LayoutFinding> = findings
+            .iter()
+            .filter(|finding| !landed.contains(finding.path.as_path()))
+            .cloned()
+            .collect();
+        let rows = layout_residual_rows(&remaining, &planned, &|path| projected.occupies(path));
         let healthy = rows.is_empty();
         b.push_check(
             "layout",
@@ -1196,10 +1227,11 @@ fn layout_check(
             all_docs.extend(index::markdown_files(vault, &vault.issues_dir())?);
         }
         // The verdict is the residual state, never "a repair ran": an
-        // occupied destination leaves the finding, and the run exits 1.
+        // occupied destination leaves the finding, and a finding the plan
+        // cannot express keeps its row. Both make the run exit 1.
         let remaining = issue::layout_findings(vault)?;
         let plan = issue::layout_move_plan(vault, &remaining)?;
-        let rows = layout_residual_rows(&remaining, &plan);
+        let rows = layout_residual_rows(&remaining, &plan, &issue::is_occupied);
         let healthy = rows.is_empty();
         b.push_check(
             "layout",
@@ -1259,14 +1291,18 @@ fn slug_row(from: &Path, to: &Path) -> String {
 
 /// The residual `[SLUG]` rows: a candidate whose destination is occupied
 /// states the refusal (`nothing was renamed`); one still pending for any
-/// other reason keeps the plain row. Dry run and fix build their rows here,
-/// so the two texts cannot drift.
-fn slug_residual_rows(residual: &[(PathBuf, PathBuf)]) -> Vec<String> {
+/// other reason keeps the plain row. Dry run and fix build their rows here
+/// with only the occupancy predicate differing, so the two texts cannot
+/// drift.
+fn slug_residual_rows(
+    residual: &[(PathBuf, PathBuf)],
+    occupied: &dyn Fn(&Path) -> bool,
+) -> Vec<String> {
     residual
         .iter()
         .map(|(from, to)| {
             let row = slug_row(from, to);
-            if issue::is_occupied(to) {
+            if occupied(to) {
                 format!(
                     "{row} is occupied — nothing was renamed. Decide which copy is \
                      authoritative, then re-run."
@@ -1279,12 +1315,18 @@ fn slug_residual_rows(residual: &[(PathBuf, PathBuf)]) -> Vec<String> {
 }
 
 /// The slug migration check + repair (area `slugs`).
+///
+/// `projected` is the run's shared simulated tree: a dry run enumerates the
+/// candidates from it, so a layout projection has already relocated them to
+/// the directories the fix will leave them in. Fix mode receives it
+/// untouched — the real tree carries the same information.
 fn slugs_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     hooks: &issue::RepairHooks<'_>,
+    projected: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
-    let candidates = issue::slug_migration_candidates(vault)?;
+    let candidates = issue::slug_migration_candidates_in(vault, projected)?;
     let plain_rows: Vec<String> = candidates
         .iter()
         .map(|(from, to)| slug_row(from, to))
@@ -1302,7 +1344,8 @@ fn slugs_check(
         return Ok(());
     }
     if b.dry_run() {
-        let projection = issue::project_repair_plan(&candidates);
+        let mut overlay = projected.clone();
+        let projection = issue::project_repair_plan(&candidates, &mut overlay);
         for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Slugs),
@@ -1313,7 +1356,7 @@ fn slugs_check(
                 ),
             );
         }
-        let rows = slug_residual_rows(&projection.residual);
+        let rows = slug_residual_rows(&projection.residual, &|path| overlay.occupies(path));
         let healthy = rows.is_empty();
         b.push_check(
             "slugs",
@@ -1334,7 +1377,7 @@ fn slugs_check(
     }
     // The verdict is the residual state, never "a repair ran".
     let remaining = issue::slug_migration_candidates(vault)?;
-    let rows = slug_residual_rows(&remaining);
+    let rows = slug_residual_rows(&remaining, &issue::is_occupied);
     let healthy = rows.is_empty();
     b.push_check(
         "slugs",
@@ -2793,7 +2836,17 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
 }
 
 /// The derived-index check + rebuild repair (area `index`).
-fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
+///
+/// `projected` is the run's shared simulated tree. A dry run that landed
+/// moves on it must not claim the index is fresh: freshness is a fingerprint
+/// of on-disk mtimes and register keys, the repairs' writes change both, and
+/// no read-only projection can compute the fingerprint the post-repair tree
+/// will carry. The honest row names the rebuild the fix will perform.
+fn index_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    projected: &issue::TreeOverlay,
+) -> Result<(), DoctorError> {
     if !b.fix() {
         if let Some(hint) = reindex::reindex_hint(reindex::freshness(vault)) {
             b.push_check(
@@ -2818,6 +2871,26 @@ fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
         return Ok(());
     }
     if b.dry_run() {
+        if !projected.is_empty() {
+            // The planned repairs move sources, and the index's fingerprint
+            // carries the directory mtimes and register keys those moves
+            // change. The fix rebuilds after its repairs; the projection
+            // cannot see the mtimes the writes will set, so it declines the
+            // freshness claim rather than making one it cannot establish.
+            b.push_check(
+                "index",
+                Some(DoctorArea::Index),
+                false,
+                String::new(),
+                vec![
+                    "index: would rebuild after the planned repairs (freshness is read from the \
+                     tree they leave, which a dry run cannot fingerprint)"
+                        .to_string(),
+                ],
+                true,
+            );
+            return Ok(());
+        }
         let fresh = reindex::freshness(vault) == reindex::IndexFreshness::Fresh;
         b.push_check(
             "index",
