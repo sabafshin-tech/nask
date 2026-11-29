@@ -242,11 +242,31 @@ pub enum DoctorError {
 ///
 /// [`DoctorError::PathsWithVaultArea`] for a forbidden `paths` + `--only`
 /// combination, and the underlying core errors of the checks/repairs.
+pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRun, DoctorError> {
+    doctor_run_with_hooks(vault, options, &issue::RepairHooks::default())
+}
+
+/// [`doctor_run`] with the repair test hooks (see [`issue::RepairHooks`]):
+/// the only way to drive the repair fixpoint's deferral and bound states,
+/// which the repairs cannot produce by themselves.
+#[doc(hidden)]
+pub fn doctor_run_with_repair_hooks_for_test(
+    vault: &Vault,
+    options: &DoctorOptions<'_>,
+    hooks: &issue::RepairHooks<'_>,
+) -> Result<DoctorRun, DoctorError> {
+    doctor_run_with_hooks(vault, options, hooks)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the doctor check catalogue is one flat sequence of independent checks"
 )]
-pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRun, DoctorError> {
+fn doctor_run_with_hooks(
+    vault: &Vault,
+    options: &DoctorOptions<'_>,
+    hooks: &issue::RepairHooks<'_>,
+) -> Result<DoctorRun, DoctorError> {
     let document_scope = !options.paths.is_empty();
     if document_scope && let Some(area) = options.only.iter().find(|area| area.is_vault_level()) {
         return Err(DoctorError::PathsWithVaultArea {
@@ -559,10 +579,10 @@ pub fn doctor_run(vault: &Vault, options: &DoctorOptions<'_>) -> Result<DoctorRu
 
     // ── Layout + slugs ──────────────────────────────────────────────────
     if selected(DoctorArea::Layout) {
-        layout_check(vault, &mut b, &mut all_docs)?;
+        layout_check(vault, &mut b, &mut all_docs, hooks)?;
     }
     if selected(DoctorArea::Slugs) {
-        slugs_check(vault, &mut b)?;
+        slugs_check(vault, &mut b, hooks)?;
         // The live slice alone: an archive record has no markdown stem to
         // address, and a hydrated issue keeps a live file whose stem is the
         // one under test.
@@ -1067,70 +1087,129 @@ fn paths_checks(vault: &Vault, b: &mut ReportBuilder<'_>) {
     }
 }
 
+/// The plain `[LAYOUT]` row of one finding: its detail, no occupancy claim.
+fn layout_finding_row(finding: &issue::LayoutFinding) -> String {
+    let detail = match finding.kind {
+        issue::LayoutFindingKind::FlatLayout => {
+            format!("expected issues/{}/", finding.status)
+        }
+        issue::LayoutFindingKind::DirStatusMismatch => format!(
+            "in issues/{}/ but status is {}",
+            finding
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            finding.status
+        ),
+    };
+    format!("[LAYOUT] {}: {detail}", finding.path.display())
+}
+
+/// The residual rows of one layout pass: every planned move that did not
+/// land. An occupied destination states the refusal (`nothing was moved`);
+/// a pair still pending for any other reason keeps the plain row. Dry run
+/// and fix build their rows here, so the two texts cannot drift.
+fn layout_residual_rows(
+    findings: &[issue::LayoutFinding],
+    residual: &[(PathBuf, PathBuf)],
+) -> Vec<String> {
+    residual
+        .iter()
+        .map(|(source, destination)| {
+            let detail = findings
+                .iter()
+                .find(|finding| finding.path == *source)
+                .map_or_else(
+                    || format!("[LAYOUT] {}", source.display()),
+                    layout_finding_row,
+                );
+            if issue::is_occupied(destination) {
+                format!(
+                    "{detail}; destination {} is occupied — nothing was moved. Decide which \
+                     copy is authoritative, then re-run.",
+                    destination.display()
+                )
+            } else {
+                detail
+            }
+        })
+        .collect()
+}
+
 /// The layout check + moves/scaffold repairs (area `layout`).
 fn layout_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &mut Vec<PathBuf>,
+    hooks: &issue::RepairHooks<'_>,
 ) -> Result<(), DoctorError> {
-    let layout_findings = issue::layout_findings(vault)?;
-    let layout_errors: Vec<String> = layout_findings
-        .iter()
-        .map(|finding| {
-            let detail = match finding.kind {
-                issue::LayoutFindingKind::FlatLayout => {
-                    format!("expected issues/{}/", finding.status)
-                }
-                issue::LayoutFindingKind::DirStatusMismatch => format!(
-                    "in issues/{}/ but status is {}",
-                    finding
-                        .path
-                        .parent()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    finding.status
-                ),
-            };
-            format!("[LAYOUT] {}: {detail}", finding.path.display())
-        })
-        .collect();
+    let findings = issue::layout_findings(vault)?;
+    let planned = issue::layout_move_plan(vault, &findings)?;
 
-    if b.fix() && !layout_errors.is_empty() {
-        if b.dry_run() {
-            for finding in &layout_findings {
-                b.push_repair(
-                    Some(DoctorArea::Layout),
-                    format!(
-                        "layout: would move {} into issues/{}/",
-                        finding.path.display(),
-                        finding.status
-                    ),
-                );
-            }
-        } else {
-            for (from, to) in issue::fix_layout(vault, &layout_findings)? {
-                b.push_repair(
-                    Some(DoctorArea::Layout),
-                    format!("layout: moved {} to {}", from.display(), to.display()),
-                );
-            }
+    if !b.fix() {
+        let rows: Vec<String> = findings.iter().map(layout_finding_row).collect();
+        let healthy = rows.is_empty();
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            true,
+        );
+    } else if b.dry_run() {
+        // The projection IS the fixpoint: a chain that the fix could land
+        // must plan clean, so a movable `a → b, b → c` is never reported
+        // unfixable merely because `b` starts occupied.
+        let projection = issue::project_repair_plan(&planned);
+        for (from, to) in &projection.movable {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: would move {} to {}", from.display(), to.display()),
+            );
+        }
+        let rows = layout_residual_rows(&findings, &projection.residual);
+        let healthy = rows.is_empty();
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            healthy,
+        );
+    } else {
+        let outcome = issue::fix_layout_hooked(vault, hooks)?;
+        for (from, to) in &outcome.moved {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: moved {} to {}", from.display(), to.display()),
+            );
+        }
+        if !outcome.moved.is_empty() {
             // The migration moved files; re-walk the tree so later passes
             // see live paths.
             all_docs.clear();
             all_docs.extend(doctor_doc_paths(vault)?);
             all_docs.extend(index::markdown_files(vault, &vault.issues_dir())?);
         }
+        // The verdict is the residual state, never "a repair ran": an
+        // occupied destination leaves the finding, and the run exits 1.
+        let remaining = issue::layout_findings(vault)?;
+        let plan = issue::layout_move_plan(vault, &remaining)?;
+        let rows = layout_residual_rows(&remaining, &plan);
+        let healthy = rows.is_empty();
+        b.push_check(
+            "layout",
+            Some(DoctorArea::Layout),
+            healthy,
+            "layout: ok".to_string(),
+            rows,
+            healthy,
+        );
     }
-    let repaired = b.fix() && !b.dry_run();
-    b.push_check(
-        "layout",
-        Some(DoctorArea::Layout),
-        layout_errors.is_empty() || repaired,
-        "layout: ok".to_string(),
-        layout_errors,
-        true,
-    );
 
     // Per-machine status-dir scaffolding: `fix`
     // materialises ONLY the vault machine's reachable status dirs that are
@@ -1169,33 +1248,62 @@ fn layout_check(
     Ok(())
 }
 
-/// The slug migration check + repair (area `slugs`).
-fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
-    let candidates = issue::slug_migration_candidates(vault)?;
-    let rows: Vec<String> = candidates
+/// The plain `[SLUG]` row of one planned rename.
+fn slug_row(from: &Path, to: &Path) -> String {
+    format!(
+        "[SLUG] {}: legacy id-only stem; target {}",
+        from.display(),
+        to.display()
+    )
+}
+
+/// The residual `[SLUG]` rows: a candidate whose destination is occupied
+/// states the refusal (`nothing was renamed`); one still pending for any
+/// other reason keeps the plain row. Dry run and fix build their rows here,
+/// so the two texts cannot drift.
+fn slug_residual_rows(residual: &[(PathBuf, PathBuf)]) -> Vec<String> {
+    residual
         .iter()
         .map(|(from, to)| {
-            format!(
-                "[SLUG] {}: legacy id-only stem; target {}",
-                from.display(),
-                to.display()
-            )
+            let row = slug_row(from, to);
+            if issue::is_occupied(to) {
+                format!(
+                    "{row} is occupied — nothing was renamed. Decide which copy is \
+                     authoritative, then re-run."
+                )
+            } else {
+                row
+            }
         })
+        .collect()
+}
+
+/// The slug migration check + repair (area `slugs`).
+fn slugs_check(
+    vault: &Vault,
+    b: &mut ReportBuilder<'_>,
+    hooks: &issue::RepairHooks<'_>,
+) -> Result<(), DoctorError> {
+    let candidates = issue::slug_migration_candidates(vault)?;
+    let plain_rows: Vec<String> = candidates
+        .iter()
+        .map(|(from, to)| slug_row(from, to))
         .collect();
     if !b.fix() {
-        let healthy = rows.is_empty();
+        let healthy = plain_rows.is_empty();
         b.push_check(
             "slugs",
             Some(DoctorArea::Slugs),
             healthy,
             "slugs: ok".to_string(),
-            rows,
+            plain_rows,
             true,
         );
         return Ok(());
     }
     if b.dry_run() {
-        for (from, to) in &candidates {
+        let projection = issue::project_repair_plan(&candidates);
+        for (from, to) in &projection.movable {
             b.push_repair(
                 Some(DoctorArea::Slugs),
                 format!(
@@ -1205,6 +1313,7 @@ fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
                 ),
             );
         }
+        let rows = slug_residual_rows(&projection.residual);
         let healthy = rows.is_empty();
         b.push_check(
             "slugs",
@@ -1212,34 +1321,28 @@ fn slugs_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorErr
             healthy,
             "slugs: ok".to_string(),
             rows,
-            true,
+            healthy,
         );
         return Ok(());
     }
-    for (from, to) in issue::fix_slug_migration(vault)? {
+    let outcome = issue::fix_slug_migration_hooked(vault, hooks)?;
+    for (from, to) in &outcome.moved {
         b.push_repair(
             Some(DoctorArea::Slugs),
             format!("slug-migration: {} -> {}", from.display(), to.display()),
         );
     }
+    // The verdict is the residual state, never "a repair ran".
     let remaining = issue::slug_migration_candidates(vault)?;
-    let healthy = remaining.is_empty();
-    let rows: Vec<String> = remaining
-        .iter()
-        .map(|(from, _)| {
-            format!(
-                "[SLUG] {}: legacy id-only stem (unmigrated)",
-                from.display()
-            )
-        })
-        .collect();
+    let rows = slug_residual_rows(&remaining);
+    let healthy = rows.is_empty();
     b.push_check(
         "slugs",
         Some(DoctorArea::Slugs),
         healthy,
         "slugs: ok".to_string(),
         rows,
-        false,
+        healthy,
     );
     Ok(())
 }

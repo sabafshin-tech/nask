@@ -30044,3 +30044,141 @@ fn concurrent_create_aliases_cannot_both_succeed() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// An occupied canonical destination is refused end to end — `--dry-run` and
+// `--fix` emit the same row, the run continues past the refusal, and the
+// exit code is 1 while the finding stands
+// ---------------------------------------------------------------------------
+
+/// The single issue file for `id` under `issues/<status>/`.
+fn issue_file_in(dir: &std::path::Path, status: &str, id: &str) -> std::path::PathBuf {
+    let mut found: Vec<std::path::PathBuf> = fs::read_dir(dir.join("issues").join(status))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&format!("{id}-")))
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found.len(), 1, "one file for {id} in {status}: {found:?}");
+    found.remove(0)
+}
+
+/// The `[LAYOUT]` rows out of one doctor run's stderr.
+fn layout_rows(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.starts_with("[LAYOUT]"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn vault_doctor_fix_refuses_an_occupied_destination_and_exits_1() {
+    let dir = temp_dir("doctor-refuse");
+    init_ok(&dir);
+
+    // The refused finding: a valid issue whose frontmatter says `open`,
+    // hand-placed in `closed/`, while an occupant holds its canonical
+    // `open/` destination (identical bytes — the refusal has no byte rule).
+    let refused = create_issue(&dir, "Refused move");
+    let canonical = issue_file_in(&dir, "open", &refused);
+    let occupant_bytes = fs::read(&canonical).unwrap();
+    let stem = canonical.file_name().unwrap().to_string_lossy().to_string();
+    let misplaced = dir.join("issues").join("closed").join(&stem);
+    fs::create_dir_all(misplaced.parent().unwrap()).unwrap();
+    fs::rename(&canonical, &misplaced).unwrap();
+    fs::write(&canonical, &occupant_bytes).unwrap();
+
+    // The movable finding: a second issue left loose in `issues/`, whose
+    // canonical destination is free — the run must repair it despite the
+    // refusal beside it.
+    let movable = create_issue(&dir, "Movable move");
+    let movable_open = issue_file_in(&dir, "open", &movable);
+    let movable_stem = movable_open
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    fs::rename(&movable_open, dir.join("issues").join(&movable_stem)).unwrap();
+
+    let before = tree_snapshot(&dir);
+    let planned = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        planned.status.code(),
+        Some(1),
+        "a refusal leaves a finding: {}",
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "a dry run writes nothing, refusal or not"
+    );
+    let planned_rows = layout_rows(&planned.stderr);
+    assert_eq!(planned_rows.len(), 1, "one residual row: {planned_rows:?}");
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(1),
+        "the refusal keeps the exit code at 1: {}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let fixed_rows = layout_rows(&fixed.stderr);
+    assert_eq!(
+        fixed_rows, planned_rows,
+        "--dry-run and --fix emit the same refusal row"
+    );
+    assert!(
+        fixed_rows[0].contains(&stem)
+            && fixed_rows[0].contains(&canonical.display().to_string())
+            && fixed_rows[0]
+                .contains("is occupied — nothing was moved. Decide which copy is authoritative"),
+        "the row names both paths and states the contract: {fixed_rows:?}"
+    );
+
+    // The run continued past the refusal and repaired the movable finding.
+    let stdout = String::from_utf8_lossy(&fixed.stdout);
+    assert!(
+        stdout.contains(&movable_stem),
+        "the movable finding was repaired beside the refusal: {stdout}"
+    );
+    assert!(
+        dir.join("issues")
+            .join("open")
+            .join(&movable_stem)
+            .is_file()
+    );
+
+    // Nothing was replaced: both copies of the refused issue survive.
+    assert_eq!(fs::read(&misplaced).unwrap(), occupant_bytes);
+    assert_eq!(fs::read(&canonical).unwrap(), occupant_bytes);
+
+    // The remedy the row names — decide which copy is authoritative, drop
+    // the other, re-run — converges to exit 0.
+    fs::remove_file(&misplaced).unwrap();
+    let resolved = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        resolved.status.code(),
+        Some(0),
+        "the remedy converges: {}",
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
