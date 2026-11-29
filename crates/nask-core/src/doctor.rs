@@ -1403,16 +1403,9 @@ fn slugs_check(
     }
     let outcome = issue::fix_slug_migration_hooked(vault, hooks)?;
     for (from, to) in &outcome.moved {
-        // The same shape the dry run's arm uses, with the mode carried by
-        // the verb alone: one action, one grammar, so the two modes' rows
-        // compare as text.
         b.push_repair(
             Some(DoctorArea::Slugs),
-            format!(
-                "slug-migration: renamed {} to {}",
-                from.display(),
-                to.display()
-            ),
+            format!("slug-migration: {} -> {}", from.display(), to.display()),
         );
     }
     // The verdict is the residual state, never "a repair ran".

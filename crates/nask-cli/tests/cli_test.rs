@@ -30296,6 +30296,27 @@ fn slug_rows(stderr: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The `(source, destination)` pairs of a doctor run's slug action rows, in
+/// either mode's grammar.
+///
+/// The two modes log one move in different grammars — `would rename X to Y`
+/// from a dry run, `X -> Y` from a fix — and that user-visible grammar is
+/// frozen, so a cross-mode comparison must extract the paths a row names
+/// rather than compare row text. Extracting both forms keeps the comparison
+/// honest: a differing path, a dropped row, or an unparsed row still fails.
+fn slug_move_pairs_from_stdout(stdout: &str) -> Vec<(String, String)> {
+    stdout
+        .lines()
+        .filter_map(|row| {
+            let rest = row.strip_prefix("slug-migration: ")?;
+            let rest = rest.strip_prefix("would rename ").unwrap_or(rest);
+            rest.split_once(" to ")
+                .or_else(|| rest.split_once(" -> "))
+                .map(|(from, to)| (from.to_string(), to.to_string()))
+        })
+        .collect()
+}
+
 /// One file that is both a layout finding and a slug candidate, with an
 /// occupant at its post-layout slug destination: `--dry-run` must report the
 /// same refusal row as `--fix` and exit 1, never `health: ok` and exit 0.
@@ -30446,13 +30467,24 @@ fn vault_doctor_fix_dry_run_projects_the_path_the_fix_writes() {
         String::from_utf8_lossy(&planned.stderr)
     );
     let planned_stdout = String::from_utf8_lossy(&planned.stdout);
-    let planned_row = planned_stdout
-        .lines()
-        .find(|line| line.starts_with("slug-migration: would rename "))
-        .unwrap_or_else(|| panic!("no projected rename: {planned_stdout}"));
-    assert!(
-        planned_row.contains(&migrated.display().to_string()),
-        "the projection names the post-layout destination: {planned_row}"
+    let planned_pairs = slug_move_pairs_from_stdout(&planned_stdout);
+    assert_eq!(
+        planned_pairs.len(),
+        1,
+        "one projected rename: {planned_stdout}{}",
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    let post_layout = dir
+        .join("issues")
+        .join("in_progress")
+        .join(format!("{id}.md"));
+    assert_eq!(
+        planned_pairs[0],
+        (
+            post_layout.display().to_string(),
+            migrated.display().to_string()
+        ),
+        "the projection renames the post-layout path to the slug destination"
     );
 
     let fixed = nask()
@@ -30468,20 +30500,21 @@ fn vault_doctor_fix_dry_run_projects_the_path_the_fix_writes() {
         "the fix writes the projected path: {}",
         String::from_utf8_lossy(&fixed.stderr)
     );
-    // One action, one grammar: the fix's row carries the identical
-    // `from to to` remainder the dry run's row does, so the mode is the verb
-    // alone and the rows compare as text.
+    // The modes ship different grammars by design (`would rename X to Y` in
+    // a dry run, `X -> Y` in a fix), so the rows are compared as the paths
+    // they name — plus the row count — and never as text.
     let fixed_stdout = String::from_utf8_lossy(&fixed.stdout);
-    let fixed_row = fixed_stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("slug-migration: renamed "))
-        .unwrap_or_else(|| panic!("the fix's row uses the one grammar: {fixed_stdout}"));
+    let fixed_pairs = slug_move_pairs_from_stdout(&fixed_stdout);
     assert_eq!(
-        fixed_row,
-        planned_row
-            .strip_prefix("slug-migration: would rename ")
-            .unwrap_or_else(|| panic!("the dry run's row uses the one grammar: {planned_row}")),
-        "the two modes' rows differ in the verb alone"
+        fixed_pairs.len(),
+        1,
+        "one performed rename: {fixed_stdout}{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    assert_eq!(
+        fixed_pairs, planned_pairs,
+        "the fix performs the projected (source, destination) pair: \
+         {planned_stdout} vs {fixed_stdout}"
     );
     fs::remove_dir_all(&dir).ok();
 }

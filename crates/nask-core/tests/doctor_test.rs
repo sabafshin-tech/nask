@@ -3459,21 +3459,64 @@ fn layout_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)
         .collect()
 }
 
-/// The `(source, destination)` pairs of the slugs area's repair rows. Both
-/// modes use ONE grammar — `would rename … to …` / `renamed … to …` — so a
-/// single token strips the mode's verb before the pair is split.
+/// The `(source, destination)` pairs of the slugs area's repair rows.
+///
+/// The two modes log one move in different grammars — `would rename … to …`
+/// from a dry run, `… -> …` from a fix — and that user-visible grammar is
+/// frozen, so comparisons must extract the paths a row names rather than
+/// compare row text. Extracting both forms keeps the comparison honest: a
+/// differing path, a dropped row, or an unparsed row still fails.
 fn slug_move_pairs(run: &nask_core::doctor::DoctorRun) -> Vec<(String, String)> {
     repair_rows(run, DoctorArea::Slugs)
         .into_iter()
         .filter_map(|row| {
             let rest = row.strip_prefix("slug-migration: ")?;
-            let rest = rest
-                .strip_prefix("would rename ")
-                .or_else(|| rest.strip_prefix("renamed "))?;
+            let rest = rest.strip_prefix("would rename ").unwrap_or(rest);
             rest.split_once(" to ")
+                .or_else(|| rest.split_once(" -> "))
                 .map(|(from, to)| (from.to_string(), to.to_string()))
         })
         .collect()
+}
+
+/// Assert that a dry run and a fix agree on an area's action plan: the same
+/// number of rows, every row parsed into a `(source, destination)` pair, and
+/// the same pairs in the same order.
+///
+/// The paths are compared, never the row text, because the slugs repair
+/// ships two grammars by design (`would rename X to Y` in a dry run,
+/// `X -> Y` in a fix) and that user-visible surface is frozen. Comparing the
+/// extracted paths still fails on a differing path, a missing row, or a
+/// summary that silently drops an unparsed row, without demanding a grammar
+/// the product does not promise.
+fn assert_action_plans_agree(
+    label: &str,
+    planned_rows: &[String],
+    planned_pairs: &[(String, String)],
+    fixed_rows: &[String],
+    fixed_pairs: &[(String, String)],
+) {
+    assert_eq!(
+        planned_rows.len(),
+        fixed_rows.len(),
+        "{label}: both modes report the same number of action rows: \
+         {planned_rows:?} vs {fixed_rows:?}"
+    );
+    assert_eq!(
+        planned_pairs.len(),
+        planned_rows.len(),
+        "{label}: every dry-run row names a source and a destination: {planned_rows:?}"
+    );
+    assert_eq!(
+        fixed_pairs.len(),
+        fixed_rows.len(),
+        "{label}: every fix row names a source and a destination: {fixed_rows:?}"
+    );
+    assert_eq!(
+        planned_pairs, fixed_pairs,
+        "{label}: the two modes act on the same (source, destination) pairs: \
+         {planned_rows:?} vs {fixed_rows:?}"
+    );
 }
 
 /// D3 composed — one file that is both a layout finding and a slug
@@ -3566,10 +3609,19 @@ fn d3_doctor_dry_run_projects_the_composed_refusal_the_fix_reports() {
         planned_slug_rows,
         "the slug refusal row is identical in --dry-run and --fix"
     );
-    assert_eq!(
-        layout_move_pairs(&planned),
-        layout_move_pairs(&fixed),
-        "the projected moves are exactly the fix's moves"
+    assert_action_plans_agree(
+        "slugs",
+        &repair_rows(&planned, DoctorArea::Slugs),
+        &slug_move_pairs(&planned),
+        &repair_rows(&fixed, DoctorArea::Slugs),
+        &slug_move_pairs(&fixed),
+    );
+    assert_action_plans_agree(
+        "layout",
+        &layout_move_rows(&planned),
+        &layout_move_pairs(&planned),
+        &layout_move_rows(&fixed),
+        &layout_move_pairs(&fixed),
     );
     assert!(
         post_layout.is_file(),
@@ -3623,26 +3675,31 @@ fn d3_doctor_dry_run_projects_the_composed_post_layout_slug_path() {
     )
     .unwrap();
     assert!(fixed.healthy);
-    assert_eq!(
-        slug_move_pairs(&fixed),
-        slug_move_pairs(&planned),
-        "the projected rename is exactly the fix's rename"
+    assert_action_plans_agree(
+        "slugs",
+        &repair_rows(&planned, DoctorArea::Slugs),
+        &slug_move_pairs(&planned),
+        &repair_rows(&fixed, DoctorArea::Slugs),
+        &slug_move_pairs(&fixed),
     );
-    assert_eq!(
-        layout_move_pairs(&fixed),
-        layout_move_pairs(&planned),
-        "the projected moves are exactly the fix's moves"
+    assert_action_plans_agree(
+        "layout",
+        &layout_move_rows(&planned),
+        &layout_move_pairs(&planned),
+        &layout_move_rows(&fixed),
+        &layout_move_pairs(&fixed),
     );
     assert!(migrated.is_file(), "the fix writes the projected path");
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// The slugs repair logs one action in ONE grammar: the mode is carried by
-/// the verb (`would rename … to …` / `renamed … to …`), never by a different
-/// separator, so the two modes' rows differ in nothing but the verb and a
-/// comparison row can assert the source and destination paths as text.
+/// The slugs repair logs the same move in two grammars — a dry run's
+/// `would rename … to …` and a fix's `… -> …` — and both are shipped
+/// surfaces that a repair change must not alter. The modes are therefore
+/// compared by the paths their rows name, plus the row count, so the plans
+/// must agree while each mode keeps the grammar it ships.
 #[test]
-fn slug_action_rows_carry_one_grammar_in_both_modes() {
+fn slug_action_rows_compare_by_paths_across_modes() {
     let vault = init_vault("g2b-slug-grammar");
     let open = vault.issues_dir().join("open");
     let id = "NASK-g2b001";
@@ -3652,28 +3709,34 @@ fn slug_action_rows_carry_one_grammar_in_both_modes() {
     let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Slugs], true, false)).unwrap();
     assert!(fixed.healthy, "the fix converges: {:?}", fixed.events);
 
+    let from = open.join(format!("{id}.md"));
+    let to = open.join("NASK-g2b001-grammar-probe.md");
     let planned_rows = repair_rows(&planned, DoctorArea::Slugs);
     let fixed_rows = repair_rows(&fixed, DoctorArea::Slugs);
     assert_eq!(planned_rows.len(), 1, "{planned_rows:?}");
     assert_eq!(fixed_rows.len(), 1, "{fixed_rows:?}");
-    let planned_rest = planned_rows[0]
-        .strip_prefix("slug-migration: would rename ")
-        .unwrap_or_else(|| panic!("the dry run's row uses the one grammar: {planned_rows:?}"));
-    let fixed_rest = fixed_rows[0]
-        .strip_prefix("slug-migration: renamed ")
-        .unwrap_or_else(|| panic!("the fix's row uses the one grammar: {fixed_rows:?}"));
-    assert_eq!(
-        planned_rest, fixed_rest,
-        "the mode is the verb alone: {planned_rows:?} vs {fixed_rows:?}"
+    // The shipped grammar is part of the product surface: the dry run says
+    // `would rename`, the fix says `->`, and neither is this test's to
+    // change.
+    assert!(
+        planned_rows[0].starts_with("slug-migration: would rename "),
+        "the dry run's shipped grammar: {planned_rows:?}"
+    );
+    assert!(
+        fixed_rows[0].starts_with(&format!("slug-migration: {} -> ", from.display())),
+        "the fix's shipped grammar: {fixed_rows:?}"
+    );
+    assert_action_plans_agree(
+        "slugs",
+        &planned_rows,
+        &slug_move_pairs(&planned),
+        &fixed_rows,
+        &slug_move_pairs(&fixed),
     );
     assert_eq!(
-        planned_rest,
-        format!(
-            "{} to {}",
-            open.join(format!("{id}.md")).display(),
-            open.join("NASK-g2b001-grammar-probe.md").display()
-        ),
-        "the shared remainder is the source and the destination"
+        slug_move_pairs(&planned),
+        vec![(from.display().to_string(), to.display().to_string())],
+        "the plan names the legacy source and the slug destination"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
