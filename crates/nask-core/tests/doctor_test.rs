@@ -4286,6 +4286,64 @@ fn index_decline_covers_archive_compaction() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A plan that cannot run performs no write: a structurally broken closed
+/// log makes the compaction plan error, so the dry run must keep the
+/// freshness claim and the fix must not rebuild. The failed-plan row itself
+/// keeps its report shape, and the log stays byte-identical.
+#[test]
+fn index_decline_ignores_an_archive_plan_error() {
+    let vault = init_vault("g2b-index-archive-plan-error");
+    write_doc_sections_config(&vault, "archive:\n  segment:\n    max_bytes: 65536");
+    // The line cannot parse as an issue record, so the compaction plan
+    // refuses to run (the repair never launders the line).
+    write_closed_log(
+        &vault,
+        "closed.jsonl",
+        &["{\"kind\":\"snapshot\"}".to_string()],
+    );
+    let before = archive_shape(&vault);
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(&vault),
+        nask_core::reindex::IndexFreshness::Fresh
+    );
+
+    let areas = [DoctorArea::Archive, DoctorArea::Index];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        all_repair_rows(&planned)
+            .iter()
+            .any(|row| row.starts_with("archive compact: ") && row.contains("would fail")),
+        "the plan reports the failure it cannot run: {:?}",
+        all_repair_rows(&planned)
+    );
+    let index = check_event(&planned, "index");
+    assert!(
+        matches!(index.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "a plan that cannot run writes nothing, so the claim stands: {index:?}"
+    );
+    assert_eq!(index.lines, vec!["index: built".to_string()]);
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert_eq!(
+        archive_shape(&vault),
+        before,
+        "the failed plan and repair leave the log byte-identical"
+    );
+    assert!(
+        !all_repair_rows(&fixed)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "the fix does not rebuild an index no write can stale: {:?}",
+        all_repair_rows(&fixed)
+    );
+    assert_eq!(
+        check_event(&fixed, "index").lines,
+        vec!["index: ok (fresh)".to_string()]
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The sections backfill writes a document the index fingerprints (the docs
 /// tree's per-tree aggregate). The fixture deletes a required section, so
 /// the repair INSERTS a heading; an empty section is report-only and writes

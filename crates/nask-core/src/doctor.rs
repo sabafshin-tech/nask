@@ -2312,7 +2312,7 @@ fn plan_archive_repairs(
                     }
                     projected = projection.current;
                 }
-                Err(error) => b.push_repair(
+                Err(error) => b.push_unindexed_repair(
                     Some(DoctorArea::Archive),
                     format!(
                         "archive compact: {} would fail ({error})",
@@ -2350,7 +2350,7 @@ fn plan_archive_repairs(
                 ),
             ),
             Ok(_) => {}
-            Err(error) => b.push_repair(
+            Err(error) => b.push_unindexed_repair(
                 Some(DoctorArea::Archive),
                 format!("archive seal: {} would fail ({error})", current.display()),
             ),
