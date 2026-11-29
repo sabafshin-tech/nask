@@ -3195,9 +3195,24 @@ pub(crate) fn lock_target(vault: &Vault, target: &Target) -> std::io::Result<Fil
 }
 
 /// The one construction of a per-issue lock key. Every issue-keyed surface
-/// — the per-issue writer, the transaction's issue-key pass — builds its
-/// key here, so a key held for a transaction and a key a writer requests
-/// are literally one lock file.
+/// — the per-issue writer, the delete and restore entry points, the
+/// transaction's issue-key pass — builds its key here, so a key held for a
+/// transaction and a key a writer requests are literally one lock file.
+///
+/// The argument is the frontmatter `id` of the bytes the operation acts on,
+/// never a caller's raw spelling: `find_issue_path` also resolves a full
+/// `<ID>-<slug>` stem, and a surface that locked that spelling would hold a
+/// key no writer takes. The delete and restore entry points read the id out
+/// of the file or trash record they resolved and revalidate it under the
+/// key; the writer entry points carry it on the parsed `Issue`.
+///
+/// # The order invariant
+///
+/// No holder of `issue:<id>` acquires a `path:` key that names a content
+/// file or a destination directory. The archive-log path key is the one
+/// permitted, terminal acquisition (`issue → archive`), which keeps the
+/// class relation a strict order — directory, file, issue, archive log —
+/// and the order acyclic.
 fn issue_key(id: &str) -> String {
     format!("issue:{id}")
 }
@@ -3238,8 +3253,10 @@ fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
 ///
 /// Issue-keyed inbound targets are excluded from this set: they are a
 /// separate key class the same transaction acquires in
-/// [`transaction_issue_keys`] after the path pass, and no holder of an
-/// issue key requests a doc-side path key.
+/// [`transaction_issue_keys`] after the path pass. The class order holds
+/// because no holder of `issue:<id>` acquires a `path:` key that names a
+/// content file or a destination directory; the archive-log path key is the
+/// one permitted, terminal acquisition.
 fn transaction_file_keys(
     source: &Path,
     destination: &Path,
@@ -3289,8 +3306,10 @@ pub(crate) fn lock_transaction_file_keys(
 ///
 /// The set is a separate acquisition pass from
 /// [`transaction_file_keys`]: the transaction takes its path keys first,
-/// then these, and holds both to its end. No holder of an issue key
-/// requests a doc-side path key, so the order cannot close a cycle.
+/// then these, and holds both to its end. The order cannot close a cycle
+/// because no holder of `issue:<id>` acquires a `path:` key that names a
+/// content file or a destination directory — the archive-log path key is the
+/// one permitted, terminal acquisition.
 fn transaction_issue_keys(plan: &crate::doc::InboundPlan) -> Vec<String> {
     let mut keys = plan
         .iter()
