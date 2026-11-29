@@ -3202,9 +3202,10 @@ pub(crate) fn lock_target(vault: &Vault, target: &Target) -> std::io::Result<Fil
 /// The argument is the frontmatter `id` of the bytes the operation acts on,
 /// never a caller's raw spelling: `find_issue_path` also resolves a full
 /// `<ID>-<slug>` stem, and a surface that locked that spelling would hold a
-/// key no writer takes. The delete and restore entry points read the id out
-/// of the file or trash record they resolved and revalidate it under the
-/// key; the writer entry points carry it on the parsed `Issue`.
+/// key no writer takes. The delete entry point reads the id out of the file
+/// it resolved and revalidates it under the key; restore's trash fold
+/// matches records by exact id, so the id it locks is the record's id by
+/// construction. The writer entry points carry it on the parsed `Issue`.
 ///
 /// # The order invariant
 ///
