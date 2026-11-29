@@ -611,6 +611,23 @@ pub enum IssueError {
     /// clobber guard: restore refuses to overwrite a re-created issue).
     #[error("issue already exists: {0}")]
     Exists(String),
+    /// The resolved file's frontmatter `id` changed between the pre-lock
+    /// read and the under-lock re-read: the per-issue key covers the id it
+    /// was acquired for, not the bytes now at the path, so proceeding would
+    /// mutate a file under a key no writer shares. The operation refuses
+    /// loudly; the caller re-reads and retries.
+    #[error(
+        "the issue at {target} changed its frontmatter id while the per-issue key \
+         was acquired (locked {expected}, found {found}) — re-read and retry"
+    )]
+    IdentityChanged {
+        /// The resolved file's path.
+        target: String,
+        /// The id the key was acquired for.
+        expected: String,
+        /// The id the under-lock bytes carry.
+        found: String,
+    },
     /// An issue type that is not configured in the vault's `types:` map;
     /// the message carries the valid types.
     #[error("unknown issue type: {0} (valid: {1})")]
@@ -2460,7 +2477,9 @@ fn refuse_registered(
 /// no-op and stays an error).
 ///
 /// The tokenless building block: the CLI surface requires the
-/// version-checked [`delete_issue_checked`].
+/// version-checked [`delete_issue_checked`]. This path takes no lock at all,
+/// so it excludes no concurrent writer — a caller that needs the exclusion
+/// uses the checked form, which holds the per-issue key.
 ///
 /// # Errors
 ///
@@ -2503,6 +2522,12 @@ pub fn delete_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pat
 /// state. Archived issues (no markdown file) validate the token against
 /// the hydrated archive record before trashing.
 ///
+/// The per-issue key is the frontmatter `id` of the resolved file, never
+/// the caller's spelling: [`find_issue_path`] also resolves a full
+/// `<ID>-<slug>` stem, which names no key any writer takes. The id is read
+/// from the file's bytes, its key acquired, and the file re-read under that
+/// key; a changed id refuses loudly ([`IssueError::IdentityChanged`]).
+///
 /// # Errors
 ///
 /// [`IssueError::Registered`] when the reference names a `managed_paths:`
@@ -2531,13 +2556,29 @@ pub fn delete_issue_checked(
         return crate::archive::trash_archived(vault, id, Some(expected_version))
             .map_err(IssueError::from);
     };
-    let _lock = crate::edit_batch::lock_issue(vault, id)?;
+    // The per-issue key is the frontmatter id of the bytes, never the
+    // caller's spelling: `find_issue_path` also resolves a full
+    // `<ID>-<slug>` stem, and a lock taken on that spelling would be a key
+    // no writer shares — the file would not be excluded at all. Resolve →
+    // read → lock the parsed id → re-read and require the same id, so the
+    // key is the one the bytes demand and the token check binds to the file
+    // the lock covers.
+    let text = fs::read_to_string(&path)?;
+    let resolved = parse_issue(&path.display().to_string(), &text)?;
+    let _lock = crate::edit_batch::lock_issue(vault, &resolved.id)?;
     // Under the lock: the token binds to the file the lock is held for.
     // The dual check (the checked writers' contract) accepts either the
     // canonical render token or the raw-bytes token of the file — the
     // token the unified numbered read serves.
     let text = fs::read_to_string(&path)?;
     let parsed = parse_issue(&path.display().to_string(), &text)?;
+    if parsed.id != resolved.id {
+        return Err(IssueError::IdentityChanged {
+            target: path.display().to_string(),
+            expected: resolved.id,
+            found: parsed.id,
+        });
+    }
     check_issue_version_on_disk(vault, &parsed, expected_version).map_err(IssueError::from)?;
     fs::remove_file(&path)?;
     crate::archive::compact_to_trash(vault, &parsed)?;
@@ -2608,6 +2649,11 @@ pub mod test_seams {
 /// ([`IssueError::Registered`]) rather than reported as an empty trash
 /// log: the entry cannot be trashed, so no trash record can match it.
 ///
+/// The per-issue key is the trash record's `id`, and it is canonical by
+/// construction: the trash fold matches records by exact id, so any record
+/// this restore can resolve carries exactly the id it locks, and a spelling
+/// that names no record mutates nothing.
+///
 /// # Errors
 ///
 /// [`IssueError::Registered`] when the reference names a register entry
@@ -2659,6 +2705,13 @@ fn restore_issue_inner(
     // layout NOR the trash log. Lock order issue→archive matches
     // `delete_issue_checked`'s issue→compact order (no deadlock class; no
     // inverse acquisition is introduced).
+    //
+    // The key is the record's id, and it is canonical by construction: the
+    // trash fold matches records by exact id, so any record this restore can
+    // resolve carries exactly the id locked here, and a spelling that names
+    // no record mutates nothing. Unlike the live-file delete there is no
+    // pre-lock read to revalidate, because the fold cannot answer an id
+    // other than the one it was asked for.
     let _lock = crate::edit_batch::lock_issue(vault, id)?;
     let record = crate::archive::read_trashed(vault, id)?.ok_or_else(|| {
         IssueError::NotFound(format!(
@@ -2702,6 +2755,10 @@ fn restore_issue_inner(
 /// concurrent MCP mutation can never interleave between the post-editor
 /// read and the repaired write — a direct `fs::write` would take no lock
 /// and write non-atomically.
+///
+/// The hold is `issue:<id>` alone, and it must stay that way: the repair
+/// mover takes its path keys and then the issue key, so acquiring a path
+/// key inside this hold would invert that order and deadlock.
 ///
 /// # Errors
 ///
@@ -2867,41 +2924,143 @@ pub(crate) fn is_occupied(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// The frontmatter `id` of a document's bytes, when the frontmatter parses
+/// and carries a non-empty scalar id.
+///
+/// This is the field [`parse_issue`] reads, taken through the
+/// [`frontmatter_status`] shape instead of through that function: the key set
+/// needs one field, and the whole field-set enforcement decides nothing the
+/// key set needs.
+fn frontmatter_id(text: &str) -> Option<String> {
+    let (frontmatter, _) = split_frontmatter(text)?;
+    let yaml: Mapping = serde_yaml::from_str(frontmatter).ok()?;
+    yaml.get(Value::String("id".to_string()))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// The per-issue key set the mover must hold for the file at `source`:
+/// the frontmatter `id` of its bytes plus, when it differs, the id the
+/// file's stem carries ([`layout_id_from_stem`]) — ascending and
+/// deduplicated.
+///
+/// The stem member is not a writer address family: no writer locks a stem.
+/// It is the id the destination derivation carries and the id the
+/// per-issue writer's stale-copy sweep matches the stem against
+/// ([`stem_addresses_id`]), so a file whose two ids diverge can be removed
+/// by a writer keyed by either. Taking both closes both.
+///
+/// `None` when the bytes carry no frontmatter id: no issue key covers the
+/// file, and renaming it under no key is the lost move the key exists to
+/// prevent, so the mover defers instead. An empty `id:` value counts as
+/// none — `parse_issue` accepts it as a string, so a layout finding can
+/// carry it, and no writer key exists for it.
+fn move_issue_keys(source: &Path, text: &str) -> Option<Vec<String>> {
+    let frontmatter = frontmatter_id(text)?;
+    let stem_id = source
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .map(layout_id_from_stem);
+    let mut ids = vec![frontmatter];
+    if let Some(stem_id) = stem_id {
+        ids.push(stem_id);
+    }
+    ids.sort();
+    ids.dedup();
+    Some(ids)
+}
+
+/// Acquire `ids` as one ascending, deduplicated per-issue key pass and
+/// return the guards. The caller binds them to a named local so they live
+/// to the move; binding to `_` would drop them immediately.
+///
+/// One pass, sorted, is what keeps two movers with mirrored divergent id
+/// pairs from acquiring in opposite orders.
+fn lock_issue_ids_sorted(
+    vault: &crate::vault::Vault,
+    ids: &[String],
+) -> std::io::Result<Vec<std::fs::File>> {
+    let mut keys = ids.to_vec();
+    keys.sort();
+    keys.dedup();
+    let mut guards = Vec::with_capacity(keys.len());
+    for id in &keys {
+        guards.push(crate::edit_batch::lock_issue(vault, id)?);
+    }
+    Ok(guards)
+}
+
 /// The state of one planned repair move.
 enum MoveState {
     /// The file landed at its planned canonical destination.
     Moved,
     /// The destination is occupied: the repair refuses, path-exact.
     Refused,
-    /// The source vanished, or its re-derived destination is no longer the
-    /// planned one: the holds are released and the next pass re-plans.
+    /// The move landed nothing: the holds are released and the next pass
+    /// re-plans.
+    ///
+    /// A deferral is one of: the source vanished under the holds; its bytes
+    /// carry no frontmatter `id` (no issue key covers the file); the re-read
+    /// under the issue hold demands a different key set than the one
+    /// acquired (the file's identity changed); or the destination re-derived
+    /// from the re-read is no longer the planned one.
+    ///
+    /// The deferral is bounded by the plan's own convergence, not by the pass
+    /// bound: a plan that lands nothing and re-plans to itself ends the run
+    /// (the replan-equality break), and a file whose identity no longer
+    /// matches the plan simply leaves the next plan. A persistent deferral
+    /// therefore ends a run with the file unmoved and no
+    /// [`IssueError::RepairNotConverging`] — [`RepairOutcome`] carries no
+    /// deferral member, so a library caller sees a completed run that moved
+    /// nothing, while the doctor re-plans and reports the residual.
     Deferred,
 }
 
 /// Move one issue file to its planned canonical destination, guarded, in
 /// the vault's landing-key order — the landing directory first, then the file
-/// class ascending:
+/// class ascending, then the issue class ascending:
 ///
 /// 1. `path:<destination dir>` — the name namespace the landing allocates
 ///    in (a directory that does not exist yet is still lockable: the key
 ///    file lives in `.nask/locks/`, and the directory is created only after
 ///    the occupancy check).
 /// 2. `[source, destination]` as one ascending, deduplicated file-key pass.
+/// 3. The issue keys of the source's bytes ([`move_issue_keys`]) as one
+///    ascending, deduplicated pass.
 ///
-/// Under both holds the source is re-read and the destination **re-derived
-/// from its current bytes**. The re-derived path must equal the planned
-/// `PathBuf` exactly — a changed slug or title inside an unchanged
-/// directory defers just as a changed status or project does — so a repair
-/// never acts on a key set that does not cover the destination it uses.
-/// The occupancy check and the rename then run in the same critical
-/// section.
+/// The two path keys are taken before the source is read, so that read is
+/// protected by the path keys alone, and an issue-keyed writer takes none of
+/// them. The issue key therefore lands after the read and before the
+/// re-derive: the id is only known from the bytes. Under all three holds the
+/// source is re-read, the acquired key set is compared to the set the re-read
+/// demands, and the destination is **re-derived from its current bytes**. Any
+/// difference defers, and the re-derived path must equal the planned
+/// `PathBuf` exactly — a changed slug or title inside an unchanged directory
+/// defers just as a changed status or project does — so a repair never acts
+/// on a key set that does not cover the file or the destination it uses. The
+/// occupancy check and the rename then run in the same critical section. A
+/// plan entry whose `planned` already equals `source` takes no key at all:
+/// there is nothing to move, so there is nothing to order against a writer.
+///
+/// # The invariant the order protects
+///
+/// No holder of `issue:<id>` acquires a `path:` key that names a content file
+/// or a destination directory. The archive-log path key is the one permitted,
+/// terminal acquisition (`issue → archive`), which is what keeps the class
+/// relation a strict order — directory, file, issue, archive log — and the
+/// order acyclic.
 ///
 /// # The boundary of "never replace"
 ///
-/// The refusal holds against **cooperating vault writers**: every writer
-/// that can land in the directory takes the directory key, and every
-/// path-keyed writer takes the same file keys, so no other nask process can
-/// land between the check and the rename. It does not hold against a writer
+/// The refusal holds against **cooperating vault writers reachable from the
+/// repair and rename paths**: those writers take the destination directory
+/// key, the same file keys, and the issue key this mover now holds, so no
+/// other nask process can land between the check and the rename. It does not
+/// cover a mutator outside that set — the tokenless `delete_issue` and
+/// `compact_on_close` remove a markdown file without the issue key, and
+/// `persist_archived_batch`'s materialized route writes issue markdown
+/// holding only the archive-log key. It also does not hold against a writer
 /// that takes no key at all (a hand-run `mv`, an editor's save): no
 /// portable primitive makes check-then-rename atomic against one, and
 /// `hard_link` + `unlink` would trade the move's single-step crash
@@ -2927,6 +3086,20 @@ fn guarded_move(
         // The source vanished under the hold: the next pass re-plans.
         return Ok(MoveState::Deferred);
     };
+    // The first read is protected by the path keys alone. Take the issue
+    // keys the bytes demand, then re-read and require the acquired set to
+    // still be the one the bytes demand: a file whose identity changed
+    // while the key was acquired is not covered by that key.
+    let Some(acquired) = move_issue_keys(source, &text) else {
+        return Ok(MoveState::Deferred);
+    };
+    let _issue_locks = lock_issue_ids_sorted(vault, &acquired)?;
+    let Ok(text) = fs::read_to_string(source) else {
+        return Ok(MoveState::Deferred);
+    };
+    if move_issue_keys(source, &text) != Some(acquired) {
+        return Ok(MoveState::Deferred);
+    }
     if rederive(source, &text).as_deref() != Some(planned) {
         return Ok(MoveState::Deferred);
     }
@@ -3173,10 +3346,12 @@ pub fn project_repair_plan(
 /// comparison is byte-exact, so its answer is the filesystem's: a destination
 /// differing from an existing entry only by letter case is free on a
 /// case-sensitive filesystem and occupied on a case-insensitive one. The
-/// guarantee holds against cooperating vault writers, which take the
-/// destination directory key and the source/destination file keys around the
-/// check and the rename; it does not hold against a writer that takes no key
-/// at all (see `guarded_move`).
+/// guarantee holds against cooperating vault writers reachable from the
+/// repair path, which take the destination directory key, the
+/// source/destination file keys, and the file's issue key (the frontmatter
+/// `id` plus the stem's id when the two differ) around the check and the
+/// rename; it does not hold against a writer that takes no key at all (see
+/// `guarded_move`).
 ///
 /// # Errors
 ///
@@ -3214,10 +3389,11 @@ pub(crate) fn fix_layout_hooked(
 /// The same refusal rule as [`fix_layout`] applies — path-exact occupancy via
 /// `symlink_metadata`, no mtime, no byte comparison, no replace — and the
 /// same guarded critical section (destination directory key first, then the
-/// source and destination file keys), with the destination re-derived from
-/// the source's current title under the holds. A title that changes after the
-/// plan leaves the planned filename stale inside an unchanged directory, so
-/// the whole re-derived `PathBuf` is compared, not its parent.
+/// source and destination file keys, then the issue key of the bytes), with
+/// the destination re-derived from the source's current title under the
+/// holds. A title that changes after the plan leaves the planned filename
+/// stale inside an unchanged directory, so the whole re-derived `PathBuf` is
+/// compared, not its parent.
 ///
 /// # Errors
 ///
@@ -5627,6 +5803,9 @@ mod repair_lock_tests {
 
     /// Run `repair` on another thread and prove it cannot complete while
     /// `hold` is live, then that it lands once the hold is released.
+    /// `while_held` runs between the negative assertion and the release, so
+    /// a row can land the concurrent write the key is meant to exclude
+    /// inside the window the key closes.
     ///
     /// This is also the lock-removal control: strip the matching acquisition
     /// from [`guarded_move`] and the first leg reports a completed repair
@@ -5635,6 +5814,7 @@ mod repair_lock_tests {
         vault: &crate::vault::Vault,
         hold: std::fs::File,
         repair: fn(&crate::vault::Vault) -> Result<RepairOutcome, IssueError>,
+        while_held: impl FnOnce(),
     ) {
         use std::sync::mpsc;
         use std::time::Duration;
@@ -5653,6 +5833,7 @@ mod repair_lock_tests {
                 panic!("the repair panicked before reporting")
             }
         }
+        while_held();
         drop(hold);
         match receiver.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(_)) => {}
@@ -5689,7 +5870,7 @@ mod repair_lock_tests {
         let (vault, _source) = misplaced_issue_vault("layout-dir-key");
         let hold =
             crate::edit_batch::lock_target_path(&vault, &vault.issues_dir().join("open")).unwrap();
-        assert_repair_waits_for(&vault, hold, fix_layout);
+        assert_repair_waits_for(&vault, hold, fix_layout, || {});
         assert!(
             vault
                 .issues_dir()
@@ -5708,7 +5889,7 @@ mod repair_lock_tests {
     fn fix_layout_waits_for_the_source_file_key() {
         let (vault, source) = misplaced_issue_vault("layout-file-key");
         let hold = crate::edit_batch::lock_target_path(&vault, &source).unwrap();
-        assert_repair_waits_for(&vault, hold, fix_layout);
+        assert_repair_waits_for(&vault, hold, fix_layout, || {});
         assert!(
             !source.exists(),
             "the source left once the key was released"
@@ -5734,11 +5915,379 @@ mod repair_lock_tests {
         )
         .unwrap();
         let hold = crate::edit_batch::lock_target_path(&vault, &open).unwrap();
-        assert_repair_waits_for(&vault, hold, fix_slug_migration);
+        assert_repair_waits_for(&vault, hold, fix_slug_migration, || {});
         assert!(
             open.join("NASK-a1b2c3-first-probe.md").is_file(),
             "the rename lands once the directory key is released"
         );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// Every file under `issues/` that addresses `id`: the stem names the
+    /// id (`stem_addresses_id`) or the parsed frontmatter id is `id`. This is
+    /// the mover's whole address surface, so a row asserting "exactly one
+    /// copy addresses the id" cannot miss a duplicate under the other form.
+    fn files_addressing(vault: &crate::vault::Vault, id: &str) -> Vec<PathBuf> {
+        crate::index::markdown_files(vault, &vault.issues_dir())
+            .expect("the issue tree walks")
+            .into_iter()
+            .filter(|path| {
+                let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
+                stem_addresses_id(stem, id)
+                    || fs::read_to_string(path)
+                        .ok()
+                        .and_then(|text| parse_issue(&path.display().to_string(), &text).ok())
+                        .is_some_and(|issue| issue.id == id)
+            })
+            .collect()
+    }
+
+    /// The layout move holds `issue:<frontmatter id>`, so a writer keyed by
+    /// the issue cannot land between the mover's read and its rename. Two
+    /// legs, because a hook-only row passes under either implementation:
+    ///
+    /// - leg 1 (state): the edit lands through the `after_plan` hook, before
+    ///   the pass's first key, and the move carries the repaired bytes;
+    /// - leg 2 (exclusion, the strip target): the edit lands while the issue
+    ///   key is held, and only the mover's own hold serialises it.
+    ///
+    /// The exclusion half is the same assertion the rename-versus-layout
+    /// exclusion row makes; that row should consume this one rather than
+    /// re-derive it, so the two cannot drift. The state halves differ (this
+    /// one asserts the edit survives the move), so neither row is redundant.
+    #[test]
+    fn fix_layout_waits_for_the_issue_key_and_the_edit_survives_the_move() {
+        // Leg 1 — state. The hook fires after the plan and before the first
+        // key, so the edit completes whatever `guarded_move` takes.
+        let (vault, source) = misplaced_issue_vault("layout-issue-key-state");
+        let hook_vault = &vault;
+        let hook_source = source;
+        let after_plan = move |_pass: usize| {
+            repair_after_editor_edit(hook_vault, "NASK-1ay0u7", &hook_source)
+                .expect("the edit lands before the plan's first key");
+        };
+        let after_pass = |_pass: usize| {};
+        let hooks = RepairHooks {
+            after_plan: &after_plan,
+            after_pass: &after_pass,
+        };
+        fix_layout_with_hooks_for_test(&vault, &hooks).expect("the layout repair completes");
+        let landed = vault.issues_dir().join("open").join("NASK-1ay0u7.md");
+        assert_eq!(
+            files_addressing(&vault, "NASK-1ay0u7"),
+            vec![landed],
+            "exactly one file addresses the id, at its canonical status path"
+        );
+        let repaired = read_issue(&vault, "NASK-1ay0u7").expect("the moved issue reads");
+        assert!(
+            repaired
+                .history
+                .iter()
+                .any(|entry| entry.ends_with(" updated")),
+            "the move carries the edit that landed before it: {:?}",
+            repaired.history
+        );
+        fs::remove_dir_all(&vault.root).ok();
+
+        // Leg 2 — exclusion. The edit is written by hand while the issue key
+        // is held: the module is in-crate, so `write_atomic` is reachable and
+        // takes no key, which is what a non-cooperating writer looks like.
+        let (vault, source) = misplaced_issue_vault("layout-issue-key-hold");
+        let hold = crate::edit_batch::lock_issue(&vault, "NASK-1ay0u7").unwrap();
+        let held_source = source;
+        let while_held = move || {
+            let text = fs::read_to_string(&held_source).expect("the misplaced file reads");
+            let mut issue = parse_issue(&held_source.display().to_string(), &text)
+                .expect("the misplaced file parses");
+            issue.record_change(&now_rfc3339(), "updated");
+            crate::edit_batch::write_atomic(&held_source, &render_issue(&issue))
+                .expect("the unkeyed write lands");
+        };
+        assert_repair_waits_for(&vault, hold, fix_layout, while_held);
+        let landed = vault.issues_dir().join("open").join("NASK-1ay0u7.md");
+        assert_eq!(
+            files_addressing(&vault, "NASK-1ay0u7"),
+            vec![landed],
+            "exactly one file addresses the id, at its canonical status path"
+        );
+        let repaired = read_issue(&vault, "NASK-1ay0u7").expect("the moved issue reads");
+        assert!(
+            repaired
+                .history
+                .iter()
+                .any(|entry| entry.ends_with(" updated")),
+            "the move carries the edit written under the hold: {:?}",
+            repaired.history
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The slug migration holds `issue:<frontmatter id>`, so the rename's
+    /// issue write — which re-reads the issue by id under its own holds —
+    /// cannot land between the migration's read and its rename.
+    ///
+    /// Leg 1 is the strip target: hold the issue key, run the migration,
+    /// assert it does not complete inside the hold, release, assert the
+    /// rename landed.
+    ///
+    /// Leg 2 is a state control, not a strip target. With the migration
+    /// landed, the rename resolves the issue by id under its holds and so
+    /// reads the slugged file, whose derived slug is the migrated one; the
+    /// write targets that file and the stale-copy sweep removes nothing, so
+    /// leg 2 passes with and without this fix. The resurrection needs the
+    /// migration to land between the rename's read and its write — a
+    /// read-modify-write window with no seam here — and that mechanism is
+    /// tracked separately. What leg 2 does prove is composition: the
+    /// migration's rename survives a rename of the document the issue links.
+    ///
+    /// Neither leg duplicates the rename-versus-layout exclusion row: that
+    /// row holds the same key against the layout repair and asserts the
+    /// rename then plans consistently; this row asserts the migration's own
+    /// outcome and the body's rewritten destination.
+    #[test]
+    fn fix_slug_migration_waits_for_the_issue_key_and_the_migration_survives_a_rename() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-g2b-slugs-issue-key-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let open = vault.issues_dir().join("open");
+        fs::create_dir_all(&open).unwrap();
+        let legacy = open.join("NASK-a1b2c3.md");
+        fs::write(
+            &legacy,
+            "---\nid: \"NASK-a1b2c3\"\ntitle: \"First probe\"\ntype: \"task\"\nstatus: \"open\"\npriority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\nupdated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nlinks to [t](../../docs/t.md)\n",
+        )
+        .unwrap();
+        let docs = vault.docs_dir();
+        fs::create_dir_all(&docs).unwrap();
+        let linked_doc = docs.join("t.md");
+        fs::write(
+            &linked_doc,
+            "---\nid: NASK-doc001\ntype: doc\ntitle: Target\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Target\n\n## Summary\n\nsummary\n\n## Context\n\ncontext\n\n## Details\n\ndetails\n\n## Related\n\n",
+        )
+        .unwrap();
+
+        // Leg 1 — exclusion.
+        let hold = crate::edit_batch::lock_issue(&vault, "NASK-a1b2c3").unwrap();
+        assert_repair_waits_for(&vault, hold, fix_slug_migration, || {});
+        let migrated = open.join("NASK-a1b2c3-first-probe.md");
+        assert!(
+            migrated.is_file(),
+            "the migration lands once the issue key is released"
+        );
+
+        // Leg 2 — state control: the migration's rename survives a rename of
+        // the linked document.
+        let version = crate::doc::read_doc(&vault, &linked_doc.display().to_string())
+            .expect("the linked document reads")
+            .version();
+        crate::doc::doc_rename_checked(&vault, "t", "t2", &version).expect("the rename lands");
+        assert_eq!(
+            files_addressing(&vault, "NASK-a1b2c3"),
+            vec![migrated],
+            "exactly one file addresses the id, at the migrated stem"
+        );
+        assert!(
+            !legacy.exists(),
+            "the legacy stem is not resurrected by the rename"
+        );
+        let body = read_issue(&vault, "NASK-a1b2c3")
+            .expect("the migrated issue reads")
+            .body;
+        let emitted =
+            crate::link_form::emit("issues/open/NASK-a1b2c3-first-probe.md", "docs/t2.md");
+        assert!(
+            body.contains(&emitted),
+            "the body carries the rewritten destination {emitted:?}: {body}"
+        );
+        assert!(docs.join("t2.md").is_file(), "the document moved");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+/// The delete and restore entry points' per-issue key. Both must lock the
+/// id the bytes carry, never the caller's spelling: `find_issue_path`
+/// resolves a full `<ID>-<slug>` stem, and a lock on that spelling is a key
+/// no writer shares.
+#[cfg(test)]
+mod lifecycle_key_tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+    use super::*;
+
+    /// The scratch vault, its live issue, and the full `file_stem` the
+    /// caller can address it by (the spelling that names no lock key).
+    fn slugged_issue(name: &str) -> (crate::vault::Vault, Issue, PathBuf, String) {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-lifecycle-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let created = create_issue(&vault, "Slug probe", Some("body")).unwrap();
+        let live = find_issue_path(&vault, &created.id).unwrap();
+        let full_stem = live
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .expect("the fixture stem is UTF-8")
+            .to_string();
+        assert_ne!(
+            full_stem, created.id,
+            "the fixture must carry a slug: {full_stem}"
+        );
+        let issue = read_issue(&vault, &created.id).unwrap();
+        (vault, issue, live, full_stem)
+    }
+
+    /// Run the checked delete on another thread and prove it cannot complete
+    /// while `hold` is live, then that it lands once the hold is released.
+    ///
+    /// This is the key-removal control: take the lock on the caller's
+    /// spelling instead of the parsed id and the delete completes inside the
+    /// hold.
+    fn assert_delete_waits_for(
+        vault: &crate::vault::Vault,
+        hold: std::fs::File,
+        reference: String,
+        token: String,
+    ) -> PathBuf {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let root = vault.root.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let vault = crate::vault::Vault::discover(&root).expect("the vault re-discovers");
+            let _ = sender.send(delete_issue_checked(&vault, &reference, &token));
+        });
+        match receiver.recv_timeout(Duration::from_secs(1)) {
+            Ok(result) => panic!("the delete completed while the key was held: {result:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the delete panicked before reporting")
+            }
+        }
+        drop(hold);
+        let path = match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(path)) => path,
+            Ok(Err(error)) => panic!("the delete failed after release: {error}"),
+            Err(error) => panic!("the delete did not report: {error}"),
+        };
+        handle.join().expect("the delete thread joins");
+        path
+    }
+
+    /// The checked delete holds `issue:<frontmatter id>`, so a delete
+    /// addressed by the full `<ID>-<slug>` stem — which `find_issue_path`
+    /// resolves but which names no key any writer takes — serialises with
+    /// every canonical writer.
+    ///
+    /// The strip: lock the caller's spelling instead of the parsed id and
+    /// the delete completes inside the hold, failing here at the timeout.
+    #[test]
+    fn delete_by_the_full_slug_stem_waits_for_the_canonical_issue_key() {
+        let (vault, issue, live, full_stem) = slugged_issue("delete-key");
+        let token = issue.version();
+        let hold = crate::edit_batch::lock_issue(&vault, &issue.id).unwrap();
+        let trashed = assert_delete_waits_for(&vault, hold, full_stem, token);
+        assert!(!live.exists(), "the delete removes the file");
+        let record = crate::archive::read_trashed(&vault, &issue.id)
+            .unwrap()
+            .expect("the trash log carries the record");
+        assert_eq!(record.id, issue.id, "the record carries the canonical id");
+        assert!(trashed.is_file(), "the trash log exists");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// A delete addressed by the full stem still binds the caller's token to
+    /// the current bytes: a canonical-keyed write that lands a newer state
+    /// is never silently deleted. The stem spelling changes which key the
+    /// delete holds, never what the token protects.
+    #[test]
+    fn delete_by_the_full_slug_stem_binds_the_token_to_the_current_bytes() {
+        let (vault, issue, live, full_stem) = slugged_issue("delete-token");
+        let stale = issue.version();
+        let mut writer = issue;
+        writer.title = "Renamed probe".to_string();
+        write_issue_checked(&vault, &writer, &stale).expect("the newer state lands");
+        let error = delete_issue_checked(&vault, &full_stem, &stale)
+            .expect_err("a stale token must not delete the newer state");
+        assert!(matches!(error, IssueError::Precondition(_)), "{error:?}");
+        assert!(live.exists(), "the newer state survives the refused delete");
+        assert_eq!(
+            read_issue(&vault, &writer.id).unwrap().title,
+            "Renamed probe"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The checked delete revalidates the frontmatter id under the key it
+    /// acquired: a file whose id changes between the pre-lock read and the
+    /// under-lock re-read is refused loudly, never deleted under a key that
+    /// does not cover it.
+    ///
+    /// The strip: drop the equality check and the delete reaches the token
+    /// gate instead, reporting a stale token rather than the change.
+    #[test]
+    fn delete_refuses_a_file_whose_frontmatter_id_changed_under_the_key() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (vault, issue, live, _full_stem) = slugged_issue("delete-identity");
+        let token = issue.version();
+        let hold = crate::edit_batch::lock_issue(&vault, &issue.id).unwrap();
+        let root = vault.root.clone();
+        let reference = issue.id.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let vault = crate::vault::Vault::discover(&root).expect("the vault re-discovers");
+            let _ = sender.send(delete_issue_checked(&vault, &reference, &token));
+        });
+        // The pre-lock read and parse happen before the lock, so a sleep
+        // leaves the delete blocked on the held key with the first read's id
+        // in hand.
+        std::thread::sleep(Duration::from_millis(400));
+        let text = fs::read_to_string(&live).unwrap();
+        let mut rewritten = parse_issue(&live.display().to_string(), &text).unwrap();
+        rewritten.id = "NASK-different".to_string();
+        crate::edit_batch::write_atomic(&live, &render_issue(&rewritten)).unwrap();
+        drop(hold);
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Err(IssueError::IdentityChanged {
+                expected, found, ..
+            })) => {
+                assert_eq!(expected, issue.id);
+                assert_eq!(found, "NASK-different");
+            }
+            Ok(other) => panic!("the delete must refuse the changed id: {other:?}"),
+            Err(error) => panic!("the delete did not report: {error}"),
+        }
+        handle.join().expect("the delete thread joins");
+        assert!(live.exists(), "the refusal removes nothing");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// Restore needs no canonical-key strip control, and this row proves
+    /// why: the trash fold matches records by exact id, so a full
+    /// `<ID>-<slug>` spelling resolves no record and mutates nothing, and
+    /// every restore that can mutate holds exactly the record's id.
+    #[test]
+    fn restore_resolves_a_trash_record_by_id_only() {
+        let (vault, issue, live, full_stem) = slugged_issue("restore-proof");
+        delete_issue_checked(&vault, &issue.id, &issue.version()).expect("the delete lands");
+        assert!(!live.exists(), "the issue is trashed");
+        let error = restore_issue(&vault, &full_stem)
+            .expect_err("the stem names no trash record, so it mutates nothing");
+        assert!(matches!(error, IssueError::NotFound(_)), "{error:?}");
+        assert!(!live.exists(), "the refused restore writes nothing");
+        restore_issue(&vault, &issue.id).expect("the id restores");
+        assert!(live.exists(), "the record is resurrected at its path");
         fs::remove_dir_all(&vault.root).ok();
     }
 }
