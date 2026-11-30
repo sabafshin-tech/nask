@@ -11784,16 +11784,17 @@ fn write_travelling_doc(vault: &Vault, stem: &str, id: &str, link: &str) -> std:
     )
 }
 
-/// The parts of `ReanchorTargetChanged` the rows assert: the emitted
-/// destination, the target's vault-relative path, and the reason clause.
-fn expect_reanchor_target_changed(error: DocError) -> (String, String, &'static str) {
+/// The fields of `ReanchorTargetChanged` the rows assert: the moved
+/// document, the emitted destination, the target's vault-relative path and
+/// the reason clause.
+fn expect_reanchor_target_changed(error: DocError) -> (String, String, String, &'static str) {
     match error {
         DocError::ReanchorTargetChanged {
+            path,
             uri,
             target,
             reason,
-            ..
-        } => (uri, target, reason),
+        } => (path, uri, target, reason),
         other => panic!("expected ReanchorTargetChanged, got {other:?}"),
     }
 }
@@ -11818,10 +11819,14 @@ fn c2_a_forward_target_relocated_between_plan_and_write_aborts_the_rename() {
         },
     )
     .expect_err("a relocated forward target must abort the rename");
-    let (uri, target, reason) = expect_reanchor_target_changed(error);
+    let (path, uri, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(
+        path, "docs/research/cat-src/note.md",
+        "the abort names the moved document"
+    );
     assert_eq!(target, "docs/third.md");
     assert_eq!(reason, "it was moved or deleted");
-    assert_eq!(uri, "./third.md");
+    assert_eq!(uri, "./third.md", "the abort names the emitted destination");
     assert_eq!(
         snapshot_tree(&vault.root),
         before.into_inner(),
@@ -11853,7 +11858,7 @@ fn c3_a_forward_target_deleted_before_the_batch_aborts_the_move() {
         },
     )
     .expect_err("a deleted forward target must abort the rename");
-    let (_, target, reason) = expect_reanchor_target_changed(error);
+    let (_, _, target, reason) = expect_reanchor_target_changed(error);
     assert_eq!(target, "docs/third.md");
     assert_eq!(reason, "it was moved or deleted");
     assert_eq!(
@@ -11889,7 +11894,7 @@ fn c6_an_issue_forward_target_whose_id_changed_aborts_the_move() {
         },
     )
     .expect_err("an issue target whose id changed must abort the rename");
-    let (uri, target, reason) = expect_reanchor_target_changed(error);
+    let (_, uri, target, reason) = expect_reanchor_target_changed(error);
     assert_eq!(target, issue_rel);
     assert_eq!(reason, "it is now a different issue");
     assert_eq!(
@@ -11930,7 +11935,7 @@ fn c7_an_issue_forward_target_replaced_at_its_path_aborts_the_move() {
         },
     )
     .expect_err("an issue target replaced at its path must abort the rename");
-    let (_, target, reason) = expect_reanchor_target_changed(error);
+    let (_, _, target, reason) = expect_reanchor_target_changed(error);
     assert_eq!(target, issue_rel);
     assert_eq!(reason, "it is now a different issue");
     assert_eq!(
@@ -12041,7 +12046,7 @@ fn c10_a_category_move_revalidates_a_relocated_forward_target() {
         plan,
     )
     .expect_err("a relocated forward target must abort the category move");
-    let (_, target_rel, reason) = expect_reanchor_target_changed(error);
+    let (_, _, target_rel, reason) = expect_reanchor_target_changed(error);
     assert_eq!(target_rel, "docs/research/cat-src/third.md");
     assert_eq!(reason, "it was moved or deleted");
     assert_eq!(
@@ -12083,7 +12088,7 @@ fn c11_the_unchecked_category_arm_revalidates_the_same_target() {
         },
     )
     .expect_err("the unchecked arm revalidates the same forward target");
-    let (_, target_rel, reason) = expect_reanchor_target_changed(error);
+    let (_, _, target_rel, reason) = expect_reanchor_target_changed(error);
     assert_eq!(target_rel, "docs/research/cat-src/third.md");
     assert_eq!(reason, "it was moved or deleted");
     assert_eq!(
@@ -12128,6 +12133,101 @@ fn c12_an_unchanged_malformed_issue_target_does_not_abort_the_move() {
         graph.dangling_links("docs/note-two.md").is_empty(),
         "no destination dangles from the landed document: {:?}",
         graph.dangling_links("docs/note-two.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c14_an_issue_forward_target_whose_id_was_stripped_aborts_the_move() {
+    // The Issue class demands the plan-time id, not merely a live file: an
+    // id removed in place is "it no longer carries its id". The abort names
+    // the moved document, the emitted destination and the target, and
+    // writes nothing.
+    let vault = init_vault("g2c-c14");
+    let issue = nask_core::issue::create_issue(&vault, "Forward Issue", Some("body")).unwrap();
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).unwrap();
+    let issue_rel = graph_path(&vault, &issue_path);
+    let link =
+        nask_core::link_form::canonical_relative("docs/research/cat-src/note.md", &issue_rel);
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c016", &format!("[Issue]({link})"));
+    let version = file_version(&note);
+    let stripped = fs::read_to_string(&issue_path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("id:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(
+        !stripped.contains("id:"),
+        "the hook strips the frontmatter id: {stripped}"
+    );
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::write(&issue_path, &stripped).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("an issue target that lost its id must abort the rename");
+    let (path, uri, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(path, "docs/research/cat-src/note.md");
+    assert_eq!(
+        uri,
+        nask_core::link_form::emit("docs/note-two.md", &issue_rel)
+    );
+    assert_eq!(target, issue_rel);
+    assert_eq!(reason, "it no longer carries its id");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c15_an_issue_forward_target_deleted_before_the_batch_aborts_as_a_deletion() {
+    // The Issue arm's other unreadable state: the file at the plan-time
+    // path is gone, so the abort is a deletion. The Path-class deletion row
+    // (c3) does not reach this branch — the Issue variant is the one that
+    // reads the file to compare the id.
+    let vault = init_vault("g2c-c15");
+    let issue = nask_core::issue::create_issue(&vault, "Forward Issue", Some("body")).unwrap();
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).unwrap();
+    let issue_rel = graph_path(&vault, &issue_path);
+    let link =
+        nask_core::link_form::canonical_relative("docs/research/cat-src/note.md", &issue_rel);
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c017", &format!("[Issue]({link})"));
+    let version = file_version(&note);
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::remove_file(&issue_path).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("an issue target deleted before the batch must abort the rename");
+    let (path, uri, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(path, "docs/research/cat-src/note.md");
+    assert_eq!(
+        uri,
+        nask_core::link_form::emit("docs/note-two.md", &issue_rel)
+    );
+    assert_eq!(target, issue_rel);
+    assert_eq!(reason, "it was moved or deleted");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
