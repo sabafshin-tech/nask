@@ -39,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
-      - uses: jdx/mise-action@v5.2.10
+      - uses: jdx/mise-action@v5.3.0
         with:
           install_args: "github:axodotdev/cargo-dist"
       - name: Plan the release
@@ -134,7 +134,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      - uses: jdx/mise-action@v5.2.10
+      - uses: jdx/mise-action@v5.3.0
         with:
           install_args: "github:taiki-e/parse-changelog"
       - name: Generate GitHub token
@@ -286,7 +286,7 @@ jobs:
           fetch-tags: true
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
-      - uses: jdx/mise-action@v5.2.10
+      - uses: jdx/mise-action@v5.3.0
         with:
           install_args: "release-plz"
       - name: Generate GitHub token
