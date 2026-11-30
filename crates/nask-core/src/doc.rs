@@ -265,6 +265,26 @@ pub enum DocError {
         /// move.
         resolves_to: String,
     },
+    /// A move's re-anchored forward destination would name a file that is
+    /// no longer the node it named at plan time: the target moved, was
+    /// deleted, or is no longer the issue it was. The move writes nothing
+    /// and names the destination and the target, because the alternative
+    /// is a destination pointing at a path the target has left.
+    #[error(
+        "cannot move {path}: the destination {uri} would name {target}, which is no longer the \
+         file it named when the move was planned ({reason}); nothing was written — run the move \
+         again to plan against the current tree"
+    )]
+    ReanchorTargetChanged {
+        /// The document the move relocates.
+        path: String,
+        /// The markdown destination the move would emit.
+        uri: String,
+        /// The vault-relative path the destination was planned to name.
+        target: String,
+        /// Why the target no longer qualifies, in user terms.
+        reason: &'static str,
+    },
     /// A comment element (`### comment-<id>` / `#### comment-<id>`) sits
     /// outside the `## Comments` section, after the section has ended.
     /// The section splice replaces only its span and the read surface
@@ -5078,6 +5098,31 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
         .ok_or_else(|| DocError::Schema(SchemaError::MissingMandatory("category".to_string())))
 }
 
+/// The one owner of a move transaction's key sequence for every landing
+/// arm: one ordered list — the ascending path block (source, destination,
+/// planned inbound paths, forward path targets) then the ascending issue
+/// block (planned inbound issues, forward issue targets) — acquired once
+/// and held to the end of the caller's scope.
+///
+/// The single owner exists so the three arms cannot order the passes
+/// differently; the single list makes the class precedence an artifact a
+/// unit test pins, never a convention. A path key is never acquired after
+/// an issue key: a forward member joins the pass its class already owns.
+fn lock_move_transaction(
+    vault: &Vault,
+    source: &Path,
+    destination: &Path,
+    plan: &MovePlan,
+) -> std::io::Result<Vec<fs::File>> {
+    let keys = crate::edit_batch::move_transaction_keys(
+        source,
+        destination,
+        &plan.rewrites,
+        &plan.forward_targets,
+    );
+    crate::edit_batch::lock_keys_sorted(vault, &keys)
+}
+
 /// Set the frontmatter `category` of a research-note doc and move the
 /// file into `docs/research/<category>/` (keeping the filename).
 ///
@@ -5104,11 +5149,14 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
 ///
 /// The destination directory's flock (`research/<category>` — the name
 /// namespace the move lands in) is held from before the destination
-/// check. After the plan, the transaction acquires its whole file-key
-/// set in one ascending pass — the source file, the destination file,
-/// and every planned inbound doc or plain-Markdown target — and holds it
-/// to the end; the source is re-read under it, and the writers inside
-/// the transaction never re-acquire a held key.
+/// check. After the plan, the transaction acquires its whole key set as
+/// ONE ordered list — one ascending path pass (the source file, the
+/// destination file, every planned inbound path, and the moved body's
+/// forward path targets) then one ascending issue pass (the planned
+/// inbound issues and the moved body's forward issue targets) — and holds
+/// it to the end; the source is re-read under it, the batch revalidates
+/// the forward targets before its first write, and the writers inside the
+/// transaction never re-acquire a held key.
 ///
 /// # Errors
 ///
@@ -5117,16 +5165,40 @@ pub fn doc_category(vault: &Vault, id_or_path: &str) -> Result<String, DocError>
 /// - [`DocError::InvalidCategory`] when `category` is not a safe subdir
 ///   name.
 /// - [`DocError::Exists`] when the target path already holds a file.
+/// - [`DocError::ReanchorTargetChanged`] when a forward destination's
+///   target is no longer the node it named when the move was planned.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear transaction: plan, lock, batch, land, write"
-)]
 pub fn set_doc_category(
     vault: &Vault,
     id_or_path: &str,
     category: &str,
+) -> Result<CategoryChange, DocError> {
+    set_doc_category_with(vault, id_or_path, category, &|| {})
+}
+
+/// Test-only seam exposing the unchecked category move with a hook run
+/// after the plan's graph scan and before its first file read — the window
+/// a concurrent move opens.
+#[doc(hidden)]
+pub fn set_doc_category_with_hook_for_test(
+    vault: &Vault,
+    id_or_path: &str,
+    category: &str,
+    after_scan: &dyn Fn(),
+) -> Result<CategoryChange, DocError> {
+    set_doc_category_with(vault, id_or_path, category, after_scan)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear transaction: plan, lock, batch, land, write"
+)]
+fn set_doc_category_with(
+    vault: &Vault,
+    id_or_path: &str,
+    category: &str,
+    after_scan: &dyn Fn(),
 ) -> Result<CategoryChange, DocError> {
     // One register read for the command: the subject's own resolution and
     // every membership question below — the refusal, the inbound-span
@@ -5214,29 +5286,20 @@ pub fn set_doc_category(
     // own relative destination. A stale inbound token blocks the move
     // with nothing written, so the doc never relocates with a stale
     // inbound link behind it.
-    let plan = plan_inbound_rewrites(
-        vault,
-        &register,
-        &graph_normalize_path(vault, &doc.path),
-        &graph_normalize_path(vault, &target),
-    )?;
+    let old_rel = graph_normalize_path(vault, &doc.path);
+    let new_rel = graph_normalize_path(vault, &target);
+    let plan = plan_inbound_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
+    // Acquire the transaction's whole key set as ONE ordered list — the
+    // ascending path pass over the source, the destination and every
+    // planned inbound path, then the ascending issue pass — and hold it to
+    // the end. Plan order after the source key would let two concurrent
+    // moves take the same two keys in opposite orders and block forever; a
+    // whole-struct borrow must precede the partial move of `plan.rewrites`.
+    let _locks = lock_move_transaction(vault, &doc.path, &target, &plan)?;
     let rewrites = plan.rewrites;
-    // Acquire the transaction's whole file-key set in ONE ascending,
-    // deduplicated pass — the source file, the destination file, and
-    // every planned inbound doc or plain-Markdown target — and hold it
-    // to the end. Acquiring the batch's keys in plan order after the
-    // source key would let two concurrent moves take the same two keys
-    // in opposite orders and block forever.
-    let _file_keys =
-        crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
-    // Then the plan's issue keys, ascending, held to the end for the same
-    // reason: the batch's preflight and its issue writes must be one
-    // critical section per issue, or a concurrent issue mutation can land
-    // between them after a path-keyed target has already been rewritten.
-    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
     // Re-read the source under its held key so the move binds to the
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
@@ -5260,8 +5323,14 @@ pub fn set_doc_category(
         return Err(DocError::Exists(target));
     }
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
-        .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
+    apply_inbound_rewrites_locked(
+        vault,
+        &rewrites,
+        Some(&register),
+        &old_rel,
+        &plan.forward_targets,
+    )
+    .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
     // The batch committed: from here on every failure is a partial effect,
     // reported with the phases that completed.
     let inbound = InboundProgress {
@@ -5541,32 +5610,23 @@ fn set_doc_category_checked_inner(
     // cycle the rename uses: every file that names the old path (in any
     // accepted form) is repointed at the moved file's own relative
     // destination, so the move never leaves a stale inbound link behind.
+    let old_rel = graph_normalize_path(vault, &doc.path);
+    let new_rel = graph_normalize_path(vault, &target);
     let plan = match plan {
         Some(plan) => plan,
-        None => plan_inbound_rewrites(
-            vault,
-            &register,
-            &graph_normalize_path(vault, &doc.path),
-            &graph_normalize_path(vault, &target),
-        )?,
+        None => plan_inbound_rewrites(vault, &register, &old_rel, &new_rel)?,
     };
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
+    // Acquire the transaction's whole key set as ONE ordered list — the
+    // ascending path pass over the source, the destination and every
+    // planned inbound path, then the ascending issue pass — and hold it to
+    // the end. Plan order after the source key would let two concurrent
+    // moves take the same two keys in opposite orders and block forever; a
+    // whole-struct borrow must precede the partial move of `plan.rewrites`.
+    let _locks = lock_move_transaction(vault, &doc.path, &target, &plan)?;
     let rewrites = plan.rewrites;
-    // Acquire the transaction's whole file-key set in ONE ascending,
-    // deduplicated pass — the source file, the destination file, and
-    // every planned inbound doc or plain-Markdown target — and hold it
-    // to the end. Acquiring the batch's keys in plan order after the
-    // source key would let two concurrent moves take the same two keys
-    // in opposite orders and block forever.
-    let _file_keys =
-        crate::edit_batch::lock_transaction_file_keys(vault, &doc.path, &target, &rewrites)?;
-    // Then the plan's issue keys, ascending, held to the end: the batch's
-    // preflight and its issue writes must be one critical section per
-    // issue, or a concurrent issue mutation can land between them after a
-    // path-keyed target has already been rewritten.
-    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
@@ -5586,8 +5646,14 @@ fn set_doc_category_checked_inner(
         return Err(DocError::Exists(target));
     }
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
-        .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
+    apply_inbound_rewrites_locked(
+        vault,
+        &rewrites,
+        Some(&register),
+        &old_rel,
+        &plan.forward_targets,
+    )
+    .map_err(|error| inbound_batch_error(vault, &doc.path, &target, planned, error))?;
     let landed = land_category_checked(
         vault,
         &register,
@@ -5778,12 +5844,13 @@ fn land_category_checked(
 /// The destination directory's flock (the docs root — the name
 /// namespace the new stem allocates in) is held from before the
 /// destination check. After the plan, the transaction acquires its
-/// whole file-key set in one ascending pass — the source file, the
-/// destination file, and every planned inbound doc or plain-Markdown
-/// target — then its planned issue keys in one ascending pass, and
-/// holds both to the end; the source is re-read and
-/// revalidated under it, and the writers inside the transaction never
-/// re-acquire a held key.
+/// whole key set as ONE ordered list — one ascending path pass (the
+/// source file, the destination file, every planned inbound path, and the
+/// moved body's forward path targets) then one ascending issue pass (the
+/// planned inbound issues and the moved body's forward issue targets) —
+/// and holds it to the end; the source is re-read and revalidated under
+/// it, the batch revalidates the forward targets before its first write,
+/// and the writers inside the transaction never re-acquire a held key.
 ///
 /// # Errors
 ///
@@ -5798,6 +5865,9 @@ fn land_category_checked(
 ///   live file, carries no reference the rewrite could locate, or fails
 ///   the plan's completeness or destination check — the move writes
 ///   nothing and names the file.
+/// - [`DocError::ReanchorTargetChanged`] when a forward destination's
+///   target is no longer the node it named when the move was planned — the
+///   move writes nothing and names the destination and the target.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
 /// - [`DocError::PartialMove`] when the move observed a commit (an inbound
@@ -6034,21 +6104,16 @@ fn doc_rename_checked_inner(
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
-    let rewrites = plan.rewrites;
 
-    // Step 4: acquire the transaction's whole file-key set in ONE
-    // ascending, deduplicated pass — the source file, the destination
-    // file, and every planned inbound doc or plain-Markdown target — and
-    // hold it to the end of the transaction. Acquiring the batch's keys
-    // in plan order after the source key would let two concurrent moves
-    // take the same two keys in opposite orders and block forever.
-    let _file_keys =
-        crate::edit_batch::lock_transaction_file_keys(vault, &current.path, &new_path, &rewrites)?;
-    // Then the plan's issue keys, ascending, held to the end: the batch's
-    // preflight and its issue writes must be one critical section per
-    // issue, or a concurrent issue mutation can land between them after a
-    // path-keyed target has already been rewritten.
-    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites)?;
+    // Step 4: acquire the transaction's whole key set as ONE ordered list —
+    // the ascending path pass over the source, the destination and every
+    // planned inbound path, then the ascending issue pass — and hold it to
+    // the end of the transaction. Plan order after the source key would let
+    // two concurrent moves take the same two keys in opposite orders and
+    // block forever; a whole-struct borrow must precede the partial move of
+    // `plan.rewrites`.
+    let _locks = lock_move_transaction(vault, &current.path, &new_path, &plan)?;
+    let rewrites = plan.rewrites;
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
@@ -6074,8 +6139,14 @@ fn doc_rename_checked_inner(
     // failure in the write phase is a partial effect and is reported as
     // one.
     let planned = rewrites.len();
-    apply_inbound_rewrites_locked(vault, &rewrites, Some(&register))
-        .map_err(|error| inbound_batch_error(vault, &current.path, &new_path, planned, error))?;
+    apply_inbound_rewrites_locked(
+        vault,
+        &rewrites,
+        Some(&register),
+        &old_rel,
+        &plan.forward_targets,
+    )
+    .map_err(|error| inbound_batch_error(vault, &current.path, &new_path, planned, error))?;
     // The batch committed: from here on every failure is a partial effect,
     // reported with the phases that completed.
     let inbound = InboundProgress {
@@ -6261,6 +6332,11 @@ pub struct MovePlan {
     /// They are candidates, not a verdict: the report confirms each once at
     /// emission, so a reference removed before then is not named.
     pub protected_candidates: Vec<String>,
+    /// The moved body's re-anchored forward destinations, deduplicated by
+    /// target and sorted by it: the lock addresses the transaction holds
+    /// and the identities it revalidates under those holds, so an emitted
+    /// destination is never written against a target that has moved.
+    pub(crate) forward_targets: Vec<ForwardTarget>,
 }
 
 impl MovePlan {
@@ -6326,6 +6402,88 @@ impl Emitted {
             Self::Markdown(uri) | Self::Reanchored { uri, .. } => Some(uri),
             Self::WikiPath(_) | Self::WikiStem(_) => None,
         }
+    }
+}
+
+/// One live node a travelling body's markdown destination named at plan
+/// time, carried out of the plan as the lock address the move transaction
+/// holds and the identity the revalidation checks under the holds.
+///
+/// The class is the graph's own root rule, decided once at plan time: a
+/// node under the issues root whose frontmatter carries an id is keyed and
+/// checked by that id; every other node is keyed and checked by its path.
+/// The lock key and the identity check therefore cannot disagree about a
+/// target's class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForwardTarget {
+    /// A live node outside the issues root, or an issues-root node that
+    /// carried no frontmatter id: identity is the path.
+    Path {
+        /// The emitted source-relative destination, fragment included.
+        uri: String,
+        /// The vault-relative live node path the destination named.
+        target: String,
+        /// The absolute path `target` names — the lock key's path and the
+        /// existence the revalidation reads.
+        abs: PathBuf,
+    },
+    /// A live node under the issues root that carried a frontmatter id.
+    Issue {
+        /// The emitted source-relative destination, fragment included.
+        uri: String,
+        /// The node's frontmatter id at plan time, as the graph read it.
+        id: String,
+        /// The vault-relative live node path the destination named.
+        target: String,
+        /// The absolute path `target` names — the file the revalidation
+        /// reads to compare the id.
+        abs: PathBuf,
+    },
+}
+
+impl ForwardTarget {
+    /// The vault-relative path the target names: the dedupe key and the
+    /// path the abort names.
+    fn target(&self) -> &str {
+        match self {
+            Self::Path { target, .. } | Self::Issue { target, .. } => target,
+        }
+    }
+}
+
+/// Classify one emitted forward destination against the plan-time graph:
+/// the one point that decides a target's class.
+///
+/// The absolute path is `root.join(target)`; `Path::join` yields an
+/// absolute argument unchanged, which is what the external-root register
+/// fallback emits, so one expression covers both spellings.
+fn classify_forward_target(
+    vault: &Vault,
+    graph: &crate::graph::Graph,
+    uri: &str,
+    target: &str,
+) -> ForwardTarget {
+    let abs = vault
+        .root
+        .join(target.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if graph.is_issue_path(target)
+        && let Some(id) = graph
+            .nodes()
+            .iter()
+            .find(|node| node.path == target)
+            .and_then(|node| node.id.clone())
+    {
+        return ForwardTarget::Issue {
+            uri: uri.to_string(),
+            id,
+            target: target.to_string(),
+            abs,
+        };
+    }
+    ForwardTarget::Path {
+        uri: uri.to_string(),
+        target: target.to_string(),
+        abs,
     }
 }
 
@@ -6776,6 +6934,29 @@ fn plan_inbound_rewrites_with(
     // retarget, before anything is written.
     let after = graph.relocated(old_rel, new_rel);
     verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
+    // The moved body's re-anchored destinations are the transaction's
+    // second key subject: carried out of the plan while the plan-time graph
+    // is still alive, so no second resolution pass exists. Deduplicated by
+    // target — two links to one file (different fragments) are one lock
+    // address — and sorted by it, so the set is an artifact a test can pin.
+    let mut forward_targets: Vec<ForwardTarget> = planned
+        .iter()
+        .find(|check| check.resolution_source != check.emit_source)
+        .map(|check| {
+            check
+                .emitted
+                .iter()
+                .filter_map(|emitted| match emitted {
+                    Emitted::Reanchored { uri, target } => {
+                        Some(classify_forward_target(vault, &graph, uri, target))
+                    }
+                    Emitted::Markdown(_) | Emitted::WikiPath(_) | Emitted::WikiStem(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    forward_targets.sort_by(|left, right| left.target().cmp(right.target()));
+    forward_targets.dedup_by(|left, right| left.target() == right.target());
     // The protected account's candidates come from the scan itself — the
     // nodes whose masked `## Comments` span carried a reference to the
     // moved document — plus every reported inbound file whose composed
@@ -6794,6 +6975,7 @@ fn plan_inbound_rewrites_with(
         classification,
         rewrites,
         protected_candidates,
+        forward_targets,
     })
 }
 
@@ -7060,8 +7242,8 @@ pub(crate) fn apply_inbound_rewrites(
         .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
-    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, rewrites)?;
-    apply_inbound_rewrites_locked(vault, rewrites, None).map_err(InboundBatchError::into_error)
+    let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, rewrites, &[])?;
+    apply_inbound_rewrites_body(vault, rewrites, None).map_err(InboundBatchError::into_error)
 }
 
 /// How the inbound-rewrite batch failed.
@@ -7095,11 +7277,89 @@ impl InboundBatchError {
     }
 }
 
-/// The lock-held body of [`apply_inbound_rewrites`]: preflight, then
-/// commit through the lock-held writers. Every path-keyed target's file
-/// key and every issue-keyed target's issue key must already be held by
-/// the caller; no writer here re-acquires one.
+/// The lock-held body of [`apply_inbound_rewrites`]: revalidate the
+/// moved body's forward targets, then preflight and commit through the
+/// lock-held writers. Every path-keyed target's file key and every
+/// issue-keyed target's issue key must already be held by the caller; no
+/// writer here re-acquires one.
+///
+/// The revalidation is the first statement: it sits under the caller's
+/// holds and after its destination and source re-checks, so nothing has
+/// been written when it refuses. Placing it before the key passes would
+/// re-open the window it exists to close; placing it after the batch
+/// could not retract a write.
 pub(crate) fn apply_inbound_rewrites_locked(
+    vault: &Vault,
+    rewrites: &InboundPlan,
+    register: Option<&crate::target::RegisterSnapshot>,
+    moved: &str,
+    forward: &[ForwardTarget],
+) -> Result<(), InboundBatchError> {
+    revalidate_forward_targets(moved, forward).map_err(InboundBatchError::Preflight)?;
+    apply_inbound_rewrites_body(vault, rewrites, register)
+}
+
+/// Revalidate every forward target under the transaction's holds: the
+/// destination the move would emit still names the node it named at plan
+/// time.
+///
+/// A path target is its path: the file is there. An issue target is its
+/// frontmatter id, read through [`crate::graph::node_id`] — the same
+/// function the graph used to derive the id at plan time, so unchanged
+/// bytes cannot fail the comparison and no non-identity field
+/// participates. The read is the file at the plan-time path: a slug
+/// migration changes the path while keeping the id, an in-place rewrite
+/// changes the id while keeping the path, and both fail here.
+///
+/// # The boundary of the guarantee
+///
+/// The check holds against cooperating vault writers — those that take the
+/// same keys, which keeps every nask process out of the window between the
+/// revalidation and the batch's first write. It does not hold against a
+/// writer that takes no key at all (a hand-run `mv`, an editor's save): no
+/// portable primitive makes check-then-write atomic against one. Register
+/// membership is answered from the command's per-command snapshot, so a
+/// `nask.yaml` edit during the window is not observable here.
+fn revalidate_forward_targets(moved: &str, forward: &[ForwardTarget]) -> Result<(), DocError> {
+    for forward_target in forward {
+        let (uri, target, reason) = match forward_target {
+            ForwardTarget::Path { uri, target, abs } => {
+                if abs.is_file() {
+                    continue;
+                }
+                (uri, target, "it was moved or deleted")
+            }
+            ForwardTarget::Issue {
+                uri,
+                id,
+                target,
+                abs,
+                ..
+            } => {
+                let actual = fs::read_to_string(abs)
+                    .ok()
+                    .and_then(|text| crate::graph::node_id(&text));
+                match actual {
+                    Some(actual) if actual == *id => continue,
+                    Some(_) => (uri, target, "it is now a different issue"),
+                    None if abs.is_file() => (uri, target, "it no longer carries its id"),
+                    None => (uri, target, "it was moved or deleted"),
+                }
+            }
+        };
+        return Err(DocError::ReanchorTargetChanged {
+            path: moved.to_string(),
+            uri: uri.clone(),
+            target: target.clone(),
+            reason,
+        });
+    }
+    Ok(())
+}
+
+/// Preflight, then commit through the lock-held writers — the body both
+/// batch entry points share.
+fn apply_inbound_rewrites_body(
     vault: &Vault,
     rewrites: &InboundPlan,
     register: Option<&crate::target::RegisterSnapshot>,
@@ -9548,6 +9808,329 @@ mod control_fixtures {
         )?;
         Ok((vault, plain, research))
     }
+
+    /// [`research_note_text`] with one `## Related` entry: the forward
+    /// destination a travelling body re-anchors.
+    pub(super) fn research_note_with_link(
+        id: &str,
+        title: &str,
+        category: &str,
+        link: &str,
+    ) -> String {
+        research_note_text(id, title, category, "body").replacen(
+            "## Related\n\n",
+            &format!("## Related\n\n- {link}\n"),
+            1,
+        )
+    }
+
+    /// The vault-relative, `/`-separated path of an absolute path.
+    pub(super) fn relative_to_root(vault: &Vault, path: &std::path::Path) -> String {
+        path.strip_prefix(&vault.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    /// A travelling note at `docs/research/cat-src/note.md` that links
+    /// `docs/third.md` one way: a rename to `docs/note-two.md` re-anchors
+    /// the destination, and the target is the plan's only forward member.
+    pub(super) fn forward_path_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-forward-path-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let third = vault.docs_dir().join("third.md");
+        fs::write(&third, plain_doc_text("NASK-fp0003", "Third", None))?;
+        let note = vault.docs_dir().join("research/cat-src/note.md");
+        let note_parent = note.parent().ok_or("the note path has a parent")?;
+        fs::create_dir_all(note_parent)?;
+        let link =
+            crate::link_form::canonical_relative("docs/research/cat-src/note.md", "docs/third.md");
+        fs::write(
+            &note,
+            research_note_with_link(
+                "NASK-fp0001",
+                "Forward Path",
+                "cat-src",
+                &format!("[Third]({link})"),
+            ),
+        )?;
+        Ok((vault, note, third))
+    }
+
+    /// A travelling note `A` at `docs/research/cat-src/a.md` that links a
+    /// live issue `I` by markdown destination, plus one docs-tree linker
+    /// that names `A`. `I` links neither: the issue key is the plan's
+    /// forward member alone.
+    pub(super) fn forward_issue_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, PathBuf, crate::issue::Issue), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-forward-issue-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let issue = crate::issue::create_issue(&vault, "Forward Issue Target", Some("body"))?;
+        let issue_rel =
+            relative_to_root(&vault, &crate::issue::find_issue_path(&vault, &issue.id)?);
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(
+            &linker,
+            plain_doc_text("NASK-fi0002", "Linker", Some("[A](research/cat-src/a.md)")),
+        )?;
+        let note = vault.docs_dir().join("research/cat-src/a.md");
+        let note_parent = note.parent().ok_or("the note path has a parent")?;
+        fs::create_dir_all(note_parent)?;
+        let link = crate::link_form::canonical_relative("docs/research/cat-src/a.md", &issue_rel);
+        fs::write(
+            &note,
+            research_note_with_link(
+                "NASK-fi0001",
+                "Forward Issue",
+                "cat-src",
+                &format!("[Issue]({link})"),
+            ),
+        )?;
+        Ok((vault, note, linker, issue))
+    }
+
+    /// A travelling note at `docs/research/cat-src/note.md` that links an
+    /// issues-root file carrying no frontmatter id: the target is
+    /// representable and keyed by its path, never refused.
+    pub(super) fn forward_id_less_issue_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-forward-id-less-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        fs::create_dir_all(vault.issues_dir().join("open"))?;
+        let loose = vault.issues_dir().join("open/loose-target.md");
+        fs::write(&loose, "# Loose Target\n\nbody\n")?;
+        let note = vault.docs_dir().join("research/cat-src/note.md");
+        let note_parent = note.parent().ok_or("the note path has a parent")?;
+        fs::create_dir_all(note_parent)?;
+        let link = crate::link_form::canonical_relative(
+            "docs/research/cat-src/note.md",
+            "issues/open/loose-target.md",
+        );
+        fs::write(
+            &note,
+            research_note_with_link(
+                "NASK-fl0001",
+                "Forward Loose",
+                "cat-src",
+                &format!("[Loose]({link})"),
+            ),
+        )?;
+        Ok((vault, note, loose))
+    }
+}
+
+#[cfg(test)]
+mod forward_target_plan_tests {
+    //! The plan carries the moved body's re-anchored destinations as the
+    //! lock addresses the transaction holds: one member per distinct
+    //! target, classified by the graph's own root rule, with the id the
+    //! graph read at plan time. An empty set would leave every abort row
+    //! green, so the set itself is asserted here.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::control_fixtures::plain_doc_text;
+    use super::{DocError, ForwardTarget, move_plan_for_test};
+    use crate::vault::Vault;
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A research note whose `## Related` list carries `links`, one item
+    /// each, with the type's shape-satisfying sections above it.
+    fn note_with_links(id: &str, title: &str, category: &str, links: &[String]) -> String {
+        let mut entries = String::new();
+        for link in links {
+            let _ = writeln!(entries, "- {link}");
+        }
+        format!(
+            "---\nid: {id}\ntype: research-note\ntitle: {title}\ncategory: {category}\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+             ## {title}\n\n### Summary\n\nsummary\n\n### Research Questions\n\nquestions\n\n\
+             ### Methodology\n\nmethod\n\n### Findings\n\nfindings\n\n\
+             ### Recommendations\n\nrecommendations\n\n### Trade-offs\ntrade-offs\n\n\
+             ### Open Questions\n\nopen\n\n### Sources\n\nsources\n\n## Related\n\n{entries}"
+        )
+    }
+
+    /// The vault-relative, `/`-separated path of an absolute path.
+    fn rel_to(vault: &Vault, path: &Path) -> String {
+        path.strip_prefix(&vault.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    /// A travelling note at `docs/research/cat-src/note.md`: its body names
+    /// `docs/third.md` twice (two fragments, one target) and one live issue
+    /// by markdown destination. A rename to `docs/note-two.md` re-anchors
+    /// all three destinations.
+    fn forward_target_vault(name: &str) -> (Vault, PathBuf, crate::issue::Issue) {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-g2c-plan-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK").unwrap();
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        fs::create_dir_all(vault.issues_dir()).unwrap();
+        let note_rel = "docs/research/cat-src/note.md";
+        let third = vault.docs_dir().join("third.md");
+        fs::write(&third, plain_doc_text("NASK-ft0003", "Third", None)).unwrap();
+        let issue =
+            crate::issue::create_issue(&vault, "Forward target issue", Some("body")).unwrap();
+        let issue_rel = rel_to(
+            &vault,
+            &crate::issue::find_issue_path(&vault, &issue.id).unwrap(),
+        );
+        let to_third = crate::link_form::canonical_relative(note_rel, "docs/third.md");
+        let to_issue = crate::link_form::canonical_relative(note_rel, &issue_rel);
+        let note = vault.root.join(note_rel);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(
+            &note,
+            note_with_links(
+                "NASK-ft0001",
+                "Forward Targets",
+                "cat-src",
+                &[
+                    format!("[Third]({to_third})"),
+                    format!("[Third again]({to_third}#details)"),
+                    format!("[Issue]({to_issue})"),
+                    "[Gone](../../gone.md)".to_string(),
+                ],
+            ),
+        )
+        .unwrap();
+        (vault, note, issue)
+    }
+
+    #[test]
+    fn a_move_plan_carries_the_expected_forward_targets() {
+        let (vault, _note, issue) = forward_target_vault("carry");
+        let old_rel = "docs/research/cat-src/note.md";
+        let new_rel = "docs/note-two.md";
+        let plan = move_plan_for_test(&vault, old_rel, new_rel).expect("the plan must build");
+        let targets = &plan.forward_targets;
+        assert_eq!(
+            targets.len(),
+            2,
+            "one member per distinct target, deduplicated by target: {targets:?}"
+        );
+        let graph = crate::graph::build_vault_graph(&vault).expect("the graph must build");
+        let third = targets
+            .iter()
+            .find(|target| matches!(target, ForwardTarget::Path { .. }))
+            .expect("the docs-tree target is a Path member");
+        match third {
+            ForwardTarget::Path { uri, target, abs } => {
+                assert_eq!(target, "docs/third.md");
+                assert_eq!(
+                    abs,
+                    &vault.docs_dir().join("third.md"),
+                    "the member carries the absolute lock path"
+                );
+                assert_eq!(
+                    graph.resolve_md_uri(new_rel, uri),
+                    Some("docs/third.md"),
+                    "the retained destination resolves from the new directory: {uri}"
+                );
+            }
+            ForwardTarget::Issue { .. } => {
+                unreachable!("the classifier put a docs node in the issue class")
+            }
+        }
+        let issue_rel = rel_to(
+            &vault,
+            &crate::issue::find_issue_path(&vault, &issue.id).expect("the issue file must resolve"),
+        );
+        let member = targets
+            .iter()
+            .find(|target| matches!(target, ForwardTarget::Issue { .. }))
+            .expect("the issue target is an Issue member");
+        match member {
+            ForwardTarget::Issue {
+                uri,
+                id,
+                target,
+                abs,
+            } => {
+                assert_eq!(id, &issue.id, "the id is the graph's, read at plan time");
+                assert_eq!(target, &issue_rel);
+                assert!(abs.is_file(), "the member carries the absolute lock path");
+                assert_eq!(
+                    graph.resolve_md_uri(new_rel, uri),
+                    Some(issue_rel.as_str()),
+                    "the retained destination resolves from the new directory: {uri}"
+                );
+            }
+            ForwardTarget::Path { .. } => {
+                unreachable!("the classifier put an issues node in the path class")
+            }
+        }
+        assert!(
+            !targets
+                .iter()
+                .any(|target| matches!(target, ForwardTarget::Issue { target, .. } if target == "docs/third.md")),
+            "no member sits in the wrong class: {targets:?}"
+        );
+        assert!(
+            !targets
+                .iter()
+                .any(|target| target.target() == "docs/gone.md"),
+            "a destination that resolves to nothing emits no member: {targets:?}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+    }
+
+    /// The abort's rendered text is the user's contract: it names the moved
+    /// document, the emitted destination and the target, and carries no
+    /// band letter or tracker id.
+    #[test]
+    fn reanchor_target_changed_names_the_target_and_carries_no_band_or_issue_label() {
+        let error = DocError::ReanchorTargetChanged {
+            path: "docs/research/cat-src/note.md".to_string(),
+            uri: "../third.md".to_string(),
+            target: "docs/third.md".to_string(),
+            reason: "it was moved or deleted",
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("docs/research/cat-src/note.md"),
+            "{message}"
+        );
+        assert!(message.contains("../third.md"), "{message}");
+        assert!(message.contains("docs/third.md"), "{message}");
+        assert!(message.contains("it was moved or deleted"), "{message}");
+        assert!(message.contains("nothing was written"), "{message}");
+        assert!(!message.contains("A1b"), "no band letter: {message}");
+        assert!(!message.contains("NASK-"), "no tracker id: {message}");
+    }
 }
 
 #[cfg(test)]
@@ -9570,7 +10153,10 @@ mod move_key_mutual_exclusion_tests {
     //! A stripped member is therefore observed as a completion while the
     //! hold is live, never inferred from a timing guess.
 
-    use super::control_fixtures::{controls_vault, live_issue_path, mixed_plan_vault};
+    use super::control_fixtures::{
+        controls_vault, forward_id_less_issue_vault, forward_issue_vault, forward_path_vault,
+        live_issue_path, mixed_plan_vault,
+    };
     use super::{
         DocError, InboundRewrite, apply_inbound_rewrites_for_test, create_doc, doc_rename_checked,
         plan_inbound_rewrites_for_test, read_doc, set_doc_category, set_doc_category_checked,
@@ -9914,6 +10500,84 @@ mod move_key_mutual_exclusion_tests {
             fs::read(&linker)?,
             linker_before,
             "no path-keyed inbound file may be written when the batch aborts"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn c1b_a_forward_path_key_excludes_a_second_move() -> Result<(), Box<dyn Error>> {
+        // The moving body re-anchors a destination naming a docs-tree file
+        // that is NOT an inbound file of the move, so the target's file key
+        // is the plan's forward member alone. Holding that key must keep
+        // the rename out; releasing it must let the rename land with the
+        // destination re-anchored.
+        let (vault, note, target) = forward_path_vault("forward-path-key")?;
+        let token = read_doc(&vault, &note.display().to_string())?.version();
+        let source = note.clone();
+        assert_key_excludes(&vault, &target, Some(&note), move |vault| {
+            doc_rename_checked(vault, &source.display().to_string(), "note-two", &token)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(!note.exists(), "the rename leaves no copy at its source");
+        let landed = vault.docs_dir().join("note-two.md");
+        assert!(landed.is_file(), "the rename lands at its destination");
+        let text = fs::read_to_string(&landed)?;
+        assert!(
+            text.contains("(./third.md)"),
+            "the forwarded destination is re-anchored from the new directory: {text}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn c1c_a_forward_issue_key_excludes_a_consistent_writer() -> Result<(), Box<dyn Error>> {
+        // One-way geometry: `A` links the issue `I`; `I` links nothing.
+        // The issue key is therefore the plan's forward member alone, and
+        // holding it must keep the rename out. A mutual link would make `I`
+        // an inbound target and the row would pass with the forward member
+        // stripped.
+        let (vault, note, linker, issue) = forward_issue_vault("forward-issue-key")?;
+        let token = read_doc(&vault, &note.display().to_string())?.version();
+        let hold = crate::edit_batch::lock_issue(&vault, &issue.id)?;
+        let source = note.clone();
+        assert_hold_excludes(hold, &vault, Some(&linker), move |vault| {
+            doc_rename_checked(vault, &source.display().to_string(), "a-two", &token)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(!note.exists(), "the rename leaves no copy at its source");
+        let landed = vault.docs_dir().join("a-two.md");
+        assert!(landed.is_file(), "the rename lands at its destination");
+        let text = fs::read_to_string(&landed)?;
+        assert!(
+            text.contains("../issues/"),
+            "the forwarded issue destination is re-anchored from the docs root: {text}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn c13_an_id_less_issue_target_is_locked_by_path() -> Result<(), Box<dyn Error>> {
+        // An issues-root node carrying no frontmatter id has no id to key
+        // on, so the plan classifies it by its path and holds that key. A
+        // design that unwrapped the id would hold `issue:` and this hold
+        // would exclude nothing.
+        let (vault, note, loose) = forward_id_less_issue_vault("id-less-issue")?;
+        let token = read_doc(&vault, &note.display().to_string())?.version();
+        let source = note.clone();
+        assert_key_excludes(&vault, &loose, Some(&note), move |vault| {
+            doc_rename_checked(vault, &source.display().to_string(), "note-two", &token)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        assert!(!note.exists(), "the rename leaves no copy at its source");
+        assert!(
+            vault.docs_dir().join("note-two.md").is_file(),
+            "the rename lands at its destination"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())

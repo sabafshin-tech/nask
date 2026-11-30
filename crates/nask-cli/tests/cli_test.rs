@@ -30815,3 +30815,163 @@ fn vault_doctor_and_doctor_fix_agree_on_a_symlink_loop() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// G2c: a move's re-anchored forward targets, composed with the repair that
+// relocates an issue and with the destination that resolves to nothing.
+// ---------------------------------------------------------------------------
+
+/// A conformant docs-tree body whose only external reference is `link`.
+fn travelling_doc_text(id: &str, title: &str, link: &str) -> String {
+    format!(
+        "---\nid: {id}\ntype: doc\ntitle: {title}\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-01T00:00:00Z\n---\n\n# {title}\n\n## Summary\n\nsummary\n\n\
+         ## Context\n\ncontext\n\n## Details\n\ndetails\n\n## Related\n\n- {link}\n"
+    )
+}
+
+#[test]
+fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
+    // The composed G2b -> G2c row: `doctor fix` lands an issue at the path
+    // the doc already names, then the doc's rename re-anchors that
+    // destination from its new directory and the destination resolves.
+    let dir = temp_dir("g2c-x1");
+    init_ok(&dir);
+    let create = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Linked issue"])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "issue create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let id = String::from_utf8_lossy(&create.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let canonical = issue_file(&dir, &id);
+    let file_name = canonical.file_name().unwrap().to_string_lossy().to_string();
+    let loose = dir.join("issues").join(&file_name);
+    fs::rename(&canonical, &loose).unwrap();
+    assert!(!canonical.is_file(), "the issue starts misplaced");
+
+    // The body names the issue's CANONICAL path: dead before the repair,
+    // live after it.
+    let note = dir.join("docs/research/cat-src/note.md");
+    fs::create_dir_all(note.parent().unwrap()).unwrap();
+    fs::write(
+        &note,
+        travelling_doc_text(
+            "NASK-x1doc01",
+            "Repair Rename",
+            &format!("[Issue](../../../issues/open/{file_name})"),
+        ),
+    )
+    .unwrap();
+
+    let fix = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix"])
+        .output()
+        .unwrap();
+    assert!(
+        fix.status.success(),
+        "doctor fix: {}{}",
+        String::from_utf8_lossy(&fix.stdout),
+        String::from_utf8_lossy(&fix.stderr)
+    );
+    assert!(
+        canonical.is_file(),
+        "the repair lands the issue at its canonical path"
+    );
+    assert!(!loose.is_file(), "the repair vacates the loose path");
+
+    let version = cli_doc_version(&dir, "docs/research/cat-src/note.md");
+    let rename = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "docs/research/cat-src/note.md",
+            "--new-stem",
+            "note-two",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rename.status.success(),
+        "rename: {}{}",
+        String::from_utf8_lossy(&rename.stdout),
+        String::from_utf8_lossy(&rename.stderr)
+    );
+    let landed = dir.join("docs/note-two.md");
+    let text = fs::read_to_string(&landed).unwrap();
+    let target = format!("issues/open/{file_name}");
+    let expected = nask_core::link_form::emit("docs/note-two.md", &target);
+    assert!(
+        text.contains(&expected),
+        "the written destination is the emitted form ({expected}): {text}"
+    );
+    let vault = nask_core::vault::Vault::discover(&dir).unwrap();
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri("docs/note-two.md", &expected)
+            .map(str::to_string),
+        Some(target),
+        "the destination resolves to the post-repair path"
+    );
+    assert!(
+        graph.dangling_links("docs/note-two.md").is_empty(),
+        "no destination dangles from the landed document: {:?}",
+        graph.dangling_links("docs/note-two.md")
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn c9_a_rename_leaves_a_dead_forward_destination_byte_identical() {
+    // A destination that resolved to nothing before the move is left as
+    // written: no emission, no abort, no write at that link.
+    let dir = temp_dir("g2c-c9-cli");
+    init_ok(&dir);
+    let note = dir.join("docs/research/cat-src/note.md");
+    fs::create_dir_all(note.parent().unwrap()).unwrap();
+    fs::write(
+        &note,
+        travelling_doc_text("NASK-c9doc01", "Dead Link", "[Gone](../../gone.md)"),
+    )
+    .unwrap();
+    let before = fs::read_to_string(&note).unwrap();
+    let version = cli_doc_version(&dir, "docs/research/cat-src/note.md");
+    let rename = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "docs/research/cat-src/note.md",
+            "--new-stem",
+            "note-two",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rename.status.success(),
+        "rename: {}{}",
+        String::from_utf8_lossy(&rename.stdout),
+        String::from_utf8_lossy(&rename.stderr)
+    );
+    let after = fs::read_to_string(dir.join("docs/note-two.md")).unwrap();
+    assert_eq!(
+        after, before,
+        "a dead forward destination plans no write: the file is byte-identical"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

@@ -11720,3 +11720,414 @@ fn a_same_directory_rename_preserves_every_bare_forward_destination() {
         fs::remove_dir_all(&vault.root).ok();
     }
 }
+
+// ---------------------------------------------------------------------------
+// G2c: a move's re-anchored forward targets.
+//
+// The plan carries the moved body's re-anchored destinations as lock
+// addresses — a path, or an issue id — and the transaction revalidates them
+// under its holds. A target that moved, was deleted, or is no longer the
+// issue it was aborts the move before its first write; a target replaced at
+// its path is the same identity and the move lands. Every fixture travels: a
+// rename from `docs/research/cat-src/` to the docs root re-anchors its
+// destinations, where a rename inside `docs/` would preserve them.
+// ---------------------------------------------------------------------------
+
+/// Every file's vault-relative path and bytes, sorted, excluding the
+/// transaction's own lock scaffolding. A move creates empty lock files under
+/// `.nask/locks/`; they are not vault content, so the no-write assertion
+/// compares content alone.
+fn snapshot_tree(root: &std::path::Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<(String, Option<Vec<u8>>)>,
+    ) {
+        let mut entries: Vec<std::path::PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if rel == ".nask/locks" || rel.starts_with(".nask/locks/") {
+                continue;
+            }
+            if path.is_dir() {
+                out.push((rel, None));
+                walk(root, &path, out);
+            } else {
+                out.push((rel, Some(fs::read(&path).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// A plain doc at `docs/research/cat-src/<stem>.md` whose `## Related` list
+/// carries `link`: the body travels on a rename to the docs root, so its
+/// source-relative destinations are re-anchored.
+fn write_travelling_doc(vault: &Vault, stem: &str, id: &str, link: &str) -> std::path::PathBuf {
+    let title = format!("Travelling {stem}");
+    write_doc_at(
+        vault,
+        &format!("docs/research/cat-src/{stem}.md"),
+        id,
+        &title,
+        Some(link),
+    )
+}
+
+/// The parts of `ReanchorTargetChanged` the rows assert: the emitted
+/// destination, the target's vault-relative path, and the reason clause.
+fn expect_reanchor_target_changed(error: DocError) -> (String, String, &'static str) {
+    match error {
+        DocError::ReanchorTargetChanged {
+            uri,
+            target,
+            reason,
+            ..
+        } => (uri, target, reason),
+        other => panic!("expected ReanchorTargetChanged, got {other:?}"),
+    }
+}
+
+#[test]
+fn c2_a_forward_target_relocated_between_plan_and_write_aborts_the_rename() {
+    let vault = init_vault("g2c-c2");
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c002", "[Third](../../third.md)");
+    let third = write_doc_at(&vault, "docs/third.md", "NASK-g2c003", "Third", None);
+    let version = file_version(&note);
+    let relocated = vault.root.join("docs/elsewhere/third.md");
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::create_dir_all(relocated.parent().unwrap()).unwrap();
+            fs::rename(&third, &relocated).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("a relocated forward target must abort the rename");
+    let (uri, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target, "docs/third.md");
+    assert_eq!(reason, "it was moved or deleted");
+    assert_eq!(uri, "./third.md");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing: the tree matches the snapshot taken after the hook"
+    );
+    assert!(note.is_file(), "the abort keeps the source");
+    assert!(
+        !vault.docs_dir().join("note-two.md").exists(),
+        "the abort lands nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c3_a_forward_target_deleted_before_the_batch_aborts_the_move() {
+    let vault = init_vault("g2c-c3");
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c004", "[Third](../../third.md)");
+    let third = write_doc_at(&vault, "docs/third.md", "NASK-g2c005", "Third", None);
+    let version = file_version(&note);
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::remove_file(&third).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("a deleted forward target must abort the rename");
+    let (_, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target, "docs/third.md");
+    assert_eq!(reason, "it was moved or deleted");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c6_an_issue_forward_target_whose_id_changed_aborts_the_move() {
+    let vault = init_vault("g2c-c6");
+    let issue = nask_core::issue::create_issue(&vault, "Forward Issue", Some("body")).unwrap();
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).unwrap();
+    let issue_rel = graph_path(&vault, &issue_path);
+    let link =
+        nask_core::link_form::canonical_relative("docs/research/cat-src/note.md", &issue_rel);
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c006", &format!("[Issue]({link})"));
+    let version = file_version(&note);
+    let rewritten = fs::read_to_string(&issue_path)
+        .unwrap()
+        .replacen(&issue.id, "NASK-g2c999", 1);
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::write(&issue_path, &rewritten).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("an issue target whose id changed must abort the rename");
+    let (uri, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target, issue_rel);
+    assert_eq!(reason, "it is now a different issue");
+    assert_eq!(
+        uri,
+        nask_core::link_form::emit("docs/note-two.md", &issue_rel)
+    );
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c7_an_issue_forward_target_replaced_at_its_path_aborts_the_move() {
+    let vault = init_vault("g2c-c7");
+    let issue = nask_core::issue::create_issue(&vault, "Forward Issue", Some("body")).unwrap();
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).unwrap();
+    let issue_rel = graph_path(&vault, &issue_path);
+    let link =
+        nask_core::link_form::canonical_relative("docs/research/cat-src/note.md", &issue_rel);
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c007", &format!("[Issue]({link})"));
+    let version = file_version(&note);
+    let replacement = fs::read_to_string(&issue_path)
+        .unwrap()
+        .replacen(&issue.id, "NASK-g2c777", 1)
+        .replacen("Forward Issue", "Replacement Issue", 1);
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::write(&issue_path, &replacement).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("an issue target replaced at its path must abort the rename");
+    let (_, target, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target, issue_rel);
+    assert_eq!(reason, "it is now a different issue");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c8_a_path_forward_target_replaced_at_its_path_still_resolves() {
+    let vault = init_vault("g2c-c8");
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c008", "[Third](../../third.md)");
+    let third = write_doc_at(&vault, "docs/third.md", "NASK-g2c003", "Third", None);
+    let version = file_version(&note);
+    let landed = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            write_doc_at(&vault, "docs/third.md", "NASK-other9", "Occupant", None);
+        },
+    )
+    .expect("path identity is the contract: a replacement at the path is the same target");
+    assert_eq!(landed, vault.docs_dir().join("note-two.md"));
+    let text = fs::read_to_string(&landed).unwrap();
+    assert!(
+        text.contains("(./third.md)"),
+        "the destination is emitted from the new directory: {text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri("docs/note-two.md", "./third.md")
+            .map(str::to_string),
+        Some("docs/third.md".to_string()),
+        "the destination resolves to the occupant at the path"
+    );
+    assert!(
+        graph.dangling_links("docs/note-two.md").is_empty(),
+        "no destination dangles from the landed document: {:?}",
+        graph.dangling_links("docs/note-two.md")
+    );
+    assert!(third.is_file(), "the occupant stays at the path");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c9_a_forward_target_moved_before_the_scan_is_left_alone() {
+    let vault = init_vault("g2c-c9");
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c009", "[Gone](../../gone.md)");
+    let before = fs::read_to_string(&note).unwrap();
+    let landed = doc::doc_rename_checked(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &file_version(&note),
+    )
+    .expect("a destination that resolves to nothing never aborts");
+    let text = fs::read_to_string(&landed).unwrap();
+    assert!(
+        text.contains("[Gone](../../gone.md)"),
+        "the dead destination is left byte-identical at that link: {text}"
+    );
+    assert_eq!(
+        body_of(&text),
+        body_of(&before),
+        "a dead destination plans no write"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c10_a_category_move_revalidates_a_relocated_forward_target() {
+    let vault = init_vault("g2c-c10");
+    let target = write_doc_at(
+        &vault,
+        "docs/research/cat-src/third.md",
+        "NASK-g2c013",
+        "Third",
+        None,
+    );
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-g2c010",
+        "Note",
+        "cat-src",
+        Some("[Third](third.md)"),
+    );
+    let plan = doc::move_plan_for_test(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "docs/research/cat-dst/note.md",
+    )
+    .expect("the plan must build");
+    let version = file_version(&note);
+    let relocated = vault.root.join("docs/research/cat-src/elsewhere.md");
+    fs::rename(&target, &relocated).unwrap();
+    let before = snapshot_tree(&vault.root);
+    let error = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "cat-dst",
+        plan,
+    )
+    .expect_err("a relocated forward target must abort the category move");
+    let (_, target_rel, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target_rel, "docs/research/cat-src/third.md");
+    assert_eq!(reason, "it was moved or deleted");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before,
+        "the abort writes nothing"
+    );
+    assert!(note.is_file(), "the abort keeps the source");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c11_the_unchecked_category_arm_revalidates_the_same_target() {
+    let vault = init_vault("g2c-c11");
+    let target = write_doc_at(
+        &vault,
+        "docs/research/cat-src/third.md",
+        "NASK-g2c014",
+        "Third",
+        None,
+    );
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-g2c011",
+        "Note",
+        "cat-src",
+        Some("[Third](third.md)"),
+    );
+    let relocated = vault.root.join("docs/research/cat-src/elsewhere.md");
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::set_doc_category_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "cat-dst",
+        &|| {
+            fs::rename(&target, &relocated).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("the unchecked arm revalidates the same forward target");
+    let (_, target_rel, reason) = expect_reanchor_target_changed(error);
+    assert_eq!(target_rel, "docs/research/cat-src/third.md");
+    assert_eq!(reason, "it was moved or deleted");
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c12_an_unchanged_malformed_issue_target_does_not_abort_the_move() {
+    let vault = init_vault("g2c-c12");
+    fs::create_dir_all(vault.issues_dir().join("open")).unwrap();
+    let malformed = vault.issues_dir().join("open/NASK-g2c012.md");
+    fs::write(&malformed, "---\nid: NASK-g2c012\n---\n\n# Malformed\n").unwrap();
+    let issue_rel = "issues/open/NASK-g2c012.md";
+    let link = nask_core::link_form::canonical_relative("docs/research/cat-src/note.md", issue_rel);
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c015", &format!("[Issue]({link})"));
+    let landed = doc::doc_rename_checked(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &file_version(&note),
+    )
+    .expect("an unchanged issue target whose id reads equal must not abort the move");
+    let text = fs::read_to_string(&landed).unwrap();
+    let expected = nask_core::link_form::emit("docs/note-two.md", issue_rel);
+    assert!(
+        text.contains(&expected),
+        "the destination is the emitted form ({expected}): {text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri("docs/note-two.md", &expected)
+            .map(str::to_string),
+        Some(issue_rel.to_string()),
+        "the destination resolves to the issue node"
+    );
+    assert!(
+        graph.dangling_links("docs/note-two.md").is_empty(),
+        "no destination dangles from the landed document: {:?}",
+        graph.dangling_links("docs/note-two.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
