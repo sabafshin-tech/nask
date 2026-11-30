@@ -2350,6 +2350,26 @@ pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
     read_doc_file(path)
 }
 
+/// Read a move's source under its held keys, mapping a vanished file to
+/// the doc family's typed not-found.
+///
+/// The re-read runs after the transaction's key pass, so the source can
+/// lose the race to a concurrent move between the caller's first read and
+/// this one. The plain parse read would report that state as an I/O detail
+/// ("parse error: io error: …"); the typed not-found names the document
+/// and puts the failure in the class every other missing-doc path uses.
+fn read_move_source(path: &Path) -> Result<Doc, DocError> {
+    match read_doc_at(path) {
+        Ok(doc) => Ok(doc),
+        Err(DocError::Parse(ParseError::Io(error)))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Err(DocError::NotFound(path.display().to_string()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// [`read_doc`] answered from the command's register snapshot: the same
 /// resolution and read, with the register question answered from the
 /// snapshot rather than a fresh `nask.yaml` read. A move resolves its
@@ -5077,6 +5097,13 @@ pub struct CategoryChange {
     /// one command reads `nask.yaml` exactly once — never once per node,
     /// and never a second time at report assembly.
     pub register: crate::target::RegisterSnapshot,
+    /// The forward destinations the move wrote whose targets could not be
+    /// re-confirmed after the commit: `<vault-relative target>: <reason>`
+    /// entries. The pre-commit revalidation runs under the holds; this is
+    /// its post-commit twin, so a relocation by an unkeyed writer in the
+    /// window is reported rather than claimed clean. Empty when every
+    /// target held or the plan carried none.
+    pub stale_forward_targets: Vec<String>,
 }
 
 /// Read the frontmatter `category` of a research-note doc.
@@ -5259,6 +5286,7 @@ fn set_doc_category_with(
                 skipped: Vec::new(),
                 managed_write: false,
                 register,
+                stale_forward_targets: Vec::new(),
             });
         }
         drop(dir_lock);
@@ -5272,6 +5300,7 @@ fn set_doc_category_with(
             skipped: Vec::new(),
             managed_write: false,
             register,
+            stale_forward_targets: Vec::new(),
         });
     }
     if target.exists() {
@@ -5303,7 +5332,7 @@ fn set_doc_category_with(
     // Re-read the source under its held key so the move binds to the
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
-    let doc = read_doc_at(&doc.path)?;
+    let doc = read_move_source(&doc.path)?;
     // Pre-flight against the re-read: the frontmatter render can be
     // refused (a lossy frontmatter), and a refusal must leave the vault
     // untouched — no inbound rewrite, no move. The text this arm writes is
@@ -5391,6 +5420,10 @@ fn set_doc_category_with(
         .map_err(|cause| {
             partial_move_error(vault, &doc.path, &target, inbound, completed.clone(), cause)
         })?;
+    // The move committed: repeat the forward-target reconciliation so an
+    // unkeyed writer's relocation in the window is reported, never claimed
+    // clean.
+    let stale_forward_targets = stale_forward_targets_after_commit(&new_rel, &plan.forward_targets);
     Ok(CategoryChange {
         from: doc.path,
         to: target,
@@ -5400,6 +5433,7 @@ fn set_doc_category_with(
         skipped,
         managed_write,
         register,
+        stale_forward_targets,
     })
 }
 
@@ -5580,6 +5614,7 @@ fn set_doc_category_checked_inner(
                 skipped: Vec::new(),
                 managed_write: false,
                 register,
+                stale_forward_targets: Vec::new(),
             });
         }
         drop(dir_lock);
@@ -5598,6 +5633,7 @@ fn set_doc_category_checked_inner(
             skipped: Vec::new(),
             managed_write: false,
             register,
+            stale_forward_targets: Vec::new(),
         });
     }
     if target.exists() {
@@ -5630,7 +5666,7 @@ fn set_doc_category_checked_inner(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
-    let doc = read_doc_at(&doc.path)?;
+    let doc = read_move_source(&doc.path)?;
     validate_version(&doc, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
@@ -5664,6 +5700,10 @@ fn set_doc_category_checked_inner(
         planned,
         after_move,
     )?;
+    // The move committed: repeat the forward-target reconciliation so an
+    // unkeyed writer's relocation in the window is reported, never claimed
+    // clean.
+    let stale_forward_targets = stale_forward_targets_after_commit(&new_rel, &plan.forward_targets);
     Ok(CategoryChange {
         from: doc.path,
         to: target,
@@ -5673,6 +5713,7 @@ fn set_doc_category_checked_inner(
         skipped,
         managed_write,
         register,
+        stale_forward_targets,
     })
 }
 
@@ -5923,6 +5964,13 @@ pub struct DocRenameOutcome {
     /// one command reads `nask.yaml` exactly once — never once per node,
     /// and never a second time at report assembly.
     pub register: crate::target::RegisterSnapshot,
+    /// The forward destinations the move wrote whose targets could not be
+    /// re-confirmed after the commit: `<vault-relative target>: <reason>`
+    /// entries. The pre-commit revalidation runs under the holds; this is
+    /// its post-commit twin, so a relocation by an unkeyed writer in the
+    /// window is reported rather than claimed clean. Empty when every
+    /// target held or the plan carried none.
+    pub stale_forward_targets: Vec<String>,
 }
 
 /// [`doc_rename_checked`] plus the plan's covered set, for a caller that
@@ -6085,6 +6133,7 @@ fn doc_rename_checked_inner(
             skipped: Vec::new(),
             managed_write: false,
             register,
+            stale_forward_targets: Vec::new(),
         });
     }
     // Exists check (loud, exact-path): a different file at the target
@@ -6117,7 +6166,7 @@ fn doc_rename_checked_inner(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
-    let current = read_doc_at(&current.path)?;
+    let current = read_move_source(&current.path)?;
     validate_version(&current, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
@@ -6211,6 +6260,10 @@ fn doc_rename_checked_inner(
     })?;
 
     let version = after.version();
+    // The move committed: repeat the forward-target reconciliation so an
+    // unkeyed writer's relocation in the window is reported, never claimed
+    // clean.
+    let stale_forward_targets = stale_forward_targets_after_commit(&new_rel, &plan.forward_targets);
     Ok(DocRenameOutcome {
         path: new_path,
         version,
@@ -6218,6 +6271,7 @@ fn doc_rename_checked_inner(
         skipped,
         managed_write,
         register,
+        stale_forward_targets,
     })
 }
 
@@ -7355,6 +7409,28 @@ fn revalidate_forward_targets(moved: &str, forward: &[ForwardTarget]) -> Result<
         });
     }
     Ok(())
+}
+
+/// Repeat the forward-target revalidation after the move committed: the
+/// pre-commit check runs under the holds, and an unkeyed writer can
+/// relocate a target in the window between that check and the first write.
+/// This twin runs after the landing, so a target that left is reported
+/// rather than silently claimed clean.
+///
+/// It never aborts — the move has committed — and each entry names the
+/// target and the reason in the report's own terms. Bounded by the plan's
+/// forward-target count: every entry re-reads only a file the plan already
+/// names, and the files the plan rewrote are not touched.
+fn stale_forward_targets_after_commit(moved: &str, forward: &[ForwardTarget]) -> Vec<String> {
+    let mut stale = Vec::new();
+    for target in forward {
+        if let Err(DocError::ReanchorTargetChanged { target, reason, .. }) =
+            revalidate_forward_targets(moved, std::slice::from_ref(target))
+        {
+            stale.push(format!("{target}: {reason}"));
+        }
+    }
+    stale
 }
 
 /// Preflight, then commit through the lock-held writers — the body both
@@ -10801,6 +10877,7 @@ mod protected_account_tests {
                     skipped: &change.skipped,
                     managed_write: change.managed_write,
                     register: Some(&change.register),
+                    stale_forward_targets: &[],
                 },
                 &pre_text,
             );
@@ -10854,6 +10931,7 @@ mod protected_account_tests {
                     skipped: &outcome.skipped,
                     managed_write: outcome.managed_write,
                     register: Some(&outcome.register),
+                    stale_forward_targets: &[],
                 },
                 &pre_text,
             );
@@ -10923,6 +11001,7 @@ mod protected_account_tests {
                 skipped: &change.skipped,
                 managed_write: change.managed_write,
                 register: Some(&change.register),
+                stale_forward_targets: &[],
             },
             &pre_text,
         );
@@ -10989,6 +11068,7 @@ mod protected_account_tests {
                 skipped: &change.skipped,
                 managed_write: change.managed_write,
                 register: None,
+                stale_forward_targets: &[],
             },
             &pre_text,
         );
@@ -11244,5 +11324,292 @@ mod create_message_tests {
                 "{input:?} must print one running line: {message:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod move_source_race_tests {
+    //! A move's post-lock source re-read answers the doc family's typed
+    //! not-found when the source lost the race to a concurrent move, never
+    //! the raw parse/io error a plain `Document::parse_file` produces.
+    //!
+    //! The control holds the source's file key, so the transaction cannot
+    //! complete: it parks on the key, the source is removed, and the key is
+    //! released. The wait before the removal is a bounded park observation,
+    //! not the assertion — a move still in its pre-lock phase would fail on
+    //! the pre-lock read with a different class and red this row, so the
+    //! row cannot pass for the wrong reason.
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::control_fixtures::controls_vault;
+    use super::{DocError, read_doc, set_doc_category_checked};
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn c16_a_category_move_that_loses_the_source_race_reports_the_typed_not_found()
+    -> Result<(), Box<dyn Error>> {
+        let (vault, _plain, research) = controls_vault("source-race")?;
+        let token = read_doc(&vault, &research.display().to_string())?.version();
+        let linker = vault.docs_dir().join("research-linker.md");
+        let linker_before = fs::read(&linker)?;
+        let destination = vault.docs_dir().join("research/cat-tgt/research-doc.md");
+        let hold = crate::edit_batch::lock_target_path(&vault, &research)?;
+        let root = vault.root.clone();
+        let source = research.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("the fixture vault must discover");
+            let result =
+                set_doc_category_checked(&vault, &source.display().to_string(), &token, "cat-tgt")
+                    .map(|_| ());
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(Duration::from_secs(1)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(result) => {
+                return Err(format!(
+                    "the move must park on the held source key, reported {result:?}"
+                )
+                .into());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the move panicked before reporting".into());
+            }
+        }
+        fs::remove_file(&research)?;
+        drop(hold);
+        let reported = receiver
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|error| format!("the move must report after the hold is released: {error}"))?;
+        handle.join().map_err(|_| "the move thread panicked")?;
+        match reported {
+            Ok(()) => return Err("a vanished source must abort the move".into()),
+            Err(error) => {
+                let DocError::NotFound(named) = &error else {
+                    return Err(format!("expected DocError::NotFound, got {error:?}").into());
+                };
+                assert!(
+                    named.ends_with("research-doc.md"),
+                    "the typed error names the vanished source: {named}"
+                );
+            }
+        }
+        assert!(!destination.exists(), "the abort writes no destination");
+        assert_eq!(
+            fs::read(&linker)?,
+            linker_before,
+            "the abort writes no inbound file"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod forward_target_report_tests {
+    //! A move's own report must not read clean when a forward destination
+    //! it wrote no longer resolves. The pre-commit revalidation runs under
+    //! the holds; an unkeyed writer can relocate a target after it, so the
+    //! transaction repeats the check after the commit and the report names
+    //! the target, the reason, and the moved document.
+    //!
+    //! The rows reproduce the window's *state* deterministically through
+    //! the arms' `after_move` hooks (they fire after the landing and before
+    //! the confirmation read). They do not reproduce a concurrent
+    //! process — the window itself is the design's named residual — and the
+    //! assertions read only the outcome and the report.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::control_fixtures::{plain_doc_text, research_note_with_link};
+    use super::{doc_rename_checked_inner, read_doc, set_doc_category_checked_inner};
+    use crate::graph::{
+        RenameCoverage, move_verification_notice, rename_report, rename_verification_notice,
+    };
+    use crate::vault::Vault;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A travelling note at `docs/research/cat-src/note.md` that links
+    /// `docs/third.md` one way.
+    fn rename_fixture(leaf: &str) -> (Vault, PathBuf, PathBuf) {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-g2c-report-rename-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK").unwrap();
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        let third = vault.docs_dir().join("third.md");
+        fs::write(&third, plain_doc_text("NASK-rp0003", "Third", None)).unwrap();
+        let note = vault.docs_dir().join("research/cat-src/note.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(
+            &note,
+            plain_doc_text(
+                "NASK-rp0001",
+                "Report Rename",
+                Some("[Third](../../third.md)"),
+            ),
+        )
+        .unwrap();
+        (vault, note, third)
+    }
+
+    /// A travelling research note at `docs/research/cat-src/note.md` that
+    /// links its same-directory neighbour `third.md`.
+    fn category_fixture(leaf: &str) -> (Vault, PathBuf, PathBuf) {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-g2c-report-category-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK").unwrap();
+        let dir = vault.docs_dir().join("research/cat-src");
+        fs::create_dir_all(&dir).unwrap();
+        let third = dir.join("third.md");
+        fs::write(&third, plain_doc_text("NASK-rp0013", "Third", None)).unwrap();
+        let note = dir.join("note.md");
+        fs::write(
+            &note,
+            research_note_with_link("NASK-rp0011", "Report Note", "cat-src", "[Third](third.md)"),
+        )
+        .unwrap();
+        (vault, note, third)
+    }
+
+    #[test]
+    fn c17_a_relocated_forward_target_after_the_commit_is_reported_unresolved() {
+        let (vault, note, third) = rename_fixture("rename");
+        let pre_text = fs::read_to_string(&note).unwrap();
+        let version = read_doc(&vault, &note.display().to_string())
+            .unwrap()
+            .version();
+        let relocated = vault.docs_dir().join("elsewhere/third.md");
+        let outcome = doc_rename_checked_inner(
+            &vault,
+            &note.display().to_string(),
+            "note-two",
+            &version,
+            &|| {},
+            &|_| {
+                fs::create_dir_all(relocated.parent().unwrap()).unwrap();
+                fs::rename(&third, &relocated).unwrap();
+            },
+        )
+        .expect("the move commits: the reconciliation window is behind it");
+        let report = rename_report(
+            &vault,
+            &note,
+            &outcome.path,
+            RenameCoverage {
+                rewritten: &outcome.rewritten,
+                skipped: &outcome.skipped,
+                managed_write: outcome.managed_write,
+                register: Some(&outcome.register),
+                stale_forward_targets: &outcome.stale_forward_targets,
+            },
+            &pre_text,
+        );
+        assert!(
+            !report.all_resolved,
+            "a destination that no longer resolves must fail the report: {report:?}"
+        );
+        assert_eq!(
+            report.unresolved,
+            vec!["docs/note-two.md".to_string()],
+            "the moved document is named at its destination"
+        );
+        assert_eq!(
+            report.stale_forward_targets,
+            vec!["docs/third.md: it was moved or deleted".to_string()],
+            "the report names the target and the reason"
+        );
+        let notice = rename_verification_notice(&outcome.path, &report)
+            .expect("an unresolved report carries a notice");
+        assert!(
+            notice.contains("docs/third.md"),
+            "the notice names the target: {notice}"
+        );
+        assert!(
+            notice.contains("it was moved or deleted"),
+            "the notice names the reason: {notice}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+    }
+
+    #[test]
+    fn c18_the_category_arm_reports_a_relocated_forward_target_after_the_commit() {
+        let (vault, note, third) = category_fixture("category");
+        let pre_text = fs::read_to_string(&note).unwrap();
+        let version = read_doc(&vault, &note.display().to_string())
+            .unwrap()
+            .version();
+        let relocated = vault.root.join("docs/research/cat-src/third-moved.md");
+        let change = set_doc_category_checked_inner(
+            &vault,
+            &note.display().to_string(),
+            &version,
+            "cat-dst",
+            None,
+            &|phase, _| {
+                if matches!(phase, super::MovePhase::Moved) {
+                    fs::rename(&third, &relocated).unwrap();
+                }
+            },
+        )
+        .expect("the move commits: the reconciliation window is behind it");
+        let report = rename_report(
+            &vault,
+            &change.from,
+            &change.to,
+            RenameCoverage {
+                rewritten: &change.rewritten,
+                skipped: &change.skipped,
+                managed_write: change.managed_write,
+                register: Some(&change.register),
+                stale_forward_targets: &change.stale_forward_targets,
+            },
+            &pre_text,
+        );
+        assert!(
+            !report.all_resolved,
+            "a destination that no longer resolves must fail the report: {report:?}"
+        );
+        assert_eq!(
+            report.unresolved,
+            vec!["docs/research/cat-dst/note.md".to_string()],
+            "the moved document is named at its destination"
+        );
+        assert_eq!(
+            report.stale_forward_targets,
+            vec!["docs/research/cat-src/third.md: it was moved or deleted".to_string()],
+            "the report names the target and the reason"
+        );
+        let notice = move_verification_notice(&change.to, &report)
+            .expect("an unresolved report carries a notice");
+        assert!(
+            notice.contains("docs/research/cat-src/third.md"),
+            "the notice names the target: {notice}"
+        );
+        assert!(
+            notice.contains("it was moved or deleted"),
+            "the notice names the reason: {notice}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
     }
 }

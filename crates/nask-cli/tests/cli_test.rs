@@ -30975,3 +30975,51 @@ fn c9_a_rename_leaves_a_dead_forward_destination_byte_identical() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn c16b_a_category_move_on_a_missing_source_answers_the_typed_not_found() {
+    // The CLI pin for the not-found class the post-lock race now answers:
+    // a missing source resolves to the doc family's typed not-found, the
+    // command keeps its error exit code (2), and nothing is written. The
+    // race itself — the source vanishing after resolution — is pinned
+    // deterministically by the core lock row; no CLI seam can hold the
+    // source key, so this row pins the mapping, not the window.
+    let dir = temp_dir("g2c-c16b");
+    init_ok(&dir);
+    let before = tree_snapshot(&dir);
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "category",
+            "set",
+            "docs/missing.md",
+            "cat-x",
+            "--expect-version",
+            "sha256:absent",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a not-found keeps the CLI's error exit: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not found: docs/missing.md"),
+        "the typed not-found names the source: {stderr}"
+    );
+    assert!(
+        !stderr.contains("parse error") && !stderr.contains("io error"),
+        "no raw parse/io detail reaches the user: {stderr}"
+    );
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "a missing source writes nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

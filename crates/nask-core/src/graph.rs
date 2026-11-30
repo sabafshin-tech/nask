@@ -1871,6 +1871,20 @@ pub struct RenameReport {
     /// states exactly those two facts — never that a protected reference
     /// was repaired.
     pub all_resolved: bool,
+    /// The forward destinations the move wrote whose targets could not be
+    /// re-confirmed after the commit: `<vault-relative target>: <reason>`
+    /// entries, sorted by the plan's target order. The pre-commit
+    /// revalidation runs under the holds; this is its post-commit twin, so
+    /// a target an unkeyed writer relocated in the window is reported
+    /// rather than claimed clean.
+    ///
+    /// A non-empty list means the moved document, at its destination,
+    /// carries a destination that no longer resolves: the document is
+    /// named in [`unresolved`](Self::unresolved) and `all_resolved` is
+    /// false. Empty on every move whose targets held, and on a caller
+    /// reporting a move whose transaction carried none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_forward_targets: Vec<String>,
     /// Whether a managed writer ran for at least one file the move
     /// rewrote — a nask doc or a live issue, whose auto-managed frontmatter
     /// fields and History that writer owns.
@@ -1932,6 +1946,12 @@ pub struct RenameCoverage<'a> {
     /// command reads the register exactly once. `None` — a caller reporting
     /// on a move it did not run — makes the account load its own.
     pub register: Option<&'a crate::target::RegisterSnapshot>,
+    /// The forward destinations the move could not re-confirm after the
+    /// commit: `<vault-relative target>: <reason>` entries, from the
+    /// transaction's post-commit reconciliation. A non-empty list makes the
+    /// report unresolved and names the moved document at its destination —
+    /// it is the file whose destination no longer resolves.
+    pub stale_forward_targets: &'a [String],
 }
 
 impl<'a> RenameCoverage<'a> {
@@ -1944,6 +1964,7 @@ impl<'a> RenameCoverage<'a> {
             skipped: &[],
             managed_write: false,
             register: None,
+            stale_forward_targets: &[],
         }
     }
 }
@@ -2141,6 +2162,15 @@ pub fn rename_report(
             unresolved.push(path);
         }
     }
+    // The transaction's post-commit reconciliation: a forward destination
+    // whose target an unkeyed writer relocated after the pre-commit check
+    // leaves the moved document carrying a destination that no longer
+    // resolves. The moved document is named at its destination — that is
+    // the file the caller reads and re-plans — and the target and reason
+    // travel in their own field so the notice can name them.
+    if !coverage.stale_forward_targets.is_empty() && !unresolved.contains(&to_rel) {
+        unresolved.push(to_rel);
+    }
     unresolved.sort();
     let files_unresolved = unresolved.len();
     // The invariant: a report that could not finish its own verification
@@ -2156,6 +2186,7 @@ pub fn rename_report(
         files_unresolved,
         unresolved,
         all_resolved,
+        stale_forward_targets: coverage.stale_forward_targets.to_vec(),
         protected_touched: coverage.managed_write,
         history_appended,
         verification_incomplete: incomplete,
@@ -2168,8 +2199,11 @@ pub fn rename_report(
 /// A failure here is a contract violation, not a partly-applied rename:
 /// the plan's coverage and destination checks ran before the move
 /// committed. The notice therefore never claims the rename failed. It has
-/// three shapes, and each says only what the report observed:
+/// four shapes, and each says only what the report observed:
 ///
+/// - a forward destination that no longer resolves: the document's new
+///   path plus the target and the reason, with the re-read-and-retry
+///   guidance;
 /// - stale files present: the document's new path plus the files that were
 ///   observed still carrying a reference the move could not rewrite — the
 ///   list may name the moved document itself, at its destination;
@@ -2195,7 +2229,7 @@ pub fn move_verification_notice(to: &Path, report: &RenameReport) -> Option<Stri
 
 /// The notice for a report that did not come back clean, or `None` when
 /// every planned inbound file was verified and resolves. `verb` names the
-/// move the caller ran. See [`rename_verification_notice`] for the three
+/// move the caller ran. See [`rename_verification_notice`] for the four
 /// shapes.
 fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<String> {
     if report.all_resolved {
@@ -2209,6 +2243,13 @@ fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<S
             to.display()
         )
     };
+    if !report.stale_forward_targets.is_empty() {
+        return Some(format!(
+            "{outcome}; these forward destinations no longer resolve: {} — re-read the document \
+             and retry",
+            report.stale_forward_targets.join(", ")
+        ));
+    }
     if !report.unresolved.is_empty() {
         return Some(format!(
             "{outcome}; these files still carry a reference the move could not rewrite: {}",

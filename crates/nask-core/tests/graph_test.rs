@@ -3405,6 +3405,7 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
             skipped: &[],
             managed_write: true,
             register: None,
+            stale_forward_targets: &[],
         },
         &anchor.doc.to_markdown(),
     );
@@ -3652,6 +3653,7 @@ fn a_degraded_report_names_no_unresolved_files() {
             skipped: &[],
             managed_write: false,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -3862,6 +3864,7 @@ fn rename_report_flags_a_self_referencing_documents_body_revision() {
             skipped: &[],
             managed_write: true,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -3941,6 +3944,7 @@ fn rename_report_reports_no_history_entry_when_the_type_manages_none() {
             skipped: &[],
             managed_write: true,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -4004,6 +4008,7 @@ fn rename_report_counts_inbound_files_not_references() {
             skipped: &[],
             managed_write: true,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -4062,6 +4067,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
             skipped: &skipped,
             managed_write: false,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );

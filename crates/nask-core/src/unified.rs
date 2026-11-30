@@ -3565,6 +3565,7 @@ fn edit_elements_pipeline(
                     skipped: &change.skipped,
                     managed_write: change.managed_write,
                     register: Some(&change.register),
+                    stale_forward_targets: &change.stale_forward_targets,
                 },
                 &text,
             ));

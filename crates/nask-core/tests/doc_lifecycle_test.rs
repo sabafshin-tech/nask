@@ -4163,6 +4163,7 @@ fn span_target_report(vault: &Vault) -> nask_core::graph::RenameReport {
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     )
@@ -4767,6 +4768,7 @@ fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -4845,6 +4847,7 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );
@@ -10841,6 +10844,7 @@ fn a_moved_body_reanchors_a_link_to_a_registered_root_file() {
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: None,
+            stale_forward_targets: &[],
         },
         &pre_text,
     );

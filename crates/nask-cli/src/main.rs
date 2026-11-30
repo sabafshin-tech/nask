@@ -2963,6 +2963,7 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: Some(&outcome.register),
+            stale_forward_targets: &outcome.stale_forward_targets,
         },
         &pre_text,
     );

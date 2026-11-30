@@ -637,6 +637,7 @@ impl NaskServer {
                 skipped: &outcome.skipped,
                 managed_write: outcome.managed_write,
                 register: Some(&outcome.register),
+                stale_forward_targets: &outcome.stale_forward_targets,
             },
             &pre_text,
         );
