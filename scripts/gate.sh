@@ -9,7 +9,6 @@
 set -u
 
 STEPS="fmt clippy test doc audit deny"
-DEFAULT_JOBS=5
 KEEP_RUNS=20
 
 usage() {
@@ -25,16 +24,17 @@ definition; this script runs it.
 
 Steps (always run in this order):
   fmt      cargo fmt --all -- --check
-  clippy   cargo clippy --workspace --all-targets -j N -- -D warnings
-  test     cargo test --workspace -j N
-  doc      RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -j N
+  clippy   cargo clippy --workspace --all-targets [-j N] -- -D warnings
+  test     cargo test --workspace [-j N]
+  doc      RUSTDOCFLAGS="-D warnings" cargo doc --no-deps [-j N]
   audit    cargo audit
   deny     cargo deny check
 
 Options:
   STEP...        run only the named steps (default: all six)
   --skip LIST    leave out steps; comma-separated, repeatable
-  -j, --jobs N   jobs for the cargo steps that take -j (default $DEFAULT_JOBS)
+  -j, --jobs N   jobs for the cargo steps that take -j (default: unset;
+                 cargo chooses from the machine it runs on)
   --latest       print the newest recorded summary; runs nothing
   -h, --help     print this help
 
@@ -100,7 +100,8 @@ is_step() {
 
 # --- arguments ---------------------------------------------------------------
 
-jobs=$DEFAULT_JOBS
+jobs=
+jobs_set=0
 mode=run
 wanted=" "
 skipped=" "
@@ -118,15 +119,18 @@ while [ $# -gt 0 ]; do
     -j | --jobs)
       [ $# -ge 2 ] || die_usage "$1 needs a value"
       jobs=$2
+      jobs_set=1
       extras=1
       shift
       ;;
     --jobs=*)
       jobs=${1#--jobs=}
+      jobs_set=1
       extras=1
       ;;
     -j?*)
       jobs=${1#-j}
+      jobs_set=1
       extras=1
       ;;
     --skip)
@@ -155,11 +159,13 @@ if [ "$mode" = latest ] && [ "$extras" -ne 0 ]; then
   die_usage "--latest takes no other arguments"
 fi
 
-case $jobs in
-  '' | *[!0-9]* | 0*)
-    die_usage "--jobs needs a positive integer, got \"$jobs\""
-    ;;
-esac
+if [ "$jobs_set" -eq 1 ]; then
+  case $jobs in
+    '' | *[!0-9]* | 0*)
+      die_usage "--jobs needs a positive integer, got \"$jobs\""
+      ;;
+  esac
+fi
 
 for name in $wanted $skipped; do
   is_step "$name" || die_usage "unknown step \"$name\" (steps: $STEPS)"
@@ -566,7 +572,7 @@ emit_environment() {
   while IFS= read -r line; do
     [ -n "$line" ] && emit "TOOL $line"
   done <<<"$TOOL_LINES"
-  emit "PLAN jobs=$jobs steps=${SELECTED// /,}"
+  emit "PLAN jobs=${jobs:-auto} steps=${SELECTED// /,}"
 }
 
 # --- steps ---------------------------------------------------------------------
@@ -599,11 +605,15 @@ sweep_scratch() {
 STEP_ARGV=()
 
 step_argv() {
+  local jobs_arg=()
+  if [ -n "$jobs" ]; then
+    jobs_arg=(-j "$jobs")
+  fi
   case $1 in
     fmt) STEP_ARGV=(cargo fmt --all -- --check) ;;
-    clippy) STEP_ARGV=(cargo clippy --workspace --all-targets -j "$jobs" -- -D warnings) ;;
-    test) STEP_ARGV=(cargo test --workspace -j "$jobs") ;;
-    doc) STEP_ARGV=(env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -j "$jobs") ;;
+    clippy) STEP_ARGV=(cargo clippy --workspace --all-targets "${jobs_arg[@]}" -- -D warnings) ;;
+    test) STEP_ARGV=(cargo test --workspace "${jobs_arg[@]}") ;;
+    doc) STEP_ARGV=(env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps "${jobs_arg[@]}") ;;
     audit) STEP_ARGV=(cargo audit) ;;
     deny) STEP_ARGV=(cargo deny check) ;;
   esac
@@ -640,7 +650,7 @@ run_step() {
   fi
   if [ "$result" = fail ]; then
     if [ "$rc" -eq 137 ] || tail -c +"$((off + 1))" "$LOG" | grep -q -e 'ld terminated with signal 9' -e 'signal: 9, SIGKILL'; then
-      extra="${extra:+$extra }hint=\"a linker or compiler was killed, likely out of memory; retry with fewer jobs, for example -j 4\""
+      extra="${extra:+$extra }hint=\"a linker or compiler was killed, likely out of memory; retry with an explicit cap, for example -j 4\""
     fi
   fi
   row "$name" "$result" "$secs" "$rc" "$extra"

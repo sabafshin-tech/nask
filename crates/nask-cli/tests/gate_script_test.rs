@@ -445,6 +445,18 @@ fn documented_commands(jobs: u32) -> Vec<String> {
     ]
 }
 
+/// The same commands when no `-j` is given: cargo chooses from the machine.
+fn documented_commands_auto() -> Vec<String> {
+    vec![
+        "cargo fmt --all -- --check".to_owned(),
+        "cargo clippy --workspace --all-targets -- -D warnings".to_owned(),
+        "cargo test --workspace".to_owned(),
+        "cargo doc --no-deps [RUSTDOCFLAGS=-D warnings]".to_owned(),
+        "cargo audit".to_owned(),
+        "cargo deny check".to_owned(),
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Interface: entry point, commands, jobs, step selection, usage, help
 // ---------------------------------------------------------------------------
@@ -482,7 +494,7 @@ fn all_steps_run_the_documented_commands_in_order_and_exit_zero() {
     let sandbox = Sandbox::new("all-pass");
     let run = sandbox.run(&[]);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(sandbox.step_calls(), documented_commands(5));
+    assert_eq!(sandbox.step_calls(), documented_commands_auto());
     let done = done_line(&run.out);
     assert!(done.starts_with("DONE fails=0 "), "{done}");
     assert_eq!(field(done, "verdict"), "PASS");
@@ -550,6 +562,24 @@ fn the_jobs_option_sets_the_parallelism_of_the_cargo_steps_that_take_it() {
 }
 
 #[test]
+fn the_default_gate_omits_the_jobs_flag_so_cargo_chooses() {
+    let sandbox = Sandbox::new("jobs-auto");
+    let run = sandbox.run(&[]);
+    assert_eq!(run.code, 0, "{}", run.report());
+    assert_eq!(sandbox.step_calls(), documented_commands_auto());
+    assert_eq!(field(line_starting(&run.out, "PLAN "), "jobs"), "auto");
+}
+
+#[test]
+fn an_explicit_jobs_five_is_passed_to_the_cargo_steps() {
+    let sandbox = Sandbox::new("jobs-five");
+    let run = sandbox.run(&["-j", "5"]);
+    assert_eq!(run.code, 0, "{}", run.report());
+    assert_eq!(sandbox.step_calls(), documented_commands(5));
+    assert_eq!(field(line_starting(&run.out, "PLAN "), "jobs"), "5");
+}
+
+#[test]
 fn a_bad_jobs_value_is_a_usage_error() {
     let sandbox = Sandbox::new("bad-jobs");
     let variants: [&[&str]; 5] = [
@@ -571,7 +601,7 @@ fn named_steps_run_alone_in_canonical_order_and_the_rest_are_skipped() {
     let sandbox = Sandbox::new("subset");
     let run = sandbox.run(&["clippy", "fmt"]);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(sandbox.step_calls(), documented_commands(5)[..2]);
+    assert_eq!(sandbox.step_calls(), documented_commands_auto()[..2]);
     for step in ["test", "doc", "audit", "deny"] {
         assert_eq!(field(step_row(&run.out, step), "result"), "skipped");
     }
@@ -587,7 +617,7 @@ fn skip_removes_steps_from_the_default_selection() {
     let sandbox = Sandbox::new("skip");
     let run = sandbox.run(&["--skip", "test", "--skip=doc,audit"]);
     assert_eq!(run.code, 0, "{}", run.report());
-    let expected = documented_commands(5);
+    let expected = documented_commands_auto();
     let wanted = [
         expected[0].as_str(),
         expected[1].as_str(),
@@ -758,7 +788,7 @@ fn the_pinned_toolchain_is_used_when_cargo_is_not_on_path() {
     let bin = install_toolchain(&rustup_home);
     let run = run_with_rustup_home(&sandbox, &[], &rustup_home);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(step_calls_in(&bin), documented_commands(5));
+    assert_eq!(step_calls_in(&bin), documented_commands_auto());
     let toolchain = line_starting(&run.out, "TOOLCHAIN ");
     assert_eq!(field(toolchain, "source"), bin.display().to_string());
 }
@@ -770,7 +800,7 @@ fn the_pinned_toolchain_is_searched_under_home_when_rustup_home_is_unset() {
     let bin = install_toolchain(&sandbox.home.join(".rustup"));
     let run = sandbox.run(&[]);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(step_calls_in(&bin), documented_commands(5));
+    assert_eq!(step_calls_in(&bin), documented_commands_auto());
 }
 
 #[test]
@@ -780,7 +810,7 @@ fn a_complete_toolchain_on_path_wins_over_the_pinned_fallback() {
     let bin = install_toolchain(&rustup_home);
     let run = run_with_rustup_home(&sandbox, &[], &rustup_home);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(sandbox.step_calls(), documented_commands(5));
+    assert_eq!(sandbox.step_calls(), documented_commands_auto());
     assert!(read_calls(&bin).is_empty(), "the fallback must stay unused");
     assert_eq!(
         field(line_starting(&run.out, "TOOLCHAIN "), "source"),
@@ -796,7 +826,7 @@ fn an_incomplete_toolchain_on_path_falls_back_to_the_pinned_one_as_a_whole() {
     let bin = install_toolchain(&rustup_home);
     let run = run_with_rustup_home(&sandbox, &[], &rustup_home);
     assert_eq!(run.code, 0, "{}", run.report());
-    assert_eq!(step_calls_in(&bin), documented_commands(5));
+    assert_eq!(step_calls_in(&bin), documented_commands_auto());
     assert!(
         sandbox.step_calls().is_empty(),
         "no step may run on the incomplete PATH toolchain"
@@ -840,7 +870,7 @@ fn a_failing_step_exits_one_and_is_marked_while_the_other_steps_still_run() {
     assert_eq!(run.code, 1, "{}", run.report());
     assert_eq!(
         sandbox.step_calls(),
-        documented_commands(5),
+        documented_commands_auto(),
         "every step runs even after a failure"
     );
     let clippy = step_row(&run.out, "clippy");
