@@ -117,8 +117,7 @@ fn first_text(result: &rmcp::model::CallToolResult) -> String {
         .content
         .first()
         .and_then(ContentBlock::as_text)
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
+        .map_or_default(|text| text.text.clone())
 }
 
 /// One tool call asserting success and returning the structured
@@ -580,15 +579,12 @@ async fn gate4_read_edit_edit_token_coherence() -> anyhow::Result<()> {
     );
     let spoken = [
         envelope["error"].as_str().unwrap_or_default().to_string(),
-        envelope["ops"]
-            .as_array()
-            .map(|ops| {
-                ops.iter()
-                    .filter_map(|op| op["reason"].as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default(),
+        envelope["ops"].as_array().map_or_default(|ops| {
+            ops.iter()
+                .filter_map(|op| op["reason"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
     ]
     .join(" ");
     assert!(

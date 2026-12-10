@@ -271,8 +271,7 @@ fn first_text(result: &rmcp::model::CallToolResult) -> String {
         .content
         .first()
         .and_then(ContentBlock::as_text)
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
+        .map_or_default(|text| text.text.clone())
 }
 
 /// Hard ceiling on one tool call inside a test:
@@ -3747,8 +3746,7 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
         let verification = renamed
             .structured_content
             .as_ref()
-            .map(|content| content["verification"].clone())
-            .unwrap_or_default();
+            .map_or_default(|content| content["verification"].clone());
         if verification["all_resolved"] != json!(false) {
             // The watcher lost the race; the vault is spent, so retry in a
             // fresh one rather than asserting on a clean run.

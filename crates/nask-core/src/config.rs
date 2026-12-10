@@ -2588,8 +2588,7 @@ pub fn validated_loaders() -> impl Iterator<Item = &'static str> {
 fn loader_finding(outcome: Result<impl Sized, impl std::fmt::Display>) -> Vec<String> {
     outcome
         .err()
-        .map(|error| vec![error.to_string()])
-        .unwrap_or_default()
+        .map_or_default(|error| vec![error.to_string()])
 }
 
 /// Parse the candidate as a top-level mapping (lenient: parse failures
@@ -2735,15 +2734,14 @@ fn loader_graph_stale_policy(
     match value.as_str() {
         Some(policy) => crate::graph::StalePolicy::parse(policy)
             .err()
-            .map(|error| {
+            .map_or_default(|error| {
                 vec![
                     error
                         .to_string()
                         .trim_start_matches("graph.stale_policy ")
                         .to_string(),
                 ]
-            })
-            .unwrap_or_default(),
+            }),
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
 }
@@ -2885,8 +2883,7 @@ fn loader_tools(_vault: &Vault, text: &str, annotations: &[ToolAnnotation]) -> V
     };
     ToolFilter::new(config, annotations)
         .err()
-        .map(|error| vec![error.to_string()])
-        .unwrap_or_default()
+        .map_or_default(|error| vec![error.to_string()])
 }
 
 /// The `paths:` check: resolve the candidate roots (env first, then the
@@ -2925,8 +2922,7 @@ fn loader_paths(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
     let docs = resolve("docs", "NASK_DOCS_DIR", "docs");
     let issues = resolve("issues", "NASK_ISSUES_DIR", "issues");
     crate::vault::content_roots_error(&vault.root, &docs, &issues)
-        .map(|message| vec![message])
-        .unwrap_or_default()
+        .map_or_default(|message| vec![message])
 }
 
 /// The `git_links:` check: run the loader on the candidate
@@ -2934,8 +2930,7 @@ fn loader_paths(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
 fn loader_git_links(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
     crate::git_links::load_config_text(text, &vault.prefix, ".nask/nask.yaml")
         .err()
-        .map(|error| vec![error.to_string()])
-        .unwrap_or_default()
+        .map_or_default(|error| vec![error.to_string()])
 }
 
 /// The `id_length` rejection: the id generator refuses the
@@ -2943,8 +2938,7 @@ fn loader_git_links(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) 
 fn loader_id_length(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
     crate::ids::reject_id_length_text(text)
         .err()
-        .map(|error| vec![error.to_string()])
-        .unwrap_or_default()
+        .map_or_default(|error| vec![error.to_string()])
 }
 
 /// The registry grouped by domain, registry order preserved.

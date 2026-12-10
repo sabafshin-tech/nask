@@ -182,8 +182,7 @@ fn first_text(result: &rmcp::model::CallToolResult) -> String {
         .content
         .first()
         .and_then(ContentBlock::as_text)
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
+        .map_or_default(|text| text.text.clone())
 }
 
 /// Hard ceiling on one tool call (the `bounded_call` pattern):

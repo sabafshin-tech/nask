@@ -2392,20 +2392,15 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
     } else {
         None
     };
-    let fields = doc
-        .doc
-        .frontmatter
-        .as_ref()
-        .map(|frontmatter| {
-            frontmatter
-                .iter()
-                .map(|(key, value)| DocFrontmatterEntry {
-                    key: crate::parse::render_frontmatter_value(key),
-                    value: crate::parse::render_frontmatter_value(value),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let fields = doc.doc.frontmatter.as_ref().map_or_default(|frontmatter| {
+        frontmatter
+            .iter()
+            .map(|(key, value)| DocFrontmatterEntry {
+                key: crate::parse::render_frontmatter_value(key),
+                value: crate::parse::render_frontmatter_value(value),
+            })
+            .collect()
+    });
     Ok(DocMetaResult {
         id: crate::doc::reported_id(vault, &doc),
         path: doc.path.display().to_string(),
@@ -3565,6 +3560,7 @@ fn edit_elements_pipeline(
                     skipped: &change.skipped,
                     managed_write: change.managed_write,
                     register: Some(&change.register),
+                    stale_forward_targets: &change.stale_forward_targets,
                 },
                 &text,
             ));

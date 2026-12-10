@@ -83,19 +83,17 @@ fn mcp_schema_of(tool: &Tool) -> serde_json::Value {
     let properties: Vec<String> = schema
         .get("properties")
         .and_then(serde_json::Value::as_object)
-        .map(|props| props.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|props| props.keys().cloned().collect());
     let required: Vec<String> = schema
         .get("required")
         .and_then(serde_json::Value::as_array)
-        .map(|required| {
+        .map_or_default(|required| {
             required
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .map(str::to_string)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     serde_json::json!({
         "properties": properties,
         "required": required,

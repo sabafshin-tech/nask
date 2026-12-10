@@ -91,8 +91,7 @@ fn pairing_rows(vault: &Vault) -> Vec<String> {
     run.events
         .iter()
         .find(|event| event.id == "updated-history")
-        .map(|event| event.lines.clone())
-        .unwrap_or_default()
+        .map_or_default(|event| event.lines.clone())
 }
 
 #[test]
@@ -266,8 +265,7 @@ fn doctor_fix_reports_but_never_repairs_a_drifting_issue() {
         .events
         .iter()
         .find(|event| event.id == "updated-history")
-        .map(|event| event.lines.clone())
-        .unwrap_or_default();
+        .map_or_default(|event| event.lines.clone());
     assert!(
         rows.iter().any(|row| row.contains("[PAIRING]")),
         "a fix run still reports the drift: {rows:?}"
@@ -408,8 +406,7 @@ fn deps_rows(vault: &Vault) -> Vec<String> {
     run.events
         .iter()
         .find(|event| event.id == "deps")
-        .map(|event| event.lines.clone())
-        .unwrap_or_default()
+        .map_or_default(|event| event.lines.clone())
 }
 
 /// Set a string-list frontmatter field on an issue file directly — the

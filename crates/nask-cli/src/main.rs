@@ -1074,7 +1074,7 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
              version, integrity, neighbors, path"
         ),
     };
-    let section_path: Vec<String> = section.map(parse_section_path).unwrap_or_default();
+    let section_path: Vec<String> = section.map_or_default(parse_section_path);
     let options = nask_core::unified::ReadViewOptions {
         range: range.map(|bounds| (bounds[0], bounds[1])),
         all,
@@ -1304,7 +1304,7 @@ fn render_map(map: &[nask_core::unified::SectionMapEntry]) {
         let indent = "  ".repeat(entry.path.len().saturating_sub(1));
         let mut row = format!(
             "{indent}{} ({}..={})",
-            entry.path.last().map(String::as_str).unwrap_or_default(),
+            entry.path.last().map_or_default(String::as_str),
             entry.start_line,
             entry.end_line,
         );
@@ -2963,6 +2963,7 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
             skipped: &outcome.skipped,
             managed_write: outcome.managed_write,
             register: Some(&outcome.register),
+            stale_forward_targets: &outcome.stale_forward_targets,
         },
         &pre_text,
     );
@@ -3118,10 +3119,7 @@ fn cmd_doc_codeblock(command: CodeblockCommands) -> anyhow::Result<()> {
             // stays byte-stable via the report's detail lines.
             // `--section` routes to the section-targeted add (a `/`
             // inside a heading title is spelled with a doubled slash).
-            let path = section
-                .as_deref()
-                .map(parse_section_path)
-                .unwrap_or_default();
+            let path = section.as_deref().map_or_default(parse_section_path);
             let op = ElementOp::CodeblockAdd(CodeblockAddOp {
                 index,
                 lang,
@@ -4450,8 +4448,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
 fn stored_str(doc: &tantivy::TantivyDocument, field: tantivy::schema::Field) -> String {
     doc.get_first(field)
         .and_then(|value| tantivy::schema::Value::as_str(&value))
-        .map(str::to_string)
-        .unwrap_or_default()
+        .map_or_default(str::to_string)
 }
 
 /// Read a stored tantivy field as an `Option<String>`.
@@ -5601,8 +5598,7 @@ fn cmd_vault_archive_inspect(id: &str, json: bool) -> anyhow::Result<()> {
         result
             .live_path
             .as_deref()
-            .map(|path| format!(" ({path})"))
-            .unwrap_or_default()
+            .map_or_default(|path| format!(" ({path})"))
     );
     for line in &result.lines {
         let hash = match line.hash_ok {
@@ -5653,8 +5649,7 @@ fn cmd_vault_archive_verify(log: Option<&Path>, json: bool) -> anyhow::Result<()
             let record = finding
                 .id
                 .as_deref()
-                .map(|id| format!(" [{id}]"))
-                .unwrap_or_default();
+                .map_or_default(|id| format!(" [{id}]"));
             println!(
                 "{}:{}: {}{} {}",
                 finding.log, finding.line, finding.kind, record, finding.detail
@@ -5743,21 +5738,19 @@ fn print_issue_listing(vault: &Vault, issues: &[issue::Issue], json: bool) -> an
         });
     } else {
         for issue in issues {
-            let rollup = subtask::subtasks(&issue.body)
-                .map(|items| {
-                    let total = items.len();
-                    let done = total - subtask::unchecked_count(&items);
-                    format!(" ({done}/{total} subtasks)")
-                })
-                .unwrap_or_default();
+            let rollup = subtask::subtasks(&issue.body).map_or_default(|items| {
+                let total = items.len();
+                let done = total - subtask::unchecked_count(&items);
+                format!(" ({done}/{total} subtasks)")
+            });
             let parent = issue
                 .parent
                 .as_deref()
-                .map(|parent| format!(" (parent: {parent})"))
-                .unwrap_or_default();
-            let progress = hierarchy::rollup_for(&hierarchy, issue, &machine)
-                .map(|rollup| format!(" ({}/{} children closed)", rollup.closed, rollup.total))
-                .unwrap_or_default();
+                .map_or_default(|parent| format!(" (parent: {parent})"));
+            let progress =
+                hierarchy::rollup_for(&hierarchy, issue, &machine).map_or_default(|rollup| {
+                    format!(" ({}/{} children closed)", rollup.closed, rollup.total)
+                });
             println!(
                 "{} [{}] {} {} - {}{}{}{}",
                 issue.id,

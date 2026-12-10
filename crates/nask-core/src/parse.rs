@@ -404,9 +404,7 @@ fn is_null_token(arg: &str) -> bool {
 /// Strings that need escaping are quoted by `serde_yaml`.
 #[must_use]
 pub fn render_frontmatter_value(value: &Value) -> String {
-    serde_yaml::to_string(value)
-        .map(|text| text.trim_end().to_string())
-        .unwrap_or_default()
+    serde_yaml::to_string(value).map_or_default(|text| text.trim_end().to_string())
 }
 
 /// Validate the output of a frontmatter-mutating op: it must re-parse as a
@@ -665,8 +663,7 @@ fn render_scalar(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         other => serde_yaml::to_string(other)
             .ok()
-            .map(|text| text.trim_end().to_string())
-            .unwrap_or_default(),
+            .map_or_default(|text| text.trim_end().to_string()),
     }
 }
 
@@ -692,8 +689,7 @@ fn render_key(key: &Value) -> String {
     }
     serde_yaml::to_string(key)
         .ok()
-        .map(|text| text.trim_end().to_string())
-        .unwrap_or_default()
+        .map_or_default(|text| text.trim_end().to_string())
 }
 
 /// Write the indentation for a mapping/sequence line.

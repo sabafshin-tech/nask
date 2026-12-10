@@ -1822,8 +1822,7 @@ fn corrected_archived_record(
     // The pre-edit body for change detection (the snapshot's markdown).
     let before_body =
         crate::issue::parse_issue(&current.path().display().to_string(), current.text())
-            .map(|parsed| parsed.body)
-            .unwrap_or_default();
+            .map_or_default(|parsed| parsed.body);
     let route = if record.body == before_body {
         ArchivedPersist::Reappended
     } else {
@@ -3258,24 +3257,37 @@ fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
 /// because no holder of `issue:<id>` acquires a `path:` key that names a
 /// content file or a destination directory; the archive-log path key is the
 /// one permitted, terminal acquisition.
+///
+/// The moved body's re-anchored path targets are members for the same
+/// reason as the inbound paths: a concurrent move of a forward target must
+/// not land between the plan and the batch write, or the emitted
+/// destination names a path the target has left.
 fn transaction_file_keys(
     source: &Path,
     destination: &Path,
     plan: &crate::doc::InboundPlan,
+    forward: &[crate::doc::ForwardTarget],
 ) -> Vec<String> {
-    sorted_path_keys(&transaction_file_paths(source, destination, plan))
+    sorted_path_keys(&transaction_file_paths(source, destination, plan, forward))
 }
 
 fn transaction_file_paths(
     source: &Path,
     destination: &Path,
     plan: &crate::doc::InboundPlan,
+    forward: &[crate::doc::ForwardTarget],
 ) -> Vec<PathBuf> {
     let mut paths = vec![source.to_path_buf(), destination.to_path_buf()];
     paths.extend(
         plan.iter()
             .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf)),
     );
+    // A forward member joins the pass its class already owns: the sorted,
+    // deduplicated pass above, never a third pass of its own.
+    paths.extend(forward.iter().filter_map(|target| match target {
+        crate::doc::ForwardTarget::Path { abs, .. } => Some(abs.clone()),
+        crate::doc::ForwardTarget::Issue { .. } => None,
+    }));
     paths
 }
 
@@ -3290,28 +3302,21 @@ pub(crate) fn lock_path_keys_sorted(
     lock_keys_sorted(vault, &sorted_path_keys(paths))
 }
 
-/// Acquire a move transaction's whole file-key set (see
-/// [`transaction_file_keys`]) in one ascending, deduplicated pass.
-pub(crate) fn lock_transaction_file_keys(
-    vault: &Vault,
-    source: &Path,
-    destination: &Path,
-    plan: &crate::doc::InboundPlan,
-) -> std::io::Result<Vec<File>> {
-    lock_keys_sorted(vault, &transaction_file_keys(source, destination, plan))
-}
-
 /// The issue-key set of a move transaction: every planned inbound
-/// issue-keyed target, ascending and deduplicated, each built by
-/// [`issue_key`] so it is the key the per-issue writer takes.
+/// issue-keyed target and every forward issue target, ascending and
+/// deduplicated, each built by [`issue_key`] so it is the key the
+/// per-issue writer takes.
 ///
-/// The set is a separate acquisition pass from
-/// [`transaction_file_keys`]: the transaction takes its path keys first,
-/// then these, and holds both to its end. The order cannot close a cycle
-/// because no holder of `issue:<id>` acquires a `path:` key that names a
-/// content file or a destination directory — the archive-log path key is the
-/// one permitted, terminal acquisition.
-fn transaction_issue_keys(plan: &crate::doc::InboundPlan) -> Vec<String> {
+/// The set is a separate block from [`transaction_file_keys`]: the
+/// transaction's one ordered list is the path block then this block, and
+/// it holds both to its end. The order cannot close a cycle because no
+/// holder of `issue:<id>` acquires a `path:` key that names a content file
+/// or a destination directory — the archive-log path key is the one
+/// permitted, terminal acquisition.
+fn transaction_issue_keys(
+    plan: &crate::doc::InboundPlan,
+    forward: &[crate::doc::ForwardTarget],
+) -> Vec<String> {
     let mut keys = plan
         .iter()
         .filter_map(|(address, _, _)| match address {
@@ -3319,6 +3324,10 @@ fn transaction_issue_keys(plan: &crate::doc::InboundPlan) -> Vec<String> {
             _ => None,
         })
         .collect::<Vec<_>>();
+    keys.extend(forward.iter().filter_map(|target| match target {
+        crate::doc::ForwardTarget::Issue { id, .. } => Some(issue_key(id)),
+        crate::doc::ForwardTarget::Path { .. } => None,
+    }));
     keys.sort();
     keys.dedup();
     keys
@@ -3331,11 +3340,34 @@ fn transaction_issue_keys(plan: &crate::doc::InboundPlan) -> Vec<String> {
 pub(crate) fn lock_issue_keys_sorted(
     vault: &Vault,
     plan: &crate::doc::InboundPlan,
+    forward: &[crate::doc::ForwardTarget],
 ) -> std::io::Result<Vec<File>> {
-    lock_keys_sorted(vault, &transaction_issue_keys(plan))
+    lock_keys_sorted(vault, &transaction_issue_keys(plan, forward))
 }
 
-fn lock_keys_sorted(vault: &Vault, keys: &[String]) -> std::io::Result<Vec<File>> {
+/// A move transaction's whole key set as ONE ordered list: the ascending
+/// path block ([`transaction_file_keys`]) followed by the ascending issue
+/// block ([`transaction_issue_keys`]).
+///
+/// The concatenation order IS the acquisition order — [`lock_keys_sorted`]
+/// iterates the slice it is given and never sorts — so the class
+/// precedence is an artifact a test pins, never a convention each caller
+/// could reorder. A third pass, or an extra acquisition call beside the
+/// list, would defer a member past keys another transaction already
+/// holds; that mutant is review-covered because no test can observe an
+/// acquisition point.
+pub(crate) fn move_transaction_keys(
+    source: &Path,
+    destination: &Path,
+    plan: &crate::doc::InboundPlan,
+    forward: &[crate::doc::ForwardTarget],
+) -> Vec<String> {
+    let mut keys = transaction_file_keys(source, destination, plan, forward);
+    keys.extend(transaction_issue_keys(plan, forward));
+    keys
+}
+
+pub(crate) fn lock_keys_sorted(vault: &Vault, keys: &[String]) -> std::io::Result<Vec<File>> {
     let mut guards = Vec::with_capacity(keys.len());
     for key in keys {
         guards.push(lock_keyed(vault, key)?);
@@ -3923,8 +3955,11 @@ mod lock_key_tests {
     //! the acquisition order: the integration deadlock test is the
     //! repetition-based regression signal.
 
-    use super::{issue_key, sorted_path_keys, transaction_file_keys, transaction_issue_keys};
-    use crate::doc::{InboundPlan, InboundRewrite};
+    use super::{
+        issue_key, move_transaction_keys, sorted_path_keys, transaction_file_keys,
+        transaction_issue_keys,
+    };
+    use crate::doc::{ForwardTarget, InboundPlan, InboundRewrite};
     use std::path::PathBuf;
 
     #[test]
@@ -3975,7 +4010,7 @@ mod lock_key_tests {
                 String::new(),
             ),
         ];
-        let keys = transaction_file_keys(&source, &destination, &plan);
+        let keys = transaction_file_keys(&source, &destination, &plan, &[]);
         assert_eq!(
             keys,
             vec![
@@ -4025,7 +4060,7 @@ mod lock_key_tests {
                 String::new(),
             ),
         ];
-        let keys = transaction_issue_keys(&plan);
+        let keys = transaction_issue_keys(&plan, &[]);
         assert_eq!(
             keys,
             vec!["issue:NASK-0002".to_string(), "issue:NASK-0005".to_string(),]
@@ -4036,6 +4071,70 @@ mod lock_key_tests {
         assert!(
             !keys.iter().any(|key| key.starts_with("path:")),
             "path-keyed targets stay out of the issue pass: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn a_forward_target_joins_the_pass_its_class_owns() {
+        // The moved body's re-anchored destinations are members of the pass
+        // their class already owns — never a third pass, never the other
+        // class's pass — and the single ordered list is the acquisition
+        // order, because the acquisition loop iterates the slice it is
+        // given and never sorts: the path block first, then the issue
+        // block, with no `path:` key after the first `issue:` key.
+        let source = PathBuf::from("/vault/docs/research/cat-src/note.md");
+        let destination = PathBuf::from("/vault/docs/note-two.md");
+        let plan: InboundPlan = vec![(
+            InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
+            "version-inbound".to_string(),
+            String::new(),
+        )];
+        let forward = vec![
+            ForwardTarget::Issue {
+                uri: "../issues/open/NASK-0002-slug.md".to_string(),
+                id: "NASK-0002".to_string(),
+                target: "issues/open/NASK-0002-slug.md".to_string(),
+                abs: PathBuf::from("/vault/issues/open/NASK-0002-slug.md"),
+            },
+            ForwardTarget::Path {
+                uri: "third.md".to_string(),
+                target: "docs/third.md".to_string(),
+                abs: PathBuf::from("/vault/docs/third.md"),
+            },
+        ];
+        let file_keys = transaction_file_keys(&source, &destination, &plan, &forward);
+        assert!(
+            file_keys.contains(&"path:/vault/docs/third.md".to_string()),
+            "the forward path target joins the path pass: {file_keys:?}"
+        );
+        assert!(
+            !file_keys.iter().any(|key| key.contains("issue:")),
+            "the forward issue target stays out of the path pass: {file_keys:?}"
+        );
+        let issue_keys = transaction_issue_keys(&plan, &forward);
+        assert!(
+            issue_keys.contains(&"issue:NASK-0002".to_string()),
+            "the forward issue target joins the issue pass: {issue_keys:?}"
+        );
+        assert!(
+            !issue_keys.iter().any(|key| key.starts_with("path:")),
+            "the forward path target stays out of the issue pass: {issue_keys:?}"
+        );
+        let ordered = move_transaction_keys(&source, &destination, &plan, &forward);
+        let Some(first_issue) = ordered.iter().position(|key| key.starts_with("issue:")) else {
+            panic!("the issue block is present: {ordered:?}");
+        };
+        assert!(
+            ordered[first_issue..]
+                .iter()
+                .all(|key| key.starts_with("issue:")),
+            "no `path:` key is acquired after the first `issue:` key: {ordered:?}"
+        );
+        let mut expected = file_keys;
+        expected.extend(issue_keys);
+        assert_eq!(
+            ordered, expected,
+            "the ordered list is the path block then the issue block"
         );
     }
 }

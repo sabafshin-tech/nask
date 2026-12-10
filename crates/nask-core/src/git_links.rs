@@ -496,8 +496,7 @@ impl GitRepo for GixRepo {
                 .ok()
                 .and_then(|a| a.time().ok())
                 .and_then(|t| chrono::DateTime::from_timestamp(t.seconds, 0))
-                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                .unwrap_or_default();
+                .map_or_default(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
 
             let lc = LinkedCommit {
                 sha: id.to_string(),

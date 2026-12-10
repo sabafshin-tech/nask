@@ -561,8 +561,7 @@ fn command_recipe(line: &str) -> bool {
         let rest: Vec<&str> = words.collect();
         let pair = rest
             .first()
-            .map(|second| format!("{first} {second}"))
-            .unwrap_or_default();
+            .map_or_default(|second| format!("{first} {second}"));
         if rest.iter().any(|word| word.starts_with('-')) || COMMAND_PATHS.contains(&pair.as_str()) {
             return true;
         }

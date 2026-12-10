@@ -2579,16 +2579,14 @@ fn ensure_issue_layout_never_prunes_existing_dirs() {
 /// The status-dir names under `issues/` (directories only, `.archive`
 /// excluded), sorted.
 fn issue_status_dirs(vault: &nask_core::vault::Vault) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(vault.issues_dir())
-        .map(|entries| {
-            entries
-                .filter_map(std::result::Result::ok)
-                .filter(|entry| entry.path().is_dir())
-                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-                .filter(|name| name != ".archive")
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = fs::read_dir(vault.issues_dir()).map_or_default(|entries| {
+        entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .filter(|name| name != ".archive")
+            .collect()
+    });
     names.sort();
     names
 }

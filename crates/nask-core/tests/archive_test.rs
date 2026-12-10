@@ -3597,8 +3597,7 @@ fn replay_abort_once(name: &str) -> ReplayOutcome {
          materialization resurrects the issue as live and lets a later \
          unchecked re-compaction reset the fold): {}",
         nask_core::issue::find_issue_path(&vault, &issue.id)
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
+            .map_or_default(|p| p.display().to_string())
     );
 
     // T3: a legitimate md-lineage mutation on the post-abort state. With
@@ -6146,8 +6145,21 @@ fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
     set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
     let template = create_and_close(&vault, "Exhausted template", "done");
     let dir = vault.issues_dir().join(".archive");
-    for ordinal in 1..=999 {
-        fs::write(dir.join(format!("closed-2026-11-{ordinal:03}.jsonl")), "").unwrap();
+    // The append seam seals under its own wall clock, and the seal clamps
+    // its period to max(newest segment, now). Exhausting this month's and
+    // next month's ordinal namespaces holds whichever period the clamp
+    // selects, so a month rollover mid-test cannot free a fresh namespace.
+    let now = chrono::Utc::now();
+    let this_month = now.format("%Y-%m").to_string();
+    let next_month = now
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap()
+        .format("%Y-%m")
+        .to_string();
+    for period in [&this_month, &next_month] {
+        for ordinal in 1..=999 {
+            fs::write(dir.join(format!("closed-{period}-{ordinal:03}.jsonl")), "").unwrap();
+        }
     }
 
     // A month's name space is full. A size bound must never refuse a write
@@ -6167,7 +6179,7 @@ fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
     );
     // The seal's own report names the over-bound current: no ordinal is
     // available, so nothing is sealed and everything stays in the file.
-    let report = archive::seal_log(&vault, &current, seal_at("2026-11-17T00:00:00Z")).unwrap();
+    let report = archive::seal_log(&vault, &current, now).unwrap();
     assert!(
         report.files.is_empty(),
         "no ordinal is available, so no segment is created: {report:?}"
@@ -6193,7 +6205,8 @@ fn ordinal_exhaustion_degrades_and_the_write_still_commits() {
         "the record is on disk — nothing is refused, split or truncated"
     );
     assert!(
-        !dir.join("closed-2026-11-1000.jsonl").exists(),
+        !dir.join(format!("closed-{}-1000.jsonl", report.period))
+            .exists(),
         "no wrapped name"
     );
 

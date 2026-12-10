@@ -832,8 +832,7 @@ fn dsl_hits(expr: &QueryExpr, docs: &[(&str, &str, &str)]) -> Vec<String> {
             let doc: TantivyDocument = searcher.doc(*addr).unwrap();
             doc.get_first(fields.path)
                 .and_then(|value| tantivy::schema::Value::as_str(&value))
-                .map(str::to_string)
-                .unwrap_or_default()
+                .map_or_default(str::to_string)
         })
         .collect();
     paths.sort();
