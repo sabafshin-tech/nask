@@ -103,16 +103,16 @@ rules follows in the generated section.
 
 ## Rule catalogue
 
-Rendered from the pinned `rumdl` library, version `0.3.5`.
+Rendered from the pinned `rumdl` library, version `0.4.1`.
 
 | Rule | Alias | Meaning | Category | Fix | Library default | Config defaults |
 | --- | --- | --- | --- | --- | --- | --- |
-| [MD001](https://rumdl.dev/md001/) | `heading-increment` | Heading levels should only increment by one level at a time | heading | fully fixable | on | front-matter-title = true |
+| [MD001](https://rumdl.dev/md001/) | `heading-increment` | Heading levels should only increment by one level at a time | heading | fully fixable | on | exdoc-headings = false; front-matter-title = true |
 | [MD003](https://rumdl.dev/md003/) | `heading-style` | Heading style | heading | fully fixable | on | style = "consistent" |
 | [MD004](https://rumdl.dev/md004/) | `ul-style` | Use consistent style for unordered list markers | list | fully fixable | on | style = "consistent" |
 | [MD005](https://rumdl.dev/md005/) | `list-indent` | List indentation should be consistent | list | fully fixable | on | - |
 | [MD007](https://rumdl.dev/md007/) | `ul-indent` | Unordered list indentation | list | fully fixable | on | indent = 2; start-indent = 2; start-indented = false; style = "text-aligned" |
-| [MD009](https://rumdl.dev/md009/) | `no-trailing-spaces` | Trailing spaces should be removed | whitespace | fully fixable | on | br-spaces = 2; list-item-empty-lines = false; strict = false |
+| [MD009](https://rumdl.dev/md009/) | `no-trailing-spaces` | Trailing spaces should be removed | whitespace | fully fixable | on | br-spaces = 2; hard-break-style = "preserve"; list-item-empty-lines = false; strict = false |
 | [MD010](https://rumdl.dev/md010/) | `no-hard-tabs` | No tabs | whitespace | fully fixable | on | code-blocks = false; ignore-code-languages = []; spaces-per-tab = 4 |
 | [MD011](https://rumdl.dev/md011/) | `no-reversed-links` | Reversed link syntax | link | fully fixable | on | - |
 | [MD012](https://rumdl.dev/md012/) | `no-multiple-blanks` | Multiple consecutive blank lines | whitespace | fully fixable | on | maximum = 1 |
@@ -134,7 +134,7 @@ Rendered from the pinned `rumdl` library, version `0.3.5`.
 | [MD031](https://rumdl.dev/md031/) | `blanks-around-fences` | Fenced code blocks should be surrounded by blank lines | code block | fully fixable | on | list-items = true |
 | [MD032](https://rumdl.dev/md032/) | `blanks-around-lists` | Lists should be surrounded by blank lines | list | fully fixable | on | allow-lazy-continuation = true |
 | [MD033](https://rumdl.dev/md033/) | `no-inline-html` | Inline HTML is not allowed | html | unfixable | on | allowed-elements = []; allowed-inside = []; br-style = "trailing-spaces"; disallowed-elements = []; drop-attributes = ["target", "rel", "width", "height", "align", "class", "id", "style"]; fix = false; fix-mode = "conservative"; strip-wrapper-elements = ["p"] |
-| [MD034](https://rumdl.dev/md034/) | `no-bare-urls` | No bare URLs - wrap URLs in angle brackets | link | fully fixable | on | - |
+| [MD034](https://rumdl.dev/md034/) | `no-bare-urls` | No bare URLs - wrap URLs in angle brackets | link | fully fixable | on | cjk-punctuation = false |
 | [MD035](https://rumdl.dev/md035/) | `hr-style` | Horizontal rule style | whitespace | fully fixable | on | style = "consistent" |
 | [MD036](https://rumdl.dev/md036/) | `no-emphasis-as-heading` | Emphasis should not be used instead of a heading | emphasis | fully fixable | on | fix = false; heading-level = 2; heading-style = "atx"; punctuation = ".,;:!?" |
 | [MD037](https://rumdl.dev/md037/) | `no-space-in-emphasis` | Spaces inside emphasis markers | emphasis | unfixable | on | - |
@@ -144,23 +144,23 @@ Rendered from the pinned `rumdl` library, version `0.3.5`.
 | [MD041](https://rumdl.dev/md041/) | `first-line-heading` | First line in file should be a top level heading | other | unfixable | on | allow-preamble = false; fix = false; front-matter-title = "title"; level = 1 |
 | [MD042](https://rumdl.dev/md042/) | `no-empty-links` | No empty links | link | fully fixable | on | - |
 | [MD043](https://rumdl.dev/md043/) | `required-headings` | Required heading structure | other | unfixable | on | headings = []; match-case = false |
-| [MD044](https://rumdl.dev/md044/) | `proper-names` | Proper names should have the correct capitalization | other | fully fixable | on | code-blocks = false; html-comments = true; html-elements = true; names = []; whole-words = false |
+| [MD044](https://rumdl.dev/md044/) | `proper-names` | Proper names should have the correct capitalization | other | fully fixable | on | code-blocks = false; html-comments = true; html-elements = true; ignore-frontmatter-fields = []; names = []; whole-words = false |
 | [MD045](https://rumdl.dev/md045/) | `no-alt-text` | Images should have alternate text (alt text) | image | unfixable | on | - |
 | [MD046](https://rumdl.dev/md046/) | `code-block-style` | Code blocks should use a consistent style | code block | conditionally fixable | on | style = "consistent" |
 | [MD047](https://rumdl.dev/md047/) | `single-trailing-newline` | Files should end with a single newline character | whitespace | fully fixable | on | - |
 | [MD048](https://rumdl.dev/md048/) | `code-fence-style` | Code fence style should be consistent | code block | fully fixable | on | style = "consistent" |
 | [MD049](https://rumdl.dev/md049/) | `emphasis-style` | Emphasis style should be consistent | emphasis | fully fixable | on | style = "consistent" |
 | [MD050](https://rumdl.dev/md050/) | `strong-style` | Strong emphasis style should be consistent | emphasis | fully fixable | on | style = "consistent" |
-| [MD051](https://rumdl.dev/md051/) | `link-fragments` | Link fragments should reference valid headings | link | unfixable | on | anchor-style = "github"; check-frontmatter = false; ignore-case = true; ignore-frontmatter-fields = [] |
+| [MD051](https://rumdl.dev/md051/) | `link-fragments` | Link fragments should reference valid headings | link | unfixable | on | anchor-style = "github"; check-frontmatter = false; html-comments = false; ignore-case = true; ignore-frontmatter-fields = [] |
 | [MD052](https://rumdl.dev/md052/) | `reference-links-images` | Reference links and images should use a reference that exists | link | unfixable | on | ignore = []; shortcut-syntax = false |
 | [MD053](https://rumdl.dev/md053/) | `link-image-reference-definitions` | Link and image reference definitions should be needed | link | unfixable | on | ignored-definitions = [] |
 | [MD054](https://rumdl.dev/md054/) | `link-image-style` | Link and image style should be consistent | link | conditionally fixable | on | autolink = true; collapsed = true; full = true; inline = true; preferred-style = "auto"; shortcut = true; url-inline = true |
 | [MD055](https://rumdl.dev/md055/) | `table-pipe-style` | Table pipe style should be consistent | table | fully fixable | on | style = "consistent" |
 | [MD056](https://rumdl.dev/md056/) | `table-column-count` | Table column count should be consistent | table | conditionally fixable | on | - |
-| [MD057](https://rumdl.dev/md057/) | `existing-relative-links` | Relative links should point to existing files | link | unfixable | on | absolute-links = "ignore"; check-frontmatter = false; compact-paths = false; ignore-frontmatter-fields = []; roots = []; search-paths = []; self-referential-links = false |
-| [MD058](https://rumdl.dev/md058/) | `blanks-around-tables` | Tables should be surrounded by blank lines | table | fully fixable | on | minimum-after = 1; minimum-before = 1 |
+| [MD057](https://rumdl.dev/md057/) | `existing-relative-links` | Relative links should point to existing files | link | unfixable | on | absolute-links = "ignore"; check-frontmatter = false; compact-paths = false; html-comments = false; ignore-frontmatter-fields = []; roots = []; search-paths = []; self-referential-links = false |
+| [MD058](https://rumdl.dev/md058/) | `blanks-around-tables` | Tables should be surrounded by blank lines | table | fully fixable | on | list-items = true; minimum-after = 1; minimum-before = 1 |
 | [MD059](https://rumdl.dev/md059/) | `descriptive-link-text` | Link text should be descriptive | link | unfixable | on | prohibited-texts = ["click here", "here", "link", "more"] |
-| [MD060](https://rumdl.dev/md060/) | `table-format` | Table columns should be consistently aligned | table | fully fixable | opt-in | aligned-delimiter = false; column-align = "auto"; enabled = false; loose-last-column = false; max-width = 0; style = "any" |
+| [MD060](https://rumdl.dev/md060/) | `table-format` | Table columns should be consistently aligned | table | fully fixable | opt-in | aligned-delimiter = false; column-align = "auto"; empty-cell = "single"; enabled = false; loose-last-column = false; max-width = 0; style = "any" |
 | [MD061](https://rumdl.dev/md061/) | `forbidden-terms` | Forbidden terms | other | unfixable | on | case-sensitive = true; terms = [] |
 | [MD062](https://rumdl.dev/md062/) | `link-destination-whitespace` | Link destination should not have leading or trailing whitespace | link | fully fixable | on | - |
 | [MD063](https://rumdl.dev/md063/) | `heading-capitalization` | Heading capitalization | heading | fully fixable | opt-in | enabled = false; ignore-words = []; lowercase-words = ["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "off", "on", "or", "per", "so", "the", "to", "up", "via", "with", "yet"]; max-level = 6; min-level = 1; preserve-cased-words = true; sentence-case-restart-after = []; style = "title-case" |
@@ -172,7 +172,7 @@ Rendered from the pinned `rumdl` library, version `0.3.5`.
 | [MD069](https://rumdl.dev/md069/) | `no-duplicate-list-markers` | Duplicate list markers | list | fully fixable | on | - |
 | [MD070](https://rumdl.dev/md070/) | `nested-code-fence` | Nested code fence collision - use longer fence to avoid premature closure | code block | fully fixable | opt-in | - |
 | [MD071](https://rumdl.dev/md071/) | `blank-line-after-frontmatter` | Blank line after frontmatter | frontmatter | fully fixable | on | - |
-| [MD072](https://rumdl.dev/md072/) | `frontmatter-key-sort` | Frontmatter keys should be sorted alphabetically | frontmatter | fully fixable | opt-in | enabled = false; required_keys = [] |
+| [MD072](https://rumdl.dev/md072/) | `frontmatter-key-sort` | Frontmatter keys should be sorted alphabetically | frontmatter | fully fixable | opt-in | enabled = false; required-keys = [] |
 | [MD073](https://rumdl.dev/md073/) | `toc-validation` | Table of Contents should match document headings | other | fully fixable | opt-in | enabled = false; enforce-order = true; indent = 2; max-level = 4; min-level = 2 |
 | [MD074](https://rumdl.dev/md074/) | `mkdocs-nav` | MkDocs nav entries should point to existing files | other | unfixable | opt-in | absolute-links = "ignore"; not-found = "warn"; omitted-files = "ignore" |
 | [MD075](https://rumdl.dev/md075/) | `orphaned-table-rows` | Orphaned table rows or headerless pipe content | table | conditionally fixable | on | - |
@@ -188,7 +188,7 @@ Rendered from the pinned `rumdl` library, version `0.3.5`.
 | [MD085](https://rumdl.dev/md085/) | `paragraph-continuation-indent` | Paragraph continuation lines should not be indented | whitespace | fully fixable | opt-in | - |
 | [MD086](https://rumdl.dev/md086/) | `no-unclosed-comments` | Comments should be closed | other | unfixable | on | - |
 | [MD087](https://rumdl.dev/md087/) | `unused-disable-comment` | Inline disable comments should suppress something | other | unfixable | opt-in | - |
-| [MD088](https://rumdl.dev/md088/) | `quotes-dashes` | Quotes and dashes should be replaced with ASCII equivalents | whitespace | fully fixable | opt-in | allow = []; normalize-dashes = false; normalize-quotes = true; normalize-spaces = false |
+| [MD088](https://rumdl.dev/md088/) | `quotes-dashes` | Quotes and dashes should be replaced with ASCII equivalents | whitespace | fully fixable | opt-in | allow = []; check-frontmatter = false; code-blocks = false; normalize-dashes = false; normalize-quotes = true; normalize-spaces = false |
 | [MD089](https://rumdl.dev/md089/) | `cjk-spacing` | CJK letters and Latin letters or digits should be separated by a space | whitespace | fully fixable | opt-in | symbols-after-cjk = "-+'"([¥$"; symbols-before-cjk = "-+;:'"°%$)]" |
 | [MD090](https://rumdl.dev/md090/) | `no-hr-before-heading` | Horizontal rules should not precede headings | heading | fully fixable | opt-in | - |
 | [MD091](https://rumdl.dev/md091/) | `no-markdown-in-html` | Markdown inside an HTML block renders as literal text | html | unfixable | opt-in | - |
@@ -197,3 +197,7 @@ Rendered from the pinned `rumdl` library, version `0.3.5`.
 | [MD094](https://rumdl.dev/md094/) | `invalid-encoding` | File is not valid UTF-8 | other | unfixable | on | - |
 | [MD095](https://rumdl.dev/md095/) | `link-confusables` | Link destinations should not contain confusable non-ASCII characters | link | unfixable | opt-in | - |
 | [MD096](https://rumdl.dev/md096/) | `table-sort` | Table rows should be sorted by a named column | table | conditionally fixable | opt-in | enabled = false; order = "asc" |
+| [MD097](https://rumdl.dev/md097/) | `no-formatting-in-table-headers` | Table headers should not contain inline formatting | table | unfixable | opt-in | code = true; emphasis = true; strong = true |
+| [MD098](https://rumdl.dev/md098/) | `blanket-disable` | Disable comments should name explicit rules | other | unfixable | opt-in | - |
+| [MD099](https://rumdl.dev/md099/) | `literal-unicode` | Prefer literal Unicode characters to character references | other | conditionally fixable | opt-in | allow = []; numeric = true |
+| [MD100](https://rumdl.dev/md100/) | `unnecessary-escape` | Avoid likely unnecessary punctuation escapes in prose | other | unfixable | opt-in | - |
