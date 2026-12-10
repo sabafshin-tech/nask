@@ -2350,12 +2350,12 @@ pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
     read_doc_file(path)
 }
 
-/// Read a move's source under its held keys, mapping a vanished file to
-/// the doc family's typed not-found.
+/// Read a move's source, mapping a vanished file to the doc family's
+/// typed not-found.
 ///
-/// The re-read runs after the transaction's key pass, so the source can
-/// lose the race to a concurrent move between the caller's first read and
-/// this one. The plain parse read would report that state as an I/O detail
+/// The plan reads its sources before the transaction's key pass and the
+/// move re-reads under it; both can lose the race to a concurrent move.
+/// The plain parse read would report that state as an I/O detail
 /// ("parse error: io error: …"); the typed not-found names the document
 /// and puts the failure in the class every other missing-doc path uses.
 fn read_move_source(path: &Path) -> Result<Doc, DocError> {
@@ -2367,6 +2367,19 @@ fn read_move_source(path: &Path) -> Result<Doc, DocError> {
             Err(DocError::NotFound(path.display().to_string()))
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Read a move source's bytes, mapping a vanished file to the doc family's
+/// typed not-found: the text twin of [`read_move_source`], so the plan's
+/// source reads and the in-place write share one failure class.
+fn read_move_source_text(path: &Path) -> Result<String, DocError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(DocError::NotFound(path.display().to_string()))
+        }
+        Err(error) => Err(DocError::Io(error)),
     }
 }
 
@@ -5263,9 +5276,9 @@ fn set_doc_category_with(
     // must leave the vault untouched — no inbound rewrite, no move. This
     // candidate serves the in-place arm; the move path recomputes it from
     // the re-read under the file-key pass.
-    let text = fs::read_to_string(&doc.path)?;
-    let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
+        let text = read_move_source_text(&doc.path)?;
+        let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
         // The file already sits at the category's home: the op is
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written (the retry completes the
@@ -5590,9 +5603,9 @@ fn set_doc_category_checked_inner(
     // must leave the vault untouched — no inbound rewrite, no move, no
     // write. This candidate serves the in-place arm; the move path derives
     // its text from the bytes the inbound batch wrote.
-    let text = fs::read_to_string(&doc.path)?;
-    let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
+        let text = read_move_source_text(&doc.path)?;
+        let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
         // The file already sits at the category's home: the op is
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written under the caller's token (the
@@ -7186,10 +7199,11 @@ struct InboundRead {
 /// Read one inbound source without touching it: a live issue through the
 /// issue reader, a repository-authored file through the doc reader with
 /// its document kept for the verbatim writer, and a managed doc's body
-/// alone. The body — never the whole document — is what the rewrite
-/// operates on: the per-file checked writer replaces the body and
-/// re-renders the file, so handing it the whole document would emit a
-/// second frontmatter block.
+/// alone. A doc source that vanished between the graph scan and this read
+/// is the doc family's typed not-found, never a raw I/O detail. The body —
+/// never the whole document — is what the rewrite operates on: the
+/// per-file checked writer replaces the body and re-renders the file, so
+/// handing it the whole document would emit a second frontmatter block.
 fn read_inbound_source(
     vault: &Vault,
     source_os: &Path,
@@ -7208,7 +7222,7 @@ fn read_inbound_source(
             })
         }
         Some(_) if !context.owns_managed_sections() => {
-            let source_doc = read_doc_at(source_os)?;
+            let source_doc = read_move_source(source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::PlainMarkdown(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),
@@ -7217,7 +7231,7 @@ fn read_inbound_source(
             })
         }
         _ => {
-            let source_doc = read_doc_at(source_os)?;
+            let source_doc = read_move_source(source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::Doc(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),

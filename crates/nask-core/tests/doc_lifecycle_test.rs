@@ -12195,6 +12195,97 @@ fn c14_an_issue_forward_target_whose_id_was_stripped_aborts_the_move() {
 }
 
 #[test]
+fn c19_the_rename_plan_answers_a_source_vanished_after_the_scan() {
+    // The plan's synthetic moved-body read runs before the transaction's
+    // keys are taken. A source a concurrent move relocated between the
+    // graph scan and that read is the same losing interleaving as the
+    // post-lock read, and must answer the doc family's typed not-found.
+    let vault = init_vault("g2c-c19");
+    let note = write_travelling_doc(&vault, "note", "NASK-g2c019", "[Third](../../third.md)");
+    write_doc_at(&vault, "docs/third.md", "NASK-g2c020", "Third", None);
+    let version = file_version(&note);
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::doc_rename_checked_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "note-two",
+        &version,
+        &|| {
+            fs::remove_file(&note).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("a source vanished before the plan's read must abort the rename");
+    assert!(
+        matches!(&error, DocError::NotFound(path) if path == &note.display().to_string()),
+        "the vanished source is the doc family's typed not-found: {error:?}"
+    );
+    assert!(
+        !error.to_string().contains("parse error") && !error.to_string().contains("io error"),
+        "no raw parse/io detail reaches the caller: {error}"
+    );
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    assert!(
+        !vault.docs_dir().join("note-two.md").exists(),
+        "the abort lands nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn c20_the_category_plan_answers_a_source_vanished_after_the_scan() {
+    let vault = init_vault("g2c-c20");
+    let note = write_research_note_at(
+        &vault,
+        "docs/research/cat-src/note.md",
+        "NASK-g2c021",
+        "Note",
+        "cat-src",
+        Some("[Third](third.md)"),
+    );
+    write_doc_at(
+        &vault,
+        "docs/research/cat-src/third.md",
+        "NASK-g2c022",
+        "Third",
+        None,
+    );
+    let before = std::cell::RefCell::new(Vec::new());
+    let error = doc::set_doc_category_with_hook_for_test(
+        &vault,
+        &note.display().to_string(),
+        "cat-dst",
+        &|| {
+            fs::remove_file(&note).unwrap();
+            *before.borrow_mut() = snapshot_tree(&vault.root);
+        },
+    )
+    .expect_err("a source vanished before the plan's read must abort the category move");
+    assert!(
+        matches!(&error, DocError::NotFound(path) if path == &note.display().to_string()),
+        "the vanished source is the doc family's typed not-found: {error:?}"
+    );
+    assert!(
+        !error.to_string().contains("parse error") && !error.to_string().contains("io error"),
+        "no raw parse/io detail reaches the caller: {error}"
+    );
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        before.into_inner(),
+        "the abort writes nothing"
+    );
+    assert!(
+        !vault.docs_dir().join("research/cat-dst/note.md").exists(),
+        "the abort lands nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn c15_an_issue_forward_target_deleted_before_the_batch_aborts_as_a_deletion() {
     // The Issue arm's other unreadable state: the file at the plan-time
     // path is gone, so the abort is a deletion. The Path-class deletion row
