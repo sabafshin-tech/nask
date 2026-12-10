@@ -2463,7 +2463,10 @@ fn category_set_checked_retry_completes_a_stale_category_at_the_target_path() {
 #[test]
 fn category_set_checked_lossy_refusal_leaves_zero_side_effects() {
     // The checked sibling's refusal: the lossy rewrite must fire before
-    // any side effect, so nothing is written and nothing moves.
+    // any side effect, so nothing is written and nothing moves. The
+    // inbound file makes the claim non-vacuous: an early refusal leaves it
+    // byte-identical, while a post-batch refusal rewrites it and reports a
+    // partial move.
     let vault = init_vault("category-checked-lossy");
     let note = write_complex_key_research_note_at(
         &vault,
@@ -2472,7 +2475,16 @@ fn category_set_checked_lossy_refusal_leaves_zero_side_effects() {
         "Lossy Note",
         Some("projects"),
     );
+    let inbound = write_doc_at(
+        &vault,
+        "docs/notes/linker.md",
+        "NASK-ink900",
+        "Linker",
+        Some("[Lossy Note](docs/research/projects/lossy-note.md)"),
+    );
     let before = fs::read_to_string(&note).unwrap();
+    let inbound_before = fs::read_to_string(&inbound).unwrap();
+    let tree_before = snapshot_tree(&vault.root);
     let token = file_version(&note);
     let err = doc::set_doc_category_checked(&vault, "NASK-fm0900", &token, "other")
         .expect_err("the lossy rewrite is refused");
@@ -2492,6 +2504,16 @@ fn category_set_checked_lossy_refusal_leaves_zero_side_effects() {
         fs::read_to_string(&note).unwrap(),
         before,
         "a refusal must leave the bytes byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&inbound).unwrap(),
+        inbound_before,
+        "a refusal must leave every inbound file byte-identical"
+    );
+    assert_eq!(
+        snapshot_tree(&vault.root),
+        tree_before,
+        "a refusal writes nothing: the tree is byte-identical"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

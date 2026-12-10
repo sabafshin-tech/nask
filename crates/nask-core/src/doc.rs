@@ -5601,11 +5601,14 @@ fn set_doc_category_checked_inner(
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
     // must leave the vault untouched — no inbound rewrite, no move, no
-    // write. This candidate serves the in-place arm; the move path derives
-    // its text from the bytes the inbound batch wrote.
+    // write. The read is the move seam's typed one, and the check runs on
+    // the move path too: it is this arm's only pre-batch lossy gate, so a
+    // post-batch refusal can never leave rewritten inbound links behind.
+    // The landed text is still derived from the bytes the inbound batch
+    // wrote.
+    let text = read_move_source_text(&doc.path)?;
+    let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
-        let text = read_move_source_text(&doc.path)?;
-        let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
         // The file already sits at the category's home: the op is
         // complete only when the frontmatter agrees. A stale or absent
         // category must still be written under the caller's token (the
