@@ -6996,7 +6996,7 @@ fn plan_inbound_rewrites_with(
     let mut forward_targets: Vec<ForwardTarget> = planned
         .iter()
         .find(|check| check.resolution_source != check.emit_source)
-        .map(|check| {
+        .map_or_default(|check| {
             check
                 .emitted
                 .iter()
@@ -7007,8 +7007,7 @@ fn plan_inbound_rewrites_with(
                     Emitted::Markdown(_) | Emitted::WikiPath(_) | Emitted::WikiStem(_) => None,
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     forward_targets.sort_by(|left, right| left.target().cmp(right.target()));
     forward_targets.dedup_by(|left, right| left.target() == right.target());
     // The protected account's candidates come from the scan itself — the
