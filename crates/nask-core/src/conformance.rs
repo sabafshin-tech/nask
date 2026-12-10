@@ -470,9 +470,7 @@ pub fn check_spec(
     text: &str,
 ) -> Vec<ConformanceFinding> {
     let mut findings = Vec::new();
-    let body = crate::parse::Document::parse(text)
-        .map(|doc| doc.body)
-        .unwrap_or_default();
+    let body = crate::parse::Document::parse(text).map_or_default(|doc| doc.body);
     let body_offset = text.len() - body.len();
     let headings = crate::fold::span_scoped_flat_headings(&body);
     let line_of = |offset: usize| {

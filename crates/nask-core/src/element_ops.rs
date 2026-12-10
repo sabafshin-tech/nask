@@ -1511,8 +1511,7 @@ impl ElementOp {
                 };
                 let keys: Vec<String> = object
                     .as_object()
-                    .map(|object| object.keys().cloned().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|object| object.keys().cloned().collect());
                 Ok(PreparedElementOp {
                     changed: out != text,
                     text: out,

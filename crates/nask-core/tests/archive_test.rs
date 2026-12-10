@@ -3597,8 +3597,7 @@ fn replay_abort_once(name: &str) -> ReplayOutcome {
          materialization resurrects the issue as live and lets a later \
          unchecked re-compaction reset the fold): {}",
         nask_core::issue::find_issue_path(&vault, &issue.id)
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
+            .map_or_default(|p| p.display().to_string())
     );
 
     // T3: a legitimate md-lineage mutation on the post-abort state. With

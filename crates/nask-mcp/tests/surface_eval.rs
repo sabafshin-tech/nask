@@ -343,8 +343,7 @@ fn props_of(tool: &Tool) -> BTreeSet<String> {
     tool.input_schema
         .get("properties")
         .and_then(serde_json::Value::as_object)
-        .map(|properties| properties.keys().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|properties| properties.keys().cloned().collect())
 }
 
 /// Ratio of set intersections over the smaller side (0.0 when emptier is
@@ -1901,12 +1900,11 @@ fn registry_bill_matches_baseline() {
                 let g_props: BTreeSet<String> = record
                     .get("props")
                     .and_then(serde_json::Value::as_array)
-                    .map(|a| {
+                    .map_or_default(|a| {
                         a.iter()
                             .map(|v| v.as_str().unwrap_or_default().to_owned())
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 if g_props != *live_props.get(name).copied().unwrap_or(&BTreeSet::new()) {
                     findings.push(format!(
                         "PROPS DRIFT: `{name}` props changed (golden {:?} -> live {:?})",
@@ -2291,7 +2289,7 @@ fn eval_metrics_match_baseline() {
     let golden_flags: BTreeSet<(String, String)> = golden
         .get("flagged_pairs")
         .and_then(serde_json::Value::as_array)
-        .map(|pairs| {
+        .map_or_default(|pairs| {
             pairs
                 .iter()
                 .filter_map(|p| {
@@ -2301,8 +2299,7 @@ fn eval_metrics_match_baseline() {
                     ))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let gained: Vec<&(String, String)> = analysis.flagged.difference(&golden_flags).collect();
     let lost: Vec<&(String, String)> = golden_flags.difference(&analysis.flagged).collect();
     for (a, b) in &gained {
@@ -2316,7 +2313,7 @@ fn eval_metrics_match_baseline() {
     let golden_dsims: BTreeMap<(String, String), f64> = golden
         .get("flagged_pairs")
         .and_then(serde_json::Value::as_array)
-        .map(|pairs| {
+        .map_or_default(|pairs| {
             pairs
                 .iter()
                 .filter_map(|p| {
@@ -2329,8 +2326,7 @@ fn eval_metrics_match_baseline() {
                     ))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let mut movers: Vec<(f64, String)> = analysis
         .pairs
         .iter()

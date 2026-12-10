@@ -637,8 +637,7 @@ pub fn vault_markdown_rules(vault: &Vault) -> MarkdownRules {
     let config_path = vault.root.join(".rumdl.toml");
     match std::fs::read_to_string(config_path) {
         Ok(text) => parse_rumdl_config(&text)
-            .map(|config| MarkdownRules::from_rumdl_config(&config))
-            .unwrap_or_default(),
+            .map_or_default(|config| MarkdownRules::from_rumdl_config(&config)),
         Err(_) => MarkdownRules::default(),
     }
 }
@@ -653,9 +652,7 @@ pub fn vault_markdown_rules(vault: &Vault) -> MarkdownRules {
 pub fn vault_exclude_matchers(vault: &Vault) -> rumdl_lib::discovery::ExcludeMatchers {
     let config_path = vault.root.join(".rumdl.toml");
     let exclude = match std::fs::read_to_string(config_path) {
-        Ok(text) => parse_rumdl_global(&text)
-            .map(|global| global.exclude)
-            .unwrap_or_default(),
+        Ok(text) => parse_rumdl_global(&text).map_or_default(|global| global.exclude),
         Err(_) => Vec::new(),
     };
     rumdl_lib::discovery::ExcludeMatchers::new(&exclude)
@@ -1354,8 +1351,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
                             .path
                             .parent()
                             .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default(),
+                            .map_or_default(|n| n.to_string_lossy().to_string()),
                         finding.status
                     ),
                 };

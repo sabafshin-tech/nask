@@ -4853,15 +4853,13 @@ pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveSta
         let superseded_lines = index
             .as_ref()
             .map_or(0, |index| superseded_line_count(&log, index).unwrap_or(0));
-        let mut residue: Vec<(String, IssueStatus)> = index
-            .map(|index| {
-                index
-                    .last_status
-                    .into_iter()
-                    .filter(|(_, status)| !config.archive_statuses.contains(status))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut residue: Vec<(String, IssueStatus)> = index.map_or_default(|index| {
+            index
+                .last_status
+                .into_iter()
+                .filter(|(_, status)| !config.archive_statuses.contains(status))
+                .collect()
+        });
         residue.sort_by(|left, right| left.0.cmp(&right.0));
         logs.push(ClosedLogState {
             log,

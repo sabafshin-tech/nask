@@ -3814,14 +3814,13 @@ fn section_scoped_add_ops_require_path_in_the_schema() {
         variant
             .get("required")
             .and_then(serde_json::Value::as_array)
-            .map(|required| {
+            .map_or_default(|required| {
                 required
                     .iter()
                     .filter_map(serde_json::Value::as_str)
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or_default()
     };
     for tag in [
         "table_insert_row",

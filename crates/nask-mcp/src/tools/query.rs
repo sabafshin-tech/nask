@@ -201,8 +201,7 @@ pub struct SearchArgs {
 fn mcp_stored_str(doc: &tantivy::TantivyDocument, field: tantivy::schema::Field) -> String {
     doc.get_first(field)
         .and_then(|value| tantivy::schema::Value::as_str(&value))
-        .map(str::to_string)
-        .unwrap_or_default()
+        .map_or_default(str::to_string)
 }
 
 /// Read a stored tantivy field as an Option<String>.

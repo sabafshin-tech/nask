@@ -1822,8 +1822,7 @@ fn corrected_archived_record(
     // The pre-edit body for change detection (the snapshot's markdown).
     let before_body =
         crate::issue::parse_issue(&current.path().display().to_string(), current.text())
-            .map(|parsed| parsed.body)
-            .unwrap_or_default();
+            .map_or_default(|parsed| parsed.body);
     let route = if record.body == before_body {
         ArchivedPersist::Reappended
     } else {

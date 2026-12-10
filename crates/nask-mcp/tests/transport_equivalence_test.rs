@@ -164,8 +164,7 @@ fn first_text(result: &rmcp::model::CallToolResult) -> String {
         .content
         .first()
         .and_then(rmcp::model::ContentBlock::as_text)
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
+        .map_or_default(|text| text.text.clone())
 }
 
 // ---------------------------------------------------------------------------

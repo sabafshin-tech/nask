@@ -1136,8 +1136,7 @@ fn layout_finding_row(finding: &issue::LayoutFinding) -> String {
                 .path
                 .parent()
                 .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|n| n.to_string_lossy().to_string()),
             finding.status
         ),
     };
@@ -2587,11 +2586,7 @@ fn archive_report_rows(
             .into_iter()
             .collect::<Vec<_>>()
             .join(", ");
-        let example = log
-            .residue
-            .first()
-            .map(|(id, _)| id.as_str())
-            .unwrap_or_default();
+        let example = log.residue.first().map_or_default(|(id, _)| id.as_str());
         rows.push(format!(
             "[ARCHIVE] {}: {} archived record(s) carry a status outside \
              archive.archive_statuses (stored: {statuses}) — historical residue, not an \
