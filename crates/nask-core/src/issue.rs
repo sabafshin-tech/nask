@@ -2443,6 +2443,12 @@ fn write_issue_inner(
     if let Some(config) = &archive_config
         && config.archive_statuses.contains(&issue.status)
     {
+        // Both compactions remove `target` — the path written above — never
+        // a path re-derived from the carried slug: the settlement may have
+        // retargeted the write, and a carried-slug removal would take the
+        // `NotFound` arm and leave the closed markdown live beside the
+        // record.
+        //
         // When the caller's token bound to the ARCHIVE fold
         // (materialization — no markdown file existed) and a token was
         // supplied, the re-compaction revalidates the version UNDER the
@@ -2452,7 +2458,8 @@ fn write_issue_inner(
         // file under the per-issue lock) keep the fast path.
         if md_missing {
             if let Some(expected) = expected_version {
-                if let Err(error) = crate::archive::compact_on_close_checked(vault, issue, expected)
+                if let Err(error) =
+                    crate::archive::compact_on_close_checked(vault, issue, expected, &target)
                 {
                     // Abort-residue cleanup. A loud stale
                     // precondition from the checked re-compaction means
@@ -2487,10 +2494,10 @@ fn write_issue_inner(
                     return Err(error.into());
                 }
             } else {
-                crate::archive::compact_on_close(vault, issue)?;
+                crate::archive::compact_on_close(vault, issue, &target)?;
             }
         } else {
-            crate::archive::compact_on_close(vault, issue)?;
+            crate::archive::compact_on_close(vault, issue, &target)?;
         }
     }
     Ok(target)
@@ -6177,6 +6184,29 @@ mod repair_lock_tests {
         fs::remove_dir_all(&vault.root).ok();
     }
 
+    /// The stale legacy-stem fixture: `issues/open/<id>.md` with a title
+    /// that derives `first-probe`, parsed before `fix_slug_migration`
+    /// renames the file. Returns the vault, the pre-migration `Issue`
+    /// (slug `""`) with its captured version token, and both stems.
+    fn stale_legacy_issue(name: &str) -> (crate::vault::Vault, Issue, String, PathBuf, PathBuf) {
+        let dir =
+            crate::test_support::scratch_path(format!("nask-g2b-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let open = vault.issues_dir().join("open");
+        fs::create_dir_all(&open).unwrap();
+        let legacy = open.join("NASK-a1b2c3.md");
+        let text = "---\nid: \"NASK-a1b2c3\"\ntitle: \"First probe\"\ntype: \"task\"\nstatus: \"open\"\npriority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\nupdated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n";
+        fs::write(&legacy, text).unwrap();
+        let stale = parse_issue(&legacy.display().to_string(), text).unwrap();
+        assert_eq!(stale.slug, "", "the legacy stem derives no slug");
+        let token = stale.version();
+        let migrated = open.join("NASK-a1b2c3-first-probe.md");
+        let outcome = fix_slug_migration(&vault).expect("the migration runs");
+        assert_eq!(outcome.moved, vec![(legacy.clone(), migrated.clone())]);
+        (vault, stale, token, legacy, migrated)
+    }
+
     /// A caller that parsed an issue at the legacy `<ID>.md` stem carries
     /// `slug == ""`; the slug migration then renames the file, which leaves
     /// the bytes — and therefore the caller's version token — unchanged.
@@ -6190,24 +6220,7 @@ mod repair_lock_tests {
     /// `issues/open/<id>.md` with the migrated file swept.
     #[test]
     fn a_stale_slug_write_does_not_resurrect_the_legacy_stem() {
-        let dir = crate::test_support::scratch_path(format!(
-            "nask-g2b-stale-slug-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
-        let open = vault.issues_dir().join("open");
-        fs::create_dir_all(&open).unwrap();
-        let legacy = open.join("NASK-a1b2c3.md");
-        let text = "---\nid: \"NASK-a1b2c3\"\ntitle: \"First probe\"\ntype: \"task\"\nstatus: \"open\"\npriority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\nupdated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n";
-        fs::write(&legacy, text).unwrap();
-        let stale = parse_issue(&legacy.display().to_string(), text).unwrap();
-        assert_eq!(stale.slug, "", "the legacy stem derives no slug");
-        let token = stale.version();
-
-        let migrated = open.join("NASK-a1b2c3-first-probe.md");
-        let outcome = fix_slug_migration(&vault).expect("the migration runs");
-        assert_eq!(outcome.moved, vec![(legacy.clone(), migrated.clone())]);
+        let (vault, stale, token, legacy, migrated) = stale_legacy_issue("stale-slug");
 
         // The stale write passes the token check (a rename changes no
         // bytes) and must land at the migrated stem.
@@ -6228,6 +6241,103 @@ mod repair_lock_tests {
             files_addressing(&vault, "NASK-a1b2c3"),
             vec![migrated],
             "exactly one file claims the id, at the migrated stem"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// A close whose write settles the stem must compact the file it
+    /// actually wrote. The compaction removes the written target; deriving
+    /// the removal path from the carried slug would remove the
+    /// non-existent legacy path, take the `NotFound` arm, and leave the
+    /// freshly written closed markdown live beside the appended record.
+    ///
+    /// The strip target is the compaction's removal path: pass the
+    /// carried-slug path (`issue_path_for(..., &issue.slug)`) instead of
+    /// the written target and this row reds with the surviving file.
+    #[test]
+    fn a_stale_slug_close_leaves_no_markdown() {
+        let (vault, mut stale, token, _legacy, migrated) = stale_legacy_issue("stale-slug-close");
+        stale.status = IssueStatus::Closed;
+        let written = write_issue_checked(&vault, &stale, &token).expect("the close lands");
+        let landed = vault
+            .issues_dir()
+            .join("closed")
+            .join("NASK-a1b2c3-first-probe.md");
+        assert_eq!(written, landed, "the close writes at the settled stem");
+        assert!(
+            !migrated.exists() && !landed.exists(),
+            "a close must leave no live markdown: written={written:?} remaining={:?}",
+            files_addressing(&vault, "NASK-a1b2c3")
+        );
+        let archived = crate::archive::read_archived(&vault, "NASK-a1b2c3")
+            .expect("the archive reads")
+            .expect("the close appended a record");
+        assert_eq!(
+            archived.version(),
+            stale.version(),
+            "the record carries the written render"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The CLI/MCP close composes through the placement seam
+    /// (`write_issue_placed_checked`, `title = None`), which resolves the
+    /// destination slug and then takes the same writer. The compaction tail
+    /// is the same arm; this row pins the product close shape rather than
+    /// only the library one.
+    #[test]
+    fn a_stale_slug_close_through_placement_leaves_no_markdown() {
+        let (vault, mut stale, token, _legacy, migrated) =
+            stale_legacy_issue("stale-slug-placed-close");
+        stale.status = IssueStatus::Closed;
+        let written =
+            write_issue_placed_checked(&vault, &mut stale, &token).expect("the placed close lands");
+        let landed = vault
+            .issues_dir()
+            .join("closed")
+            .join("NASK-a1b2c3-first-probe.md");
+        assert_eq!(
+            written, landed,
+            "the placed close writes at the settled stem"
+        );
+        assert!(
+            !migrated.exists() && !landed.exists(),
+            "a placed close must leave no live markdown: written={written:?} remaining={:?}",
+            files_addressing(&vault, "NASK-a1b2c3")
+        );
+        let archived = crate::archive::read_archived(&vault, "NASK-a1b2c3")
+            .expect("the archive reads")
+            .expect("the placed close appended a record");
+        assert_eq!(
+            archived.version(),
+            stale.version(),
+            "the record carries the written render"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The non-archive control: a stale status move (no compaction) keeps
+    /// the settled stem and leaves exactly one live file. It passes with
+    /// and without the compaction fix, so it guards the settlement's other
+    /// tail rather than the close arm.
+    #[test]
+    fn a_stale_slug_status_move_keeps_the_settled_stem() {
+        let (vault, mut stale, token, legacy, migrated) = stale_legacy_issue("stale-slug-move");
+        stale.status = IssueStatus::InProgress;
+        let written = write_issue_checked(&vault, &stale, &token).expect("the move lands");
+        let landed = vault
+            .issues_dir()
+            .join("in_progress")
+            .join("NASK-a1b2c3-first-probe.md");
+        assert_eq!(written, landed, "the move writes at the settled stem");
+        assert!(
+            !legacy.exists() && !migrated.exists(),
+            "the old copies leave"
+        );
+        assert_eq!(
+            files_addressing(&vault, "NASK-a1b2c3"),
+            vec![landed],
+            "exactly one file claims the id, at the settled stem"
         );
         fs::remove_dir_all(&vault.root).ok();
     }
