@@ -12371,12 +12371,12 @@ fn write_project_issue_at_status_only_home(
 #[test]
 fn a_relocated_inbound_issue_source_aborts_the_move_before_any_write() {
     // The plan captures the path a body's emitted destinations are computed
-    // against, and the preflight compares it with the address's current
-    // resolution under the holds. A live issue is read by id, so a
-    // relocation between the graph scan and the lock-held write keeps the
-    // version token intact while the file lands in a different directory;
-    // without the comparison the body would be written with destinations
-    // computed for its old directory.
+    // against, and the preflight compares it with the file's current path
+    // and with the path its own writer derives, both under the holds. A
+    // live issue is read by id, so a relocation between the graph scan and
+    // the lock-held write keeps the version token intact while the file
+    // lands in a different directory; without the comparison the body would
+    // be written with destinations computed for its old directory.
     //
     // Strip control: removing the emit-source comparison completes the move
     // and leaves the issue at `issues/p/open/` carrying
@@ -12494,6 +12494,147 @@ fn a_stationary_inbound_issue_source_still_rewrites_and_resolves() {
         vault.docs_dir().join("research/infra/r.md"),
         "the move lands"
     );
+    let issue_rel = graph_path(&vault, &issue_project);
+    let written = fs::read_to_string(&issue_project).unwrap();
+    let emitted = nask_core::link_form::emit(&issue_rel, moved_rel);
+    assert!(
+        written.contains(&format!("]({emitted})")),
+        "the body carries the destination emitted from its own directory ({emitted}): {written}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri(&issue_rel, &emitted)
+            .map(str::to_string),
+        Some(moved_rel.to_string()),
+        "the written destination resolves to the moved document"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row: the layout verdict, its zero-write account, and the settling recovery that makes the same move land"
+)]
+#[test]
+fn a_stationary_non_canonical_inbound_issue_source_reports_the_layout_verdict() {
+    // Nothing moves here: the issue sits at `issues/open/` while its own
+    // writer derives `issues/p/open/` from the `project` frontmatter, so the
+    // plan's emission base and the writer's landing path differ before any
+    // concurrent actor exists. Reporting a move would be false and the
+    // "plan again" remedy would re-fire forever; the abort must name the
+    // file, its current path and its canonical path, and prescribe settling
+    // the location first. Settling it (a versioned issue write that carries
+    // the link spelling valid from the canonical home) makes the same move
+    // land and resolve.
+    //
+    // Strip control: removing the canonical-target comparison lets the
+    // preflight pass, and the batch's own write relocates the issue while
+    // emitting `../../docs/research/infra/r.md` — the form valid from
+    // `issues/open/`. This row goes red; the relocated and stationary
+    // companion rows stay green.
+    let vault = init_vault("inbound-issue-non-canonical");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa103", "R", "notes", None);
+    let (issue_id, issue_open) =
+        write_project_issue_at_status_only_home(&vault, "[R](../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_project = vault.issues_dir().join("p").join("open").join(&file_name);
+    let issue_before = fs::read_to_string(&issue_open).unwrap();
+    let note_before = fs::read_to_string(&note).unwrap();
+    assert!(
+        !issue_project.exists(),
+        "the pre-state is a misplaced issue, not a relocated one"
+    );
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+    let version = file_version(&note);
+    let Err(error) = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "infra",
+        plan,
+    ) else {
+        panic!("a stationary non-canonical inbound issue source must abort the move");
+    };
+    let message = error.to_string();
+    assert!(
+        !message.contains("moved during the operation"),
+        "a stationary source must not be reported as moved: {message}"
+    );
+    assert!(
+        message.contains("settle the issue's location"),
+        "the remedy settles the issue's location: {message}"
+    );
+    let (file, current, canonical) = match error {
+        DocError::InboundSourceNotCanonical {
+            file,
+            current,
+            canonical,
+        } => (file, current, canonical),
+        other => panic!("expected the layout verdict, got {other:?}"),
+    };
+    assert_eq!(file, issue_id, "the abort names the file");
+    assert_eq!(
+        current,
+        format!("issues/open/{file_name}"),
+        "the abort names the path the file occupies"
+    );
+    assert_eq!(
+        canonical,
+        format!("issues/p/open/{file_name}"),
+        "the abort names the canonical path"
+    );
+    assert!(
+        issue_open.is_file(),
+        "the abort leaves the misplaced issue where it is"
+    );
+    assert_eq!(
+        fs::read_to_string(&issue_open).unwrap(),
+        issue_before,
+        "the issue is byte-identical: nothing was written"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the source bytes are untouched"
+    );
+    assert!(
+        !vault.docs_dir().join("research/infra/r.md").exists(),
+        "no destination is written"
+    );
+    assert!(
+        !issue_project.exists(),
+        "the abort does not relocate the issue"
+    );
+
+    // The prescribed recovery: settle the issue's location through its own
+    // writer, carrying the link spelling valid from the settled home.
+    let mut issue = nask_core::issue::read_issue(&vault, &issue_id).unwrap();
+    // The token binds to the bytes on disk, so it is captured before the
+    // body moves to the form valid from the settled home.
+    let issue_version = issue.version();
+    issue.body = "[R](../../../docs/r.md)".to_string();
+    let settled = nask_core::issue::write_issue_checked(&vault, &issue, &issue_version).unwrap();
+    assert_eq!(
+        settled, issue_project,
+        "the issue write settles the canonical location"
+    );
+    assert!(!issue_open.exists(), "the stale copy is swept");
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must rebuild against the settled tree");
+    let landed = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "infra",
+        plan,
+    )
+    .expect("after the issue settles, the same move must land");
+    let moved_rel = "docs/research/infra/r.md";
+    assert_eq!(landed.to, vault.docs_dir().join("research/infra/r.md"));
     let issue_rel = graph_path(&vault, &issue_project);
     let written = fs::read_to_string(&issue_project).unwrap();
     let emitted = nask_core::link_form::emit(&issue_rel, moved_rel);

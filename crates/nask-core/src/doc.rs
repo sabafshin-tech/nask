@@ -248,14 +248,14 @@ pub enum DocError {
     },
     /// A planned inbound rewrite's source is no longer where the plan read
     /// it: the destinations the rewrite emitted are relative to the file's
-    /// plan-time directory, and the live source now resolves elsewhere. A
+    /// plan-time directory, and the live source now sits elsewhere. A
     /// live issue is read by id, so a relocation between the graph scan and
     /// the lock-held write keeps the version token intact; only the
     /// emission base can see it. The move writes nothing and names the file
     /// and both locations.
     #[error(
         "cannot move: the inbound file {file} moved during the operation — its rewritten \
-         links were computed from {planned}, but the file now resolves to {current}; nothing \
+         links were computed from {planned}, but the file now sits at {current}; nothing \
          was written — run the move again to plan against the current tree"
     )]
     InboundSourceMoved {
@@ -265,9 +265,33 @@ pub enum DocError {
         /// The vault-relative path the plan read the source at and
         /// computed its destinations against.
         planned: String,
-        /// The vault-relative path the source resolves to under the holds
-        /// — where its write lands.
+        /// The vault-relative path the file currently occupies, read under
+        /// the holds.
         current: String,
+    },
+    /// A planned inbound rewrite's source never moved: the file sits at
+    /// the path the plan read it from, but its own writer derives a
+    /// different canonical location from the issue's status and project,
+    /// so the batch's write would relocate it and leave destinations
+    /// computed for the file's current directory. A hand edit or an
+    /// interrupted write leaves this state; nothing moved during the
+    /// operation. The move writes nothing, names the file and both paths,
+    /// and prescribes the only recovery that can succeed — settling the
+    /// issue's own location first.
+    #[error(
+        "cannot move: the inbound file {file} sits at {current} but its canonical location is \
+         {canonical}; nothing was written — settle the issue's location first (write it once, \
+         or run `vault doctor fix`), then run the move again"
+    )]
+    InboundSourceNotCanonical {
+        /// The inbound source's identity: the issue id.
+        file: String,
+        /// The vault-relative path the file currently occupies — the
+        /// plan's emission base.
+        current: String,
+        /// The vault-relative path the issue writer derives from the
+        /// frontmatter status and project.
+        canonical: String,
     },
     /// A move that changes the document's directory would silently
     /// retarget a reference the author wrote: a markdown destination that
@@ -5230,6 +5254,13 @@ fn lock_move_transaction(
 /// - [`DocError::Exists`] when the target path already holds a file.
 /// - [`DocError::ReanchorTargetChanged`] when a forward destination's
 ///   target is no longer the node it named when the move was planned.
+/// - [`DocError::InboundSourceMoved`] when a planned inbound issue source
+///   has left the path the plan read it from — the move writes nothing and
+///   names the file and both locations.
+/// - [`DocError::InboundSourceNotCanonical`] when a planned inbound issue
+///   source sits where the plan read it but its own writer derives a
+///   different canonical location — the move writes nothing; settle the
+///   issue's location and run the move again.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
 pub fn set_doc_category(
@@ -5948,6 +5979,13 @@ fn land_category_checked(
 /// - [`DocError::ReanchorTargetChanged`] when a forward destination's
 ///   target is no longer the node it named when the move was planned — the
 ///   move writes nothing and names the destination and the target.
+/// - [`DocError::InboundSourceMoved`] when a planned inbound issue source
+///   has left the path the plan read it from — the move writes nothing and
+///   names the file and both locations.
+/// - [`DocError::InboundSourceNotCanonical`] when a planned inbound issue
+///   source sits where the plan read it but its own writer derives a
+///   different canonical location — the move writes nothing; settle the
+///   issue's location and run the move again.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
 ///   failures.
 /// - [`DocError::PartialMove`] when the move observed a commit (an inbound
@@ -6368,9 +6406,11 @@ impl InboundRewrite {
 /// The last member is the plan-time emission base. Every inbound file
 /// keeps its path, so the base is the file's own path — except the moved
 /// document itself, whose body travels to the destination. The preflight
-/// compares it with the address's current resolution under the holds, so a
-/// source that relocated between the graph scan and the write cannot
-/// receive destinations computed for its old directory.
+/// compares it with the file's current path and, when the file still sits
+/// there, with the path its own writer derives — both under the holds, so
+/// a source that relocated between the graph scan and the write, or one
+/// whose canonical location differs from where it sits, cannot receive
+/// destinations computed for its old directory.
 pub type InboundPlan = Vec<(InboundRewrite, String, String, String)>;
 
 /// What one graph-reported inbound path is, before the move writes
@@ -7533,19 +7573,37 @@ fn apply_inbound_rewrites_body(
                     .map_err(|error| InboundBatchError::Preflight(map_issue_error(error)))?;
                 crate::issue::validate_issue_version_on_disk(vault, &current, version)
                     .map_err(|error| InboundBatchError::Preflight(map_issue_error(error)))?;
-                // The issue writer lands the file at its status/project
-                // canonical path, and a read by id follows a relocated file
-                // to its new directory. The token above still matches — a
-                // move changes no bytes — so the emission base is what
-                // proves the rewritten destinations belong where the body
-                // will live.
-                let current_rel = issue_write_location(vault, &current);
-                if current_rel != *emit_source {
+                // A read by id follows the file, so the token above cannot
+                // tell a relocation from an in-place rewrite. Compare the
+                // plan's emission base with the file's actual path first: a
+                // source that left its planned directory receives
+                // destinations computed for the wrong one. A file still at
+                // its planned path whose own writer derives a different
+                // canonical location never moved — the batch's write would
+                // relocate it, so its destinations are equally wrong, but
+                // the diagnosis and the recovery differ.
+                let actual_rel = match crate::issue::find_issue_path(vault, id) {
+                    Ok(path) => graph_normalize_path(vault, &path),
+                    // No live file: the plan's path is gone, so the
+                    // landing path is the only location left to name.
+                    Err(_) => issue_write_location(vault, &current),
+                };
+                if actual_rel != *emit_source {
                     return Err(InboundBatchError::Preflight(DocError::InboundSourceMoved {
                         file: id.clone(),
                         planned: emit_source.clone(),
-                        current: current_rel,
+                        current: actual_rel,
                     }));
+                }
+                let canonical_rel = issue_write_location(vault, &current);
+                if canonical_rel != *emit_source {
+                    return Err(InboundBatchError::Preflight(
+                        DocError::InboundSourceNotCanonical {
+                            file: id.clone(),
+                            current: actual_rel,
+                            canonical: canonical_rel,
+                        },
+                    ));
                 }
             }
         }
