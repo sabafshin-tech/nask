@@ -276,12 +276,15 @@ pub enum DocError {
     /// computed for the file's current directory. A hand edit or an
     /// interrupted write leaves this state; nothing moved during the
     /// operation. The move writes nothing, names the file and both paths,
-    /// and prescribes the only recovery that can succeed — settling the
-    /// issue's own location first.
+    /// and names the two ways to settle the location: a write of the
+    /// issue itself, which always lands it at its canonical path, or the
+    /// `layout` repair, which settles a directory that disagrees with the
+    /// frontmatter status.
     #[error(
         "cannot move: the inbound file {file} sits at {current} but its canonical location is \
-         {canonical}; nothing was written — settle the issue's location first (write it once, \
-         or run `vault doctor fix`), then run the move again"
+         {canonical}; nothing was written — settle the issue's location first: write the issue \
+         once, or, when its directory disagrees with its status, run `nask vault doctor fix \
+         --only layout`; then run the move again"
     )]
     InboundSourceNotCanonical {
         /// The inbound source's identity: the issue id.
