@@ -3882,7 +3882,7 @@ fn category_move_with_a_self_reference_aborts_without_touching_the_source() {
     )
     .expect("the plan must build");
     assert!(
-        plan.rewrites.iter().any(|(address, _, _)| matches!(
+        plan.rewrites.iter().any(|(address, _, _, _)| matches!(
             address,
             doc::InboundRewrite::Doc(path) if path == &note
         )),
@@ -7166,6 +7166,7 @@ fn unmanaged_inbound_rewrite_aborts_on_a_stale_token() {
         doc::InboundRewrite::PlainMarkdown(plain.clone()),
         "sha256:stale-token".to_string(),
         "# Plain notes\n\n[Target](../target-renamed.md)\n".to_string(),
+        "docs/plain/notes.md".to_string(),
     )];
     let err = doc::apply_inbound_rewrites_for_test(&vault, &rewrites)
         .expect_err("a stale unmanaged inbound token must block the batch");
@@ -7199,11 +7200,13 @@ fn inbound_rewrite_batch_writes_nothing_when_an_inbound_token_is_stale() {
             doc::InboundRewrite::Doc(first.path.clone()),
             file_version(&first.path),
             "# Inbound A\n\nrewritten\n".to_string(),
+            graph_path(&vault, &first.path),
         ),
         (
             doc::InboundRewrite::Doc(second.path.clone()),
             file_version(&second.path),
             "# Inbound B\n\nrewritten\n".to_string(),
+            graph_path(&vault, &second.path),
         ),
     ];
     // An external mutation of the SECOND file invalidates its captured
@@ -10577,7 +10580,7 @@ fn a_moved_body_carries_one_entry_for_a_self_reference_a_forward_link_and_a_prot
     let moved_entries: Vec<&doc::InboundRewrite> = plan
         .rewrites
         .iter()
-        .map(|(address, _, _)| address)
+        .map(|(address, _, _, _)| address)
         .filter(|address| matches!(address, doc::InboundRewrite::Doc(path) if path == &note))
         .collect();
     assert_eq!(
@@ -12345,6 +12348,503 @@ fn c15_an_issue_forward_target_deleted_before_the_batch_aborts_as_a_deletion() {
         snapshot_tree(&vault.root),
         before.into_inner(),
         "the abort writes nothing"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Write a live issue at the status-only home (`issues/open/`) with
+/// `project: p` in its frontmatter, so its canonical write location is
+/// `issues/p/open/<stem>.md`. Returns its id and the path it starts at.
+fn write_project_issue_at_status_only_home(
+    vault: &Vault,
+    body: &str,
+) -> (String, std::path::PathBuf) {
+    let issue = nask_core::issue::create_issue(vault, "Inbound Issue", Some(body)).unwrap();
+    let path = nask_core::issue::find_issue_path(vault, &issue.id).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let with_project =
+        parse::set_frontmatter_key(&text, "project", Value::String("p".to_string())).unwrap();
+    fs::write(&path, with_project).unwrap();
+    (issue.id, path)
+}
+
+/// Write a live issue at `issues/open/` with no `project`, so the status
+/// directory it starts in is also its canonical write location. Returns
+/// its id and the path it starts at.
+fn write_issue_at_open(vault: &Vault, body: &str) -> (String, std::path::PathBuf) {
+    let issue = nask_core::issue::create_issue(vault, "Inbound Issue", Some(body)).unwrap();
+    let path = nask_core::issue::find_issue_path(vault, &issue.id).unwrap();
+    (issue.id, path)
+}
+
+#[test]
+fn a_relocated_inbound_issue_source_aborts_the_move_before_any_write() {
+    // The plan captures the path a body's emitted destinations are computed
+    // against, and the preflight compares it with the file's current path
+    // and with the path its own writer derives, both under the holds. A
+    // live issue is read by id, so a relocation between the graph scan and
+    // the lock-held write keeps the version token intact while the file
+    // lands in a different directory; without the comparison the body would
+    // be written with destinations computed for its old directory.
+    //
+    // Strip control: removing the emit-source comparison completes the move
+    // and leaves the issue at `issues/p/open/` carrying
+    // `../../docs/research/infra/r.md` — the form valid from
+    // `issues/open/` — where the resolving form from `issues/p/open/` is
+    // `../../../docs/research/infra/r.md`. This row goes red; the
+    // stationary companion stays green.
+    let vault = init_vault("inbound-issue-relocated");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa101", "R", "notes", None);
+    let (issue_id, issue_open) =
+        write_project_issue_at_status_only_home(&vault, "[R](../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_project = vault.issues_dir().join("p").join("open").join(&file_name);
+    let issue_before = fs::read_to_string(&issue_open).unwrap();
+    let note_before = fs::read_to_string(&note).unwrap();
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+    assert!(
+        plan.rewrites
+            .iter()
+            .any(|(address, _, _, _)| matches!(address, doc::InboundRewrite::Issue(_))),
+        "the live issue is a planned inbound rewrite"
+    );
+
+    // The relocation: same bytes, a different directory — the state a
+    // concurrent move produces inside the plan-to-write window.
+    fs::create_dir_all(issue_project.parent().unwrap()).unwrap();
+    fs::rename(&issue_open, &issue_project).unwrap();
+    assert_eq!(
+        fs::read_to_string(&issue_project).unwrap(),
+        issue_before,
+        "the relocation changes no bytes, so the version token still matches"
+    );
+
+    let version = file_version(&note);
+    let Err(error) = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "infra",
+        plan,
+    ) else {
+        let written = fs::read_to_string(&issue_project).unwrap();
+        panic!(
+            "a relocated inbound issue source must abort the move before any write, but the \
+             move completed and wrote the issue body as: {written:?}"
+        );
+    };
+    let (file, planned, current) = match error {
+        DocError::InboundSourceMoved {
+            file,
+            planned,
+            current,
+        } => (file, planned, current),
+        other => panic!("expected the typed inbound-source abort, got {other:?}"),
+    };
+    assert_eq!(file, issue_id, "the abort names the file");
+    assert_eq!(
+        planned,
+        format!("issues/open/{file_name}"),
+        "the abort names the plan-time location"
+    );
+    assert_eq!(
+        current,
+        format!("issues/p/open/{file_name}"),
+        "the abort names the current location"
+    );
+    assert!(note.is_file(), "the source did not move");
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the source bytes are untouched"
+    );
+    assert!(
+        !vault.docs_dir().join("research/infra/r.md").exists(),
+        "no destination is written"
+    );
+    assert_eq!(
+        fs::read_to_string(&issue_project).unwrap(),
+        issue_before,
+        "the relocated issue is byte-identical: nothing is retracted after a commit"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_stationary_inbound_issue_source_still_rewrites_and_resolves() {
+    // The emit-source comparison must not degrade into a blanket refusal: an
+    // issue already at its project home keeps the planned emission base, so
+    // the move lands and the destination is emitted from where the body
+    // lives — and that destination resolves from there.
+    let vault = init_vault("inbound-issue-stationary");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa102", "R", "notes", None);
+    let (_, issue_open) =
+        write_project_issue_at_status_only_home(&vault, "[R](../../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_project = vault.issues_dir().join("p").join("open").join(&file_name);
+    fs::create_dir_all(issue_project.parent().unwrap()).unwrap();
+    fs::rename(&issue_open, &issue_project).unwrap();
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+    let landed = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "infra",
+        plan,
+    )
+    .expect("a stationary inbound issue source must not refuse the move");
+    let moved_rel = "docs/research/infra/r.md";
+    assert_eq!(
+        landed.to,
+        vault.docs_dir().join("research/infra/r.md"),
+        "the move lands"
+    );
+    let issue_rel = graph_path(&vault, &issue_project);
+    let written = fs::read_to_string(&issue_project).unwrap();
+    let emitted = nask_core::link_form::emit(&issue_rel, moved_rel);
+    assert!(
+        written.contains(&format!("]({emitted})")),
+        "the body carries the destination emitted from its own directory ({emitted}): {written}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri(&issue_rel, &emitted)
+            .map(str::to_string),
+        Some(moved_rel.to_string()),
+        "the written destination resolves to the moved document"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row: the layout verdict, its zero-write account, and the settling recovery that makes the same move land"
+)]
+#[test]
+fn a_stationary_non_canonical_inbound_issue_source_reports_the_layout_verdict() {
+    // Nothing moves here: the issue sits at `issues/open/` while its own
+    // writer derives `issues/p/open/` from the `project` frontmatter, so the
+    // plan's emission base and the writer's landing path differ before any
+    // concurrent actor exists. Reporting a move would be false and the
+    // "plan again" remedy would re-fire forever; the abort must name the
+    // file, its current path and its canonical path, and prescribe settling
+    // the location first. Settling it (a versioned issue write that carries
+    // the link spelling valid from the canonical home) makes the same move
+    // land and resolve.
+    //
+    // Strip control: removing the canonical-target comparison lets the
+    // preflight pass, and the batch's own write relocates the issue while
+    // emitting `../../docs/research/infra/r.md` — the form valid from
+    // `issues/open/`. This row goes red; the relocated and stationary
+    // companion rows stay green.
+    let vault = init_vault("inbound-issue-non-canonical");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa103", "R", "notes", None);
+    let (issue_id, issue_open) =
+        write_project_issue_at_status_only_home(&vault, "[R](../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_project = vault.issues_dir().join("p").join("open").join(&file_name);
+    let issue_before = fs::read_to_string(&issue_open).unwrap();
+    let note_before = fs::read_to_string(&note).unwrap();
+    assert!(
+        !issue_project.exists(),
+        "the pre-state is a misplaced issue, not a relocated one"
+    );
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+    let version = file_version(&note);
+    let Err(error) = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "infra",
+        plan,
+    ) else {
+        panic!("a stationary non-canonical inbound issue source must abort the move");
+    };
+    let message = error.to_string();
+    assert!(
+        !message.contains("moved during the operation"),
+        "a stationary source must not be reported as moved: {message}"
+    );
+    assert!(
+        message.contains("settle the issue's location"),
+        "the remedy settles the issue's location: {message}"
+    );
+    assert!(
+        message.contains("write the issue once"),
+        "the write-once remedy settles either variant: {message}"
+    );
+    assert!(
+        message.contains("nask vault doctor fix --only layout"),
+        "the layout repair is spelled with its command and area: {message}"
+    );
+    assert_eq!(
+        message.matches("vault doctor fix").count(),
+        message
+            .matches("nask vault doctor fix --only layout")
+            .count(),
+        "the message promises no bare `vault doctor fix`: {message}"
+    );
+    let (file, current, canonical) = match error {
+        DocError::InboundSourceNotCanonical {
+            file,
+            current,
+            canonical,
+        } => (file, current, canonical),
+        other => panic!("expected the layout verdict, got {other:?}"),
+    };
+    assert_eq!(file, issue_id, "the abort names the file");
+    assert_eq!(
+        current,
+        format!("issues/open/{file_name}"),
+        "the abort names the path the file occupies"
+    );
+    assert_eq!(
+        canonical,
+        format!("issues/p/open/{file_name}"),
+        "the abort names the canonical path"
+    );
+    assert!(
+        issue_open.is_file(),
+        "the abort leaves the misplaced issue where it is"
+    );
+    assert_eq!(
+        fs::read_to_string(&issue_open).unwrap(),
+        issue_before,
+        "the issue is byte-identical: nothing was written"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the source bytes are untouched"
+    );
+    assert!(
+        !vault.docs_dir().join("research/infra/r.md").exists(),
+        "no destination is written"
+    );
+    assert!(
+        !issue_project.exists(),
+        "the abort does not relocate the issue"
+    );
+
+    // The prescribed recovery: settle the issue's location through its own
+    // writer, carrying the link spelling valid from the settled home.
+    let mut issue = nask_core::issue::read_issue(&vault, &issue_id).unwrap();
+    // The token binds to the bytes on disk, so it is captured before the
+    // body moves to the form valid from the settled home.
+    let issue_version = issue.version();
+    issue.body = "[R](../../../docs/r.md)".to_string();
+    let settled = nask_core::issue::write_issue_checked(&vault, &issue, &issue_version).unwrap();
+    assert_eq!(
+        settled, issue_project,
+        "the issue write settles the canonical location"
+    );
+    assert!(!issue_open.exists(), "the stale copy is swept");
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must rebuild against the settled tree");
+    let landed = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &file_version(&note),
+        "infra",
+        plan,
+    )
+    .expect("after the issue settles, the same move must land");
+    let moved_rel = "docs/research/infra/r.md";
+    assert_eq!(landed.to, vault.docs_dir().join("research/infra/r.md"));
+    let issue_rel = graph_path(&vault, &issue_project);
+    let written = fs::read_to_string(&issue_project).unwrap();
+    let emitted = nask_core::link_form::emit(&issue_rel, moved_rel);
+    assert!(
+        written.contains(&format!("]({emitted})")),
+        "the body carries the destination emitted from its own directory ({emitted}): {written}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph
+            .resolve_md_uri(&issue_rel, &emitted)
+            .map(str::to_string),
+        Some(moved_rel.to_string()),
+        "the written destination resolves to the moved document"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_same_depth_non_canonical_inbound_issue_source_aborts_with_the_layout_verdict() {
+    // A raw same-depth move of a project-less issue to a sibling status
+    // directory leaves its frontmatter status behind: the file sits at
+    // `issues/blocked/` while the issue's canonical location is
+    // `issues/open/`. Both directories sit at the same depth, so a
+    // destination emitted from either resolves — but the batch's write
+    // would relocate the file, so the canonical comparison must refuse
+    // before any write.
+    //
+    // Strip control: removing the canonical-target comparison lets the
+    // preflight pass; the write re-anchors the issue to `issues/open/` and
+    // sweeps the moved-to file, and the move completes. This row goes red;
+    // the depth-changing layout row and the relocated row stay green.
+    let vault = init_vault("inbound-issue-same-depth-layout");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa104", "R", "notes", None);
+    let (issue_id, issue_open) = write_issue_at_open(&vault, "[R](../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_blocked = vault.issues_dir().join("blocked").join(&file_name);
+    let issue_before = fs::read_to_string(&issue_open).unwrap();
+    let note_before = fs::read_to_string(&note).unwrap();
+
+    // The raw relocation: same depth, same bytes — the writer's landing
+    // path stays `issues/open/`, so only the canonical comparison can see
+    // that the file is not where its own status places it.
+    fs::create_dir_all(issue_blocked.parent().unwrap()).unwrap();
+    fs::rename(&issue_open, &issue_blocked).unwrap();
+    assert_eq!(
+        fs::read_to_string(&issue_blocked).unwrap(),
+        issue_before,
+        "the raw move changes no bytes"
+    );
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+    let version = file_version(&note);
+    let Err(error) = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "infra",
+        plan,
+    ) else {
+        panic!("a same-depth non-canonical inbound issue source must abort the move");
+    };
+    let (file, current, canonical) = match error {
+        DocError::InboundSourceNotCanonical {
+            file,
+            current,
+            canonical,
+        } => (file, current, canonical),
+        other => panic!("expected the layout verdict, got {other:?}"),
+    };
+    assert_eq!(file, issue_id, "the abort names the file");
+    assert_eq!(
+        current,
+        format!("issues/blocked/{file_name}"),
+        "the abort names the path the file occupies"
+    );
+    assert_eq!(
+        canonical,
+        format!("issues/open/{file_name}"),
+        "the abort names the canonical path"
+    );
+    assert_eq!(
+        fs::read_to_string(&issue_blocked).unwrap(),
+        issue_before,
+        "the moved-to issue is byte-identical: nothing was written"
+    );
+    assert!(
+        !issue_open.exists(),
+        "no copy is written at the canonical path"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the source bytes are untouched"
+    );
+    assert!(
+        !vault.docs_dir().join("research/infra/r.md").exists(),
+        "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_same_depth_relocated_inbound_issue_source_aborts_as_a_move() {
+    // The plan reads a project-less issue at `issues/open/`; a raw
+    // same-depth move to `issues/blocked/` between the plan and the write
+    // leaves the bytes and the frontmatter status untouched, so the
+    // version token still matches and the writer's landing path still
+    // equals the emission base. Only the actual-path comparison can see
+    // the relocation, and it must refuse before any write: the batch
+    // would otherwise re-anchor the file to `issues/open/` mid-move.
+    //
+    // Strip control: removing the actual-path comparison lets the
+    // preflight fall through to the canonical comparison, which passes
+    // because the status still says `open`; the write re-anchors the
+    // issue and sweeps the moved-to file, and the move completes. This
+    // row goes red; the depth-changing relocated row and the layout rows
+    // stay green.
+    let vault = init_vault("inbound-issue-same-depth-relocated");
+    let note = write_research_note_at(&vault, "docs/r.md", "NASK-hsa105", "R", "notes", None);
+    let (issue_id, issue_open) = write_issue_at_open(&vault, "[R](../../docs/r.md)");
+    let file_name = issue_open.file_name().unwrap().to_str().unwrap().to_owned();
+    let issue_blocked = vault.issues_dir().join("blocked").join(&file_name);
+    let issue_before = fs::read_to_string(&issue_open).unwrap();
+    let note_before = fs::read_to_string(&note).unwrap();
+
+    let plan = doc::move_plan_for_test(&vault, "docs/r.md", "docs/research/infra/r.md")
+        .expect("the plan must build");
+
+    // The relocation between the plan and the write: same depth, same
+    // bytes — the version token and the landing path both still match.
+    fs::create_dir_all(issue_blocked.parent().unwrap()).unwrap();
+    fs::rename(&issue_open, &issue_blocked).unwrap();
+    assert_eq!(
+        fs::read_to_string(&issue_blocked).unwrap(),
+        issue_before,
+        "the relocation changes no bytes, so the version token still matches"
+    );
+
+    let version = file_version(&note);
+    let Err(error) = doc::set_doc_category_checked_with_plan_for_test(
+        &vault,
+        &note.display().to_string(),
+        &version,
+        "infra",
+        plan,
+    ) else {
+        panic!("a same-depth relocated inbound issue source must abort the move before any write");
+    };
+    let (file, planned, current) = match error {
+        DocError::InboundSourceMoved {
+            file,
+            planned,
+            current,
+        } => (file, planned, current),
+        other => panic!("expected the typed inbound-source abort, got {other:?}"),
+    };
+    assert_eq!(file, issue_id, "the abort names the file");
+    assert_eq!(
+        planned,
+        format!("issues/open/{file_name}"),
+        "the abort names the plan-time location"
+    );
+    assert_eq!(
+        current,
+        format!("issues/blocked/{file_name}"),
+        "the abort names the current location"
+    );
+    assert_eq!(
+        fs::read_to_string(&issue_blocked).unwrap(),
+        issue_before,
+        "the relocated issue is byte-identical: nothing was written"
+    );
+    assert!(
+        !issue_open.exists(),
+        "no copy is written at the canonical path"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        note_before,
+        "the source bytes are untouched"
+    );
+    assert!(
+        !vault.docs_dir().join("research/infra/r.md").exists(),
+        "no destination is written"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
