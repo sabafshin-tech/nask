@@ -1974,6 +1974,13 @@ pub fn validate_issue_version_on_disk(
 /// ([`IssueError::Precondition`]) before any read; a stale token is the
 /// `precondition_failed` class before any byte on disk is touched.
 ///
+/// The target's filename stem settles against the live file under the
+/// same per-issue lock: the carried `slug` is path-derived state, so a
+/// rename that landed after the caller's read (the slug migration) keeps
+/// its migrated `<id>-<slug>` stem instead of having the write re-create
+/// the legacy `<id>.md` path and sweep the migrated file. The directory
+/// still follows the issue's `status` and `project`.
+///
 /// # Errors
 ///
 /// [`IssueError::Precondition`] with the typed class when
@@ -2057,6 +2064,11 @@ fn write_issue_checked_inner(
 /// creating the directory as needed and removing a stale copy from another
 /// status directory (status moves are file moves, so state is visible in
 /// `git status`). Returns the written path.
+///
+/// The filename's stem settles against the live file under the per-issue
+/// lock: a file renamed since the caller read it (the slug migration)
+/// keeps its migrated `<id>-<slug>` stem, while the directory follows the
+/// issue's `status` and `project` — a rename is not a status change.
 ///
 /// When the issue's status is a configured archive status (default:
 /// closed, from `archive.archive_statuses`), the markdown file is then
@@ -2229,6 +2241,55 @@ fn require_archived_fold_version(
     Ok(())
 }
 
+/// The slug the write must target, settled against the live file under
+/// the per-issue hold.
+///
+/// `issue.slug` is path-derived state — [`parse_issue`] strips `{id}-`
+/// from the stem and [`render_issue`] never emits it — so it belongs to
+/// the file the caller read, and a rename leaves the bytes (and
+/// therefore the caller's version token) unchanged. Deriving the target
+/// from the carried slug alone lets a caller that parsed the legacy
+/// `<id>.md` stem undo the slug migration: the write lands at the legacy
+/// path and the stale-copy sweep then removes the migrated file.
+///
+/// An EMPTY carried slug over a slugged live stem is that stale shape:
+/// the migration renamed the file after the caller's read. The caller is
+/// not the retitle seam's deliberate un-slug, because that seam pairs an
+/// empty derived slug with a changed title. The live stem is then
+/// authoritative, while the caller's status and project still decide the
+/// directory — a rename is not a status change. A NON-EMPTY carried slug
+/// is never overridden: the retitle and placement seams set it
+/// immediately before the write, so it is the caller's slug decision.
+fn settled_write_slug(vault: &crate::vault::Vault, issue: &Issue) -> Result<String, IssueError> {
+    let live_path = match find_issue_path(vault, &issue.id) {
+        Ok(path) => path,
+        Err(IssueError::NotFound(_)) => return Ok(issue.slug.clone()),
+        Err(error) => return Err(error),
+    };
+    let live_slug = live_path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .and_then(|stem| stem.strip_prefix(&format!("{}-", issue.id)))
+        .unwrap_or_default();
+    if live_slug == issue.slug.as_str() || !issue.slug.is_empty() || live_slug.is_empty() {
+        return Ok(issue.slug.clone());
+    }
+    // A title that derives no slug and has changed since the live file
+    // was written is the retitle seam's explicit un-slug, not a stale
+    // parse: keep the caller's (empty) stem. An unparseable live file
+    // cannot be the retitle seam's source — that seam reads before it
+    // writes — so the live stem wins there.
+    let retitle_clears_the_slug = crate::ids::slugify(&issue.title).is_empty()
+        && fs::read_to_string(&live_path)
+            .ok()
+            .and_then(|text| parse_issue(&live_path.display().to_string(), &text).ok())
+            .is_some_and(|live| live.title != issue.title);
+    if retitle_clears_the_slug {
+        return Ok(issue.slug.clone());
+    }
+    Ok(live_slug.to_string())
+}
+
 /// The shared writer: write the markdown file, sweep stale copies, and —
 /// when `compact` is set — archive the issue away if its status is a
 /// compact status. `lock` gates
@@ -2239,6 +2300,11 @@ fn require_archived_fold_version(
 /// that lands between the outer validation and this write produces
 /// [`IssueError::Precondition`] with the current token. `None` skips the
 /// re-validation (legacy callers that do not yet thread a version).
+///
+/// The target's stem is settled against the live file under the hold
+/// ([`settled_write_slug`]): the carried slug is path-derived state, so a
+/// migration rename that landed after the caller's read must not make
+/// the writer re-create the legacy stem and sweep the migrated file.
 fn write_issue_inner(
     vault: &crate::vault::Vault,
     issue: &Issue,
@@ -2258,14 +2324,23 @@ fn write_issue_inner(
     } else {
         None
     };
+    let text = render_issue(issue);
+    let _lock = if lock {
+        Some(crate::edit_batch::lock_issue(vault, &issue.id)?)
+    } else {
+        None
+    };
+    // The target is computed UNDER the hold, from the stem the live file
+    // carries — never from the pre-lock `issue.slug`, which a rename can
+    // stale (see [`settled_write_slug`]). The status directory still
+    // follows the caller's `status`/`project`; only the stem settles.
     let target = issue_path_for(
         vault,
         issue.project.as_deref(),
         issue.status,
         &issue.id,
-        &issue.slug,
+        &settled_write_slug(vault, issue)?,
     );
-    let text = render_issue(issue);
     crate::parse::refuse_unparseable_render(
         &issue.id,
         parse_issue(&target.display().to_string(), &text).err(),
@@ -2276,11 +2351,6 @@ fn write_issue_inner(
             .parent()
             .ok_or_else(|| IssueError::Io(std::io::Error::other("issue path has no parent")))?,
     )?;
-    let _lock = if lock {
-        Some(crate::edit_batch::lock_issue(vault, &issue.id)?)
-    } else {
-        None
-    };
     // Inner version check: under the per-issue lock, re-validate the
     // caller's token against the CURRENT on-disk markdown. A concurrent
     // write that landed between the outer preflight and this critical
@@ -6034,11 +6104,12 @@ mod repair_lock_tests {
     /// landed, the rename resolves the issue by id under its holds and so
     /// reads the slugged file, whose derived slug is the migrated one; the
     /// write targets that file and the stale-copy sweep removes nothing, so
-    /// leg 2 passes with and without this fix. The resurrection needs the
-    /// migration to land between the rename's read and its write — a
-    /// read-modify-write window with no seam here — and that mechanism is
-    /// tracked separately. What leg 2 does prove is composition: the
-    /// migration's rename survives a rename of the document the issue links.
+    /// leg 2 passes with and without this fix. What it proves is
+    /// composition: the migration's rename survives a rename of the
+    /// document the issue links. The window where the migration lands
+    /// between a caller's read and its write is covered by
+    /// [`a_stale_slug_write_does_not_resurrect_the_legacy_stem`], which
+    /// pins the writer's under-hold stem settlement.
     ///
     /// Neither leg duplicates the rename-versus-layout exclusion row: that
     /// row holds the same key against the layout repair and asserts the
@@ -6103,6 +6174,96 @@ mod repair_lock_tests {
             "the body carries the rewritten destination {emitted:?}: {body}"
         );
         assert!(docs.join("t2.md").is_file(), "the document moved");
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// A caller that parsed an issue at the legacy `<ID>.md` stem carries
+    /// `slug == ""`; the slug migration then renames the file, which leaves
+    /// the bytes — and therefore the caller's version token — unchanged.
+    /// The writer must settle the target's stem against the live file under
+    /// the per-issue hold: deriving it from the carried slug would write
+    /// `issues/open/<id>.md` back and sweep the migrated file, silently
+    /// undoing the migration.
+    ///
+    /// The strip target is the under-hold settlement (the slug resolution
+    /// in `write_issue_inner`): drop it and the stale write lands at
+    /// `issues/open/<id>.md` with the migrated file swept.
+    #[test]
+    fn a_stale_slug_write_does_not_resurrect_the_legacy_stem() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-g2b-stale-slug-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let open = vault.issues_dir().join("open");
+        fs::create_dir_all(&open).unwrap();
+        let legacy = open.join("NASK-a1b2c3.md");
+        let text = "---\nid: \"NASK-a1b2c3\"\ntitle: \"First probe\"\ntype: \"task\"\nstatus: \"open\"\npriority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\nupdated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n";
+        fs::write(&legacy, text).unwrap();
+        let stale = parse_issue(&legacy.display().to_string(), text).unwrap();
+        assert_eq!(stale.slug, "", "the legacy stem derives no slug");
+        let token = stale.version();
+
+        let migrated = open.join("NASK-a1b2c3-first-probe.md");
+        let outcome = fix_slug_migration(&vault).expect("the migration runs");
+        assert_eq!(outcome.moved, vec![(legacy.clone(), migrated.clone())]);
+
+        // The stale write passes the token check (a rename changes no
+        // bytes) and must land at the migrated stem.
+        let written = write_issue_checked(&vault, &stale, &token);
+        assert!(
+            !legacy.exists() && migrated.is_file(),
+            "the stale write must not resurrect the legacy stem: \
+             outcome={written:?} legacy={} slugged={}",
+            legacy.exists(),
+            migrated.is_file()
+        );
+        assert_eq!(
+            written.expect("the stale write lands"),
+            migrated,
+            "the stale write lands at the migrated stem"
+        );
+        assert_eq!(
+            files_addressing(&vault, "NASK-a1b2c3"),
+            vec![migrated],
+            "exactly one file claims the id, at the migrated stem"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The settlement never overrides a deliberate slug decision. A retitle
+    /// whose new title derives no slug clears the stem on purpose
+    /// (`set_title_checked` mirrors the create path's `<id>.md` fallback),
+    /// so the writer keeps the caller's empty stem and the retitle renames
+    /// the file to the legacy path instead of adopting the live slug.
+    #[test]
+    fn a_retitle_to_a_slugless_title_clears_the_stem() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-g2b-slugless-retitle-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = crate::vault::Vault::init(&dir, "NASK").unwrap();
+        let mut issue = create_issue(&vault, "Slug probe", Some("body")).unwrap();
+        let slugged = find_issue_path(&vault, &issue.id).unwrap();
+        assert_eq!(
+            issue.slug, "slug-probe",
+            "the fixture carries a title-derived slug"
+        );
+        let token = issue.version();
+        let legacy = vault
+            .issues_dir()
+            .join("open")
+            .join(format!("{}.md", issue.id));
+        let written = retitle_issue_checked(&vault, &mut issue, "نسک", &now_rfc3339(), &token)
+            .expect("a slugless retitle lands");
+        assert_eq!(
+            written, legacy,
+            "the cleared stem is the retitle's declared outcome"
+        );
+        assert!(!slugged.exists(), "the old slugged file is swept");
+        assert_eq!(files_addressing(&vault, &issue.id), vec![legacy]);
         fs::remove_dir_all(&vault.root).ok();
     }
 }
