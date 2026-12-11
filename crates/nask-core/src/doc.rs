@@ -246,6 +246,29 @@ pub enum DocError {
         /// What is wrong with the inbound path, in user terms.
         problem: &'static str,
     },
+    /// A planned inbound rewrite's source is no longer where the plan read
+    /// it: the destinations the rewrite emitted are relative to the file's
+    /// plan-time directory, and the live source now resolves elsewhere. A
+    /// live issue is read by id, so a relocation between the graph scan and
+    /// the lock-held write keeps the version token intact; only the
+    /// emission base can see it. The move writes nothing and names the file
+    /// and both locations.
+    #[error(
+        "cannot move: the inbound file {file} moved during the operation — its rewritten \
+         links were computed from {planned}, but the file now resolves to {current}; nothing \
+         was written — run the move again to plan against the current tree"
+    )]
+    InboundSourceMoved {
+        /// The inbound source's identity: the issue id (the one address
+        /// class read by id rather than by path).
+        file: String,
+        /// The vault-relative path the plan read the source at and
+        /// computed its destinations against.
+        planned: String,
+        /// The vault-relative path the source resolves to under the holds
+        /// — where its write lands.
+        current: String,
+    },
     /// A move that changes the document's directory would silently
     /// retarget a reference the author wrote: a markdown destination that
     /// resolved to nothing before the move resolves to a file after it.
@@ -6339,8 +6362,16 @@ impl InboundRewrite {
 }
 
 /// One planned inbound rewrite: the kind-aware address, the version token
-/// captured for that file, and its rewritten body.
-pub type InboundPlan = Vec<(InboundRewrite, String, String)>;
+/// captured for that file, its rewritten body, and the vault-relative path
+/// the body's emitted destinations were computed against.
+///
+/// The last member is the plan-time emission base. Every inbound file
+/// keeps its path, so the base is the file's own path — except the moved
+/// document itself, whose body travels to the destination. The preflight
+/// compares it with the address's current resolution under the holds, so a
+/// source that relocated between the graph scan and the write cannot
+/// receive destinations computed for its old directory.
+pub type InboundPlan = Vec<(InboundRewrite, String, String, String)>;
 
 /// What one graph-reported inbound path is, before the move writes
 /// anything.
@@ -6438,7 +6469,7 @@ impl MovePlan {
     /// count.
     #[must_use]
     pub fn managed_write(&self) -> bool {
-        self.rewrites.iter().any(|(address, _, _)| {
+        self.rewrites.iter().any(|(address, _, _, _)| {
             matches!(address, InboundRewrite::Doc(_) | InboundRewrite::Issue(_))
         })
     }
@@ -6925,7 +6956,12 @@ fn plan_inbound_rewrites_with(
                 }
                 None => text,
             };
-            rewrites.push((inbound.address, inbound.version, text));
+            rewrites.push((
+                inbound.address,
+                inbound.version,
+                text,
+                emit_source.to_string(),
+            ));
         }
         classification.push((source_rel, class));
     }
@@ -6996,7 +7032,7 @@ fn plan_inbound_rewrites_with(
                 }
                 None => text,
             };
-            rewrites.push((inbound.address, inbound.version, text));
+            rewrites.push((inbound.address, inbound.version, text, new_rel.to_string()));
         }
     }
     // The prospective view proves every written destination resolves once
@@ -7309,7 +7345,7 @@ pub(crate) fn apply_inbound_rewrites(
 ) -> Result<(), DocError> {
     let paths = rewrites
         .iter()
-        .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf))
+        .filter_map(|(address, _, _, _)| address.path_target().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
     let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, rewrites, &[])?;
@@ -7449,6 +7485,23 @@ fn stale_forward_targets_after_commit(moved: &str, forward: &[ForwardTarget]) ->
     stale
 }
 
+/// Where the issue writer will land `issue`, in the plan's vault-relative
+/// `/`-separated coordinates: the status/project canonical path the writer
+/// derives ([`crate::issue::issue_path_for`]) — never a fresh graph scan,
+/// so the answer is the path the batch's own write would take.
+fn issue_write_location(vault: &Vault, issue: &crate::issue::Issue) -> String {
+    graph_normalize_path(
+        vault,
+        &crate::issue::issue_path_for(
+            vault,
+            issue.project.as_deref(),
+            issue.status,
+            &issue.id,
+            &issue.slug,
+        ),
+    )
+}
+
 /// Preflight, then commit through the lock-held writers — the body both
 /// batch entry points share.
 fn apply_inbound_rewrites_body(
@@ -7456,7 +7509,7 @@ fn apply_inbound_rewrites_body(
     rewrites: &InboundPlan,
     register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<(), InboundBatchError> {
-    for (address, version, _body) in rewrites {
+    for (address, version, _body, emit_source) in rewrites {
         match address {
             InboundRewrite::Doc(path) => {
                 // Use the exact-path alias so duplicate-stem inbound
@@ -7480,12 +7533,26 @@ fn apply_inbound_rewrites_body(
                     .map_err(|error| InboundBatchError::Preflight(map_issue_error(error)))?;
                 crate::issue::validate_issue_version_on_disk(vault, &current, version)
                     .map_err(|error| InboundBatchError::Preflight(map_issue_error(error)))?;
+                // The issue writer lands the file at its status/project
+                // canonical path, and a read by id follows a relocated file
+                // to its new directory. The token above still matches — a
+                // move changes no bytes — so the emission base is what
+                // proves the rewritten destinations belong where the body
+                // will live.
+                let current_rel = issue_write_location(vault, &current);
+                if current_rel != *emit_source {
+                    return Err(InboundBatchError::Preflight(DocError::InboundSourceMoved {
+                        file: id.clone(),
+                        planned: emit_source.clone(),
+                        current: current_rel,
+                    }));
+                }
             }
         }
     }
     // The write phase counts its own commit points: `written` is how many
     // checked writes reported success, never how many were attempted.
-    for (written, (address, version, body)) in rewrites.iter().enumerate() {
+    for (written, (address, version, body, _emit_source)) in rewrites.iter().enumerate() {
         let outcome = match address {
             InboundRewrite::Doc(path) => {
                 write_doc_body_checked_lockheld_with(vault, path, version, body, register)
@@ -10563,12 +10630,12 @@ mod move_key_mutual_exclusion_tests {
             plan_inbound_rewrites_for_test(&vault, "docs/plain-doc.md", "docs/plain-doc-two.md")?;
         assert!(
             plan.iter()
-                .any(|(address, _, _)| matches!(address, InboundRewrite::Issue(_))),
+                .any(|(address, _, _, _)| matches!(address, InboundRewrite::Issue(_))),
             "the plan carries the issue target: {plan:?}"
         );
         assert!(
             plan.iter()
-                .any(|(address, _, _)| matches!(address, InboundRewrite::Doc(_))),
+                .any(|(address, _, _, _)| matches!(address, InboundRewrite::Doc(_))),
             "the plan carries a path-keyed target: {plan:?}"
         );
         let linker_before = fs::read(&linker)?;

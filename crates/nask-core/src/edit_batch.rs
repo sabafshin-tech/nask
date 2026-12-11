@@ -3280,7 +3280,7 @@ fn transaction_file_paths(
     let mut paths = vec![source.to_path_buf(), destination.to_path_buf()];
     paths.extend(
         plan.iter()
-            .filter_map(|(address, _, _)| address.path_target().map(Path::to_path_buf)),
+            .filter_map(|(address, _, _, _)| address.path_target().map(Path::to_path_buf)),
     );
     // A forward member joins the pass its class already owns: the sorted,
     // deduplicated pass above, never a third pass of its own.
@@ -3319,7 +3319,7 @@ fn transaction_issue_keys(
 ) -> Vec<String> {
     let mut keys = plan
         .iter()
-        .filter_map(|(address, _, _)| match address {
+        .filter_map(|(address, _, _, _)| match address {
             crate::doc::InboundRewrite::Issue(id) => Some(issue_key(id)),
             _ => None,
         })
@@ -3962,6 +3962,15 @@ mod lock_key_tests {
     use crate::doc::{ForwardTarget, InboundPlan, InboundRewrite};
     use std::path::PathBuf;
 
+    /// One plan entry for the key-set rows; the key passes read only the
+    /// address, so the version, body and emission base are empty.
+    fn plan_entry(
+        address: InboundRewrite,
+        version: &str,
+    ) -> (InboundRewrite, String, String, String) {
+        (address, version.to_string(), String::new(), String::new())
+    }
+
     #[test]
     fn sorted_path_keys_is_ascending_and_deduped() {
         let paths = [
@@ -3989,25 +3998,21 @@ mod lock_key_tests {
         let source = PathBuf::from("/vault/docs/zz-source.md");
         let destination = PathBuf::from("/vault/docs/aa-destination.md");
         let plan: InboundPlan = vec![
-            (
+            plan_entry(
                 InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
-                "version-inbound".to_string(),
-                String::new(),
+                "version-inbound",
             ),
-            (
+            plan_entry(
                 InboundRewrite::Issue("NASK-0001".to_string()),
-                "version-issue".to_string(),
-                String::new(),
+                "version-issue",
             ),
-            (
+            plan_entry(
                 InboundRewrite::PlainMarkdown(PathBuf::from("/vault/docs/bb-plain.md")),
-                "version-plain".to_string(),
-                String::new(),
+                "version-plain",
             ),
-            (
+            plan_entry(
                 InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
-                "version-inbound".to_string(),
-                String::new(),
+                "version-inbound",
             ),
         ];
         let keys = transaction_file_keys(&source, &destination, &plan, &[]);
@@ -4034,30 +4039,25 @@ mod lock_key_tests {
         // the per-issue writer uses — so a key held for the transaction and
         // a key a writer requests are one lock file.
         let plan: InboundPlan = vec![
-            (
+            plan_entry(
                 InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
-                "version-inbound".to_string(),
-                String::new(),
+                "version-inbound",
             ),
-            (
+            plan_entry(
                 InboundRewrite::Issue("NASK-0005".to_string()),
-                "version-issue-five".to_string(),
-                String::new(),
+                "version-issue-five",
             ),
-            (
+            plan_entry(
                 InboundRewrite::PlainMarkdown(PathBuf::from("/vault/docs/bb-plain.md")),
-                "version-plain".to_string(),
-                String::new(),
+                "version-plain",
             ),
-            (
+            plan_entry(
                 InboundRewrite::Issue("NASK-0002".to_string()),
-                "version-issue-two".to_string(),
-                String::new(),
+                "version-issue-two",
             ),
-            (
+            plan_entry(
                 InboundRewrite::Issue("NASK-0005".to_string()),
-                "version-issue-five".to_string(),
-                String::new(),
+                "version-issue-five",
             ),
         ];
         let keys = transaction_issue_keys(&plan, &[]);
@@ -4084,10 +4084,9 @@ mod lock_key_tests {
         // block, with no `path:` key after the first `issue:` key.
         let source = PathBuf::from("/vault/docs/research/cat-src/note.md");
         let destination = PathBuf::from("/vault/docs/note-two.md");
-        let plan: InboundPlan = vec![(
+        let plan: InboundPlan = vec![plan_entry(
             InboundRewrite::Doc(PathBuf::from("/vault/docs/mm-inbound.md")),
-            "version-inbound".to_string(),
-            String::new(),
+            "version-inbound",
         )];
         let forward = vec![
             ForwardTarget::Issue {
