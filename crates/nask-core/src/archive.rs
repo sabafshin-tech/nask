@@ -132,7 +132,7 @@ use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::issue::{ALL_STATUSES, Issue, IssueError, IssueStatus, issue_path_for};
+use crate::issue::{ALL_STATUSES, Issue, IssueError, IssueStatus};
 use crate::vault::Vault;
 use crate::workflow::StatusMachine;
 
@@ -3170,27 +3170,24 @@ fn append_line_impl(
 }
 
 /// Compact an issue into the closed archive: append its record and remove
-/// its markdown file. Idempotent when the file is already gone (a record
-/// that was archived twice is harmless — last line wins).
+/// its markdown file at `target` — the path the caller wrote (or resolved),
+/// which is the file this compaction owns. The path is threaded in rather
+/// than re-derived from `issue.slug`: the slug is path-derived state, and a
+/// writer that settled the stem against the live file wrote a path the
+/// carried slug does not name. Idempotent when the file is already gone (a
+/// record that was archived twice is harmless — last line wins).
 ///
 /// # Errors
 ///
 /// [`ArchiveError::Io`] on filesystem errors.
-pub fn compact_on_close(vault: &Vault, issue: &Issue) -> Result<(), ArchiveError> {
+pub fn compact_on_close(vault: &Vault, issue: &Issue, target: &Path) -> Result<(), ArchiveError> {
     append_line_silent(
         vault,
         &closed_archive_path_for(vault, issue.project.as_deref()),
         &[archive_line(issue)?],
         chrono::Utc::now(),
     )?;
-    let target = issue_path_for(
-        vault,
-        issue.project.as_deref(),
-        issue.status,
-        &issue.id,
-        &issue.slug,
-    );
-    match fs::remove_file(&target) {
+    match fs::remove_file(target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -3208,6 +3205,9 @@ pub fn compact_on_close(vault: &Vault, issue: &Issue) -> Result<(), ArchiveError
 /// bound to the archive fold — so a stale materialize/re-compact cannot
 /// clobber a concurrent direct-JSON mutation.
 ///
+/// `target` is the markdown the caller wrote and this compaction owns; it
+/// is removed after the append, exactly as in [`compact_on_close`].
+///
 /// # Errors
 ///
 /// [`ArchiveError::StaleVersion`] when the under-lock record has moved
@@ -3217,6 +3217,7 @@ pub(crate) fn compact_on_close_checked(
     vault: &Vault,
     issue: &Issue,
     expected: &str,
+    target: &Path,
 ) -> Result<(), ArchiveError> {
     let path = closed_archive_path_for(vault, issue.project.as_deref());
     let _lock = crate::edit_batch::lock_archive_path(vault, &path)?;
@@ -3231,14 +3232,7 @@ pub(crate) fn compact_on_close_checked(
         }
     }
     append_line_impl_silent(vault, &path, &[archive_line(issue)?], chrono::Utc::now())?;
-    let target = issue_path_for(
-        vault,
-        issue.project.as_deref(),
-        issue.status,
-        &issue.id,
-        &issue.slug,
-    );
-    match fs::remove_file(&target) {
+    match fs::remove_file(target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -3434,7 +3428,9 @@ pub fn archive_closed_issues(
 /// [`archive_closed_issues`] core): under the per-issue flock the live
 /// file is re-read and its status re-verified — a concurrent close,
 /// reopen, or archive cannot interleave between the classification and
-/// the append. A file already gone is an idempotent no-op.
+/// the append. The file the compaction removes is the path this read
+/// resolved (never a carried-slug path). A file already gone is an
+/// idempotent no-op.
 fn compact_closed_locked(
     vault: &Vault,
     id: &str,
@@ -3451,7 +3447,7 @@ fn compact_closed_locked(
                     status: issue.status.to_string(),
                 });
             }
-            compact_on_close(vault, &issue)?;
+            compact_on_close(vault, &issue, &path)?;
             // Counts verified after: the appended record must resolve.
             let log = closed_archive_path_for(vault, issue.project.as_deref());
             if last_record_for(&log, &issue.id)?.is_none() {
