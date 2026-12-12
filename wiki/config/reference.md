@@ -70,6 +70,7 @@ compatibility mechanism for a real format change.
 | `doc_types.<name>.fields.<field>.field_type` | enum: string / int / bool / list / map | — | file | fatal | FRONTMATTER value-type enforcement |
 | `doc_types.<name>.fields.<field>.enum_values` | list | — | file | fatal | FRONTMATTER closed value set (implies a string field) |
 | `doc_types.<name>.sections` | list | — | file | fatal | SECTIONS skeleton (shallow-replace per type) |
+| `doc_types.<name>.dir` | string | — | file | fatal | Declared placement directory under the docs root (overrides the built-in family) |
 
 ## git-links
 

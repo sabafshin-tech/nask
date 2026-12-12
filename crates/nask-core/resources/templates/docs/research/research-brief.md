@@ -108,5 +108,5 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<research note>](./research/<category>/<research-note-slug>.md) — the deliverable this brief scopes -->
+<!-- - Related docs: [<research note>](./<category>/<research-note-slug>.md) — the deliverable this brief scopes -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

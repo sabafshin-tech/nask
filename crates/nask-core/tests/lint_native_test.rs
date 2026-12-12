@@ -1010,7 +1010,7 @@ fn related_section_with_standard_links_is_clean() {
     // standard links alongside wikilinks (a canonical relative docs/ target
     // and an external URL are both clean).
     let vault = init_vault("related-standard");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
     let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](./other.md)\n- Related docs: [RFC](https://rfc-editor.org/rfc/rfc9686)\n";
     let findings = lint_body(&vault, text);
     assert!(
@@ -1028,7 +1028,7 @@ fn related_vault_root_form_errors_with_the_corrected_relative_path() {
     // relative to its containing file, so it fails like a dead destination
     // and the message carries the corrected source-relative path.
     let vault = init_vault("related-legacy-root");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
     let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](docs/other.md)\n";
     let findings = lint_body(&vault, text);
     let legacy: Vec<&Finding> = findings.iter().filter(|f| f.rule == "RELTARGET").collect();
@@ -1272,7 +1272,7 @@ fn related_rule_severities_are_configurable() {
 #[test]
 fn related_doc_link_targets_are_validated() {
     let vault = init_vault("related-reltarget");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
 
     // A vault-root form target that resolves only at the vault root fails
     // with the corrected source-relative path named.
@@ -2476,6 +2476,75 @@ fn a_typed_file_in_a_storage_tree_has_no_placement_finding() {
             .any(|finding| finding.rule.starts_with("PLACEMENT")),
         "{:?}",
         report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Placement fixture: the four-family corpus count
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_four_family_fixture_reports_eighteen_placement_findings() {
+    let vault = init_vault("placement-four-families");
+    // The historical relocation set as a fixture: 12 `doc`, 5
+    // `decision-brief` and 1 `plan` outside their family directories.
+    let mut index = 0;
+    for (doc_type, misplaced) in [("doc", 12), ("decision-brief", 5), ("plan", 1)] {
+        for _ in 0..misplaced {
+            write_typed_doc(
+                &vault,
+                &format!("misc/{doc_type}-{index}.md"),
+                &format!(
+                    "id: \"TEST-18{index:04}\"\ntype: \"{doc_type}\"\ntitle: \"{doc_type} {index}\"\n"
+                ),
+                "\n## Probe\n",
+            );
+            index += 1;
+        }
+    }
+    // One correctly placed document per family contributes nothing.
+    for (doc_type, relative) in [
+        ("doc", "knowledge/doc-placed.md"),
+        ("api-reference", "engineering/api-placed.md"),
+        ("research-brief", "research/research-placed.md"),
+        ("plan", "planning/plan-placed.md"),
+    ] {
+        write_typed_doc(
+            &vault,
+            relative,
+            &format!(
+                "id: \"TEST-19{}\"\ntype: \"{doc_type}\"\ntitle: \"placed {doc_type}\"\n",
+                relative.len()
+            ),
+            "\n## Probe\n",
+        );
+    }
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 18, "{findings:#?}");
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.rule == "PLACEMENT" && finding.severity == Severity::Warning),
+        "{findings:#?}"
+    );
+    let mut by_type = std::collections::BTreeMap::new();
+    for finding in &findings {
+        let doc_type = finding
+            .message
+            .split('`')
+            .nth(1)
+            .expect("the message names the type");
+        *by_type.entry(doc_type.to_string()).or_insert(0) += 1;
+    }
+    assert_eq!(
+        by_type,
+        std::collections::BTreeMap::from([
+            ("decision-brief".to_string(), 5),
+            ("doc".to_string(), 12),
+            ("plan".to_string(), 1),
+        ])
     );
     fs::remove_dir_all(&vault.root).ok();
 }

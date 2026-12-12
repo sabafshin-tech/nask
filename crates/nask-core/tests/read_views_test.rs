@@ -2196,7 +2196,7 @@ fn lru_eviction_drops_the_oldest_entries_at_the_cap() {
 fn bodyless_and_metadata_views_never_stub_and_empty_files_stub_with_none() {
     let vault = temp_vault("cache-meta");
     let _imported = nask_core::doc::create_doc(&vault, "doc", "Meta Probe", None).expect("doc");
-    let imported_ref = "docs/meta-probe.md".to_string();
+    let imported_ref = "docs/knowledge/meta-probe.md".to_string();
     write_doc(&vault, "docs/empty.md", "");
     let options = ReadViewOptions::default();
     // Metadata views always re-emit (bounded structure reads).

@@ -119,6 +119,6 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<research note>](./research/<category>/<research-note-slug>.md) — supporting user research -->
-<!-- - Related docs: [<design doc>](./<design-doc-slug>.md) — technical implementation plan -->
+<!-- - Related docs: [<research note>](../research/<category>/<research-note-slug>.md) — supporting user research -->
+<!-- - Related docs: [<design doc>](../engineering/<design-doc-slug>.md) — technical implementation plan -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

@@ -213,7 +213,7 @@ fn doc_related_add_trims_padded_doc_and_uri_targets() {
         &vault,
         &id,
         RelatedKind::Doc,
-        "  docs/peer-b.md  ",
+        "  docs/knowledge/peer-b.md  ",
         Some("Peer B"),
         &vault_doc_version(&vault, &id),
     )
@@ -239,7 +239,7 @@ fn doc_related_add_trims_padded_doc_and_uri_targets() {
         &vault,
         &id,
         RelatedKind::Doc,
-        "docs/peer-b.md",
+        "docs/knowledge/peer-b.md",
         &vault_doc_version(&vault, &id),
     )
     .unwrap();
@@ -295,17 +295,17 @@ fn issue_related_add_trims_padded_doc_and_uri_targets() {
         &vault,
         &issue.id,
         RelatedKind::Doc,
-        "\tdocs/peer-c.md\t",
+        "\tdocs/knowledge/peer-c.md\t",
         Some("Peer C"),
         &vault_issue_version(&vault, &issue.id),
     )
     .unwrap();
-    assert_eq!(out.entry, "- [Peer C](../../docs/peer-c.md)\n");
+    assert_eq!(out.entry, "- [Peer C](../../docs/knowledge/peer-c.md)\n");
     let removed = links::issue_related_remove(
         &vault,
         &issue.id,
         RelatedKind::Doc,
-        "docs/peer-c.md",
+        "docs/knowledge/peer-c.md",
         &vault_issue_version(&vault, &issue.id),
     )
     .unwrap();
@@ -504,13 +504,13 @@ fn doc_related_add_creates_section_before_history_and_persists() {
         &vault,
         &id,
         RelatedKind::Doc,
-        "docs/peer.md",
+        "docs/knowledge/peer.md",
         Some("Peer"),
         &vault_doc_version(&vault, &id),
     )
     .unwrap();
     assert_eq!(out.entry, "- [Peer](./peer.md)\n");
-    assert_related_persisted(&vault, &id, RelatedKind::Doc, "docs/peer.md");
+    assert_related_persisted(&vault, &id, RelatedKind::Doc, "docs/knowledge/peer.md");
     let body = doc::read_doc(&vault, &id).unwrap().doc.body;
     assert!(
         body.find("## Related").unwrap() < body.find("## History").unwrap(),
@@ -717,7 +717,7 @@ fn links_checked_seam_stale_before_target_for_issue_related() {
         &vault,
         &a.id,
         RelatedKind::Doc,
-        "docs/peer-doc.md",
+        "docs/knowledge/peer-doc.md",
         None,
         &pre,
     )
@@ -950,7 +950,7 @@ fn doc_related_add_doc_and_uri_kinds_write_path_links() {
         &vault,
         &a,
         RelatedKind::Doc,
-        "docs/peer-b.md",
+        "docs/knowledge/peer-b.md",
         None,
         &vault_doc_version(&vault, &a),
     )
@@ -977,7 +977,7 @@ fn doc_related_add_doc_and_uri_kinds_write_path_links() {
         &vault,
         &a,
         RelatedKind::Doc,
-        "docs/anchor.md",
+        "docs/knowledge/anchor.md",
         None,
         &vault_doc_version(&vault, &a),
     )
@@ -1007,7 +1007,7 @@ fn doc_related_remove_and_list_round_trip() {
         &vault,
         &a,
         RelatedKind::Doc,
-        "docs/peer-b.md",
+        "docs/knowledge/peer-b.md",
         Some("Peer B"),
         &vault_doc_version(&vault, &a),
     )
@@ -1066,8 +1066,8 @@ fn issue_related_remove_and_add_round_trip_preserves_a_code_span_label() {
         &vault,
         &issue.id,
         RelatedKind::Doc,
-        "docs/peer-doc.md",
-        Some("`docs/peer-doc.md`"),
+        "docs/knowledge/peer-doc.md",
+        Some("`docs/knowledge/peer-doc.md`"),
         &vault_issue_version(&vault, &issue.id),
     )
     .unwrap();
@@ -1076,7 +1076,7 @@ fn issue_related_remove_and_add_round_trip_preserves_a_code_span_label() {
     assert_eq!(listed.entries.len(), 1);
     assert_eq!(
         listed.entries[0].label.as_deref(),
-        Some("`docs/peer-doc.md`"),
+        Some("`docs/knowledge/peer-doc.md`"),
         "the listing must report the true label"
     );
     let label = listed.entries[0].label.clone().expect("label present");
@@ -1085,7 +1085,7 @@ fn issue_related_remove_and_add_round_trip_preserves_a_code_span_label() {
         &vault,
         &issue.id,
         RelatedKind::Doc,
-        "docs/peer-doc.md",
+        "docs/knowledge/peer-doc.md",
         &vault_issue_version(&vault, &issue.id),
     )
     .unwrap();
@@ -1095,14 +1095,14 @@ fn issue_related_remove_and_add_round_trip_preserves_a_code_span_label() {
         &vault,
         &issue.id,
         RelatedKind::Doc,
-        "docs/peer-doc.md",
+        "docs/knowledge/peer-doc.md",
         Some(&label),
         &vault_issue_version(&vault, &issue.id),
     )
     .unwrap();
     let body = issue_body(&vault, &issue.id);
     assert!(
-        body.contains("- [`docs/peer-doc.md`](../../docs/peer-doc.md)"),
+        body.contains("- [`docs/knowledge/peer-doc.md`](../../docs/knowledge/peer-doc.md)"),
         "{body}"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -1140,16 +1140,19 @@ fn issue_related_add_mirrors_doc_and_rejects_self_links() {
         &vault,
         &other.id,
         RelatedKind::Doc,
-        "docs/peer-doc.md",
+        "docs/knowledge/peer-doc.md",
         None,
         &vault_issue_version(&vault, &other.id),
     )
     .unwrap();
-    assert_eq!(out.entry, "- [Peer doc](../../docs/peer-doc.md)\n");
+    assert_eq!(
+        out.entry,
+        "- [Peer doc](../../docs/knowledge/peer-doc.md)\n"
+    );
     let body = issue_body(&vault, &other.id);
     assert!(body.contains("## Related"), "{body}");
     assert!(
-        body.contains("- [Peer doc](../../docs/peer-doc.md)"),
+        body.contains("- [Peer doc](../../docs/knowledge/peer-doc.md)"),
         "{body}"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -1436,7 +1439,7 @@ fn issue_related_add_rejects_the_source_relative_issue_path_spelling() {
     let issue = create_issue(&vault, "Probe issue");
     let issue_file = format!("issues/open/{}-{}.md", issue.id, issue.slug);
 
-    for target in [issue_file.clone(), format!("../{issue_file}")] {
+    for target in [issue_file.clone(), format!("../../{issue_file}")] {
         let error = links::doc_related_add(
             &vault,
             &anchor,
@@ -1485,7 +1488,7 @@ fn issue_related_add_rejects_the_source_relative_configured_issue_path() {
     let issue = create_issue(&vault, "Board issue");
     let issue_file = format!("board/open/{}-{}.md", issue.id, issue.slug);
 
-    for target in [issue_file.clone(), format!("../{issue_file}")] {
+    for target in [issue_file.clone(), format!("../../{issue_file}")] {
         let error = links::doc_related_add(
             &vault,
             &anchor,

@@ -798,7 +798,7 @@ fn an_adr_may_share_a_title_with_an_ordinary_document() {
     let vault = init_vault("adr-title-shared-doc");
 
     let document = create_at(&vault, "doc", "Plan", None).unwrap();
-    assert_eq!(document.key, "docs/plan.md");
+    assert_eq!(document.key, "docs/knowledge/plan.md");
 
     let adr =
         create_at(&vault, "adr", "Plan", None).expect("the duplicate-title rule is ADR-specific");
@@ -816,7 +816,7 @@ fn an_adr_may_share_a_title_with_an_ordinary_document() {
     // The reverse order is allowed as well: an ADR title does not reserve
     // the title for another type.
     let document = create_at(&vault, "doc", "Another", None).unwrap();
-    assert_eq!(document.key, "docs/another.md");
+    assert_eq!(document.key, "docs/knowledge/another.md");
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -852,7 +852,7 @@ fn a_document_may_be_created_after_an_adr_with_its_title() {
     create_at(&vault, "adr", "Decision", None).unwrap();
     let document = create_at(&vault, "doc", "Decision", None)
         .expect("an ADR's title reserves nothing for another type");
-    assert_eq!(document.key, "docs/decision.md");
+    assert_eq!(document.key, "docs/knowledge/decision.md");
     fs::remove_dir_all(&vault.root).ok();
 }
 

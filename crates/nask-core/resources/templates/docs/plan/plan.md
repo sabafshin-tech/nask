@@ -91,5 +91,5 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<related doc>](./<related-doc-slug>.md) -->
+<!-- - Related docs: [<related doc>](../knowledge/<related-doc-slug>.md) -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

@@ -191,7 +191,7 @@ fn doctor_passes_for_a_foreign_doc_converted_by_import() {
         "the foreign doc must convert: {outcome:?}"
     );
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = fs::read_to_string(vault.docs_dir().join("knowledge/foreign.md")).unwrap();
     let parsed = parse::Document::parse(&text).unwrap();
     let Some(frontmatter) = parsed.frontmatter.as_ref() else {
         panic!("the import must add frontmatter: {text}");
@@ -1985,7 +1985,7 @@ fn seed_issue_id_collision(vault: &Vault) -> issue::Issue {
 fn doctor_flags_and_repairs_a_document_sharing_an_issue_id() {
     let vault = init_vault("id-collision");
     let issue = seed_issue_id_collision(&vault);
-    let doc_path = vault.docs_dir().join("collides.md");
+    let doc_path = vault.docs_dir().join("knowledge/collides.md");
     let before = fs::read_to_string(&doc_path).unwrap();
     let options = full_options;
 
@@ -2635,7 +2635,7 @@ fn the_id_repair_writes_through_the_atomic_seam() {
 
     let vault = init_vault("id-repair-atomic");
     let issue = seed_issue_id_collision(&vault);
-    let doc_path = vault.docs_dir().join("collides.md");
+    let doc_path = vault.docs_dir().join("knowledge/collides.md");
     let before = fs::metadata(&doc_path).unwrap().ino();
 
     let run = doctor_run(&vault, &full_options(true, false)).unwrap();

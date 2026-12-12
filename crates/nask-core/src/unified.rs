@@ -6560,9 +6560,9 @@ mod element_seam_tests {
     }
 
     fn seeded_path(vault: &Vault) -> std::path::PathBuf {
-        let mut dir = vault.docs_dir();
-        dir.push("seam-target.md");
-        dir
+        crate::doc::read_doc(vault, "seam-target")
+            .expect("seed doc path")
+            .path
     }
 
     fn read_version(vault: &Vault) -> String {
@@ -6900,7 +6900,7 @@ mod element_seam_tests {
         let ops = vec![
             ElementOp::RelatedAdd(RelatedAddOp {
                 issue: None,
-                doc: Some("docs/linked.md".into()),
+                doc: Some("docs/knowledge/linked.md".into()),
                 uri: None,
                 label: Some("linked doc".into()),
             }),
@@ -6918,7 +6918,9 @@ mod element_seam_tests {
         );
         let issue = crate::issue::read_issue(&vault, &target_id).unwrap();
         assert!(
-            issue.body.contains("[linked doc](../../docs/linked.md)"),
+            issue
+                .body
+                .contains("[linked doc](../../docs/knowledge/linked.md)"),
             "related entry persisted in the issue body in the emitted \
              source-relative form"
         );

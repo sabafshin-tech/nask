@@ -926,11 +926,13 @@ pub fn create_doc_with_fields(
 /// carries one, else from the sequence.
 ///
 /// Research-note docs follow the category convention: they land at
-/// `docs/research/<category>/<slug>.md` with the frontmatter `category:`
-/// set to the subdir. `category` (the explicit value, or the destination
-/// subdir under `docs/research/`, or `projects` when neither exists) is
-/// the `--category` flag's fallback. Other doc types ignore `category`
-/// and keep the flat `docs/` layout.
+/// `<type dir>/<category>/<slug>.md` (`docs/research/<category>/` under
+/// the built-in placement) with the frontmatter `category:` set to the
+/// subdir. `category` (the explicit value, or the destination subdir
+/// under `docs/research/`, or `projects` when neither exists) is the
+/// `--category` flag's fallback. Other doc types ignore `category` and
+/// land under their type's placement directory, or at the docs root when
+/// the type carries none.
 ///
 /// **The destination decides the storage route.** A `.md` destination
 /// names the file and a `/` destination names the directory (the file
@@ -1138,13 +1140,18 @@ pub fn create_doc_with_destination(
     // this file or waits for it. A same-title loser still fails loudly
     // with `Exists`, and its read-back can no longer describe the
     // survivor.
-    let target_dir = match &resolved {
-        Some(resolved) => resolved.directory.clone(),
-        None if doc_type == "adr" => vault.docs_dir().join("adr"),
-        None => match &research_category {
-            Some(category) => vault.docs_dir().join("research").join(category),
-            None => vault.docs_dir(),
-        },
+    let target_dir = if let Some(resolved) = &resolved {
+        resolved.directory.clone()
+    } else {
+        // A declared placement directory (or the built-in family) is the
+        // base; a research-note's category still names its create subpath
+        // until the field is retired, and a type with no base keeps the
+        // docs root.
+        let base = crate::config::doc_type_dir(vault, doc_type).unwrap_or_else(|| vault.docs_dir());
+        match &research_category {
+            Some(category) => base.join(category),
+            None => base,
+        }
     };
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
@@ -3794,8 +3801,8 @@ pub fn import_can_convert(reason: &str) -> bool {
     !reason.starts_with("schema error:")
 }
 
-/// Convert a foreign markdown file under `docs/` into a nask doc, in
-/// place: add the missing auto fields (`id` via the ids generator, `type`
+/// Convert a foreign markdown file under `docs/` into a nask doc: add
+/// the missing auto fields (`id` via the ids generator, `type`
 /// from the schema default, `title` from the first heading or file name,
 /// `created`/`updated`; a filled `updated` takes the body's last auto
 /// `## History` entry stamp when the type enables History, so the managed
@@ -3806,7 +3813,9 @@ pub fn import_can_convert(reason: &str) -> bool {
 /// `--raw` switches the doc to the shape-free caliber). The
 /// obsolete derived keys (`content_hash`, `word_count`) written by
 /// earlier nask versions are stripped; any other unknown key is
-/// preserved.
+/// preserved. A converted doc whose type carries a placement base is
+/// then relocated under that base (the move rewrites its inbound links);
+/// a doc already beneath its base stays where it is.
 ///
 /// Conversion is an explicit opt-in — `doctor --fix` never auto-converts.
 /// With `dry_run`, nothing is written. Re-importing a conformant doc is a
@@ -3828,8 +3837,8 @@ pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOut
     )
 }
 
-/// Convert a foreign markdown file under `docs/` into a nask doc, in
-/// place, honoring [`ImportOptions`].
+/// Convert a foreign markdown file under `docs/` into a nask doc,
+/// honoring [`ImportOptions`].
 ///
 /// The default never touches the body (byte-for-byte preservation); with
 /// `skeleton_only`, the missing required sections of the resolved doc
@@ -3837,6 +3846,13 @@ pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOut
 /// before the remaining auto fields are set and reported in
 /// [`ImportOutcome::Converted::sections_added`]. With `raw`, the doc is
 /// converted to the shape-free `raw` caliber instead (no sections).
+///
+/// A converted doc of a type with a placement base
+/// ([`crate::config::doc_type_dir`]) is then relocated under that base;
+/// the move rewrites inbound links through the same plan/apply cycle
+/// `doc rename` uses. A doc already beneath its base — and an
+/// already-conformant doc, which returns [`ImportOutcome::AlreadyNote`] —
+/// stays where it is.
 ///
 /// # Errors
 ///
@@ -4094,14 +4110,96 @@ pub fn import_doc_opts_with_schema(
     if !opts.dry_run {
         // The converted document is written through the shared
         // atomic writer (same-dir temp → sync_all → rename) — a direct
-        // `fs::write` would bypass the write_atomic class.
+        // `fs::write` would bypass the write_atomic class. The write
+        // precedes the relocation so the move plans over the converted
+        // bytes.
         crate::edit_batch::write_atomic(path, &final_text)?;
+        if let Some(target) = import_relocation_target(vault, path, &doc_type) {
+            relocate_imported_doc(vault, path, &target)?;
+        }
     }
     Ok(ImportOutcome::Converted {
         added,
         sections_added,
         doc_type,
     })
+}
+
+/// The destination an import relocates to: the document's type has a
+/// placement base and the file sits outside it. `None` keeps the file where
+/// it is.
+fn import_relocation_target(vault: &Vault, path: &Path, doc_type: &str) -> Option<PathBuf> {
+    let base = crate::config::doc_type_dir(vault, doc_type)?;
+    if path.starts_with(&base) {
+        return None;
+    }
+    Some(base.join(path.file_name()?))
+}
+
+/// Relocate a just-converted document under its type's base, rewriting the
+/// inbound links the move can relocate through the move's own plan/apply
+/// cycle: one graph scan, one ordered key set, one atomic batch.
+fn relocate_imported_doc(vault: &Vault, source: &Path, target: &Path) -> Result<(), DocError> {
+    let register = crate::target::RegisterSnapshot::load(vault);
+    let old_rel = graph_normalize_path(vault, source);
+    let new_rel = graph_normalize_path(vault, target);
+    let plan = plan_inbound_rewrites(vault, &register, &old_rel, &new_rel)?;
+    let _locks = lock_move_transaction(vault, source, target, &plan)?;
+    if target.exists() {
+        return Err(DocError::Exists(target.to_path_buf()));
+    }
+    let planned = plan.rewrites.len();
+    apply_inbound_rewrites_locked(
+        vault,
+        &plan.rewrites,
+        Some(&register),
+        &old_rel,
+        &plan.forward_targets,
+    )
+    .map_err(|error| inbound_batch_error(vault, source, target, planned, error))?;
+    let target_parent = target
+        .parent()
+        .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+    let inbound = InboundProgress {
+        written: planned,
+        planned,
+    };
+    let completed = if planned > 0 {
+        vec![MovePhase::InboundRewrites]
+    } else {
+        Vec::new()
+    };
+    fs::create_dir_all(target_parent).map_err(|cause| {
+        partial_move_error(
+            vault,
+            source,
+            target,
+            inbound,
+            completed.clone(),
+            DocError::Io(cause),
+        )
+    })?;
+    if target.exists() {
+        return Err(partial_move_error(
+            vault,
+            source,
+            target,
+            inbound,
+            completed,
+            DocError::Exists(target.to_path_buf()),
+        ));
+    }
+    fs::rename(source, target).map_err(|cause| {
+        partial_move_error(
+            vault,
+            source,
+            target,
+            inbound,
+            completed,
+            DocError::Io(cause),
+        )
+    })?;
+    Ok(())
 }
 
 /// Convert one foreign markdown file under `docs/` into a nask doc,
@@ -8784,7 +8882,11 @@ pub fn load_schema(vault: &Vault) -> Result<DocSchema, DocError> {
     // base manifest. Config errors are loud and name the problem.
     let nask_yaml = vault.root.join(".nask").join("nask.yaml");
     let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
-    let config = schema::SchemaConfig::load_from_config(&text)
+    // The placement key belongs to vault config, not to the manifest:
+    // `DocType` carries `fields` and `sections` only, so `dir` is removed
+    // before the manifest parser reads the same `doc_types:` block.
+    let manifests = crate::config::without_doc_type_dirs(&text);
+    let config = schema::SchemaConfig::load_from_config(&manifests)
         .map_err(|error| DocError::Config(error.to_string()))?;
     schema::apply_doc_type_overrides(&mut schema, &config)
         .map_err(|error| DocError::Config(error.to_string()))?;
@@ -10518,13 +10620,13 @@ mod move_key_mutual_exclusion_tests {
     #[test]
     fn create_doc_waits_for_the_target_directory_key() -> Result<(), Box<dyn Error>> {
         let (vault, _plain, _research) = controls_vault("create")?;
-        assert_key_excludes(&vault, &vault.docs_dir(), None, |vault| {
+        assert_key_excludes(&vault, &vault.docs_dir().join("knowledge"), None, |vault| {
             create_doc(vault, "doc", "Fresh Title", None)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         })?;
         assert!(
-            vault.docs_dir().join("fresh-title.md").is_file(),
+            vault.docs_dir().join("knowledge/fresh-title.md").is_file(),
             "the create lands after the hold is released"
         );
         let _ = fs::remove_dir_all(&vault.root);

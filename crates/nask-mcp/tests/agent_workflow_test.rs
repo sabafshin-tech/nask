@@ -445,7 +445,7 @@ async fn gate3_splice_edit_fixes_lint_dirty_doc() -> anyhow::Result<()> {
     .await;
 
     // The dirty baseline: MD022 findings exist and name heading lines.
-    let path = root.join(format!("docs/{stem}.md"));
+    let path = nask_core::doc::read_doc(&vault, &stem)?.path;
     let rules = nask_core::lint::vault_markdown_rules(&vault);
     let before_text = fs::read_to_string(&path)?;
     let before = nask_core::lint::lint_markdown(&before_text, &rules);

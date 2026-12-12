@@ -491,10 +491,29 @@
           "items": {
             "$ref": "#/definitions/section-spec"
           }
+        },
+        "dir": {
+          "type": "string",
+          "description": "The type's base directory under the docs root: a relative path of one or more safe segments (no absolute path, no drive prefix, no `.`/`..`, no leading-dot segment). Declared here it overrides the built-in placement base; the first segment beneath it is a document's group.",
+          "pattern": "^(?![A-Za-z]:)(?![.\\/])[^.\\/\\\\\\x00\\s][^\\/\\\\\\x00\\s]*(\\/[^.\\/\\\\\\x00\\s][^\\/\\\\\\x00\\s]*)*$"
         }
       },
-      "required": [
-        "fields"
+      "anyOf": [
+        {
+          "required": [
+            "fields"
+          ]
+        },
+        {
+          "required": [
+            "dir"
+          ],
+          "not": {
+            "required": [
+              "sections"
+            ]
+          }
+        }
       ],
       "additionalProperties": false
     },

@@ -46,10 +46,11 @@ const BAD_ADR: &str = "---\ntype: \"adr\"\ntitle: \"Bad Adr\"\n---\n\n# Bad Adr\
 
 fn seed_vault(name: &str) -> Vault {
     let vault = init_vault(name);
-    std::fs::create_dir_all(vault.docs_dir()).unwrap();
-    std::fs::write(vault.docs_dir().join("good.md"), GOOD_DOC).unwrap();
-    std::fs::write(vault.docs_dir().join("linty.md"), LINTY_DOC).unwrap();
-    std::fs::write(vault.docs_dir().join("bad-adr.md"), BAD_ADR).unwrap();
+    std::fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    std::fs::create_dir_all(vault.docs_dir().join("adr")).unwrap();
+    std::fs::write(vault.docs_dir().join("knowledge/good.md"), GOOD_DOC).unwrap();
+    std::fs::write(vault.docs_dir().join("knowledge/linty.md"), LINTY_DOC).unwrap();
+    std::fs::write(vault.docs_dir().join("adr/bad-adr.md"), BAD_ADR).unwrap();
     vault
 }
 
@@ -130,7 +131,7 @@ fn whole_vault_run_reports_violations_and_findings() {
 #[test]
 fn paths_scope_both_phases() {
     let vault = seed_vault("scoped");
-    let paths = [PathBuf::from("docs/linty.md")];
+    let paths = [PathBuf::from("docs/knowledge/linty.md")];
     let run = validate_run(
         &vault,
         &ValidateOptions {

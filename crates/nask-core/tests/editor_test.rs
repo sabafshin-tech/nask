@@ -510,9 +510,30 @@ fn doc_types_describe_the_manifest_shape_not_concrete_types() {
         "SectionSpec denies unknown fields"
     );
     assert_eq!(
-        manifest["required"],
-        serde_json::json!(["fields"]),
-        "DocType requires fields; sections default to empty"
+        manifest["anyOf"],
+        serde_json::json!([
+            {"required": ["fields"]},
+            {"required": ["dir"], "not": {"required": ["sections"]}}
+        ]),
+        "an entry carries a manifest, or a placement directory alone"
+    );
+    assert_eq!(
+        manifest["properties"]["dir"]["type"], "string",
+        "the placement directory is a relative path"
+    );
+
+    // A placement-only entry validates; sections without a fields map do
+    // not, because the manifest parser requires `fields` once a section
+    // skeleton is present.
+    let dir_only = "doc_types:\n  doc:\n    dir: reference\n";
+    assert!(
+        validate_against_schema(dir_only).is_empty(),
+        "a placement-only entry must validate"
+    );
+    let dir_with_sections = "doc_types:\n  doc:\n    dir: reference\n    sections:\n      - name: \"Summary\"\n        kind: required\n";
+    assert!(
+        !validate_against_schema(dir_with_sections).is_empty(),
+        "a section skeleton without a fields map must not validate"
     );
 
     // An override snippet that `doc::load_schema` accepts must validate

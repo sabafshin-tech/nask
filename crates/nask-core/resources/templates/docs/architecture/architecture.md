@@ -79,5 +79,5 @@ availability, security, and maintainability.>
 
 ## Related
 
-<!-- - Related docs: [<related ADR>](./adr/<adr-slug>.md) — <decisions affecting this system> -->
+<!-- - Related docs: [<related ADR>](../adr/<adr-slug>.md) — <decisions affecting this system> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

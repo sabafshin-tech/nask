@@ -139,7 +139,7 @@ fn assert_lint_clean(vault: &Vault, path: &Path) {
 }
 
 /// The nested source used across the cases: two levels below `docs/`.
-const SOURCE_REL: &str = "docs/research/tooling/source.md";
+const SOURCE_REL: &str = "docs/knowledge/tooling/source.md";
 
 fn seeded_vault(name: &str) -> (Vault, PathBuf) {
     let vault = temp_vault(name);
@@ -147,11 +147,11 @@ fn seeded_vault(name: &str) -> (Vault, PathBuf) {
     write_doc(&vault, "docs/peer.md", "NASK-peer01", "Peer");
     write_doc(
         &vault,
-        "docs/research/tooling/sibling.md",
+        "docs/knowledge/tooling/sibling.md",
         "NASK-sib001",
         "Sibling",
     );
-    write_doc(&vault, "docs/research/other.md", "NASK-oth001", "Other");
+    write_doc(&vault, "docs/knowledge/other.md", "NASK-oth001", "Other");
     (vault, source)
 }
 
@@ -167,13 +167,13 @@ fn link_add_persists_the_canonical_source_relative_destination() {
         }),
         ElementOp::LinkAdd(LinkAddOp {
             label: "Sibling".to_string(),
-            uri: "docs/research/tooling/sibling.md".to_string(),
+            uri: "docs/knowledge/tooling/sibling.md".to_string(),
             related: None,
             path: vec!["Details".to_string()],
         }),
         ElementOp::LinkAdd(LinkAddOp {
             label: "Other".to_string(),
-            uri: "docs/research/other.md".to_string(),
+            uri: "docs/knowledge/other.md".to_string(),
             related: None,
             path: vec!["Details".to_string()],
         }),
@@ -191,9 +191,9 @@ fn link_add_persists_the_canonical_source_relative_destination() {
         (
             "Sibling",
             "./sibling.md",
-            "docs/research/tooling/sibling.md",
+            "docs/knowledge/tooling/sibling.md",
         ),
-        ("Other", "../other.md", "docs/research/other.md"),
+        ("Other", "../other.md", "docs/knowledge/other.md"),
         ("Fragment", "../../peer.md#section", "docs/peer.md"),
     ] {
         assert!(
@@ -218,7 +218,7 @@ fn related_add_persists_the_canonical_source_relative_destination() {
         }),
         ElementOp::RelatedAdd(RelatedAddOp {
             issue: None,
-            doc: Some("docs/research/tooling/sibling.md".to_string()),
+            doc: Some("docs/knowledge/tooling/sibling.md".to_string()),
             uri: None,
             label: Some("Sibling".to_string()),
         }),
@@ -230,7 +230,7 @@ fn related_add_persists_the_canonical_source_relative_destination() {
         (
             "Sibling",
             "./sibling.md",
-            "docs/research/tooling/sibling.md",
+            "docs/knowledge/tooling/sibling.md",
         ),
     ] {
         assert!(
@@ -284,7 +284,7 @@ fn link_add_and_edit_accept_the_canonical_relative_input() {
     let ops = vec![ElementOp::LinkEdit(LinkEditOp {
         index: 1,
         label: None,
-        uri: Some("docs/research/other.md".to_string()),
+        uri: Some("docs/knowledge/other.md".to_string()),
         path: vec!["Details".to_string()],
     })];
     apply(&vault, SOURCE_REL, &ops);

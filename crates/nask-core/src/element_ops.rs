@@ -2531,7 +2531,7 @@ mod tests {
                 .transpose()?;
             let ctx = PrepareCtx {
                 vault,
-                self_target: "docs/t.md",
+                self_target: "docs/knowledge/t.md",
                 self_id: None,
                 entity: crate::target::TargetKind::ImportedDoc,
                 span: crate::edit_ops::SpanOwnership::Managed,
@@ -3732,7 +3732,7 @@ mod tests {
         let (vault, _id) = seeded_doc_vault("rel_doc_label");
         let op = ElementOp::RelatedAdd(RelatedAddOp {
             issue: None,
-            doc: Some("docs/rel-target.md".to_string()),
+            doc: Some("docs/knowledge/rel-target.md".to_string()),
             uri: None,
             label: None,
         });

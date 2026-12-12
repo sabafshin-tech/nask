@@ -65,5 +65,5 @@ project ends". A decision without a revisit trigger ossifies.>
 
 ## Related
 
-<!-- - Related docs: [<related ADR>](./adr/<adr-slug>.md) — <link the ADR if this decision was promoted> -->
+<!-- - Related docs: [<related ADR>](../adr/<adr-slug>.md) — <link the ADR if this decision was promoted> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

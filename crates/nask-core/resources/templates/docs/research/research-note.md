@@ -125,9 +125,9 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<research brief>](../../<research-brief-slug>.md) — original scope for this work -->
-<!-- - Related docs: [<experiment report>](../../<experiment-report-slug>.md) — detailed prototype results -->
-<!-- - Related docs: [<decision brief>](../../<decision-brief-slug>.md) — research-informed decision -->
+<!-- - Related docs: [<research brief>](../<research-brief-slug>.md) — original scope for this work -->
+<!-- - Related docs: [<experiment report>](../<experiment-report-slug>.md) — detailed prototype results -->
+<!-- - Related docs: [<decision brief>](../../knowledge/<decision-brief-slug>.md) — research-informed decision -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->
 <!-- - Supersedes: [<superseded research note>](./<superseded-research-note-slug>.md) -->
 <!-- - Superseded by: [<superseding research note>](./<superseding-research-note-slug>.md) -->

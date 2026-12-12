@@ -5,8 +5,12 @@
 //! that resolves for its type.
 //!
 //! `doc create` places a doc by type: `adr` under `docs/adr/`,
-//! `research-note` under `docs/research/<category>/`, every other type flat
-//! under `docs/`. A scaffold under `resources/templates/docs/**` that
+//! `research-note` under `docs/research/<category>/`, every other
+//! template-shaped type under its built-in family directory
+//! (`knowledge/`, `engineering/`, `research/`, `planning/`), and a type
+//! with no built-in placement (the register types, and `raw`) at the docs
+//! root. A declared `doc_types.<name>.dir` overrides the built-in family
+//! for that type. A scaffold under `resources/templates/docs/**` that
 //! points anywhere else teaches a link the user cannot resolve once the
 //! placeholder is substituted, and nothing else catches it: the placeholder
 //! prose sits inside an HTML comment, `nask lint` walks `docs/` and

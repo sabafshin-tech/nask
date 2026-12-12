@@ -59,7 +59,7 @@ fn fm_str(fm: &Mapping, key: &str) -> String {
 fn create_writes_slugged_file_with_all_auto_fields() {
     let vault = init_vault("create");
     let doc = doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     assert!(doc.path.is_file());
 
     let fm = doc.doc.frontmatter.as_ref().expect("frontmatter present");
@@ -103,7 +103,7 @@ fn create_writes_slugged_file_with_all_auto_fields() {
 fn create_doc_guards_reserved_device_name_titles() {
     let vault = init_vault("device-name");
     let doc = doc::create_doc(&vault, "doc", "NUL", None).unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("nul-file.md"));
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/nul-file.md"));
     assert!(doc.path.is_file());
     let fm = doc.doc.frontmatter.as_ref().expect("frontmatter present");
     assert_eq!(fm_str(fm, "title"), "NUL");
@@ -168,9 +168,9 @@ fn research_note_lands_in_category_subdir() {
     // The doc resolves by stem from the nested path.
     let by_stem = doc::read_doc(&vault, "notes-on-y").unwrap();
     assert_eq!(by_stem.path, doc.path);
-    // Non-research types keep the flat docs/ layout.
+    // Non-research types land in their family directory.
     let plain = doc::create_doc_with(&vault, "doc", "Plain", None, Some("standards")).unwrap();
-    assert_eq!(plain.path, vault.docs_dir().join("plain.md"));
+    assert_eq!(plain.path, vault.docs_dir().join("knowledge/plain.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -295,9 +295,9 @@ fn adr_docs_land_in_docs_adr_with_sequential_numbers() {
     let by_path = doc::read_doc(&vault, "docs/adr/ADR-0001-my-decision.md").unwrap();
     assert_eq!(by_path.path, first.path);
 
-    // Non-adr types keep the flat `docs/` layout.
+    // Non-adr types land in their family directory.
     let plain = doc::create_doc(&vault, "doc", "Plain Doc", None).unwrap();
-    assert_eq!(plain.path, vault.docs_dir().join("plain-doc.md"));
+    assert_eq!(plain.path, vault.docs_dir().join("knowledge/plain-doc.md"));
 
     // Duplicate ADR titles are rejected even though the numbered file
     // name would differ — numbering must not hide duplicates.
@@ -384,7 +384,8 @@ fn concurrent_same_title_doc_creates_never_clobber() {
         "the on-disk file must be the winner's record, not a loser's read-back"
     );
     assert_eq!(&on_disk.path, winner_path);
-    let files = fs::read_dir(vault.docs_dir())
+    let winner_directory = winner_path.parent().expect("the winner has a directory");
+    let files = fs::read_dir(winner_directory)
         .unwrap()
         .filter(|entry| {
             entry
@@ -1714,7 +1715,7 @@ fn duplicate_title_errors_exists() {
     doc::create_doc(&vault, "doc", "Same Title", None).unwrap();
     match doc::create_doc(&vault, "doc", "Same Title", None) {
         Err(DocError::Exists(path)) => {
-            assert_eq!(path, vault.docs_dir().join("same-title.md"));
+            assert_eq!(path, vault.docs_dir().join("knowledge/same-title.md"));
         }
         other => panic!("expected Exists, got {other:?}"),
     }
@@ -1725,7 +1726,7 @@ fn duplicate_title_errors_exists() {
 fn slug_collapses_punctuation_and_spacing() {
     let vault = init_vault("slug");
     let doc = doc::create_doc(&vault, "doc", "  Hello,, World!  ", None).unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -2338,3 +2339,70 @@ fn delete_moves_to_trash() {
 // ---------------------------------------------------------------------------
 // version-checked doc delete: the current token deletes under the lock;
 // stale and empty tokens are loud rejections that move nothing.
+
+// ---------------------------------------------------------------------------
+// Declared placement at create: the built-in family or the declared `dir`
+// ---------------------------------------------------------------------------
+
+/// Append text to the vault config.
+fn append_placement_config(vault: &Vault, text: &str) {
+    let path = vault.root.join(".nask/nask.yaml");
+    let mut current = fs::read_to_string(&path).unwrap();
+    if !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(text);
+    fs::write(&path, current).unwrap();
+}
+
+#[test]
+fn create_lands_family_types_in_their_builtin_directory() {
+    let vault = init_vault("placement-create");
+    for (doc_type, directory) in [
+        ("doc", "knowledge"),
+        ("decision-brief", "knowledge"),
+        ("api-reference", "engineering"),
+        ("research-brief", "research"),
+        ("plan", "planning"),
+    ] {
+        let created = doc::create_doc(&vault, doc_type, &format!("{doc_type} probe"), None)
+            .unwrap_or_else(|error| panic!("{doc_type}: {error}"));
+        assert_eq!(
+            created.path.parent(),
+            Some(vault.docs_dir().join(directory).as_path()),
+            "{doc_type}"
+        );
+        assert!(created.path.is_file());
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn create_keeps_the_docs_root_for_a_register_type() {
+    let vault = init_vault("placement-create-register");
+    let created = doc::create_doc(&vault, "changelog", "Changelog probe", None).unwrap();
+    assert_eq!(created.path, vault.docs_dir().join("changelog-probe.md"));
+    assert!(
+        !vault.docs_dir().join("community").exists(),
+        "the community directory is retired"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn create_respects_a_declared_dir() {
+    let vault = init_vault("placement-create-declared");
+    append_placement_config(&vault, "doc_types:\n  doc:\n    dir: reference\n");
+    let created = doc::create_doc(&vault, "doc", "Declared probe", None).unwrap();
+    assert_eq!(
+        created.path,
+        vault.docs_dir().join("reference/declared-probe.md")
+    );
+    // A sibling type still uses its built-in family.
+    let sibling = doc::create_doc(&vault, "decision-brief", "Sibling probe", None).unwrap();
+    assert_eq!(
+        sibling.path,
+        vault.docs_dir().join("knowledge/sibling-probe.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

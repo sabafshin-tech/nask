@@ -31,5 +31,5 @@ blanks so gaps are visible.>
 
 ## Related
 
-<!-- - Related docs: [<related ADR>](./adr/<adr-slug>.md) — <decision records> -->
+<!-- - Related docs: [<related ADR>](../adr/<adr-slug>.md) — <decision records> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->
