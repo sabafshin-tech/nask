@@ -77,6 +77,8 @@ rules follows in the generated section.
 | `MARKDOWN-LINK` | a Markdown link that violates the link rules |
 | `SELF-LINK` | a body link resolving to its own source node |
 | `LAYOUT` | a managed file outside the expected layout |
+| `PLACEMENT` | a typed document outside its type's directory |
+| `PLACEMENT-CATEGORY` | a research-note whose `category` differs from its directory |
 | `TYPE` | an issue type that is not configured |
 | `SUBTASKS` | an issue closed with unchecked subtask items |
 | `HIERARCHY` | an issue closed with open children |

@@ -2116,3 +2116,473 @@ fn link_entities_follow_configured_issues_root() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Placement conformance: PLACEMENT (path half) and PLACEMENT-CATEGORY
+// (a research-note's declared category against its directory segment)
+// ---------------------------------------------------------------------------
+
+/// The ADR body a placement fixture carries. Section conformance is not
+/// this family's subject, so the body stays minimal.
+const ADR_BODY: &str = "\n## ADR-0001: Probe\n\n### Context\n\nc\n";
+
+fn adr_frontmatter(id: &str) -> String {
+    format!(
+        "id: \"{id}\"\ntype: \"adr\"\ntitle: \"Probe\"\nstatus: \"accepted\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n"
+    )
+}
+
+fn research_frontmatter(id: &str, category: Option<&str>) -> String {
+    let category = category.map_or_else(String::new, |category| {
+        format!("category: \"{category}\"\n")
+    });
+    format!(
+        "id: \"{id}\"\ntype: \"research-note\"\ntitle: \"Probe\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n{category}"
+    )
+}
+
+fn write_typed_doc(
+    vault: &Vault,
+    relative: &str,
+    frontmatter: &str,
+    body: &str,
+) -> std::path::PathBuf {
+    let path = vault.docs_dir().join(relative);
+    fs::create_dir_all(path.parent().expect("fixture parent")).unwrap();
+    fs::write(&path, format!("---\n{frontmatter}---\n{body}")).unwrap();
+    path
+}
+
+/// Every placement finding across the reports, in a stable order.
+fn placement_findings(reports: &[FileReport]) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = reports
+        .iter()
+        .flat_map(|report| {
+            report
+                .findings
+                .iter()
+                .filter(|finding| finding.rule.starts_with("PLACEMENT"))
+                .cloned()
+        })
+        .collect();
+    findings.sort_by(|a, b| {
+        (a.line, a.column, &a.rule, &a.message).cmp(&(b.line, b.column, &b.rule, &b.message))
+    });
+    findings
+}
+
+fn report_for<'a>(reports: &'a [FileReport], suffix: &str) -> &'a FileReport {
+    reports
+        .iter()
+        .find(|report| report.path.ends_with(suffix))
+        .unwrap_or_else(|| panic!("no report ends with {suffix}"))
+}
+
+/// Lint one file on disk through the per-file orchestration, including a
+/// file the default walk does not visit (a vault-root file, a storage tree).
+fn lint_file_at(vault: &Vault, path: &std::path::Path) -> FileReport {
+    let schema = nask_core::schema::builtin_schema();
+    let rules = vault_markdown_rules(vault);
+    let (graph, machine, layout, issues, trashed, links) =
+        lint_context(vault).expect("lint context");
+    let input = LintInput {
+        vault,
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    lint_file(&input, path).expect("lint file")
+}
+
+#[test]
+fn a_misplaced_adr_warns_with_the_expected_directory() {
+    let vault = init_vault("placement-adr-misplaced");
+    write_typed_doc(
+        &vault,
+        "misc/ADR-0001-probe.md",
+        &adr_frontmatter("TEST-000001"),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let finding = &findings[0];
+    assert_eq!(finding.rule, "PLACEMENT");
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!((finding.line, finding.column), (0, 0));
+    assert!(
+        finding.message.contains("`docs/adr/`"),
+        "the expected directory is named: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("docs/misc/ADR-0001-probe.md"),
+        "the current path is named: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("`adr`"),
+        "the declared type is named: {}",
+        finding.message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_under_its_type_directory_lints_clean() {
+    let vault = init_vault("placement-adr-placed");
+    write_typed_doc(
+        &vault,
+        "adr/ADR-0002-probe.md",
+        &adr_frontmatter("TEST-000002"),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    assert!(placement_findings(&reports).is_empty(), "{reports:#?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_below_a_group_directory_lints_clean() {
+    let vault = init_vault("placement-adr-grouped");
+    write_typed_doc(
+        &vault,
+        "adr/core/ADR-0003-probe.md",
+        &adr_frontmatter("TEST-000003"),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    assert!(placement_findings(&reports).is_empty(), "{reports:#?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_research_note_outside_the_research_tree_warns() {
+    let vault = init_vault("placement-note-misplaced");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000004", Some("tooling")),
+        "\n## Research: Probe\n",
+    );
+    write_typed_doc(
+        &vault,
+        "misc/rn2.md",
+        &research_frontmatter("TEST-000005", Some("tooling")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    assert!(
+        placement_findings(std::slice::from_ref(report_for(
+            &reports,
+            "research/tooling/rn.md"
+        )))
+        .is_empty(),
+        "a conformant note has no placement finding: {reports:#?}"
+    );
+    let findings = placement_findings(std::slice::from_ref(report_for(&reports, "misc/rn2.md")));
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT");
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert!(
+        findings[0].message.contains("`docs/research/`"),
+        "{}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_research_note_two_levels_below_the_category_is_conformant() {
+    let vault = init_vault("placement-note-nested");
+    write_typed_doc(
+        &vault,
+        "research/oss/dogfood-hygiene/rn.md",
+        &research_frontmatter("TEST-000006", Some("oss")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    assert!(placement_findings(&reports).is_empty(), "{reports:#?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_category_that_disagrees_with_the_directory_warns() {
+    let vault = init_vault("placement-category-mismatch");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000007", Some("projects")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert!(
+        findings[0].message.contains("projects") && findings[0].message.contains("tooling"),
+        "both the declared category and the directory segment are named: {}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_research_note_without_a_category_reports_only_the_schema() {
+    let vault = init_vault("placement-category-missing");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000008", None),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "research/tooling/rn.md");
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "PLACEMENT-CATEGORY"),
+        "a missing category is the schema's finding: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"),
+        "{:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_research_note_directly_under_the_base_warns_about_the_missing_segment() {
+    let vault = init_vault("placement-category-no-segment");
+    write_typed_doc(
+        &vault,
+        "research/rn.md",
+        &research_frontmatter("TEST-000009", Some("tooling")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    assert!(
+        findings[0].message.contains("category directory"),
+        "{}",
+        findings[0].message
+    );
+    assert!(
+        findings[0].message.contains("`docs/research/tooling/`"),
+        "{}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_misplaced_note_reports_only_the_path_half() {
+    let vault = init_vault("placement-both-wrong");
+    write_typed_doc(
+        &vault,
+        "misc/rn.md",
+        &research_frontmatter("TEST-000010", Some("projects")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_unrelated_section_finding_does_not_suppress_the_category_half() {
+    let vault = init_vault("placement-category-with-sections");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000011", Some("projects")),
+        "\n## Research: Probe\n\n### Summary\n\ns\n",
+    );
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "research/tooling/rn.md");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"),
+        "the fixture carries an unrelated section finding: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "PLACEMENT-CATEGORY"),
+        "the category half reads its own outcome, not the report's: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn placement_messages_carry_no_process_vocabulary() {
+    let vault = init_vault("placement-vocabulary");
+    write_typed_doc(
+        &vault,
+        "misc/ADR-0001-probe.md",
+        &adr_frontmatter("TEST-000012"),
+        ADR_BODY,
+    );
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000013", Some("projects")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    for finding in &findings {
+        // The remedy text is what a reader acts on; the echoed current
+        // path legitimately carries the document's own file name.
+        let remedy = finding
+            .message
+            .replace("docs/misc/ADR-0001-probe.md", "")
+            .replace("docs/research/tooling/", "");
+        assert!(!remedy.contains("NASK-"), "{}", finding.message);
+        assert!(!remedy.contains("ADR-"), "{}", finding.message);
+        assert!(!remedy.contains("slice"), "{}", finding.message);
+        assert!(!remedy.contains("band"), "{}", finding.message);
+    }
+    let path_finding = findings
+        .iter()
+        .find(|finding| finding.rule == "PLACEMENT")
+        .expect("path half");
+    assert!(
+        !path_finding.message.contains("nask "),
+        "the path remedy names no command: {}",
+        path_finding.message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn placement_follows_the_configured_content_roots() {
+    let dir = temp_vault("placement-custom-paths");
+    let _seeded = Vault::init(&dir, "TEST").expect("init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    write_typed_doc(
+        &vault,
+        "adr/ADR-0001-probe.md",
+        &adr_frontmatter("TEST-000014"),
+        ADR_BODY,
+    );
+    write_typed_doc(
+        &vault,
+        "misc/ADR-0002-probe.md",
+        &adr_frontmatter("TEST-000015"),
+        ADR_BODY,
+    );
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000016", Some("projects")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    assert!(
+        placement_findings(std::slice::from_ref(report_for(
+            &reports,
+            "adr/ADR-0001-probe.md"
+        )))
+        .is_empty(),
+        "the configured docs root is the base: {reports:#?}"
+    );
+    let misplaced = placement_findings(std::slice::from_ref(report_for(
+        &reports,
+        "misc/ADR-0002-probe.md",
+    )));
+    assert_eq!(misplaced.len(), 1, "{misplaced:#?}");
+    assert!(
+        misplaced[0].message.contains("`notes/adr/`"),
+        "the configured base is rendered: {}",
+        misplaced[0].message
+    );
+    assert!(
+        !misplaced[0].message.contains("docs/adr"),
+        "the default literal must not leak: {}",
+        misplaced[0].message
+    );
+    let mismatch = placement_findings(std::slice::from_ref(report_for(
+        &reports,
+        "research/tooling/rn.md",
+    )));
+    assert_eq!(mismatch.len(), 1, "{mismatch:#?}");
+    assert!(
+        mismatch[0].message.contains("`notes/research/tooling/`"),
+        "{}",
+        mismatch[0].message
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_typed_file_outside_the_docs_tree_has_no_placement_finding() {
+    let vault = init_vault("placement-root-file");
+    let path = vault.root.join("README.md");
+    fs::write(
+        &path,
+        format!("---\n{}---\n{ADR_BODY}", adr_frontmatter("TEST-000017")),
+    )
+    .unwrap();
+    let report = lint_file_at(&vault, &path);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.rule.starts_with("PLACEMENT")),
+        "{:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_typed_file_in_a_storage_tree_has_no_placement_finding() {
+    let vault = init_vault("placement-storage");
+    let path = write_typed_doc(
+        &vault,
+        "templates/x.md",
+        &adr_frontmatter("TEST-000018"),
+        ADR_BODY,
+    );
+    let report = lint_file_at(&vault, &path);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.rule.starts_with("PLACEMENT")),
+        "{:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

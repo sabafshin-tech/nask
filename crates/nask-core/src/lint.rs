@@ -209,6 +209,8 @@ pub const NATIVE_RULE_IDS: &[&str] = &[
     "MARKDOWN-LINK",
     "MISSING-PROJECT",
     "PARSE",
+    "PLACEMENT",
+    "PLACEMENT-CATEGORY",
     "RELATED",
     "RELISSUE",
     "RELTARGET",
@@ -1133,6 +1135,13 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // span, so each finding keeps the original text's line and column.
     let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
     let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
+    // A typed document's directory is part of its type's contract. The
+    // storage trees hold tool-owned files, not content, and the roots are
+    // already in the scan-key form the containment question needs.
+    let placement_storage = crate::storage::StorageRoots::for_scan_keys(&docs_root, &issues_root);
+    if !placement_storage.is_storage(Path::new(&display)) {
+        placement_findings(vault, path, doc_type, frontmatter, &mut findings);
+    }
     let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
     let link_text = masked.as_deref().unwrap_or(text);
     let dangling: std::collections::BTreeSet<String> =
@@ -1697,6 +1706,89 @@ pub fn ambiguous_wikilink_findings(
                 names.join(", "),
             ),
         });
+    }
+}
+
+/// PLACEMENT: a typed document outside its type's directory, and
+/// PLACEMENT-CATEGORY: a research-note whose declared `category` is not
+/// the first directory segment beneath its type's directory. The path
+/// half reads the one type→directory table
+/// ([`crate::config::doc_type_dir`]), and a document beneath its type's
+/// directory is conformant at any depth. When the path half fires, the
+/// category half stays silent: the directory is already the reported
+/// defect, so a second finding would only repeat it.
+fn placement_findings(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    frontmatter: &serde_yaml::Mapping,
+    findings: &mut Vec<Finding>,
+) {
+    if path.starts_with(vault.issues_dir()) || !path.starts_with(vault.docs_dir()) {
+        return;
+    }
+    let Some(base) = crate::config::doc_type_dir(vault, doc_type) else {
+        return;
+    };
+    let base_display = crate::graph::vault_relative_path(vault, &base);
+    let display = display_path(vault, path);
+    if !path.starts_with(&base) {
+        findings.push(Finding {
+            rule: "PLACEMENT".to_string(),
+            severity: Severity::Warning,
+            line: 0,
+            column: 0,
+            message: format!(
+                "a document of type `{doc_type}` belongs under `{base_display}/` — \
+                 this one is at `{display}`; move it under that directory, or \
+                 declare the type that matches where it lives"
+            ),
+        });
+        return;
+    }
+    if doc_type != "research-note" {
+        return;
+    }
+    let Some(category) = frontmatter
+        .get(serde_yaml::Value::String("category".to_string()))
+        .and_then(serde_yaml::Value::as_str)
+        .filter(|category| !category.is_empty())
+    else {
+        return;
+    };
+    let relative = path.strip_prefix(&base).unwrap_or(path);
+    let mut components = relative.components();
+    let segment = match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(segment)), Some(_)) => segment.to_str(),
+        _ => None,
+    };
+    match segment {
+        Some(segment) if segment == category => {}
+        Some(segment) => findings.push(Finding {
+            rule: "PLACEMENT-CATEGORY".to_string(),
+            severity: Severity::Warning,
+            line: 0,
+            column: 0,
+            message: format!(
+                "research-note `category` is `{category}` but its directory is \
+                 `{base_display}/{segment}/` — the directory segment is the \
+                 category: run `nask doc category set <id> {segment}` with the \
+                 document's version token, or move the file into \
+                 `{base_display}/{category}/`"
+            ),
+        }),
+        None => findings.push(Finding {
+            rule: "PLACEMENT-CATEGORY".to_string(),
+            severity: Severity::Warning,
+            line: 0,
+            column: 0,
+            message: format!(
+                "a research-note lives under a category directory \
+                 (`{base_display}/{category}/`) — this one is at `{display}`: move \
+                 it under a category directory, or run `nask doc category set \
+                 <id> {category}` with the document's version token"
+            ),
+        }),
     }
 }
 
