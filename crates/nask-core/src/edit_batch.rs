@@ -3382,8 +3382,10 @@ pub(crate) fn lock_issue_keys_sorted(
 /// precedence is an artifact a test pins, never a convention each caller
 /// could reorder. A third pass, or an extra acquisition call beside the
 /// list, would defer a member past keys another transaction already
-/// holds; that mutant is review-covered because no test can observe an
-/// acquisition point.
+/// holds: the ordered list is pinned by
+/// `lock_key_tests::a_forward_target_joins_the_pass_its_class_owns`, and
+/// the acquisition point by
+/// `c1d_a_separate_forward_key_pass_deadlocks`.
 pub(crate) fn move_transaction_keys(
     source: &Path,
     destination: &Path,

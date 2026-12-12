@@ -10906,14 +10906,17 @@ mod move_key_mutual_exclusion_tests {
         // forward-key pass would make U's [u, u2] then issue then [q].
         //
         // Schedule. Hold `u2`, start U, and wait until `u` is held: U is
-        // then parked on its destination holding its pass prefix. Start Q
-        // and wait until `q` is held — under the merged list that is U's
-        // own first file key, under a third pass it is Q's first key.
-        // Release `u2`. Merged: U takes `u2` and `issue:<I>`, lands, and
-        // Q then aborts on the inbound source U has left. Third pass: U
-        // holds `u`, `u2` and `issue:<I>` and wants `q`; Q holds `q` and
-        // `q2` and wants `u` — a cycle neither can leave, observed below
-        // only as a bounded failure, never as a hang.
+        // then parked on its destination holding its pass prefix. At that
+        // point the issue key must not be held — an acquisition split that
+        // takes the issue block before the path block keeps the returned
+        // key list byte-identical and reds on that probe. Start Q and wait
+        // until `q` is held — under the merged list that is U's own first
+        // file key, under a third pass it is Q's first key. Release `u2`.
+        // Merged: U takes `u2` and `issue:<I>`, lands, and Q then aborts on
+        // the inbound source U has left. Third pass: U holds `u`, `u2` and
+        // `issue:<I>` and wants `q`; Q holds `q` and `q2` and wants `u` — a
+        // cycle neither can leave, observed below only as a bounded
+        // failure, never as a hang.
         let (vault, renamed, category, issue) = acquisition_order_pair_vault("c1d")?;
         let renamed_rel = "docs/research/zeta/u.md";
         let category_rel = "docs/research/cat-src/q.md";
@@ -10975,6 +10978,15 @@ mod move_key_mutual_exclusion_tests {
             })
         };
         wait_until_held(&vault, &renamed_key, "the rename")?;
+        // The acquisition cut: the rename is parked in its path block, so
+        // the one list must not yet hold its issue key. A split of the
+        // list into an issue-block acquisition followed by a path-block
+        // acquisition keeps `move_transaction_keys`' returned list
+        // byte-identical while violating the class order this row pins.
+        assert!(
+            !crate::edit_batch::key_is_held(&vault, &format!("issue:{}", issue.id))?,
+            "the whole path block must be acquired before any issue key"
+        );
         let category_move = {
             let root = vault.root.clone();
             let sender = sender.clone();
