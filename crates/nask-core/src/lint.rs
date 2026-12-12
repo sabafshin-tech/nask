@@ -210,7 +210,6 @@ pub const NATIVE_RULE_IDS: &[&str] = &[
     "MISSING-PROJECT",
     "PARSE",
     "PLACEMENT",
-    "PLACEMENT-CATEGORY",
     "RELATED",
     "RELISSUE",
     "RELTARGET",
@@ -1140,7 +1139,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // already in the scan-key form the containment question needs.
     let placement_storage = crate::storage::StorageRoots::for_scan_keys(&docs_root, &issues_root);
     if !placement_storage.is_storage(Path::new(&display)) {
-        placement_findings(vault, path, doc_type, frontmatter, &mut findings);
+        placement_findings(vault, path, doc_type, &mut findings);
     }
     let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
     let link_text = masked.as_deref().unwrap_or(text);
@@ -1709,131 +1708,34 @@ pub fn ambiguous_wikilink_findings(
     }
 }
 
-/// PLACEMENT: a typed document outside its type's directory, and
-/// PLACEMENT-CATEGORY: a research-note whose declared `category` is not
-/// the first directory segment beneath its type's directory. The path
-/// half reads the one type→directory table
-/// ([`crate::config::doc_type_dir`]), and a document beneath its type's
-/// directory is conformant at any depth. When the path half fires, the
-/// category half stays silent: the directory is already the reported
-/// defect, so a second finding would only repeat it. A category the
-/// writer's own predicate refuses is reported as such and never becomes a
-/// suggested path or command argument.
-fn placement_findings(
-    vault: &Vault,
-    path: &Path,
-    doc_type: &str,
-    frontmatter: &serde_yaml::Mapping,
-    findings: &mut Vec<Finding>,
-) {
+/// PLACEMENT: a typed document outside its type's directory. A type's
+/// declared directory is its base, and the first directory segment
+/// beneath that base is the document's group, so a grouped document is
+/// conformant at any depth. The base comes from the one type→directory
+/// table ([`crate::config::doc_type_dir`]).
+fn placement_findings(vault: &Vault, path: &Path, doc_type: &str, findings: &mut Vec<Finding>) {
     if path.starts_with(vault.issues_dir()) || !path.starts_with(vault.docs_dir()) {
         return;
     }
     let Some(base) = crate::config::doc_type_dir(vault, doc_type) else {
         return;
     };
-    let base_display = crate::graph::vault_relative_path(vault, &base);
-    let display = display_path(vault, path);
-    if !path.starts_with(&base) {
-        findings.push(Finding {
-            rule: "PLACEMENT".to_string(),
-            severity: Severity::Warning,
-            line: 0,
-            column: 0,
-            message: format!(
-                "a document of type `{doc_type}` belongs under `{base_display}/` — \
-                 this one is at `{display}`; move it under that directory, or \
-                 declare the type that matches where it lives"
-            ),
-        });
+    if path.starts_with(&base) {
         return;
     }
-    if doc_type != "research-note" {
-        return;
-    }
-    let Some(category) = frontmatter
-        .get(serde_yaml::Value::String("category".to_string()))
-        .and_then(serde_yaml::Value::as_str)
-    else {
-        return;
-    };
-    let relative = path.strip_prefix(&base).unwrap_or(path);
-    let mut components = relative.components();
-    let segment = match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(segment)), Some(_)) => segment.to_str(),
-        _ => None,
-    };
-    // The declared category is rendered only where the writer's own
-    // predicate accepts it: an arbitrary value must never become a
-    // suggested path or a command argument.
-    if crate::doc::validate_category(category).is_err() {
-        findings.push(Finding {
-            rule: "PLACEMENT-CATEGORY".to_string(),
-            severity: Severity::Warning,
-            line: 0,
-            column: 0,
-            message: invalid_category_message(&base_display, segment, category),
-        });
-        return;
-    }
-    // The segment comparison is byte-exact: the category contract is the
-    // directory's own spelling, and no Unicode normalisation applies.
-    match segment {
-        Some(segment) if segment == category => {}
-        Some(segment) => findings.push(Finding {
-            rule: "PLACEMENT-CATEGORY".to_string(),
-            severity: Severity::Warning,
-            line: 0,
-            column: 0,
-            message: format!(
-                "research-note `category` is `{category}` but its category \
-                 segment is `{segment}` — the first directory under \
-                 `{base_display}/` is the category: run `nask doc category set \
-                 <id> {segment}` with the document's version token, or move the \
-                 file into `{base_display}/{category}/`"
-            ),
-        }),
-        None => findings.push(Finding {
-            rule: "PLACEMENT-CATEGORY".to_string(),
-            severity: Severity::Warning,
-            line: 0,
-            column: 0,
-            message: format!(
-                "a research-note lives under a category directory \
-                 (`{base_display}/{category}/`) — this one is at `{display}`: move \
-                 it under a category directory, or run `nask doc category set \
-                 <id> {category}` with the document's version token"
-            ),
-        }),
-    }
-}
-
-/// The finding message for a declared `category` the writer refuses. The
-/// value is named, never used to build a path or a command argument; any
-/// remedy comes from the document's directory segment, which the path
-/// already proves safe.
-fn invalid_category_message(base_display: &str, segment: Option<&str>, category: &str) -> String {
-    let defect = if category.is_empty() {
-        String::from("research-note `category` is empty")
-    } else {
-        format!(
-            "research-note `category` `{category}` is not a valid category: a \
-             category is one plain directory name with no whitespace, path \
-             separators or leading dot"
-        )
-    };
-    match segment {
-        Some(segment) => format!(
-            "{defect} — the directory segment is the category \
-             (`{base_display}/{segment}/`): run `nask doc category set <id> \
-             {segment}` with the document's version token"
+    findings.push(Finding {
+        rule: "PLACEMENT".to_string(),
+        severity: Severity::Warning,
+        line: 0,
+        column: 0,
+        message: format!(
+            "a document of type `{doc_type}` belongs under `{}/` — this one is \
+             at `{}`; move it under that directory, or declare the type that \
+             matches where it lives",
+            crate::graph::vault_relative_path(vault, &base),
+            display_path(vault, path),
         ),
-        None => format!(
-            "{defect} — the file is not under a category directory \
-             (`{base_display}/<category>/`), and a valid category moves it under \
-             one"
-        ),
-    }
+    });
 }
 
 /// The doc section rules: `RELATED` (a `## Related` section with neither

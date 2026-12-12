@@ -8367,7 +8367,7 @@ fn category_updated_text(path: &Path, category: &str) -> Result<String, DocError
 /// Whether a string is a safe single `docs/research/<category>/` subdir
 /// name: non-empty, trimmed, no whitespace, no path separators, no `..`,
 /// no leading dot (hidden dirs and `.trash`-style names are rejected).
-pub(crate) fn validate_category(category: &str) -> Result<(), DocError> {
+fn validate_category(category: &str) -> Result<(), DocError> {
     let safe = !category.is_empty()
         && category == category.trim()
         && !category.chars().any(char::is_whitespace)
