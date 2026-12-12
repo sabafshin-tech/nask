@@ -1125,6 +1125,7 @@ fn user_templates_lint_clean_under_default_rules() {
         lint::lint_context(&vault).expect("lint context");
     let input = lint::LintInput {
         vault: &vault,
+        placement: nask_core::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections"),
@@ -2246,6 +2247,7 @@ fn every_template_type_creates_a_lint_clean_doc() {
             lint::lint_context(&vault).expect("lint context");
         let input = lint::LintInput {
             vault: &vault,
+            placement: nask_core::config::PlacementTable::load(&vault),
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config().expect("doc sections config"),

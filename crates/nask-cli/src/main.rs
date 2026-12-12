@@ -4790,6 +4790,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
 
         let input = lint::LintInput {
             vault: &vault,
+            placement: nask_core::config::PlacementTable::load(&vault),
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config()?,

@@ -180,6 +180,7 @@ pub fn format_vault(
     let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault)?;
     let input = LintInput {
         vault,
+        placement: crate::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config()?,
@@ -606,6 +607,7 @@ mod tests {
         let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault).unwrap();
         let input = LintInput {
             vault,
+            placement: crate::config::PlacementTable::load(vault),
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config().unwrap(),

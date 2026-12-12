@@ -1307,7 +1307,7 @@ pub fn create_doc_with_destination(
             refuse_occupied_create_path(vault, &path, &metadata)?;
         }
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(DocError::Io(error));
+            return Err(create_path_context(vault, &path, doc_type, &error));
         }
         _ => {}
     }
@@ -1353,7 +1353,8 @@ pub fn create_doc_with_destination(
         &frontmatter,
         Document::parse(&text).map(|parsed| parsed.frontmatter.unwrap_or_default()),
     )?;
-    fs::create_dir_all(&target_dir)?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|cause| create_path_context(vault, &path, doc_type, &cause))?;
     // The create path writes through the shared atomic writer, so a
     // crash mid-write cannot truncate the new doc.
     crate::edit_batch::write_atomic(&path, &text)?;
@@ -1391,6 +1392,24 @@ fn create_refusal(vault: &Vault, path: &Path, reason: impl Into<String>) -> DocE
     DocError::EntryPath {
         path: display.clone(),
         reason: format!("destination `{display}` {}", reason.into()),
+    }
+}
+
+/// A create path the filesystem refused to inspect or create: the refusal
+/// names the document type and the path, never a bare I/O error.
+fn create_path_context(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    cause: &std::io::Error,
+) -> DocError {
+    let display = vault_relative_display(vault, path);
+    DocError::EntryPath {
+        path: display.clone(),
+        reason: format!(
+            "could not create the `{doc_type}` document at `{display}`: {cause} — a \
+             component of the path is not a directory or is not writable"
+        ),
     }
 }
 

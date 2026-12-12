@@ -43,6 +43,7 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -873,6 +874,7 @@ fn native_findings_reports_document_level_errors() {
     let rules = MarkdownRules::default();
     let input = LintInput {
         vault: &vault,
+        placement: nask_core::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -960,6 +962,7 @@ fn lint_body(vault: &Vault, text: &str) -> Vec<Finding> {
     let rules = MarkdownRules::default();
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -2187,6 +2190,7 @@ fn lint_file_at(vault: &Vault, path: &std::path::Path) -> FileReport {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

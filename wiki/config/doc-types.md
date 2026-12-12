@@ -59,6 +59,7 @@ built-ins plus your overrides, exactly what conformance enforces — is
 | `doc_types.<type>.fields.<field>.kind` | Field requirement kind. |
 | `doc_types.<type>.fields.<field>.field_type` | Frontmatter value-type enforcement (FRONTMATTER rule). |
 | `doc_types.<type>.sections` | The section skeleton shallow-replaced per type. |
+| `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in family. |
 | `disabled_templates` | Turns built-in templates off (shadows still win). |
 | `doc_sections.<type>.<toggle>` | Auto-section toggles per type (see [conformance configuration](./conformance.md)). |
 

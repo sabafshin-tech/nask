@@ -165,6 +165,7 @@ fn lint_findings(vault: &Vault, path: &Path) -> Vec<Finding> {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

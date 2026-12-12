@@ -132,10 +132,13 @@ A research-note's `category` frontmatter matches its
 
 ## Import
 
-`doc_import` converts foreign Markdown under `docs/` into nask docs in
-place: the auto fields are added, every existing frontmatter key is
+`doc_import` converts foreign Markdown under `docs/` into nask docs:
+the auto fields are added, every existing frontmatter key is
 preserved, and the body stays byte-for-byte — no section backfill by
-default. `skeleton_only: true` backfills the missing required sections
+default. A converted doc whose type has a placement directory is
+relocated under that directory, and its inbound links are rewritten; a
+file already beneath its directory is converted in place.
+`skeleton_only: true` backfills the missing required sections
 as bare headings (never template placeholder prose; the added sections
 are listed in `sections_added`), and `raw: true` imports the file as
 the shape-free `raw` caliber instead — no required sections, title
@@ -145,9 +148,10 @@ verbatim as `original_type`.
 Partial or unknown frontmatter falls back gracefully: a file with no
 type (or an unknown type) imports as the schema's default type, and an
 unknown declared type is preserved in `original_type`. A research-note
-with a type but no category lands in the default category (`projects`)
-without moving the file — relocate it with the `category_set` element
-op. Imported docs validate clean (FRONTMATTER and schema) but may
+with a type but no category gets the default category (`projects`) in
+its frontmatter, and the import moves the file to the type's placement
+directory; changing the category afterwards is the `category_set`
+element op. Imported docs validate clean (FRONTMATTER and schema) but may
 carry SECTIONS findings until the sections are backfilled or added.
 Each path is independent: a failing file reports `outcome: error` in
 its own result while the other paths still convert, and re-importing a

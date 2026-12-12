@@ -2220,19 +2220,61 @@ fn is_safe_placement_dir(value: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && !segment.starts_with('.'))
 }
 
-/// The declared placement directory of `doc_type` in `text`, when the key
-/// is present and safe. An unsafe value is the config checker's finding
-/// and never reaches a path.
-fn declared_doc_type_dir(text: &str, doc_type: &str) -> Option<String> {
-    let mapping = parse_mapping(text).ok()?;
-    let value = mapping
-        .get(Value::String("doc_types".to_string()))?
-        .as_mapping()?
-        .get(Value::String(doc_type.to_string()))?
-        .as_mapping()?
-        .get(Value::String("dir".to_string()))?
-        .as_str()?;
-    is_safe_placement_dir(value).then(|| value.to_string())
+/// The per-type placement table one operation resolves from: the declared
+/// `doc_types.<name>.dir` values are read once when the table is built, so
+/// a lint, validate, create or import run answers every type without
+/// touching the config again. Building a fresh table per operation keeps a
+/// written config from being read stale.
+#[derive(Debug, Clone, Default)]
+pub struct PlacementTable {
+    docs_root: PathBuf,
+    declared: std::collections::BTreeMap<String, String>,
+}
+
+impl PlacementTable {
+    /// Read the vault config once and collect every safe declared
+    /// placement directory. An unsafe value is the config checker's
+    /// finding and never becomes a path.
+    #[must_use]
+    pub fn load(vault: &Vault) -> Self {
+        let text = read_text_lossy(vault);
+        let declared = parse_mapping(&text)
+            .ok()
+            .and_then(|mapping| mapping.get(Value::String("doc_types".to_string())).cloned())
+            .and_then(|value| value.as_mapping().cloned())
+            .map_or_else(std::collections::BTreeMap::new, |block| {
+                block
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        let name = name.as_str()?;
+                        let directory = value
+                            .as_mapping()?
+                            .get(Value::String("dir".to_string()))?
+                            .as_str()?;
+                        is_safe_placement_dir(directory)
+                            .then(|| (name.to_string(), directory.to_string()))
+                    })
+                    .collect::<std::collections::BTreeMap<String, String>>()
+            });
+        Self {
+            docs_root: vault.docs_dir(),
+            declared,
+        }
+    }
+
+    /// The directory a document of `doc_type` belongs under, as an
+    /// absolute path beneath the vault's docs root; `None` when the type
+    /// carries no placement. A declared directory overrides the built-in
+    /// family.
+    #[must_use]
+    pub fn dir(&self, doc_type: &str) -> Option<PathBuf> {
+        let directory = self
+            .declared
+            .get(doc_type)
+            .map(String::as_str)
+            .or_else(|| builtin_doc_type_dir(doc_type))?;
+        Some(self.docs_root.join(directory))
+    }
 }
 
 /// `text` with every `doc_types.<name>.dir` key removed: the placement key
@@ -2277,13 +2319,11 @@ pub(crate) fn without_doc_type_dirs(text: &str) -> String {
 /// path beneath the vault's docs root; `None` when the type carries no
 /// placement. A declared `doc_types.<name>.dir` overrides the built-in
 /// family; an unsafe declared value is refused by the config checker and
-/// the built-in directory applies.
+/// the built-in directory applies. This one-shot form reads the config;
+/// a caller resolving many types builds [`PlacementTable`] once instead.
 #[must_use]
 pub fn doc_type_dir(vault: &Vault, doc_type: &str) -> Option<PathBuf> {
-    let text = read_text_lossy(vault);
-    let directory = declared_doc_type_dir(&text, doc_type)
-        .or_else(|| builtin_doc_type_dir(doc_type).map(str::to_string))?;
-    Some(vault.docs_dir().join(directory))
+    PlacementTable::load(vault).dir(doc_type)
 }
 
 /// Whether `key` is a vault-root-relative, `/`-separated `.md` path with
@@ -3233,8 +3273,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        ManagedPathsCheck, doc_type_dir, managed_path_findings, managed_paths_check,
-        managed_paths_register,
+        ManagedPathsCheck, PlacementTable, doc_type_dir, managed_path_findings,
+        managed_paths_check, managed_paths_register,
     };
     use crate::vault::Vault;
 
@@ -3365,6 +3405,44 @@ mod tests {
         assert_eq!(
             doc_type_dir(&vault, "plan"),
             Some(vault.docs_dir().join("planning"))
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The per-operation table is a snapshot: a write takes effect for the
+    /// next table, never for one already built, so an operation cannot mix
+    /// two config states.
+    #[test]
+    fn the_placement_table_is_a_snapshot_per_operation() {
+        let vault = scratch_vault("placement-table");
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  doc:\n    dir: reference\n",
+        );
+        let first = PlacementTable::load(&vault);
+        assert_eq!(first.dir("doc"), Some(vault.docs_dir().join("reference")));
+        assert_eq!(
+            first.dir("architecture"),
+            Some(vault.docs_dir().join("engineering"))
+        );
+        assert_eq!(first.dir("changelog"), None);
+
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  doc:\n    dir: guides\n",
+        );
+        assert_eq!(
+            first.dir("doc"),
+            Some(vault.docs_dir().join("reference")),
+            "a built table keeps the state it read"
+        );
+        let second = PlacementTable::load(&vault);
+        assert_eq!(
+            second.dir("doc"),
+            Some(vault.docs_dir().join("guides")),
+            "a new operation reads the written config"
         );
         fs::remove_dir_all(&vault.root).ok();
     }

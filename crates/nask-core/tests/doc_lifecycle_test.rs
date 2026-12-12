@@ -2621,6 +2621,7 @@ fn lint_doc(vault: &Vault, path: &std::path::Path) -> Vec<nask_core::lint::Findi
         nask_core::lint::lint_context(vault).expect("lint context");
     let input = nask_core::lint::LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -12909,6 +12910,55 @@ fn import_relocates_a_placed_type_and_rewrites_inbound_links() {
         graph.dangling().is_empty(),
         "no dangling link after the move: {:?}",
         graph.dangling()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_converts_a_foreign_doc_already_beneath_its_base_in_place() {
+    let vault = init_vault("import-below-base");
+    let placed = vault.docs_dir().join("knowledge/already-here.md");
+    fs::create_dir_all(placed.parent().unwrap()).unwrap();
+    fs::write(&placed, "# Already here\n\nPlain body.\n").unwrap();
+
+    let outcome = doc::import_doc(&vault, &placed, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+    assert!(placed.is_file(), "the file stays where it was");
+    let text = fs::read_to_string(&placed).unwrap();
+    assert!(text.contains("type: \"doc\""), "{text}");
+    assert!(
+        !vault.docs_dir().join("knowledge/knowledge").exists(),
+        "a file beneath its base is not moved a second level down"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_of_a_conformant_doc_outside_its_base_is_a_no_op() {
+    let vault = init_vault("import-already-note-outside");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("standing-brief.md");
+    let text = "---\nid: \"TEST-brf01\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Standing Brief\n\nBody.\n";
+    fs::write(&path, text).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        "a conformant doc is a no-op: {outcome:?}"
+    );
+    assert!(
+        path.is_file(),
+        "an import does not relocate an already-conformant doc"
+    );
+    assert!(
+        !vault
+            .docs_dir()
+            .join("knowledge/standing-brief.md")
+            .exists(),
+        "no relocation on the no-op path"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

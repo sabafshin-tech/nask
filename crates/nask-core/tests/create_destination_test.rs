@@ -1015,3 +1015,32 @@ fn a_category_is_refused_on_the_register_route() {
     assert!(!vault.root.join("CAT.md").exists());
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Derived placement: a blocked placement directory names the path and type
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_file_at_the_placement_directory_names_the_path_and_type() {
+    let vault = init_vault("placement-base-file");
+    write_tree_file(&vault.root, "docs/reference", "not a directory\n");
+    append_config(&vault, "doc_types:\n  doc:\n    dir: reference\n");
+
+    let error = create_at(&vault, "doc", "Blocked", None)
+        .expect_err("a file at the placement directory blocks the create");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("`doc` document"),
+        "the refusal names the type: {message}"
+    );
+    assert!(
+        message.contains("docs/reference"),
+        "the refusal names the path: {message}"
+    );
+    assert!(
+        !message.starts_with("io error"),
+        "the refusal is the path clause, never a bare io error: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
