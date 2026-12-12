@@ -2337,6 +2337,167 @@ fn a_category_that_disagrees_with_the_directory_warns() {
 }
 
 #[test]
+fn a_nested_category_mismatch_names_the_category_segment() {
+    let vault = init_vault("placement-category-nested-mismatch");
+    write_typed_doc(
+        &vault,
+        "research/a/c/note2.md",
+        &research_frontmatter("TEST-000019", Some("b")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    assert!(
+        findings[0].message.contains("category segment is `a`"),
+        "the first directory segment is named as the category segment: {}",
+        findings[0].message
+    );
+    assert!(
+        findings[0].message.contains("`docs/research/b/`"),
+        "the remedy names the expected directory: {}",
+        findings[0].message
+    );
+    assert!(
+        !findings[0]
+            .message
+            .contains("its directory is `docs/research/a/`"),
+        "the immediate-parent claim must not be made for a nested file: {}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_invalid_category_is_never_rendered_into_a_path_or_command() {
+    let vault = init_vault("placement-category-invalid");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000020", Some("../../etc")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    let message = &findings[0].message;
+    assert!(
+        message.contains("not a valid category"),
+        "the invalid value is reported as such: {message}"
+    );
+    assert!(
+        message.contains("`docs/research/tooling/`"),
+        "the remedy still names the expected directory: {message}"
+    );
+    assert!(
+        !message.contains("research/../../etc"),
+        "the invalid value is never rendered into a path: {message}"
+    );
+    assert!(
+        !message.contains("<id> ../../etc"),
+        "the invalid value is never rendered into a command: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_invalid_category_without_a_segment_emits_no_command() {
+    let vault = init_vault("placement-category-invalid-no-segment");
+    write_typed_doc(
+        &vault,
+        "research/rn.md",
+        &research_frontmatter("TEST-000021", Some("../x")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    let message = &findings[0].message;
+    assert!(
+        message.contains("not a valid category"),
+        "the invalid value is reported as such: {message}"
+    );
+    assert!(
+        !message.contains("nask doc category set"),
+        "there is no valid category to name in a command: {message}"
+    );
+    assert!(
+        !message.contains("research/../x"),
+        "the invalid value is never rendered into a path: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_empty_category_reports_a_placement_finding() {
+    let vault = init_vault("placement-category-empty");
+    write_typed_doc(
+        &vault,
+        "research/tooling/rn.md",
+        &research_frontmatter("TEST-000022", Some("")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "research/tooling/rn.md");
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"),
+        "the schema accepts an empty category; the rule is the sole finding: {:?}",
+        report.findings
+    );
+    let findings = placement_findings(std::slice::from_ref(report));
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    assert!(
+        findings[0].message.contains("is empty"),
+        "the empty value is named: {}",
+        findings[0].message
+    );
+    assert!(
+        findings[0].message.contains("`docs/research/tooling/`"),
+        "the remedy names the directory segment: {}",
+        findings[0].message
+    );
+    assert!(
+        findings[0].message.contains("<id> tooling"),
+        "the segment-derived command is safe: {}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_empty_category_without_a_segment_emits_no_command() {
+    let vault = init_vault("placement-category-empty-no-segment");
+    write_typed_doc(
+        &vault,
+        "research/rn.md",
+        &research_frontmatter("TEST-000023", Some("")),
+        "\n## Research: Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT-CATEGORY");
+    assert!(
+        findings[0].message.contains("is empty"),
+        "{}",
+        findings[0].message
+    );
+    assert!(
+        !findings[0].message.contains("nask doc category set"),
+        "there is no value to name in a command: {}",
+        findings[0].message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn a_research_note_without_a_category_reports_only_the_schema() {
     let vault = init_vault("placement-category-missing");
     write_typed_doc(
@@ -2538,8 +2699,16 @@ fn placement_follows_the_configured_content_roots() {
     )));
     assert_eq!(mismatch.len(), 1, "{mismatch:#?}");
     assert!(
-        mismatch[0].message.contains("`notes/research/tooling/`"),
-        "{}",
+        mismatch[0]
+            .message
+            .contains("category segment is `tooling`")
+            && mismatch[0].message.contains("`notes/research/`"),
+        "the configured base is rendered: {}",
+        mismatch[0].message
+    );
+    assert!(
+        !mismatch[0].message.contains("docs/research"),
+        "the default literal must not leak: {}",
         mismatch[0].message
     );
     fs::remove_dir_all(&dir).ok();

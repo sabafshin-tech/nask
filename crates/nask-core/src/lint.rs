@@ -1716,7 +1716,9 @@ pub fn ambiguous_wikilink_findings(
 /// ([`crate::config::doc_type_dir`]), and a document beneath its type's
 /// directory is conformant at any depth. When the path half fires, the
 /// category half stays silent: the directory is already the reported
-/// defect, so a second finding would only repeat it.
+/// defect, so a second finding would only repeat it. A category the
+/// writer's own predicate refuses is reported as such and never becomes a
+/// suggested path or command argument.
 fn placement_findings(
     vault: &Vault,
     path: &Path,
@@ -1752,7 +1754,6 @@ fn placement_findings(
     let Some(category) = frontmatter
         .get(serde_yaml::Value::String("category".to_string()))
         .and_then(serde_yaml::Value::as_str)
-        .filter(|category| !category.is_empty())
     else {
         return;
     };
@@ -1762,6 +1763,21 @@ fn placement_findings(
         (Some(std::path::Component::Normal(segment)), Some(_)) => segment.to_str(),
         _ => None,
     };
+    // The declared category is rendered only where the writer's own
+    // predicate accepts it: an arbitrary value must never become a
+    // suggested path or a command argument.
+    if crate::doc::validate_category(category).is_err() {
+        findings.push(Finding {
+            rule: "PLACEMENT-CATEGORY".to_string(),
+            severity: Severity::Warning,
+            line: 0,
+            column: 0,
+            message: invalid_category_message(&base_display, segment, category),
+        });
+        return;
+    }
+    // The segment comparison is byte-exact: the category contract is the
+    // directory's own spelling, and no Unicode normalisation applies.
     match segment {
         Some(segment) if segment == category => {}
         Some(segment) => findings.push(Finding {
@@ -1770,11 +1786,11 @@ fn placement_findings(
             line: 0,
             column: 0,
             message: format!(
-                "research-note `category` is `{category}` but its directory is \
-                 `{base_display}/{segment}/` — the directory segment is the \
-                 category: run `nask doc category set <id> {segment}` with the \
-                 document's version token, or move the file into \
-                 `{base_display}/{category}/`"
+                "research-note `category` is `{category}` but its category \
+                 segment is `{segment}` — the first directory under \
+                 `{base_display}/` is the category: run `nask doc category set \
+                 <id> {segment}` with the document's version token, or move the \
+                 file into `{base_display}/{category}/`"
             ),
         }),
         None => findings.push(Finding {
@@ -1789,6 +1805,34 @@ fn placement_findings(
                  <id> {category}` with the document's version token"
             ),
         }),
+    }
+}
+
+/// The finding message for a declared `category` the writer refuses. The
+/// value is named, never used to build a path or a command argument; any
+/// remedy comes from the document's directory segment, which the path
+/// already proves safe.
+fn invalid_category_message(base_display: &str, segment: Option<&str>, category: &str) -> String {
+    let defect = if category.is_empty() {
+        String::from("research-note `category` is empty")
+    } else {
+        format!(
+            "research-note `category` `{category}` is not a valid category: a \
+             category is one plain directory name with no whitespace, path \
+             separators or leading dot"
+        )
+    };
+    match segment {
+        Some(segment) => format!(
+            "{defect} — the directory segment is the category \
+             (`{base_display}/{segment}/`): run `nask doc category set <id> \
+             {segment}` with the document's version token"
+        ),
+        None => format!(
+            "{defect} — the file is not under a category directory \
+             (`{base_display}/<category>/`), and a valid category moves it under \
+             one"
+        ),
     }
 }
 
