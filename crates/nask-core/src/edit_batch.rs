@@ -3185,6 +3185,34 @@ fn lock_keyed(vault: &Vault, key: &str) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Test-only lock observation: whether `key` is held through some other
+/// open file description. The probe opens the lock file exactly as
+/// [`lock_keyed`] does and takes a non-blocking exclusive lock; a free key
+/// is acquired and released immediately, so a probe never leaves a holder
+/// behind and never waits.
+///
+/// The lock-file layout must keep mirroring [`lock_keyed`]: a drift makes
+/// the probe address a different file, and its caller then reports the
+/// expected key as never held — a loud bounded failure, never a false pass.
+#[cfg(test)]
+pub(crate) fn key_is_held(vault: &Vault, key: &str) -> std::io::Result<bool> {
+    let lock_dir = vault.root.join(".nask").join("locks");
+    fs::create_dir_all(&lock_dir)?;
+    let digest = version_for(key);
+    let lock_path = lock_dir.join(format!("{digest}.lock"));
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 pub(crate) fn lock_target(vault: &Vault, target: &Target) -> std::io::Result<File> {
     let key = match target {
         Target::LiveIssue { id, .. } => issue_key(id),

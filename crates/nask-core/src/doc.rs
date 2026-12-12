@@ -10156,6 +10156,67 @@ mod control_fixtures {
         )?;
         Ok((vault, note, loose))
     }
+
+    /// The acquisition-order pair: a research note `U` under
+    /// `docs/research/zeta/` that is renamed to the docs root, and a
+    /// research note `Q` under `docs/research/cat-src/` that is moved to
+    /// the non-root category `cat-y`. `U` links `Q` one way, so the
+    /// category move's source is the rename's forward path member and the
+    /// rename's source is an inbound path member of the category move; one
+    /// live issue links both, so both transactions carry the same
+    /// `issue:<id>` key. The two movers take different directory keys
+    /// (`docs` and `docs/research/cat-y`), so their file passes can
+    /// interleave.
+    ///
+    /// The relative order of the four content paths is fixed and is what
+    /// the row's schedule relies on: `cat-src/q.md` (the category source)
+    /// < `cat-y/q.md` (its destination) < `zeta/u.md` (the rename source)
+    /// < `u2.md` (the rename destination).
+    ///
+    /// The issue names both docs by path-form wikilink. A bare-stem
+    /// wikilink would survive the category move (the stem does not change),
+    /// so the category transaction would plan no issue rewrite and the
+    /// issue key would not be in its set — the two movers must share a key
+    /// that both actually acquire.
+    pub(super) fn acquisition_order_pair_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, PathBuf, crate::issue::Issue), Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-acquisition-order-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let renamed_rel = "docs/research/zeta/u.md";
+        let category_rel = "docs/research/cat-src/q.md";
+        let renamed = vault.root.join(renamed_rel);
+        let category = vault.root.join(category_rel);
+        for path in [&renamed, &category] {
+            let parent = path.parent().ok_or("the fixture path has a parent")?;
+            fs::create_dir_all(parent)?;
+        }
+        let to_category = crate::link_form::canonical_relative(renamed_rel, category_rel);
+        fs::write(
+            &renamed,
+            research_note_with_link(
+                "NASK-ao0002",
+                "Renamed Mover",
+                "zeta",
+                &format!("[Q]({to_category})"),
+            ),
+        )?;
+        fs::write(
+            &category,
+            research_note_text("NASK-ao0001", "Category Mover", "cat-src", "body"),
+        )?;
+        let issue = crate::issue::create_issue(
+            &vault,
+            "Acquisition order linker",
+            Some("links to [[docs/research/zeta/u]] and [[docs/research/cat-src/q]]"),
+        )?;
+        Ok((vault, renamed, category, issue))
+    }
 }
 
 #[cfg(test)]
@@ -10374,13 +10435,13 @@ mod move_key_mutual_exclusion_tests {
     //! hold is live, never inferred from a timing guess.
 
     use super::control_fixtures::{
-        controls_vault, forward_id_less_issue_vault, forward_issue_vault, forward_path_vault,
-        live_issue_path, mixed_plan_vault,
+        acquisition_order_pair_vault, controls_vault, forward_id_less_issue_vault,
+        forward_issue_vault, forward_path_vault, live_issue_path, mixed_plan_vault,
     };
     use super::{
-        DocError, InboundRewrite, apply_inbound_rewrites_for_test, create_doc, doc_rename_checked,
-        plan_inbound_rewrites_for_test, read_doc, set_doc_category, set_doc_category_checked,
-        set_doc_category_checked_inner,
+        DocError, ForwardTarget, InboundRewrite, apply_inbound_rewrites_for_test, create_doc,
+        doc_rename_checked, move_plan_for_test, plan_inbound_rewrites_for_test, read_doc,
+        set_doc_category, set_doc_category_checked, set_doc_category_checked_inner,
     };
     use crate::vault::Vault;
     use std::error::Error;
@@ -10798,6 +10859,183 @@ mod move_key_mutual_exclusion_tests {
         assert!(
             vault.docs_dir().join("note-two.md").is_file(),
             "the rename lands at its destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    /// Wait until `key` is held through another open file description, or
+    /// fail after a bounded wait. [`crate::edit_batch::key_is_held`] never
+    /// acquires while the key is held and releases immediately when it is
+    /// free, so the wait observes the holder without perturbing it.
+    fn wait_until_held(vault: &Vault, key: &str, mover: &str) -> Result<(), Box<dyn Error>> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if crate::edit_batch::key_is_held(vault, key)? {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Err(format!("{mover} did not park on {key} within 10 s").into())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear schedule: fixture guards, two movers, and the bounded join"
+    )]
+    fn c1d_a_separate_forward_key_pass_deadlocks() -> Result<(), Box<dyn Error>> {
+        // The acquisition-order row: a rename and a category move whose
+        // transactions share two file keys and one issue key, taken in
+        // ascending order by one merged list. A rename-versus-rename pair
+        // cannot carry this row — both renames hold the same
+        // docs-directory key for the whole transaction, so the second
+        // blocks before either reaches a file pass and no order defect is
+        // observable. The pair must stay mixed: `U` is renamed from
+        // `docs/research/zeta/u.md` to `docs/u2.md` (directory key
+        // `docs`), `Q` is category-moved from
+        // `docs/research/cat-src/q.md` to `docs/research/cat-y/q.md`
+        // (directory key `docs/research/cat-y`). `U` links `Q` one way,
+        // so `Q`'s source is the rename's forward path member and `U`'s
+        // source is an inbound path member of the category move; issue
+        // `I` links both, so both carry `issue:<I>`.
+        //
+        // Path order: q (category source) < q2 (category destination) < u
+        // (rename source) < u2 (rename destination). The merged file
+        // passes are therefore U: [q, u, u2] and Q: [q, q2, u]; a third
+        // forward-key pass would make U's [u, u2] then issue then [q].
+        //
+        // Schedule. Hold `u2`, start U, and wait until `u` is held: U is
+        // then parked on its destination holding its pass prefix. Start Q
+        // and wait until `q` is held — under the merged list that is U's
+        // own first file key, under a third pass it is Q's first key.
+        // Release `u2`. Merged: U takes `u2` and `issue:<I>`, lands, and
+        // Q then aborts on the inbound source U has left. Third pass: U
+        // holds `u`, `u2` and `issue:<I>` and wants `q`; Q holds `q` and
+        // `q2` and wants `u` — a cycle neither can leave, observed below
+        // only as a bounded failure, never as a hang.
+        let (vault, renamed, category, issue) = acquisition_order_pair_vault("c1d")?;
+        let renamed_rel = "docs/research/zeta/u.md";
+        let category_rel = "docs/research/cat-src/q.md";
+        // Guard the fixture's two memberships: without the forward path
+        // member a third pass changes nothing the row can observe, and
+        // without Q's inbound member the cycle has no second edge.
+        let rename_plan = move_plan_for_test(&vault, renamed_rel, "docs/u2.md")?;
+        assert!(
+            rename_plan.forward_targets.iter().any(|target| matches!(
+                target,
+                ForwardTarget::Path { target, .. } if target == category_rel
+            )),
+            "the rename's forward set must carry the category source: {:?}",
+            rename_plan.forward_targets
+        );
+        let category_plan = move_plan_for_test(&vault, category_rel, "docs/research/cat-y/q.md")?;
+        assert!(
+            category_plan
+                .rewrites
+                .iter()
+                .any(|(address, _, _, _)| address.path_target() == Some(renamed.as_path())),
+            "the category move's inbound set must carry the rename source: {:?}",
+            category_plan.rewrites
+        );
+        assert!(
+            category_plan.rewrites.iter().any(
+                |(address, _, _, _)| matches!(address, InboundRewrite::Issue(id) if id == &issue.id)
+            ),
+            "both movers must carry the issue key: {:?}",
+            category_plan.rewrites
+        );
+
+        let renamed_token = read_doc(&vault, &renamed.display().to_string())?.version();
+        let category_token = read_doc(&vault, &category.display().to_string())?.version();
+        let destination = vault.docs_dir().join("u2.md");
+        let renamed_key = format!("path:{}", renamed.display());
+        let category_key = format!("path:{}", category.display());
+
+        let hold = crate::edit_batch::lock_target_path(&vault, &destination)?;
+        let (sender, receiver) = mpsc::channel::<(&'static str, Result<(), String>)>();
+        let rename = {
+            let root = vault.root.clone();
+            let sender = sender.clone();
+            let source = renamed.clone();
+            thread::spawn(move || {
+                let result = Vault::discover(&root)
+                    .map_err(|error| error.to_string())
+                    .and_then(|vault| {
+                        doc_rename_checked(
+                            &vault,
+                            &source.display().to_string(),
+                            "u2",
+                            &renamed_token,
+                        )
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                    });
+                let _ = sender.send(("rename", result));
+            })
+        };
+        wait_until_held(&vault, &renamed_key, "the rename")?;
+        let category_move = {
+            let root = vault.root.clone();
+            let sender = sender.clone();
+            thread::spawn(move || {
+                let result = Vault::discover(&root)
+                    .map_err(|error| error.to_string())
+                    .and_then(|vault| {
+                        set_doc_category_checked(
+                            &vault,
+                            &category.display().to_string(),
+                            &category_token,
+                            "cat-y",
+                        )
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                    });
+                let _ = sender.send(("category", result));
+            })
+        };
+        wait_until_held(&vault, &category_key, "the category move")?;
+        drop(hold);
+        drop(sender);
+
+        let mut rename_result = None;
+        let mut category_result = None;
+        for _ in 0..2 {
+            match receiver.recv_timeout(Duration::from_secs(30)) {
+                Ok(("rename", result)) => rename_result = Some(result),
+                Ok(("category", result)) => category_result = Some(result),
+                Ok((name, _)) => return Err(format!("unexpected mover {name}").into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!(
+                        "deadlock: a mover blocked past the 30 s bound — a forward key was \
+                         acquired after keys the other transaction already held"
+                    );
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("a mover thread panicked before reporting");
+                }
+            }
+        }
+        rename.join().map_err(|_| "the rename thread panicked")?;
+        category_move
+            .join()
+            .map_err(|_| "the category move thread panicked")?;
+
+        let rename_result = rename_result.ok_or("the rename did not report")?;
+        assert!(
+            rename_result.is_ok(),
+            "the rename must land once its destination key is free: {rename_result:?}"
+        );
+        assert!(
+            category_result.is_some(),
+            "the category move must report once the cycle's keys are free"
+        );
+        assert!(!renamed.exists(), "the rename leaves no copy at its source");
+        assert!(destination.is_file(), "the rename lands at its destination");
+        let issue_after = fs::read_to_string(live_issue_path(&vault, &issue.id)?)?;
+        assert!(
+            issue_after.contains("u2"),
+            "the issue-keyed inbound file is rewritten under the transaction: {issue_after}"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
