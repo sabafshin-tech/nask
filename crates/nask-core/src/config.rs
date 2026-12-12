@@ -2122,6 +2122,21 @@ pub fn registered_declared_type(vault: &Vault, path: &Path) -> Option<String> {
         .map(|entry| entry.declared_type.clone())
 }
 
+/// The doc-type → directory table [`doc_type_dir`] answers from. A type
+/// absent from the table carries no placement constraint.
+const DOC_TYPE_DIRS: &[(&str, &str)] = &[("adr", "adr"), ("research-note", "research")];
+
+/// The directory a document of `doc_type` belongs under, as an absolute
+/// path beneath the vault's docs root; `None` when the type carries no
+/// placement.
+#[must_use]
+pub fn doc_type_dir(vault: &Vault, doc_type: &str) -> Option<PathBuf> {
+    DOC_TYPE_DIRS
+        .iter()
+        .find(|(name, _)| *name == doc_type)
+        .map(|(_, segment)| vault.docs_dir().join(segment))
+}
+
 /// Whether `key` is a vault-root-relative, `/`-separated `.md` path with
 /// no `./` prefix, no `..` component and no absolute form (no leading
 /// `/`, no drive prefix, no backslash separators).
@@ -3023,7 +3038,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        ManagedPathsCheck, managed_path_findings, managed_paths_check, managed_paths_register,
+        ManagedPathsCheck, doc_type_dir, managed_path_findings, managed_paths_check,
+        managed_paths_register,
     };
     use crate::vault::Vault;
 
@@ -3081,6 +3097,25 @@ mod tests {
     /// Check the fixture against `yaml`.
     fn check(vault: &Vault, yaml: &str) -> ManagedPathsCheck {
         managed_paths_check(vault, yaml)
+    }
+
+    /// The type-placement table carries exactly the two entries this
+    /// slice declares; every other type has no placement.
+    #[test]
+    fn doc_type_dir_answers_the_type_placement_table() {
+        let vault = scratch_vault("doc-type-dir");
+        assert_eq!(
+            doc_type_dir(&vault, "adr"),
+            Some(vault.docs_dir().join("adr"))
+        );
+        assert_eq!(
+            doc_type_dir(&vault, "research-note"),
+            Some(vault.docs_dir().join("research"))
+        );
+        for doc_type in ["doc", "raw", "changelog", "issue", "", "nope"] {
+            assert_eq!(doc_type_dir(&vault, doc_type), None, "{doc_type:?}");
+        }
+        fs::remove_dir_all(&vault.root).ok();
     }
 
     // ── the configuration-string half (fatal) ──────────────────────────

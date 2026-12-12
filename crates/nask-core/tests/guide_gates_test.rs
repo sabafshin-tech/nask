@@ -718,7 +718,7 @@ fn reference_lint_serves_the_catalogue_and_exact_native_rule_ids() {
     );
     assert_eq!(
         nask_core::lint::NATIVE_RULE_IDS.len(),
-        30,
+        31,
         "the native rule id set is pinned"
     );
     let body = served_body(page);

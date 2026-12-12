@@ -209,6 +209,7 @@ pub const NATIVE_RULE_IDS: &[&str] = &[
     "MARKDOWN-LINK",
     "MISSING-PROJECT",
     "PARSE",
+    "PLACEMENT",
     "RELATED",
     "RELISSUE",
     "RELTARGET",
@@ -1133,6 +1134,13 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // span, so each finding keeps the original text's line and column.
     let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
     let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
+    // A typed document's directory is part of its type's contract. The
+    // storage trees hold tool-owned files, not content, and the roots are
+    // already in the scan-key form the containment question needs.
+    let placement_storage = crate::storage::StorageRoots::for_scan_keys(&docs_root, &issues_root);
+    if !placement_storage.is_storage(Path::new(&display)) {
+        placement_findings(vault, path, doc_type, &mut findings);
+    }
     let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
     let link_text = masked.as_deref().unwrap_or(text);
     let dangling: std::collections::BTreeSet<String> =
@@ -1698,6 +1706,36 @@ pub fn ambiguous_wikilink_findings(
             ),
         });
     }
+}
+
+/// PLACEMENT: a typed document outside its type's directory. A type's
+/// declared directory is its base, and the first directory segment
+/// beneath that base is the document's group, so a grouped document is
+/// conformant at any depth. The base comes from the one type→directory
+/// table ([`crate::config::doc_type_dir`]).
+fn placement_findings(vault: &Vault, path: &Path, doc_type: &str, findings: &mut Vec<Finding>) {
+    if path.starts_with(vault.issues_dir()) || !path.starts_with(vault.docs_dir()) {
+        return;
+    }
+    let Some(base) = crate::config::doc_type_dir(vault, doc_type) else {
+        return;
+    };
+    if path.starts_with(&base) {
+        return;
+    }
+    findings.push(Finding {
+        rule: "PLACEMENT".to_string(),
+        severity: Severity::Warning,
+        line: 0,
+        column: 0,
+        message: format!(
+            "a document of type `{doc_type}` belongs under `{}/` — this one is \
+             at `{}`; move it under that directory, or declare the type that \
+             matches where it lives",
+            crate::graph::vault_relative_path(vault, &base),
+            display_path(vault, path),
+        ),
+    });
 }
 
 /// The doc section rules: `RELATED` (a `## Related` section with neither
