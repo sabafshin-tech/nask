@@ -2701,6 +2701,135 @@ async fn doc_import_registers_an_escaped_key_the_removal_can_address() -> anyhow
 }
 
 #[tokio::test]
+async fn doc_import_reports_the_move_and_reads_warnings_at_the_final_path() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("import-move-report"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    fs::create_dir_all(vault.docs_dir())?;
+    // A relative link the move cannot re-anchor — the target sits outside
+    // the graph's node space — so from `docs/` it resolves and from the
+    // family directory it does not. The cheap warning set is graph-free,
+    // so the finding is not itself a link rule; the discriminating signal
+    // is the read location and the reported path: the vacated path holds
+    // nothing, so reading there yields an empty set.
+    fs::write(
+        doc_path(&vault.root, "foreign-note"),
+        "# Foreign Note\n\n[A root file](../CONTRIBUTING.md)\n\nPlain body.\n",
+    )?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["foreign-note.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "converted", "{files:?}");
+    let final_path = vault.docs_dir().join("knowledge/foreign-note.md");
+    assert_eq!(
+        files[0]["path"].as_str(),
+        Some(final_path.display().to_string().as_str()),
+        "the payload reports the final path: {files:?}"
+    );
+    assert_eq!(
+        files[0]["relocated_from"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("foreign-note.md")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "the payload reports where the file came from: {files:?}"
+    );
+    assert!(
+        final_path.is_file(),
+        "the converted doc landed under its base"
+    );
+    let warnings = files[0]["warnings"]
+        .as_array()
+        .expect("a converted doc without its required sections warns");
+    assert!(
+        !warnings.is_empty(),
+        "the warning pass ran at the final path, not at the vacated one: {files:?}"
+    );
+    for warning in warnings {
+        assert_eq!(
+            warning["path"].as_str(),
+            Some(
+                vault
+                    .docs_dir()
+                    .join("knowledge/foreign-note.md")
+                    .strip_prefix(&vault.root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+                    .as_str()
+            ),
+            "every warning names the final path: {warning:?}"
+        );
+    }
+
+    // The same report from the other transport seam: a conformant doc
+    // outside its base reports the base it belongs under and the move it
+    // took.
+    fs::write(
+        doc_path(&vault.root, "standing-brief"),
+        "---\nid: \"TEST-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Standing Brief\n\nBody.\n",
+    )?;
+    let placed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["standing-brief.md"]}))),
+        )
+        .await?;
+    let files = placed.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "already_doc", "{files:?}");
+    assert_eq!(
+        files[0]["path"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("knowledge/standing-brief.md")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "an already-conformant doc is placed too: {files:?}"
+    );
+    assert_eq!(
+        files[0]["expected_base"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("knowledge")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "the report names the base the type belongs under: {files:?}"
+    );
+    assert!(
+        files[0]["relocated_from"].is_string(),
+        "the report names where the doc came from: {files:?}"
+    );
+
+    drop(client.cancel().await);
+    let _ = server_handle.await;
+    fs::remove_dir_all(&vault.root).ok();
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("import-tool"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;

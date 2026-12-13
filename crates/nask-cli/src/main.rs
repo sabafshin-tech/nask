@@ -2793,6 +2793,8 @@ fn import_one(
             added,
             sections_added,
             doc_type,
+            path,
+            relocated_from,
         }) => {
             println!(
                 "{} {} (route: frontmatter, type: {doc_type}{})",
@@ -2801,13 +2803,30 @@ fn import_one(
                 } else {
                     "imported"
                 },
-                path.display(),
+                import_location(&path, relocated_from.as_deref()),
                 import_detail(&added, &sections_added)
             );
             Ok(ImportReport::Converted)
         }
-        Ok(doc::ImportOutcome::AlreadyNote) => {
-            println!("already a doc: {} (route: frontmatter)", path.display());
+        Ok(doc::ImportOutcome::AlreadyNote {
+            expected_base: _,
+            path,
+            relocated_from,
+        }) => {
+            let Some(from) = relocated_from else {
+                println!("already a doc: {} (route: frontmatter)", path.display());
+                return Ok(ImportReport::NoOp);
+            };
+            println!(
+                "{} {} → {} (route: frontmatter)",
+                if opts.dry_run {
+                    "dry-run: would move"
+                } else {
+                    "already a doc:"
+                },
+                from.display(),
+                path.display()
+            );
             Ok(ImportReport::NoOp)
         }
         Ok(doc::ImportOutcome::AlreadyManaged) => {
@@ -2815,6 +2834,17 @@ fn import_one(
             Ok(ImportReport::NoOp)
         }
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The location prose of an import: the final path, or the move it took.
+fn import_location(
+    final_path: &std::path::Path,
+    relocated_from: Option<&std::path::Path>,
+) -> String {
+    match relocated_from {
+        Some(from) => format!("{} → {}", from.display(), final_path.display()),
+        None => final_path.display().to_string(),
     }
 }
 

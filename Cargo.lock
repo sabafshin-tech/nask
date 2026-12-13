@@ -5295,6 +5295,7 @@ dependencies = [
  "clap_mangen",
  "nask",
  "nask-core",
+ "serde_json",
 ]
 
 [[package]]

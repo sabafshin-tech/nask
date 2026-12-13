@@ -1021,7 +1021,7 @@ fn a_category_is_refused_on_the_register_route() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_file_at_the_placement_directory_names_the_path_and_type() {
+fn a_file_at_the_placement_directory_is_the_ancestor_refusal() {
     let vault = init_vault("placement-base-file");
     write_tree_file(&vault.root, "docs/reference", "not a directory\n");
     append_config(&vault, "doc_types:\n  doc:\n    dir: reference\n");
@@ -1031,8 +1031,8 @@ fn a_file_at_the_placement_directory_names_the_path_and_type() {
 
     let message = error.to_string();
     assert!(
-        message.contains("`doc` document"),
-        "the refusal names the type: {message}"
+        message.contains("ancestor that is not a directory"),
+        "the refusal is the ancestor clause: {message}"
     );
     assert!(
         message.contains("docs/reference"),
@@ -1041,6 +1041,63 @@ fn a_file_at_the_placement_directory_names_the_path_and_type() {
     assert!(
         !message.starts_with("io error"),
         "the refusal is the path clause, never a bare io error: {message}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_refused_declaration_blocks_a_derived_create_but_not_a_named_destination() {
+    let vault = init_vault("placement-refusal-create");
+    append_config(
+        &vault,
+        "doc_types:\n  research-note:\n    dir: notes\n  changelog:\n    dir: knowledge\n",
+    );
+
+    let error = create_at(&vault, "research-note", "Refused Note", None)
+        .expect_err("a research-note may not declare a base other than research");
+    assert!(
+        error.to_string().contains("must be `research`"),
+        "the refusal names the rule: {error}"
+    );
+    assert!(
+        !vault.root.join("docs/notes").exists(),
+        "nothing is created at the refused base"
+    );
+
+    let error = create_at(&vault, "changelog", "Refused Changelog", None)
+        .expect_err("a register type may not declare a placement");
+    assert!(
+        error.to_string().contains("must not be declared"),
+        "the refusal names the register rule: {error}"
+    );
+
+    // An explicit destination does not resolve placement, so the same
+    // declarations do not block it.
+    let named = create_at(
+        &vault,
+        "research-note",
+        "Named Note",
+        Some("docs/research/tooling/named.md"),
+    )
+    .expect("a named destination is not a placement resolution");
+    assert_eq!(named.key, "docs/research/tooling/named.md");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_non_portable_declaration_blocks_the_derived_create() {
+    let vault = init_vault("placement-non-portable-create");
+    append_config(&vault, "doc_types:\n  doc:\n    dir: C:foo\n");
+
+    let error = create_at(&vault, "doc", "Windows Escape", None)
+        .expect_err("a drive-relative base is not portable");
+    assert!(
+        error.to_string().contains("doc_types.doc.dir"),
+        "the refusal names the key: {error}"
+    );
+    assert!(
+        !vault.root.join("docs").join("C:foo").exists(),
+        "nothing is created outside the docs root"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

@@ -153,9 +153,22 @@ its frontmatter, and the import moves the file to the type's placement
 directory; changing the category afterwards is the `category_set`
 element op. Imported docs validate clean (FRONTMATTER and schema) but may
 carry SECTIONS findings until the sections are backfilled or added.
-Each path is independent: a failing file reports `outcome: error` in
-its own result while the other paths still convert, and re-importing a
-conformant doc is a no-op (`outcome: already_doc`).
+
+Every result reports the path the file lives at **after** the call: the
+placement destination when the import moved the file, the unchanged path
+when it did not. A move is reported too (`relocated_from`), and a
+`--dry-run` reports the planned destination without writing. Each path is
+independent: a failing file reports `outcome: error` in its own result
+while the other paths still convert.
+
+An already-conformant doc is never converted again (`outcome:
+already_doc`), but it is still placed: a conformant doc sitting outside
+its type's placement directory is moved under it through the same locked
+transaction, and a doc already beneath its directory is left byte-for-
+byte. A destination already holding a file refuses the import before
+anything is written, so a second run answers the same way until the
+collision is resolved. The result also names the directory the type
+belongs under (`expected_base`).
 
 ### Files that stay where they are
 

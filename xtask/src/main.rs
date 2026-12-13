@@ -17,6 +17,10 @@
 //! `manpages --check` is the same regenerate-and-diff freshness path (see
 //! [`xtask::manpages`]).
 //!
+//! `placement` runs the placement-value parity gate: the shared case
+//! table is evaluated by the runtime predicate in Rust and by the emitted
+//! schema pattern in ECMA-262 through Node (see [`xtask::placement`]).
+//!
 //! Outputs deliberately carry no generated-file banner: the freshness gate
 //! is the guard, and the served bytes stay manpage-clean.
 
@@ -45,12 +49,23 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("placement") => match args.next().as_deref() {
+            None => xtask::placement::run(),
+            Some(other) => {
+                eprintln!("xtask: `placement` takes no flags (found {other:?})");
+                ExitCode::FAILURE
+            }
+        },
         Some(other) => {
-            eprintln!("xtask: unknown task {other:?} (expected `guides` or `manpages`)");
+            eprintln!(
+                "xtask: unknown task {other:?} (expected `guides`, `manpages` or `placement`)"
+            );
             ExitCode::FAILURE
         }
         None => {
-            eprintln!("xtask: missing task (expected `guides [--check]` or `manpages [--check]`)");
+            eprintln!(
+                "xtask: missing task (expected `guides [--check]`, `manpages [--check]` or `placement`)"
+            );
             ExitCode::FAILURE
         }
     }

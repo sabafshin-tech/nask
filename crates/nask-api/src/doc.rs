@@ -174,9 +174,18 @@ pub struct DocCreateResult {
 /// convert.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocImportFileResult {
-    /// The file path the import resolved the input to (the input as given
-    /// when resolution failed).
+    /// The path the file lives at after the import: the final path once a
+    /// placement relocation has run, the unchanged path when none ran, and
+    /// the input as given when resolution failed.
     pub path: String,
+    /// Where the file was before the import relocated it under its type's
+    /// base; omitted when the import did not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocated_from: Option<String>,
+    /// The type's placement base, when the type has one: where a document
+    /// of the type belongs. Omitted for a type without a placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_base: Option<String>,
     /// `converted`, `already_doc` (a conformant no-op), `registered` (an
     /// in-place register entry was written), `already_managed` (the
     /// register already declares the path), or `error`.
@@ -231,6 +240,8 @@ impl DocImportFileResult {
     pub const fn empty() -> Self {
         Self {
             path: String::new(),
+            relocated_from: None,
+            expected_base: None,
             outcome: String::new(),
             route: String::new(),
             doc_type: String::new(),

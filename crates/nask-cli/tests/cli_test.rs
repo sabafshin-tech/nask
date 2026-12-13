@@ -19294,6 +19294,94 @@ fn doc_import_dry_run_reports_without_writing() {
 }
 
 #[test]
+fn doc_import_reports_the_placement_move_in_the_dry_run_and_on_both_runs() {
+    let dir = temp_dir("import-move-prose");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(docs_file(&dir, "foreign-note"), "# Foreign Note\n\nBody.\n").unwrap();
+    // A conformant doc outside its type's base: an AlreadyNote that is
+    // still placed.
+    fs::write(
+        dir.join("docs/standing-brief.md"),
+        "---\nid: \"NASK-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Standing Brief\n\nBody.\n",
+    )
+    .unwrap();
+
+    // The dry run reports the planned final location, never the vacated
+    // one alone.
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "import",
+            "foreign-note.md",
+            "standing-brief.md",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "dry-run: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains("dry-run: would import") && stdout.contains("→"),
+        "the dry run reports the planned move: {stdout}"
+    );
+    assert!(
+        stdout.contains("foreign-note.md") && stdout.contains("knowledge"),
+        "the planned destination is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("dry-run: would move") && stdout.contains("standing-brief.md"),
+        "the already-conformant doc reports its planned move: {stdout}"
+    );
+    assert!(
+        docs_file(&dir, "foreign-note").is_file(),
+        "the dry run writes nothing"
+    );
+
+    // The real run reports the same move and the file lives at the final
+    // path afterwards.
+    let real = nask()
+        .current_dir(&dir)
+        .args(["doc", "import", "foreign-note.md", "standing-brief.md"])
+        .output()
+        .unwrap();
+    assert!(
+        real.status.success(),
+        "import: {}",
+        String::from_utf8_lossy(&real.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&real.stdout);
+    assert!(
+        stdout.contains("imported") && stdout.contains("→"),
+        "the run reports the move it took: {stdout}"
+    );
+    assert!(
+        stdout.contains("already a doc:") && stdout.contains("→"),
+        "the placed AlreadyNote reports its move: {stdout}"
+    );
+    assert!(
+        dir.join("docs/knowledge/foreign-note.md").is_file(),
+        "the converted doc landed under its family: {stdout}"
+    );
+    assert!(
+        !dir.join("docs/foreign-note.md").exists(),
+        "the source path is vacated"
+    );
+    assert!(
+        dir.join("docs/knowledge/standing-brief.md").is_file(),
+        "the already-conformant doc was placed too: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_import_already_doc_is_noop_and_bad_files_error() {
     let dir = temp_dir("import-noop-cli");
     init_ok(&dir);

@@ -884,3 +884,49 @@ fn archive_and_graph_keys_are_schema_representable() {
         );
     }
 }
+
+#[test]
+fn the_editor_schema_and_the_runtime_agree_on_the_shared_table() {
+    for case in nask_core::test_support::PLACEMENT_VALUE_CASES {
+        let mut entry = serde_yaml::Mapping::new();
+        entry.insert(
+            serde_yaml::Value::String("dir".to_string()),
+            serde_yaml::Value::String(case.value.to_string()),
+        );
+        let mut types = serde_yaml::Mapping::new();
+        types.insert(
+            serde_yaml::Value::String("doc".to_string()),
+            serde_yaml::Value::Mapping(entry),
+        );
+        let mut config = serde_yaml::Mapping::new();
+        config.insert(
+            serde_yaml::Value::String("doc_types".to_string()),
+            serde_yaml::Value::Mapping(types),
+        );
+        let text = serde_yaml::to_string(&config).unwrap();
+        let errors = validate_against_schema(&text);
+        assert_eq!(
+            errors.is_empty(),
+            case.schema_accepts,
+            "schema verdict for {:?}: {errors:?}",
+            case.value
+        );
+        assert!(
+            case.schema_accepts || !case.runtime_accepts,
+            "no row may have the schema refuse a runtime-accepted value: {:?}",
+            case.value
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_drive_relative_dir_would_replace_the_base_on_windows() {
+    // The hazard the runtime predicate exists for: a path with a prefix
+    // replaces the base when joined, and `C:foo` is drive-relative (not
+    // absolute) on Windows.
+    assert_eq!(
+        std::path::PathBuf::from("docs").join("C:foo"),
+        std::path::PathBuf::from("C:foo")
+    );
+}

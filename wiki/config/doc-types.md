@@ -36,6 +36,37 @@ A shallow replacement means the declared type loses every built-in
 field/section you do not restate. Run `nask vault validate` after an override:
 SECTIONS findings show exactly what the new manifest expects.
 
+A `dir` may be declared beside `fields` and `sections`, but it does not
+shape the manifest: it is a placement key, and the entry needs a shape to
+replace (`dir` alone, or `dir` plus `sections` without `fields`, is
+refused by the manifest parser).
+
+## Placement directories
+
+`doc_types.<type>.dir` declares a type's base directory under the docs
+root. It overrides the built-in family for the four placement families
+(`doc` and its knowledge-base siblings, `adr`, `plan`, `research-note`);
+the seven register types (`changelog`, `contributing-guide`,
+`code-of-conduct`, `security-policy`, `vulnerability-advisory`,
+`bug-report`, `agents`) carry no placement and a `dir` declared for one is
+refused. `research-note` may declare only `research`, because its
+category is its subdirectory.
+
+The value is a portable relative path: one or more `/`-separated
+segments, each with no leading or trailing dot, no colon, no
+Windows-reserved character (`<` `>` `"` `|` `?` `*`), no control
+character, no U+FEFF, no whitespace, and no reserved device name (`CON`,
+`PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, their superscript
+variants, `CONIN$`, `CONOUT$`, `CLOCK$`). The rule is platform-independent
+so a committed config means the same thing on every clone; the editor
+schema accepts the device names as a documented superset, and every write
+refuses them.
+
+`dir` is file-only in v1: `nask config set` does not accept it. Edit
+`.nask/nask.yaml` and run `nask config check`: a value the resolver cannot
+honour is refused there and again at every create/import that resolves
+placement.
+
 ## Title classification
 
 A manifest whose `title` is `optional` (or absent) makes a doc valid
@@ -59,7 +90,7 @@ built-ins plus your overrides, exactly what conformance enforces — is
 | `doc_types.<type>.fields.<field>.kind` | Field requirement kind. |
 | `doc_types.<type>.fields.<field>.field_type` | Frontmatter value-type enforcement (FRONTMATTER rule). |
 | `doc_types.<type>.sections` | The section skeleton shallow-replaced per type. |
-| `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in family. |
+| `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in family for the four placement families. File-only, portable-value rule, refused for the register types. |
 | `disabled_templates` | Turns built-in templates off (shadows still win). |
 | `doc_sections.<type>.<toggle>` | Auto-section toggles per type (see [conformance configuration](./conformance.md)). |
 

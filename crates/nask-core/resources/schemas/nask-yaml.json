@@ -494,8 +494,9 @@
         },
         "dir": {
           "type": "string",
-          "description": "The type's base directory under the docs root: a relative path of one or more safe segments (no absolute path, no drive prefix, no `.`/`..`, no leading-dot segment). Declared here it overrides the built-in placement base; the first segment beneath it is a document's group.",
-          "pattern": "^(?![A-Za-z]:)(?![.\\/])[^.\\/\\\\\\x00\\s][^\\/\\\\\\x00\\s]*(\\/[^.\\/\\\\\\x00\\s][^\\/\\\\\\x00\\s]*)*$"
+          "description": "The type's base directory under the docs root: a portable relative path of one or more `/`-separated segments, each with no leading or trailing dot, no colon, no Windows-reserved character (`<` `>` `\"` `|` `?` `*`), no control character, no U+FEFF, no whitespace, and no reserved device name. Declared here it overrides the built-in placement base; the first segment beneath it is a document's group.",
+          "$comment": "ECMA-262 and the Rust validator evaluate this pattern; it stays inside their intersection (no \\x{...}, no lookbehind, no POSIX classes). The runtime refuses Windows-reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, COM\u00b9-\u00b3, LPT\u00b9-\u00b3, CONIN$, CONOUT$, CLOCK$, case-insensitively and with or without an extension); this pattern does not encode them, so the schema is a deliberate superset by that one class, pinned by the shared placement-value table and `cargo xtask placement`.",
+          "pattern": "^(?:[^./\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s](?:[^/\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s]*[^./\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s])?)(?:/(?:[^./\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s](?:[^/\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s]*[^./\\\\\\x00-\\x1F:\"<>|?*\\uFEFF\\u0085\\s])?))*(?![\\s\\S])"
         }
       },
       "anyOf": [

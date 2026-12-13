@@ -904,6 +904,7 @@ fn import_foreign_frontmatter_preserves_keys_and_adds_auto_fields() {
         added,
         sections_added,
         doc_type,
+        ..
     } = outcome
     else {
         panic!("foreign frontmatter doc must be converted: {outcome:?}");
@@ -1072,7 +1073,7 @@ fn import_existing_doc_is_noop() {
 
     let outcome = doc::import_doc(&vault, &doc.path, false).unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "an existing nask doc is a no-op: {outcome:?}"
     );
     assert_eq!(
@@ -1121,6 +1122,7 @@ fn import_default_never_backfills_template_sections() {
         added,
         sections_added,
         doc_type,
+        ..
     } = &outcome
     else {
         panic!("plain md must be converted: {outcome:?}");
@@ -1304,7 +1306,7 @@ fn import_with_flag_on_conformant_doc_is_unchanged_noop() {
     )
     .unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "a conformant doc with nothing to backfill stays a no-op: {outcome:?}"
     );
     assert_eq!(
@@ -1390,6 +1392,7 @@ fn import_unknown_type_falls_back_to_default_and_preserves_original() {
         added,
         sections_added,
         doc_type,
+        ..
     } = outcome
     else {
         panic!("unknown-type doc must import: {outcome:?}");
@@ -1489,7 +1492,7 @@ fn import_noop_path_skips_full_validation_when_fields_present() {
 
     let outcome = doc::import_doc(&vault, &path, false).unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "hash-consistent doc is a no-op even with a missing mandatory \
          custom field (validate-on-convert): {outcome:?}"
     );
@@ -12937,7 +12940,7 @@ fn import_converts_a_foreign_doc_already_beneath_its_base_in_place() {
 }
 
 #[test]
-fn import_of_a_conformant_doc_outside_its_base_is_a_no_op() {
+fn import_places_a_conformant_doc_outside_its_base() {
     let vault = init_vault("import-already-note-outside");
     fs::create_dir_all(vault.docs_dir()).unwrap();
     let path = vault.docs_dir().join("standing-brief.md");
@@ -12945,20 +12948,187 @@ fn import_of_a_conformant_doc_outside_its_base_is_a_no_op() {
     fs::write(&path, text).unwrap();
 
     let outcome = doc::import_doc(&vault, &path, false).unwrap();
-    assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
-        "a conformant doc is a no-op: {outcome:?}"
+    let doc::ImportOutcome::AlreadyNote {
+        expected_base,
+        path: final_path,
+        relocated_from,
+    } = outcome
+    else {
+        panic!("a conformant doc is an AlreadyNote: {outcome:?}");
+    };
+    let base = vault.docs_dir().join("knowledge");
+    assert_eq!(expected_base.as_deref(), Some(base.as_path()));
+    assert_eq!(final_path, base.join("standing-brief.md"));
+    assert_eq!(relocated_from.as_deref(), Some(path.as_path()));
+    assert!(final_path.is_file(), "the doc lands under its base");
+    assert!(!path.exists(), "the source path is vacated");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_of_a_conformant_doc_beneath_its_base_is_a_no_op() {
+    let vault = init_vault("import-already-note-beneath");
+    let path = vault.docs_dir().join("knowledge/standing-brief.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = "---\nid: \"TEST-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Standing Brief\n\nBody.\n";
+    fs::write(&path, text).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    let doc::ImportOutcome::AlreadyNote {
+        expected_base,
+        path: final_path,
+        relocated_from,
+    } = outcome
+    else {
+        panic!("a conformant doc is an AlreadyNote: {outcome:?}");
+    };
+    assert_eq!(
+        expected_base.as_deref(),
+        Some(vault.docs_dir().join("knowledge").as_path())
     );
+    assert_eq!(final_path, path);
+    assert!(relocated_from.is_none(), "a doc at its base does not move");
+    assert!(path.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Import relocation: collisions under the transaction's locks, and the
+// partial state a move failure after the conversion leaves behind
+// ---------------------------------------------------------------------------
+
+/// Append a `doc_types:` block to the fixture's config.
+fn append_placement_config(vault: &Vault, block: &str) {
+    let mut text = config_text(vault);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(block);
+    fs::write(vault.root.join(".nask/nask.yaml"), text).unwrap();
+}
+
+#[test]
+fn a_planned_import_collision_refuses_with_the_source_untouched_and_reruns_the_same_way() {
+    let vault = init_vault("import-collision-locked");
+    append_placement_config(&vault, "doc_types:\n  doc:\n    dir: reference\n");
+    let source = vault.docs_dir().join("foreign-note.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let source_text = "# Foreign Note\n\nBody.\n";
+    fs::write(&source, source_text).unwrap();
+    // The occupied destination is a DIFFERENT document that already owns
+    // the name under the base.
+    let occupied = vault.docs_dir().join("reference/foreign-note.md");
+    fs::create_dir_all(occupied.parent().unwrap()).unwrap();
+    fs::write(&occupied, "# Another Note\n").unwrap();
+    // An inbound reference the move would have rewritten.
+    let linker = write_doc_at(
+        &vault,
+        "docs/zz-linker/linker.md",
+        "NASK-cl0001",
+        "Linker",
+        Some("[note](../foreign-note.md)"),
+    );
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let error = doc::import_doc(&vault, &source, false)
+        .expect_err("an occupied placement destination refuses the import");
+    let DocError::Exists(named) = error else {
+        panic!("the refusal is the destination collision: {error:?}");
+    };
+    assert_eq!(named, occupied, "the refusal names the destination");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        source_text,
+        "the conversion write never lands over a refused relocation"
+    );
+    assert_eq!(
+        fs::read_to_string(&occupied).unwrap(),
+        "# Another Note\n",
+        "the occupying document is untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "no inbound rewrite is committed"
+    );
+
+    // The re-run is refused the same way: the state is stable, never a
+    // half-moved doc a second pass could complete from a new location.
+    let error =
+        doc::import_doc(&vault, &source, false).expect_err("a re-run is refused the same way");
+    let DocError::Exists(named) = error else {
+        panic!("the re-run refusal is the same class: {error:?}");
+    };
+    assert_eq!(named, occupied);
+    assert_eq!(fs::read_to_string(&source).unwrap(), source_text);
+    assert_eq!(fs::read_to_string(&linker).unwrap(), linker_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_move_failure_after_the_conversion_leaves_the_converted_doc_at_the_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("import-partial-move");
+    append_placement_config(&vault, "doc_types:\n  doc:\n    dir: placement/notes\n");
+    let source = vault.docs_dir().join("foreign-note.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&source, "# Foreign Note\n\nBody.\n").unwrap();
+    let linker = write_doc_at(
+        &vault,
+        "docs/zz-linker/linker.md",
+        "NASK-pm0001",
+        "Linker",
+        Some("[note](../foreign-note.md)"),
+    );
+    // The base's parent exists and cannot be written into, so the
+    // destination directory is never created: the move fails after the
+    // conversion write and after the inbound batch.
+    let placement = vault.docs_dir().join("placement");
+    fs::create_dir_all(&placement).unwrap();
+    let mut permissions = fs::metadata(&placement).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&placement, permissions).unwrap();
+
+    let error = doc::import_doc(&vault, &source, false)
+        .expect_err("an uncreatable destination directory fails the move");
+
+    let mut permissions = fs::metadata(&placement).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&placement, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites],
+        "the inbound batch committed; the move never ran"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        }
+    );
+    let converted = fs::read_to_string(&source).unwrap();
     assert!(
-        path.is_file(),
-        "an import does not relocate an already-conformant doc"
+        converted.contains("type: \"doc\"") || converted.contains("type: doc"),
+        "the conversion landed at the source: {converted}"
     );
     assert!(
         !vault
             .docs_dir()
-            .join("knowledge/standing-brief.md")
+            .join("placement/notes/foreign-note.md")
             .exists(),
-        "no relocation on the no-op path"
+        "no destination bytes exist"
+    );
+    let rewritten = fs::read_to_string(&linker).unwrap();
+    assert!(
+        !rewritten.contains("../foreign-note.md"),
+        "the committed inbound batch points at the planned destination: {rewritten}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

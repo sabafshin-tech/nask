@@ -499,6 +499,8 @@ impl NaskServer {
                     }) => {
                         files.push(DocImportFileResult {
                             path: target.path.display().to_string(),
+                            relocated_from: None,
+                            expected_base: None,
                             outcome: "registered".to_string(),
                             route: "register".to_string(),
                             doc_type: declared_type,
@@ -536,11 +538,16 @@ impl NaskServer {
                     added,
                     sections_added,
                     doc_type,
+                    path,
+                    relocated_from,
                 }) => {
                     // The converted file's artifact findings ride this
-                    // file's payload as bounded structured warnings.
+                    // file's payload as bounded structured warnings, read at
+                    // the path the file landed at.
                     let mut result = DocImportFileResult {
                         path: path.display().to_string(),
+                        relocated_from: relocated_from.map(|from| from.display().to_string()),
+                        expected_base: None,
                         outcome: "converted".to_string(),
                         route: "frontmatter".to_string(),
                         doc_type,
@@ -556,8 +563,14 @@ impl NaskServer {
                     result.set_warnings(crate::tools::file_warnings(&self.vault, &path));
                     files.push(result);
                 }
-                Ok(doc::ImportOutcome::AlreadyNote) => files.push(DocImportFileResult {
+                Ok(doc::ImportOutcome::AlreadyNote {
+                    expected_base,
+                    path,
+                    relocated_from,
+                }) => files.push(DocImportFileResult {
                     path: path.display().to_string(),
+                    relocated_from: relocated_from.map(|from| from.display().to_string()),
+                    expected_base: expected_base.map(|base| base.display().to_string()),
                     outcome: "already_doc".to_string(),
                     route: "frontmatter".to_string(),
                     ..DocImportFileResult::empty()
