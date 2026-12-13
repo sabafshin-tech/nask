@@ -1317,6 +1317,13 @@ pub enum DocCommands {
     /// doc's current bytes. The fresh-conversion path — a foreign file
     /// with no `type` frontmatter — needs no caller version because the
     /// freshly generated artifact IS the version.
+    ///
+    /// An ADR keeps the number it names, in its file name or in its `adr`
+    /// field, and takes the next free number when it names none. The
+    /// number is written in the frontmatter and welded into the
+    /// destination name; a number another document claims, or two
+    /// disagreeing claims in one source, refuse that path before anything
+    /// is written while the other paths still import.
     Import {
         /// Files to make nask docs: a docs-tree path, or a vault-root-relative
         /// path outside it (which is registered in place)

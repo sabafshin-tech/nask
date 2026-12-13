@@ -12952,6 +12952,7 @@ fn import_places_a_conformant_doc_outside_its_base() {
         expected_base,
         path: final_path,
         relocated_from,
+        added: _,
     } = outcome
     else {
         panic!("a conformant doc is an AlreadyNote: {outcome:?}");
@@ -12978,6 +12979,7 @@ fn import_of_a_conformant_doc_beneath_its_base_is_a_no_op() {
         expected_base,
         path: final_path,
         relocated_from,
+        added: _,
     } = outcome
     else {
         panic!("a conformant doc is an AlreadyNote: {outcome:?}");

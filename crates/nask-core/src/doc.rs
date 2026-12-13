@@ -1957,19 +1957,25 @@ fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, 
         .map(|claim| claim.path))
 }
 
-/// The numeric value a canonical `ADR-NNNN` number spells.
+/// The numeric value an `ADR-NNNN` number spells; the marker's case is not
+/// semantic, so `adr-0003` and `ADR-0003` are one number.
 fn adr_number_value(number: &str) -> Option<u32> {
-    number
-        .strip_prefix("ADR-")
-        .and_then(|digits| digits.parse::<u32>().ok())
+    let (marker, digits) = number.split_at_checked(4)?;
+    if !marker.eq_ignore_ascii_case("adr-") {
+        return None;
+    }
+    digits.parse::<u32>().ok()
 }
 
-/// The ADR number a file name spells: `ADR-NNNN` with an optional
-/// `-<slug>` suffix and the `.md` extension. A name that spells none is
-/// `None`.
+/// The ADR number a file name spells: `ADR-NNNN` — the marker read
+/// case-insensitively — with an optional `-<slug>` suffix and the `.md`
+/// extension. A name that spells none is `None`.
 fn adr_number_from_file_name(name: &str) -> Option<String> {
     let stem = name.strip_suffix(".md")?;
-    let rest = stem.strip_prefix("ADR-")?;
+    let (marker, rest) = stem.split_at_checked(4)?;
+    if !marker.eq_ignore_ascii_case("adr-") {
+        return None;
+    }
     let (digits, tail) = rest.split_at_checked(4)?;
     if digits.bytes().all(|byte| byte.is_ascii_digit())
         && (tail.is_empty() || tail.starts_with('-'))
@@ -3777,7 +3783,8 @@ pub enum ImportOutcome {
         relocated_from: Option<PathBuf>,
     },
     /// The file was already a conformant nask doc: no conversion, but the
-    /// import still places it under its type's base when it sits outside.
+    /// import still places it under its type's base when it sits outside,
+    /// and writes the `adr` field an ADR's number requires.
     AlreadyNote {
         /// The type's placement base, when the type has one — where a doc
         /// of the type belongs even when this import moved nothing.
@@ -3787,6 +3794,8 @@ pub enum ImportOutcome {
         /// Where the document was before the relocation; `None` when the
         /// import did not move it.
         relocated_from: Option<PathBuf>,
+        /// Frontmatter keys the import added or rewrote (`adr`).
+        added: Vec<String>,
     },
     /// The path is already managed by a `managed_paths:` register entry, so
     /// the import has nothing to create and reports the management it
@@ -4238,16 +4247,39 @@ pub fn import_doc_opts_with_schema(
     // The relocation is planned and LOCKED before the conversion write:
     // a collision refuses with the source untouched, and the transaction
     // holds its whole key set across the write, the inbound batch and the
-    // move. A dry run plans the destination without locking or writing.
+    // move. An ADR's number is resolved inside that same lock, so the
+    // field the write carries is the number the name will carry. A dry run
+    // plans the destination without locking or writing.
     let (path, relocated_from) = if opts.dry_run {
-        planned_import_location(vault, path, &doc_type)?
+        let (planned, relocated_from, adr) = planned_import_location(vault, path, &doc_type)?;
+        note_adr_field(
+            adr.as_ref().is_some_and(|identity| identity.writes_field),
+            &mut added,
+        );
+        (planned, relocated_from)
     } else {
         let relocation = PreparedRelocation::prepare(vault, path, &doc_type)?;
+        let mut text = final_text;
+        if let Some(identity) = relocation.as_ref().and_then(PreparedRelocation::adr)
+            && identity.writes_field
+        {
+            text = parse::set_frontmatter_key(&text, "adr", string(&identity.number))?;
+            note_adr_field(identity.writes_field, &mut added);
+            // The key the lock resolved changes the document the schema
+            // sees, so the converted text is validated again before it is
+            // written.
+            let with_adr = Document::parse(&text)?;
+            let frontmatter = with_adr
+                .frontmatter
+                .as_ref()
+                .ok_or_else(|| SchemaError::MissingMandatory("frontmatter".to_string()))?;
+            schema::validate_doc(schema, &doc_type, frontmatter).map_err(DocError::Schema)?;
+        }
         // The converted document is written through the shared
         // atomic writer (same-dir temp → sync_all → rename) — a direct
         // `fs::write` would bypass the write_atomic class — with the
         // relocation's keys held.
-        crate::edit_batch::write_atomic(path, &final_text)?;
+        crate::edit_batch::write_atomic(path, &text)?;
         match relocation {
             Some(relocation) => {
                 let target = relocation.target().to_path_buf();
@@ -4267,15 +4299,31 @@ pub fn import_doc_opts_with_schema(
 }
 
 /// The reported location of a dry-run import: the relocation target when a
-/// move is planned, else the current path.
+/// move is planned, else the current path, plus the ADR identity the move
+/// would weld on.
 fn planned_import_location(
     vault: &Vault,
     path: &Path,
     doc_type: &str,
-) -> Result<(PathBuf, Option<PathBuf>), DocError> {
-    match import_relocation_target(vault, path, doc_type)? {
-        Some(target) => Ok((target, Some(path.to_path_buf()))),
-        None => Ok((path.to_path_buf(), None)),
+) -> Result<(PathBuf, Option<PathBuf>, Option<AdrImportIdentity>), DocError> {
+    let Some(planned) = import_relocation_target(vault, path, doc_type)? else {
+        return Ok((path.to_path_buf(), None, None));
+    };
+    let adr = adr_import_identity(vault, path, doc_type)?;
+    let target = match &adr {
+        Some(identity) => planned
+            .parent()
+            .map(|base| base.join(&identity.file_name))
+            .unwrap_or(planned),
+        None => planned,
+    };
+    Ok((target, Some(path.to_path_buf()), adr))
+}
+
+/// Record the `adr` field the import writes, once.
+fn note_adr_field(writes_field: bool, added: &mut Vec<String>) {
+    if writes_field && !added.iter().any(|key| key == "adr") {
+        added.push("adr".to_string());
     }
 }
 
@@ -4290,12 +4338,31 @@ fn already_note_outcome(
     dry_run: bool,
 ) -> Result<ImportOutcome, DocError> {
     let expected_base = crate::config::PlacementTable::load(vault).dir(doc_type);
+    let mut added: Vec<String> = Vec::new();
     let (path, relocated_from) = if dry_run {
-        planned_import_location(vault, path, doc_type)?
+        let (planned, relocated_from, adr) = planned_import_location(vault, path, doc_type)?;
+        note_adr_field(
+            adr.as_ref().is_some_and(|identity| identity.writes_field),
+            &mut added,
+        );
+        (planned, relocated_from)
     } else {
         match PreparedRelocation::prepare(vault, path, doc_type)? {
             Some(relocation) => {
                 let target = relocation.target().to_path_buf();
+                // A conformant ADR that names its number keeps the field;
+                // one that carries none gains it, and the write lands under
+                // the transaction's source key.
+                if relocation
+                    .adr()
+                    .is_some_and(|identity| identity.writes_field)
+                    && let Some(number) = relocation.adr_number()
+                {
+                    let text = fs::read_to_string(path)?;
+                    let with_adr = parse::set_frontmatter_key(&text, "adr", string(number))?;
+                    crate::edit_batch::write_atomic(path, &with_adr)?;
+                    note_adr_field(true, &mut added);
+                }
                 relocation.apply(vault)?;
                 (target, Some(path.to_path_buf()))
             }
@@ -4306,6 +4373,7 @@ fn already_note_outcome(
         expected_base,
         path,
         relocated_from,
+        added,
     })
 }
 
@@ -4349,6 +4417,122 @@ fn import_relocation_target(
     Ok(Some(resolved.join(name)))
 }
 
+/// The identity one ADR import writes: the number the document keeps (or
+/// gains) and the file name the marker is welded into.
+struct AdrImportIdentity {
+    /// The canonical number, `ADR-NNNN`.
+    number: String,
+    /// The destination file name: the source's own stem, with the canonical
+    /// marker welded on.
+    file_name: String,
+    /// Whether the frontmatter must gain or replace the `adr` key.
+    writes_field: bool,
+}
+
+/// The ADR identity one import writes, or `None` when the document is not
+/// an ADR. `doc_type` decides: the number space belongs to the `adr` type,
+/// so a knowledge-base document that happens to be called `ADR-0003-x.md`
+/// is not enrolled in it.
+///
+/// The claim, in order: the file name's marker, then the `adr` field; two
+/// claims that disagree refuse, and a source that claims none takes the
+/// next free number. A claim another document already holds refuses —
+/// numbers are identity, never renumbered. `max + 1` over the whole docs
+/// tree is the allocator the create uses; the caller holds the destination
+/// directory's lock across this call and the write, so two imports cannot
+/// allocate one number.
+fn adr_import_identity(
+    vault: &Vault,
+    source: &Path,
+    doc_type: &str,
+) -> Result<Option<AdrImportIdentity>, DocError> {
+    if doc_type != "adr" {
+        return Ok(None);
+    }
+    let name = source
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+    let text = fs::read_to_string(source)?;
+    let document = Document::parse(&text)?;
+    let field_raw = document
+        .frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let name_claim = adr_number_from_file_name(name).and_then(|number| adr_number_value(&number));
+    let field_claim = field_raw.as_deref().and_then(adr_number_value);
+    let claim = match (name_claim, field_claim) {
+        (Some(from_name), Some(from_field)) if from_name != from_field => {
+            return Err(create_refusal(
+                vault,
+                source,
+                format!(
+                    "names ADR number {} in its file name and ADR number {} in its `adr` \
+                     field: one document carries one number — make the two agree, or remove \
+                     the `adr` field",
+                    adr_number_label(from_name),
+                    adr_number_label(from_field)
+                ),
+            ));
+        }
+        (Some(number), _) | (None, Some(number)) => Some(number),
+        (None, None) => None,
+    };
+    // The source is outside its base here, so the ledger is every OTHER
+    // document's claims: the source's own field must not refuse it.
+    let claims: Vec<AdrClaim> = adr_claims(vault)?
+        .into_iter()
+        .filter(|claim| claim.path != source)
+        .collect();
+    let number = if let Some(number) = claim {
+        if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&number)) {
+            return Err(create_refusal(
+                vault,
+                source,
+                format!(
+                    "claims ADR number {}, which {} already holds: give this document a \
+                     number no other document claims, then import it again",
+                    adr_number_label(number),
+                    vault_relative_display(vault, &holder.path)
+                ),
+            ));
+        }
+        number
+    } else {
+        let highest = claims
+            .iter()
+            .flat_map(|claim| claim.numbers.iter().copied())
+            .max()
+            .unwrap_or(0);
+        highest.saturating_add(1)
+    };
+    let canonical = adr_number_label(number);
+    let file_name = if name_claim.is_some() {
+        // The name already wears a marker: canonicalise its case and keep
+        // the rest of the caller's stem verbatim.
+        format!("ADR-{}", &name[4..])
+    } else {
+        let stem = source
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+        format!("{canonical}-{stem}.md")
+    };
+    let writes_field = field_raw.as_deref() != Some(canonical.as_str());
+    Ok(Some(AdrImportIdentity {
+        number: canonical,
+        file_name,
+        writes_field,
+    }))
+}
+
+/// The canonical label one number is written and named with.
+fn adr_number_label(number: u32) -> String {
+    format!("ADR-{number:04}")
+}
+
 /// A relocation planned and locked, held across the caller's conversion
 /// write: the destination check, the inbound plan and the transaction's
 /// whole key set are settled before any byte is written, so a collision
@@ -4360,6 +4544,9 @@ struct PreparedRelocation {
     old_rel: String,
     plan: MovePlan,
     register: crate::target::RegisterSnapshot,
+    /// The ADR identity the move welds into the destination name, when the
+    /// document is an ADR; resolved under the destination directory's lock.
+    adr: Option<AdrImportIdentity>,
     /// The destination directory's key, held before every file key.
     _directory_lock: fs::File,
     /// The transaction's whole ordered key set, held to the end.
@@ -4371,18 +4558,27 @@ impl PreparedRelocation {
     /// when the file already sits there. A declaration the config cannot
     /// honour refuses here, before any write.
     fn prepare(vault: &Vault, source: &Path, doc_type: &str) -> Result<Option<Self>, DocError> {
-        let Some(target) = import_relocation_target(vault, source, doc_type)? else {
+        let Some(planned) = import_relocation_target(vault, source, doc_type)? else {
             return Ok(None);
         };
-        // The fast path: an occupied destination refuses before the plan.
-        // The authoritative check runs again under the locks.
+        let target_parent = planned
+            .parent()
+            .ok_or_else(|| DocError::NotFound(planned.display().to_string()))?
+            .to_path_buf();
+        // The destination directory's lock comes FIRST: an ADR's number is
+        // allocated by a scan-then-write, the same critical section the
+        // create holds, so two imports cannot allocate one number.
+        let directory_lock = crate::edit_batch::lock_target_path(vault, &target_parent)?;
+        let adr = adr_import_identity(vault, source, doc_type)?;
+        let target = match &adr {
+            Some(identity) => target_parent.join(&identity.file_name),
+            None => planned,
+        };
+        // An occupied destination refuses before the plan; the authoritative
+        // check runs again under the transaction's locks.
         if target.exists() {
             return Err(DocError::Exists(target));
         }
-        let target_parent = target
-            .parent()
-            .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
-        let directory_lock = crate::edit_batch::lock_target_path(vault, target_parent)?;
         let register = crate::target::RegisterSnapshot::load(vault);
         let old_rel = graph_normalize_path(vault, source);
         let new_rel = graph_normalize_path(vault, &target);
@@ -4398,6 +4594,7 @@ impl PreparedRelocation {
             old_rel,
             plan,
             register,
+            adr,
             _directory_lock: directory_lock,
             _locks: locks,
         }))
@@ -4406,6 +4603,16 @@ impl PreparedRelocation {
     /// The path the move lands at.
     fn target(&self) -> &Path {
         &self.target
+    }
+
+    /// The ADR identity the move welds on, when the document is an ADR.
+    const fn adr(&self) -> Option<&AdrImportIdentity> {
+        self.adr.as_ref()
+    }
+
+    /// The number the document keeps or gains, when it is an ADR.
+    fn adr_number(&self) -> Option<&str> {
+        self.adr.as_ref().map(|identity| identity.number.as_str())
     }
 
     /// Apply the prepared move: the inbound batch, then the move itself.

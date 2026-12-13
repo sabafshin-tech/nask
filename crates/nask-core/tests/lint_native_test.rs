@@ -2552,3 +2552,65 @@ fn a_four_family_fixture_reports_eighteen_placement_findings() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// ADR numbers: a free number out of sequence is legal
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_out_of_sequence_adr_number_produces_no_finding() {
+    let vault = init_vault("adr-out-of-sequence");
+    // The ledger sits at 7.
+    let seed = vault.docs_dir().join("adr/ADR-0007-seed.md");
+    fs::create_dir_all(seed.parent().unwrap()).unwrap();
+    fs::write(
+        &seed,
+        "---\nid: \"TEST-adr07\"\ntype: \"adr\"\ntitle: \"Seed\"\nstatus: \"proposed\"\n\
+         adr: \"ADR-0007\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n\
+         ---\n\n# Seed\n\n## Context\n\nc\n",
+    )
+    .unwrap();
+    // A free number below the mark is adopted, not renumbered.
+    let source = vault.docs_dir().join("ADR-0003-mine.md");
+    fs::write(
+        &source,
+        "---\ntype: adr\ntitle: \"Mine\"\nstatus: \"proposed\"\n---\n\n# Mine\n\n## Context\n\nc\n",
+    )
+    .unwrap();
+    let outcome = nask_core::doc::import_doc(&vault, &source, false).expect("the import adopts 3");
+    assert!(
+        matches!(outcome, nask_core::doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+
+    let imported = vault.docs_dir().join("adr/ADR-0003-mine.md");
+    assert!(imported.is_file(), "the adopted number keeps its name");
+    let reports = lint_vault(&vault);
+    let display = nask_core::graph::vault_relative_path(&vault, &imported);
+    let report = reports
+        .iter()
+        .find(|report| report.path == display)
+        .unwrap_or_else(|| {
+            panic!(
+                "the imported ADR is linted: {display:?} among {:?}",
+                reports
+                    .iter()
+                    .map(|report| &report.path)
+                    .collect::<Vec<_>>()
+            )
+        });
+    let offending: Vec<&nask_core::lint::Finding> = report
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.rule == "PLACEMENT"
+                || finding.message.contains("ADR")
+                || finding.message.contains("sequence")
+        })
+        .collect();
+    assert!(
+        offending.is_empty(),
+        "an out-of-sequence number produces no finding: {offending:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

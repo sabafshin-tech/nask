@@ -19444,6 +19444,60 @@ fn doc_import_reports_the_placement_move_in_the_dry_run_and_on_both_runs() {
 }
 
 #[test]
+fn a_refused_adr_import_leaves_the_other_paths_of_the_call_converting() {
+    let dir = temp_dir("adr-import-independent");
+    init_ok(&dir);
+    // A number the vault already holds, and a plain foreign doc beside it.
+    fs::create_dir_all(dir.join("docs/adr")).unwrap();
+    fs::write(
+        dir.join("docs/adr/ADR-0007-other.md"),
+        "---\ntype: adr\ntitle: Other\nstatus: proposed\nadr: \"ADR-0007\"\n---\n\n# Other\n",
+    )
+    .unwrap();
+    // Conformant, so the call needs no version token: the collision is the
+    // only reason this path fails.
+    fs::write(
+        dir.join("docs/ADR-0007-mine.md"),
+        "---\nid: \"NASK-adr07\"\ntype: \"adr\"\ntitle: \"Mine\"\nstatus: \"proposed\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Mine\n",
+    )
+    .unwrap();
+    fs::write(docs_file(&dir, "plain"), "# Plain\n\nBody.\n").unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "import", "ADR-0007-mine.md", "plain.md"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "the refused path fails the call: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ADR-0007") && stderr.contains("already holds"),
+        "the refusal names the claim: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("imported") && stdout.contains("plain"),
+        "the sibling still converts: {stdout}"
+    );
+    assert!(
+        dir.join("docs/knowledge/plain.md").is_file(),
+        "the sibling landed under its base"
+    );
+    assert!(
+        !dir.join("docs/adr/ADR-0007-mine.md").exists(),
+        "the refused path wrote nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_import_already_doc_is_noop_and_bad_files_error() {
     let dir = temp_dir("import-noop-cli");
     init_ok(&dir);

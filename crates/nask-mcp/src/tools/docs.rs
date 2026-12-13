@@ -446,8 +446,15 @@ impl NaskServer {
     /// document where it is, and no byte of it is written. Each result
     /// reports the route it took; a register entry that shares its stem
     /// lists every candidate and the spelling that names each one.
+    ///
+    /// An ADR keeps the number it names, in its file name or in its `adr`
+    /// field, and takes the next free number when it names none; the
+    /// number is written in the frontmatter and welded into the
+    /// destination name. A number another document claims, or two
+    /// disagreeing claims in one source, refuse the import before anything
+    /// is written.
     #[tool(
-        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place and left byte-identical. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place and left byte-identical. An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -567,12 +574,14 @@ impl NaskServer {
                     expected_base,
                     path,
                     relocated_from,
+                    added,
                 }) => files.push(DocImportFileResult {
                     path: path.display().to_string(),
                     relocated_from: relocated_from.map(|from| from.display().to_string()),
                     expected_base: expected_base.map(|base| base.display().to_string()),
                     outcome: "already_doc".to_string(),
                     route: "frontmatter".to_string(),
+                    added,
                     ..DocImportFileResult::empty()
                 }),
                 Ok(doc::ImportOutcome::AlreadyManaged) => files.push(DocImportFileResult {

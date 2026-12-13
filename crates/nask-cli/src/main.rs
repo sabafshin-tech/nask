@@ -2694,9 +2694,12 @@ fn print_comment_thread(comments: &[comment::DocComment]) {
 /// `--skeleton-only` opts into the headings-only backfill, and `--raw`
 /// imports as the shape-free `raw` caliber). A file outside both content
 /// roots takes the register route: nask records the file in place and writes
-/// no byte of it. Conversion is an explicit opt-in: `doctor --fix` reports
-/// non-conformant docs but never rewrites them. `--dry-run` prints what
-/// would change without writing.
+/// no byte of it. An ADR keeps the number it names and takes the next free
+/// one when it names none; the number is written in the frontmatter and
+/// welded into the destination name, and a number another document claims
+/// refuses that path before anything is written. Conversion is an explicit
+/// opt-in: `doctor --fix` reports non-conformant docs but never rewrites
+/// them. `--dry-run` prints what would change without writing.
 ///
 /// Each path is processed independently: a bad file is reported by name
 /// and the remaining paths still run; the command exits 2 when any path
@@ -2812,13 +2815,18 @@ fn import_one(
             expected_base: _,
             path,
             relocated_from,
+            added,
         }) => {
+            let detail = import_detail(&added, &[]);
             let Some(from) = relocated_from else {
-                println!("already a doc: {} (route: frontmatter)", path.display());
+                println!(
+                    "already a doc: {} (route: frontmatter{detail})",
+                    path.display()
+                );
                 return Ok(ImportReport::NoOp);
             };
             println!(
-                "{} {} → {} (route: frontmatter)",
+                "{} {} → {} (route: frontmatter{detail})",
                 if opts.dry_run {
                     "dry-run: would move"
                 } else {

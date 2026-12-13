@@ -2406,3 +2406,79 @@ fn create_respects_a_declared_dir() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The import twin of [`concurrent_adr_creates_allocate_distinct_numbers`]:
+/// an unnumbered ADR's number comes from a scan-then-write held under the
+/// destination directory's lock, so concurrent imports must allocate
+/// distinct numbers.
+#[test]
+fn concurrent_adr_imports_allocate_distinct_numbers() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CALLERS: usize = 8;
+    let root = nask_core::test_support::scratch_path(format!(
+        "nask-doc-adr-import-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault::init(&root, "NASK").unwrap();
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    for index in 0..CALLERS {
+        fs::write(
+            vault.docs_dir().join(format!("foreign-{index}.md")),
+            "---\ntype: adr\ntitle: \"Foreign\"\nstatus: \"proposed\"\n---\n\n# Foreign\n",
+        )
+        .unwrap();
+    }
+
+    let start = Arc::new(Barrier::new(CALLERS));
+    let mut callers = Vec::with_capacity(CALLERS);
+    for index in 0..CALLERS {
+        let root = root.clone();
+        let start = Arc::clone(&start);
+        callers.push(thread::spawn(move || {
+            let vault = Vault::discover(&root).expect("discover vault");
+            let source = vault.docs_dir().join(format!("foreign-{index}.md"));
+            start.wait();
+            doc::import_doc(&vault, &source, false)
+        }));
+    }
+    let results: Vec<Result<doc::ImportOutcome, DocError>> = callers
+        .into_iter()
+        .map(|caller| caller.join().expect("caller thread"))
+        .collect();
+
+    let mut numbers: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for result in results {
+        match result {
+            Ok(doc::ImportOutcome::Converted { path, .. }) => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let number = name
+                    .strip_prefix("ADR-")
+                    .and_then(|rest| rest.split_once('-').map(|(digits, _)| digits.to_string()))
+                    .expect("an imported ADR stem carries ADR-NNNN-");
+                numbers.push(number);
+            }
+            Ok(other) => failures.push(format!("unexpected outcome: {other:?}")),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "concurrent ADR imports must not fail: {failures:?}"
+    );
+    let distinct: HashSet<&String> = numbers.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        CALLERS,
+        "ADR numbers must be distinct across concurrent imports: {numbers:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
