@@ -390,6 +390,17 @@ pub const REGISTRY: &[ConfigEntry] = &[
     dynamic("doc_types.<name>.fields.<field>.field_type", ConfigDomain::DocTypes, ConfigKind::Enum(FIELD_TYPE_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "FRONTMATTER value-type enforcement"),
     dynamic("doc_types.<name>.fields.<field>.enum_values", ConfigDomain::DocTypes, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "FRONTMATTER closed value set (implies a string field)"),
     dynamic("doc_types.<name>.sections", ConfigDomain::DocTypes, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "SECTIONS skeleton (shallow-replace per type)"),
+    dynamic(
+        "doc_types.<name>.dir",
+        ConfigDomain::DocTypes,
+        ConfigKind::String,
+        None,
+        ConfigStrictness::Fatal,
+        ConfigSetAbility::File,
+        "Declared placement directory under the docs root (overrides the built-in family for \
+         the placement families; portable relative path only, no register type, and \
+         `research-note` only at `research`)",
+    ),
     dynamic("issue_fields.<name>.kind", ConfigDomain::IssueFields, ConfigKind::Enum(FIELD_KIND_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Additive issue field over the frozen core"),
     dynamic("issue_fields.<name>.field_type", ConfigDomain::IssueFields, ConfigKind::Enum(FIELD_TYPE_VALUES), None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Issue field type enforcement"),
     dynamic("issue_fields.<name>.enum_values", ConfigDomain::IssueFields, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Issue field closed value set (implies a string field)"),
@@ -786,7 +797,7 @@ fn resolve(entry: &ConfigEntry, segments: &[String], mapping: &Mapping) -> Confi
         kind: entry.kind.label(),
         strictness: entry.strictness.label(),
         set_ability: entry.set_ability.label(),
-        default: entry.default.map(str::to_string),
+        default: default_for(entry, segments),
         effect: entry.effect,
         env: entry.env,
         present: file_value.is_some(),
@@ -795,6 +806,19 @@ fn resolve(entry: &ConfigEntry, segments: &[String], mapping: &Mapping) -> Confi
         raw: file_value.and_then(render_raw),
         dynamic: entry.dynamic,
     }
+}
+
+/// The default a row resolves to for one concrete key: the row's own
+/// default, except a per-type placement row, whose default is that type's
+/// built-in directory and therefore depends on the instance.
+fn default_for(entry: &ConfigEntry, segments: &[String]) -> Option<String> {
+    if entry.key == DOC_TYPE_DIR_KEY {
+        return segments
+            .get(1)
+            .and_then(|doc_type| builtin_doc_type_dir(doc_type))
+            .map(str::to_string);
+    }
+    entry.default.map(str::to_string)
 }
 
 /// Enumerate the concrete key paths of a dynamic row present in the file.
@@ -2122,19 +2146,334 @@ pub fn registered_declared_type(vault: &Vault, path: &Path) -> Option<String> {
         .map(|entry| entry.declared_type.clone())
 }
 
-/// The doc-type → directory table [`doc_type_dir`] answers from. A type
-/// absent from the table carries no placement constraint.
-const DOC_TYPE_DIRS: &[(&str, &str)] = &[("adr", "adr"), ("research-note", "research")];
+/// The per-type placement key: a relative directory under the docs root.
+pub(crate) const DOC_TYPE_DIR_KEY: &str = "doc_types.<name>.dir";
+
+/// The built-in placement table: the four subject families plus the two
+/// ruled exceptions. A type absent from the table carries no placement
+/// constraint, and the seven register types are absent by decision.
+const BUILTIN_DOC_TYPE_DIRS: &[(&str, &str)] = &[
+    // Knowledge base
+    ("doc", "knowledge"),
+    ("decision", "knowledge"),
+    ("decision-log", "knowledge"),
+    ("decision-brief", "knowledge"),
+    ("meeting", "knowledge"),
+    ("journal", "knowledge"),
+    ("glossary", "knowledge"),
+    ("faq", "knowledge"),
+    ("tutorial", "knowledge"),
+    ("onboarding", "knowledge"),
+    ("runbook", "knowledge"),
+    ("readme", "knowledge"),
+    ("readme-internal", "knowledge"),
+    ("readme-library", "knowledge"),
+    ("readme-cli", "knowledge"),
+    ("readme-service", "knowledge"),
+    ("readme-monorepo", "knowledge"),
+    ("session-note", "knowledge"),
+    // Architecture and engineering
+    ("architecture", "engineering"),
+    ("design-doc", "engineering"),
+    ("design-doc-web-app", "engineering"),
+    ("design-doc-mobile-app", "engineering"),
+    ("design-doc-desktop-app", "engineering"),
+    ("design-doc-universal-app", "engineering"),
+    ("api-reference", "engineering"),
+    ("spec-spec-kit", "engineering"),
+    ("spec-openspec", "engineering"),
+    ("design", "engineering"),
+    ("migration-guide", "engineering"),
+    // Research
+    ("research-brief", "research"),
+    ("experiment-report", "research"),
+    ("protocol", "research"),
+    // Planning
+    ("plan", "planning"),
+    ("plan-sprint", "planning"),
+    ("plan-release", "planning"),
+    ("prd", "planning"),
+    ("postmortem", "planning"),
+    ("postmortem-lite", "planning"),
+    ("incident-report", "planning"),
+    // The two ruled exceptions
+    ("adr", "adr"),
+    ("research-note", "research"),
+];
+
+/// The built-in family directory of `doc_type`, or `None` when the type
+/// carries no built-in placement.
+fn builtin_doc_type_dir(doc_type: &str) -> Option<&'static str> {
+    BUILTIN_DOC_TYPE_DIRS
+        .iter()
+        .find(|(name, _)| *name == doc_type)
+        .map(|(_, directory)| *directory)
+}
+
+/// The seven register types: their paths are read by the program that
+/// consumes them (GitHub, an agent), so they carry no placement and a
+/// declared `dir` for one is refused at check and use.
+const REGISTER_DOC_TYPES: &[&str] = &[
+    "changelog",
+    "contributing-guide",
+    "code-of-conduct",
+    "security-policy",
+    "vulnerability-advisory",
+    "bug-report",
+    "agents",
+];
+
+/// Whether a declared placement directory is a portable relative
+/// directory under the docs root: non-empty, trimmed, no whitespace
+/// (Unicode, so U+0085 included), no backslash, no control character, no
+/// U+FEFF, no colon, no Windows-reserved character (`<` `>` `"` `|` `?`
+/// `*`), no absolute or drive-prefixed form, and every `/`-separated
+/// segment a plain name (no empty, no `.`, no `..`, no leading dot, no
+/// trailing dot, no Windows-reserved device name).
+///
+/// The verdict is platform-independent by decision: a vault config is
+/// committed and shared, so a value must mean the same thing on every
+/// machine that clones it.
+#[must_use]
+pub fn is_portable_placement_dir(value: &str) -> bool {
+    if value.is_empty()
+        || value != value.trim()
+        || value.chars().any(char::is_whitespace)
+        || value
+            .chars()
+            .any(|character| character.is_control() || character == '\u{FEFF}')
+        || value.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        || value.starts_with('/')
+        || Path::new(value).is_absolute()
+    {
+        return false;
+    }
+    value.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && !segment.starts_with('.')
+            && !segment.ends_with('.')
+            && !is_reserved_device_name(segment)
+    })
+}
+
+/// The Windows reserved device names, one const set: the schema's
+/// device-name class is the documented superset, so the editor accepts a
+/// name this predicate refuses.
+const RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "COM\u{00B9}",
+    "COM\u{00B2}",
+    "COM\u{00B3}",
+    "LPT\u{00B9}",
+    "LPT\u{00B2}",
+    "LPT\u{00B3}",
+    "CONIN$",
+    "CONOUT$",
+    "CLOCK$",
+];
+
+/// Whether one path segment is a Windows reserved device name, compared
+/// case-insensitively on the base up to the first dot: `NUL`, `nul.txt`
+/// and `COM1.md` are all reserved.
+fn is_reserved_device_name(segment: &str) -> bool {
+    let base = segment.split('.').next().unwrap_or(segment);
+    let upper = base.to_ascii_uppercase();
+    RESERVED_DEVICE_NAMES.contains(&upper.as_str())
+}
+
+/// The refusal one `doc_types.<name>.dir` declaration earns, in user
+/// terms: a register type carries none, a research-note may not leave
+/// `research` until the category field is retired, and a value must pass
+/// the portable directory rule.
+fn declaration_refusal(name: &str, value: &str) -> Option<String> {
+    if REGISTER_DOC_TYPES.contains(&name) {
+        return Some(format!(
+            "doc_types.{name}.dir must not be declared: `{name}` is a register type whose \
+             location is fixed by the tool that reads it — remove the key and create the file \
+             where that tool looks"
+        ));
+    }
+    if name == "research-note" && value != "research" {
+        return Some(format!(
+            "doc_types.{name}.dir must be `research`: a research-note's category is the \
+             subdirectory of `docs/research/` it sits in, so no other base can hold one — \
+             remove the key or set it to `research`"
+        ));
+    }
+    if !is_portable_placement_dir(value) {
+        return Some(format!(
+            "doc_types.{name}.dir `{value}` is not a portable relative directory under the \
+             docs root: use one or more `/`-separated names with no absolute or drive form, \
+             no `.`/`..`/leading-dot segment, no colon, no Windows-reserved character, no \
+             control character, no whitespace, no trailing dot and no reserved device name"
+        ));
+    }
+    None
+}
+
+/// The names a placement declaration may address: every built-in type plus
+/// every type the candidate config's own manifest declares; `None` when the
+/// manifest does not parse (the name check is suppressed, matching the
+/// loader, which leaves that error to the manifest loader).
+fn placement_known_names(text: &str) -> Option<std::collections::BTreeSet<String>> {
+    let declared = crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text))
+        .ok()?
+        .doc_types
+        .into_keys();
+    let builtin = crate::schema::builtin_schema();
+    Some(builtin.doc_types.into_keys().chain(declared).collect())
+}
+
+/// The per-type placement table one operation resolves from: the declared
+/// `doc_types.<name>.dir` values are read once when the table is built, so
+/// a lint, validate, create or import run answers every type without
+/// touching the config again. Building a fresh table per operation keeps a
+/// written config from being read stale.
+#[derive(Debug, Clone, Default)]
+pub struct PlacementTable {
+    docs_root: PathBuf,
+    declared: std::collections::BTreeMap<String, Option<String>>,
+}
+
+impl PlacementTable {
+    /// Read the vault config once and collect every declared placement
+    /// directory, safe or not: [`Self::dir`] filters an unhonourable one
+    /// and [`Self::refusal`] reports it.
+    ///
+    /// The table applies the loader's name rule too: a `dir` whose name no
+    /// built-in type and no declared manifest entry names is dropped, so
+    /// the read path never resolves a placement for a type that does not
+    /// exist. When the manifest itself does not parse, the name check is
+    /// suppressed — the manifest loader already reports that error.
+    #[must_use]
+    pub fn load(vault: &Vault) -> Self {
+        let text = read_text_lossy(vault);
+        let known_names = placement_known_names(&text);
+        let declared = parse_mapping(&text)
+            .ok()
+            .and_then(|mapping| mapping.get(Value::String("doc_types".to_string())).cloned())
+            .and_then(|value| value.as_mapping().cloned())
+            .map_or_else(std::collections::BTreeMap::new, |block| {
+                block
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        let name = name.as_str()?;
+                        let directory =
+                            value.as_mapping()?.get(Value::String("dir".to_string()))?;
+                        if let Some(known) = &known_names
+                            && !known.contains(name)
+                        {
+                            return None;
+                        }
+                        Some((name.to_string(), directory.as_str().map(str::to_string)))
+                    })
+                    .collect::<std::collections::BTreeMap<String, Option<String>>>()
+            });
+        Self {
+            docs_root: vault.docs_dir(),
+            declared,
+        }
+    }
+
+    /// The directory a document of `doc_type` belongs under, as an
+    /// absolute path beneath the vault's docs root; `None` when the type
+    /// carries no placement. Only an honourable declaration overrides the
+    /// built-in family; a refused one is left for [`Self::refusal`].
+    #[must_use]
+    pub fn dir(&self, doc_type: &str) -> Option<PathBuf> {
+        let declared = self
+            .declared
+            .get(doc_type)
+            .and_then(Option::as_deref)
+            .filter(|value| declaration_refusal(doc_type, value).is_none());
+        let directory = declared.or_else(|| builtin_doc_type_dir(doc_type))?;
+        Some(self.docs_root.join(directory))
+    }
+
+    /// Why the type's declared directory cannot be honoured, in user
+    /// terms; `None` when it is absent or honourable. A write that
+    /// resolves placement refuses with this message.
+    #[must_use]
+    pub fn refusal(&self, doc_type: &str) -> Option<String> {
+        match self.declared.get(doc_type) {
+            None => None,
+            Some(Some(value)) => declaration_refusal(doc_type, value),
+            Some(None) => Some(format!(
+                "doc_types.{doc_type}.dir must be a relative directory under the docs root"
+            )),
+        }
+    }
+}
+
+/// `text` with every `doc_types.<name>.dir` key removed: the placement key
+/// rides the config registry and the resolver, while the manifest parser
+/// (`DocType`, `deny_unknown_fields` with `fields` and `sections`) reads
+/// the same block.
+pub(crate) fn without_doc_type_dirs(text: &str) -> String {
+    let Ok(mapping) = parse_mapping(text) else {
+        return text.to_string();
+    };
+    let Some(types) = mapping
+        .get(Value::String("doc_types".to_string()))
+        .and_then(Value::as_mapping)
+    else {
+        return text.to_string();
+    };
+    let mut stripped = mapping.clone();
+    let mut clean = Mapping::new();
+    for (name, value) in types {
+        // A non-mapping entry is the manifest parser's finding, not this
+        // key's: keep it so the shape error still fires.
+        let Some(entry) = value.as_mapping() else {
+            clean.insert(name.clone(), value.clone());
+            continue;
+        };
+        let mut entry = entry.clone();
+        entry.remove(Value::String("dir".to_string()));
+        // A placement-only declaration is not a manifest override.
+        if entry.is_empty() {
+            continue;
+        }
+        clean.insert(name.clone(), Value::Mapping(entry));
+    }
+    stripped.insert(
+        Value::String("doc_types".to_string()),
+        Value::Mapping(clean),
+    );
+    serde_yaml::to_string(&stripped).unwrap_or_else(|_| text.to_string())
+}
 
 /// The directory a document of `doc_type` belongs under, as an absolute
 /// path beneath the vault's docs root; `None` when the type carries no
-/// placement.
+/// placement. A declared `doc_types.<name>.dir` overrides the built-in
+/// family; an unsafe declared value is refused by the config checker and
+/// the built-in directory applies. This one-shot form reads the config;
+/// a caller resolving many types builds [`PlacementTable`] once instead.
 #[must_use]
 pub fn doc_type_dir(vault: &Vault, doc_type: &str) -> Option<PathBuf> {
-    DOC_TYPE_DIRS
-        .iter()
-        .find(|(name, _)| *name == doc_type)
-        .map(|(_, segment)| vault.docs_dir().join(segment))
+    PlacementTable::load(vault).dir(doc_type)
 }
 
 /// Whether `key` is a vault-root-relative, `/`-separated `.md` path with
@@ -2536,6 +2875,10 @@ const LOADERS: &[ConfigLoader] = &[
         check: loader_schema,
     },
     ConfigLoader {
+        name: "doc_types.dir",
+        check: loader_doc_type_dirs,
+    },
+    ConfigLoader {
         name: "disabled_templates",
         check: loader_disabled_templates,
     },
@@ -2698,7 +3041,67 @@ fn loader_doc_sections(_vault: &Vault, text: &str, _annotations: &[ToolAnnotatio
 }
 
 fn loader_schema(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
-    loader_finding(crate::schema::SchemaConfig::load_from_config(text))
+    // The placement key is validated by its own loader and is not part of
+    // the manifest struct.
+    loader_finding(crate::schema::SchemaConfig::load_from_config(
+        &without_doc_type_dirs(text),
+    ))
+}
+
+fn loader_doc_type_dirs(
+    _vault: &Vault,
+    text: &str,
+    _annotations: &[ToolAnnotation],
+) -> Vec<String> {
+    let Some(block) = candidate_mapping(text)
+        .and_then(|mapping| mapping.get(Value::String("doc_types".to_string())).cloned())
+        .and_then(|value| value.as_mapping().cloned())
+    else {
+        return Vec::new();
+    };
+    // The declared names of this candidate config: a placement-only entry
+    // is stripped before the manifest parser sees it, so a name is
+    // declared only by an entry that carries its shape. A shape error
+    // suppresses the name check — that loader already names the entry.
+    let declared_names: Option<std::collections::BTreeSet<String>> =
+        crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text))
+            .ok()
+            .map(|config| config.doc_types.into_keys().collect());
+    let builtin = crate::schema::builtin_schema();
+    let mut findings = Vec::new();
+    for (name, value) in &block {
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        let Some(directory) = value
+            .as_mapping()
+            .and_then(|entry| entry.get(Value::String("dir".to_string())))
+        else {
+            continue;
+        };
+        let Some(directory) = directory.as_str() else {
+            findings.push(format!(
+                "doc_types.{name}.dir must be a relative directory under the docs root, found: {}",
+                render_value(directory)
+            ));
+            continue;
+        };
+        if let Some(reason) = declaration_refusal(name, directory) {
+            findings.push(reason);
+            continue;
+        }
+        if let Some(declared) = &declared_names
+            && !builtin.doc_types.contains_key(name)
+            && !declared.contains(name)
+        {
+            findings.push(format!(
+                "doc_types.{name}.dir names no doc type: `dir` places a type that exists, and \
+                 this name declares none — check the spelling, declare the type's shape under \
+                 `doc_types.{name}`, or remove the key"
+            ));
+        }
+    }
+    findings
 }
 
 fn loader_disabled_templates(
@@ -3038,8 +3441,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        ManagedPathsCheck, doc_type_dir, managed_path_findings, managed_paths_check,
-        managed_paths_register,
+        ManagedPathsCheck, PlacementTable, doc_type_dir, managed_path_findings,
+        managed_paths_check, managed_paths_register,
     };
     use crate::vault::Vault;
 
@@ -3099,22 +3502,124 @@ mod tests {
         managed_paths_check(vault, yaml)
     }
 
-    /// The type-placement table carries exactly the two entries this
-    /// slice declares; every other type has no placement.
+    /// The built-in placement table: the four families, the two ruled
+    /// exceptions, and no placement for the register types or an unknown
+    /// name.
     #[test]
-    fn doc_type_dir_answers_the_type_placement_table() {
+    fn doc_type_dir_answers_the_builtin_placement_table() {
         let vault = scratch_vault("doc-type-dir");
+        for (doc_type, directory) in [
+            ("adr", "adr"),
+            ("research-note", "research"),
+            ("doc", "knowledge"),
+            ("decision-brief", "knowledge"),
+            ("runbook", "knowledge"),
+            ("api-reference", "engineering"),
+            ("design-doc", "engineering"),
+            ("research-brief", "research"),
+            ("plan", "planning"),
+            ("prd", "planning"),
+        ] {
+            assert_eq!(
+                doc_type_dir(&vault, doc_type),
+                Some(vault.docs_dir().join(directory)),
+                "{doc_type}"
+            );
+        }
+        for doc_type in [
+            "changelog",
+            "contributing-guide",
+            "code-of-conduct",
+            "security-policy",
+            "vulnerability-advisory",
+            "bug-report",
+            "agents",
+            "raw",
+            "issue",
+            "",
+            "nope",
+        ] {
+            assert_eq!(doc_type_dir(&vault, doc_type), None, "{doc_type:?}");
+        }
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// A declared `doc_types.<name>.dir` overrides the built-in family
+    /// for the four placement families. A refused declaration — an unsafe
+    /// value, a register type, a `research-note` outside `research` —
+    /// never reaches a path, so the built-in directory applies.
+    #[test]
+    fn a_declared_dir_overrides_the_builtin_family() {
+        let vault = scratch_vault("doc-type-dir-declared");
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  doc:\n    dir: reference\n  adr:\n    dir: adrs\n  \
+             research-note:\n    dir: research/notes\n  plan:\n    dir: ../escape\n  \
+             changelog:\n    dir: knowledge\n",
+        );
+        assert_eq!(
+            doc_type_dir(&vault, "doc"),
+            Some(vault.docs_dir().join("reference"))
+        );
         assert_eq!(
             doc_type_dir(&vault, "adr"),
-            Some(vault.docs_dir().join("adr"))
+            Some(vault.docs_dir().join("adrs"))
         );
         assert_eq!(
             doc_type_dir(&vault, "research-note"),
-            Some(vault.docs_dir().join("research"))
+            Some(vault.docs_dir().join("research")),
+            "a research-note outside `research` is refused, so the built-in applies"
         );
-        for doc_type in ["doc", "raw", "changelog", "issue", "", "nope"] {
-            assert_eq!(doc_type_dir(&vault, doc_type), None, "{doc_type:?}");
-        }
+        // An unsafe or register declaration is refused by the config
+        // checker and never reaches a path.
+        assert_eq!(
+            doc_type_dir(&vault, "plan"),
+            Some(vault.docs_dir().join("planning"))
+        );
+        assert_eq!(
+            doc_type_dir(&vault, "changelog"),
+            None,
+            "a register type has no placement"
+        );
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The per-operation table is a snapshot: a write takes effect for the
+    /// next table, never for one already built, so an operation cannot mix
+    /// two config states.
+    #[test]
+    fn the_placement_table_is_a_snapshot_per_operation() {
+        let vault = scratch_vault("placement-table");
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  doc:\n    dir: reference\n",
+        );
+        let first = PlacementTable::load(&vault);
+        assert_eq!(first.dir("doc"), Some(vault.docs_dir().join("reference")));
+        assert_eq!(
+            first.dir("architecture"),
+            Some(vault.docs_dir().join("engineering"))
+        );
+        assert_eq!(first.dir("changelog"), None);
+
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  doc:\n    dir: guides\n",
+        );
+        assert_eq!(
+            first.dir("doc"),
+            Some(vault.docs_dir().join("reference")),
+            "a built table keeps the state it read"
+        );
+        let second = PlacementTable::load(&vault);
+        assert_eq!(
+            second.dir("doc"),
+            Some(vault.docs_dir().join("guides")),
+            "a new operation reads the written config"
+        );
         fs::remove_dir_all(&vault.root).ok();
     }
 

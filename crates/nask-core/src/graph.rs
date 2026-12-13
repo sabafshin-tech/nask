@@ -4878,6 +4878,7 @@ fn lint_per_file_graph_lookups_are_o1_not_whole_vault() {
         crate::lint::lint_context(&vault).unwrap();
     let input = crate::lint::LintInput {
         vault: &vault,
+        placement: crate::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().unwrap(),

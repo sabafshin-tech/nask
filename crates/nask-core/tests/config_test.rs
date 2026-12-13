@@ -8,6 +8,10 @@
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "tests exercise failure paths and expect freely"
+)]
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -823,6 +827,11 @@ fn candidate_validation_covers_every_loader() {
         ("tools", "tools:\n  deny: [doc_delte]\n", "doc_delte"),
         ("paths", "paths:\n  docs: .\n", "paths.docs"),
         (
+            "doc_types.dir",
+            "doc_types:\n  doc:\n    dir: ../escape\n",
+            "doc_types.doc.dir",
+        ),
+        (
             "managed_paths",
             "managed_paths:\n  ./README.md: raw\n",
             "./README.md",
@@ -1619,6 +1628,387 @@ fn a_register_patch_the_loader_would_reject_writes_nothing() {
         fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
         before,
         "a rejected patch writes nothing"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Declared placement: `doc_types.<name>.dir`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_builtin_placement_default_is_visible_per_type() {
+    let root = temp_vault("doc-type-dir-default");
+    let vault = Vault::discover(&root).unwrap();
+
+    let entry = config::get(&vault, "doc_types.doc.dir").unwrap().entry;
+    assert_eq!(entry.default.as_deref(), Some("knowledge"));
+    assert_eq!(entry.source, ConfigValueSource::Default);
+    assert_eq!(entry.value, None, "the key is not declared in the file");
+
+    for (doc_type, directory) in [
+        ("decision-brief", "knowledge"),
+        ("api-reference", "engineering"),
+        ("research-brief", "research"),
+        ("plan", "planning"),
+        ("adr", "adr"),
+        ("research-note", "research"),
+    ] {
+        let entry = config::get(&vault, &format!("doc_types.{doc_type}.dir"))
+            .unwrap()
+            .entry;
+        assert_eq!(entry.default.as_deref(), Some(directory), "{doc_type}");
+    }
+
+    // The seven register types and the shape-free caliber carry no
+    // placement, so the row has no default at all.
+    for doc_type in [
+        "changelog",
+        "contributing-guide",
+        "code-of-conduct",
+        "security-policy",
+        "vulnerability-advisory",
+        "bug-report",
+        "agents",
+        "raw",
+    ] {
+        let entry = config::get(&vault, &format!("doc_types.{doc_type}.dir"))
+            .unwrap()
+            .entry;
+        assert_eq!(entry.default, None, "{doc_type} carries no placement");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_declared_dir_overrides_the_builtin_and_is_visible() {
+    let root = temp_vault("doc-type-dir-declared");
+    append_config(&root, "doc_types:\n  doc:\n    dir: reference\n");
+    let vault = Vault::discover(&root).unwrap();
+
+    let entry = config::get(&vault, "doc_types.doc.dir").unwrap().entry;
+    assert_eq!(entry.value.as_deref(), Some("reference"));
+    assert_eq!(entry.source, ConfigValueSource::File);
+    assert_eq!(
+        config::doc_type_dir(&vault, "doc"),
+        Some(vault.docs_dir().join("reference"))
+    );
+    // A sibling type keeps its built-in family.
+    assert_eq!(
+        config::doc_type_dir(&vault, "decision-brief"),
+        Some(vault.docs_dir().join("knowledge"))
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn unsafe_declared_dirs_are_loud_on_the_checker() {
+    let root = temp_vault("doc-type-dir-unsafe");
+    let vault = Vault::discover(&root).unwrap();
+    for candidate in [
+        "/tmp/absolute",
+        "../escape",
+        "a/../b",
+        "a/../../b",
+        ".hidden",
+        "a/.hidden/b",
+        "",
+        "a//b",
+        "C:/windows",
+        "with space",
+    ] {
+        let text = format!("doc_types:\n  doc:\n    dir: {candidate:?}\n");
+        let findings = config::validate_text(&vault, &text, &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("doc_types.doc.dir")),
+            "{candidate:?} must be loud: {findings:?}"
+        );
+    }
+    // A safe multi-segment value passes.
+    let findings = config::validate_text(
+        &vault,
+        "doc_types:\n  doc:\n    dir: reference/guides\n",
+        &annotations(),
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.contains("doc_types.doc.dir")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_schema_loader_ignores_the_placement_key() {
+    // `dir` belongs to vault config, not the manifest: the same
+    // `doc_types:` block feeds both readers, and the manifest struct
+    // carries `fields` and `sections` only.
+    let root = temp_vault("doc-type-dir-schema");
+    append_config(
+        &root,
+        "doc_types:\n  doc:\n    dir: reference\n    fields:\n      title:\n        kind: mandatory\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let schema = nask_core::doc::load_schema(&vault).unwrap();
+    assert!(schema.doc_types.contains_key("doc"));
+    assert_eq!(
+        config::doc_type_dir(&vault, "doc"),
+        Some(vault.docs_dir().join("reference"))
+    );
+    let findings = config::validate_text(
+        &vault,
+        "doc_types:\n  doc:\n    dir: reference\n",
+        &annotations(),
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.contains("doc_types.doc")),
+        "{findings:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn placement_declarations_refuse_register_research_and_unknown_names() {
+    let root = temp_vault("doc-type-dir-refusals");
+    let vault = Vault::discover(&root).unwrap();
+
+    // Refused: a register type claims no placement; a research-note cannot
+    // move off `research`; an undeclared name has no type to place.
+    for (text, needle) in [
+        (
+            "doc_types:\n  changelog:\n    dir: knowledge\n",
+            "must not be declared",
+        ),
+        (
+            "doc_types:\n  research-note:\n    dir: notes\n",
+            "must be `research`",
+        ),
+        (
+            "doc_types:\n  research-note:\n    dir: research/notes\n",
+            "must be `research`",
+        ),
+        (
+            "doc_types:\n  desicion-brief:\n    dir: knowledge\n",
+            "names no doc type",
+        ),
+    ] {
+        let findings = config::validate_text(&vault, text, &annotations());
+        assert!(
+            findings.iter().any(|finding| finding.contains(needle)),
+            "{text:?} must be loud: {findings:?}"
+        );
+    }
+
+    // Accepted: the research-note's one legal declaration, a built-in
+    // override, and a new type that declares its shape beside the dir.
+    for text in [
+        "doc_types:\n  research-note:\n    dir: research\n",
+        "doc_types:\n  doc:\n    dir: reference\n",
+        "doc_types:\n  custom-type:\n    fields: {}\n    dir: notes\n",
+        "doc_types:\n  custom-type:\n    fields: {}\n    sections: []\n    dir: notes\n",
+    ] {
+        let findings = config::validate_text(&vault, text, &annotations());
+        assert!(
+            !findings.iter().any(|finding| finding.contains(".dir")),
+            "{text:?} must be clean: {findings:?}"
+        );
+    }
+
+    // The shape line: `fields` is required once a section skeleton is
+    // present, so `{dir, sections}` registers nothing and is refused by
+    // the manifest parser, not by the placement loader.
+    let findings = config::validate_text(
+        &vault,
+        "doc_types:\n  custom-type:\n    dir: notes\n    sections: []\n",
+        &annotations(),
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("missing field `fields`")),
+        "{findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.contains("names no doc type")),
+        "the shape error already names the entry: {findings:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_placement_table_never_honours_a_refused_declaration() {
+    let root = temp_vault("doc-type-dir-use-refusal");
+    append_config(
+        &root,
+        "doc_types:\n  research-note:\n    dir: notes\n  changelog:\n    dir: knowledge\n  doc:\n    dir: ../escape\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let table = config::PlacementTable::load(&vault);
+
+    // Reads: research-note keeps its real base, a register type has none,
+    // and an unsafe value falls back to the built-in family.
+    assert_eq!(
+        table.dir("research-note"),
+        Some(vault.docs_dir().join("research"))
+    );
+    assert_eq!(table.dir("changelog"), None);
+    assert_eq!(table.dir("doc"), Some(vault.docs_dir().join("knowledge")));
+
+    // Writes: the same declarations are refused, with the key named.
+    assert!(
+        table
+            .refusal("research-note")
+            .is_some_and(|reason| reason.contains("must be `research`"))
+    );
+    assert!(
+        table
+            .refusal("changelog")
+            .is_some_and(|reason| reason.contains("must not be declared"))
+    );
+    assert!(
+        table
+            .refusal("doc")
+            .is_some_and(|reason| reason.contains("doc_types.doc.dir"))
+    );
+    assert_eq!(table.refusal("plan"), None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_portable_value_predicate_matches_the_shared_table() {
+    for case in nask_core::test_support::PLACEMENT_VALUE_CASES {
+        assert_eq!(
+            config::is_portable_placement_dir(case.value),
+            case.runtime_accepts,
+            "runtime verdict for {:?}",
+            case.value
+        );
+        assert!(
+            case.schema_accepts || !case.runtime_accepts,
+            "the schema must accept every value the runtime accepts: {:?}",
+            case.value
+        );
+    }
+}
+
+#[test]
+fn the_documented_windows_classes_are_refused_on_linux() {
+    let root = temp_vault("doc-type-dir-windows-classes");
+    let vault = Vault::discover(&root).unwrap();
+    for value in ["NUL", "nul.txt", "reference.", "a:b", "a\u{0001}b"] {
+        let mut entry = serde_yaml::Mapping::new();
+        entry.insert(
+            serde_yaml::Value::String("dir".to_string()),
+            serde_yaml::Value::String(value.to_string()),
+        );
+        let mut types = serde_yaml::Mapping::new();
+        types.insert(
+            serde_yaml::Value::String("doc".to_string()),
+            serde_yaml::Value::Mapping(entry),
+        );
+        let mut config = serde_yaml::Mapping::new();
+        config.insert(
+            serde_yaml::Value::String("doc_types".to_string()),
+            serde_yaml::Value::Mapping(types),
+        );
+        let text = serde_yaml::to_string(&config).unwrap();
+        let findings = config::validate_text(&vault, &text, &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("doc_types.doc.dir")),
+            "{value:?} must be refused on every platform: {findings:?}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_placement_key_is_file_only_and_the_checker_is_what_validates_it() {
+    // `doc_types.<name>.dir` is a file-only key in v1: `config set` never
+    // accepts it, so the value is never validated at the set seam. The
+    // hand-edited file is the only writer, and `config check` (the same
+    // checker the loader runs) is what refuses a value the resolver
+    // cannot honour.
+    let root = temp_vault("doc-type-dir-file-only");
+    let vault = Vault::discover(&root).unwrap();
+    let text = fs::read_to_string(config::config_path(&vault)).unwrap();
+    let error = nask_core::config_edit::apply(
+        &vault,
+        nask_core::config_edit::ConfigOp::Set,
+        "doc_types.doc.dir",
+        Some("reference"),
+        &config::version_token(&text),
+        false,
+        &annotations(),
+    )
+    .expect_err("a file-only key is not settable");
+    assert!(
+        error.to_string().contains("file-only"),
+        "the refusal names the file-only ability: {error}"
+    );
+
+    for value in ["C:foo", "NUL", "reference."] {
+        let candidate = format!("doc_types:\n  doc:\n    dir: {value:?}\n");
+        let findings = config::validate_text(&vault, &candidate, &annotations());
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("doc_types.doc.dir")),
+            "{value:?} is refused by the checker: {findings:?}"
+        );
+    }
+    let accepted = config::validate_text(
+        &vault,
+        "doc_types:\n  doc:\n    dir: reference\n",
+        &annotations(),
+    );
+    assert!(
+        !accepted
+            .iter()
+            .any(|finding| finding.contains("doc_types.doc.dir")),
+        "a portable value passes: {accepted:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_placement_table_drops_a_directory_no_declared_type_names() {
+    // The loader refuses a placement-only `dir` for a name no type
+    // declares; the read path must agree, or lint reports a placement for
+    // a type that does not exist.
+    let root = temp_vault("doc-type-dir-undeclared-read");
+    append_config(&root, "doc_types:\n  desicion-brief:\n    dir: knowledge\n");
+    let vault = Vault::discover(&root).unwrap();
+    let text = fs::read_to_string(config::config_path(&vault)).unwrap();
+    let findings = config::validate_text(&vault, &text, &annotations());
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("names no doc type")),
+        "the loader refuses the name: {findings:?}"
+    );
+    let placement = config::PlacementTable::load(&vault);
+    assert_eq!(
+        placement.dir("desicion-brief"),
+        None,
+        "the read path agrees with the loader"
+    );
+    // A declared type's own placement still resolves.
+    append_config(&root, "  custom-type:\n    fields: {}\n    dir: notes\n");
+    let vault = Vault::discover(&root).unwrap();
+    let placement = config::PlacementTable::load(&vault);
+    assert_eq!(
+        placement.dir("custom-type"),
+        Some(vault.docs_dir().join("notes")),
+        "a declared type keeps its placement"
     );
     fs::remove_dir_all(&root).ok();
 }

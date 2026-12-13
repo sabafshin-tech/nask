@@ -131,6 +131,105 @@ pub fn set_vault_author(root: &Path, author: &str) -> std::io::Result<()> {
     fs::write(&path, text)
 }
 
+/// One row of the placement-value parity table: the value, the runtime
+/// predicate's verdict, and the editor schema's verdict.
+///
+/// The schema is a documented superset by exactly one class — the Windows
+/// reserved device names it does not encode — so `schema_accepts` is true
+/// for every row the runtime accepts and for those device names only.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacementValueCase {
+    /// The `doc_types.<name>.dir` value under test.
+    pub value: &'static str,
+    /// Whether [`crate::config::is_portable_placement_dir`] accepts it.
+    pub runtime_accepts: bool,
+    /// Whether the emitted `dir` pattern accepts it in ECMA-262.
+    pub schema_accepts: bool,
+}
+
+/// The shared placement-value table. The runtime rows are evaluated in
+/// `config_test`, the schema rows through the `jsonschema` crate in
+/// `editor_test` and in ECMA-262 by `cargo xtask placement`; the Node gate
+/// is the authority because JSON Schema consumers use ECMAScript regexes.
+pub const PLACEMENT_VALUE_CASES: &[PlacementValueCase] = &[
+    // Accepted by both.
+    case("reference", true, true),
+    case("a/b", true, true),
+    case("reference/guides", true, true),
+    case("a.b", true, true),
+    case("a..b", true, true),
+    case("COM0", true, true),
+    case("con-notes", true, true),
+    // Refused by both.
+    case("", false, false),
+    case(" a", false, false),
+    case("a ", false, false),
+    case("a b", false, false),
+    case("a\tb", false, false),
+    case("a\u{0085}b", false, false),
+    case("a\u{FEFF}b", false, false),
+    case(".hidden", false, false),
+    case(".", false, false),
+    case("..", false, false),
+    case("a/./b", false, false),
+    case("a/../b", false, false),
+    case("a//b", false, false),
+    case("/abs", false, false),
+    case("\\abs", false, false),
+    case("a\\b", false, false),
+    case("C:", false, false),
+    case("C:foo", false, false),
+    case("C:/foo", false, false),
+    case("x:y", false, false),
+    case("//server/share", false, false),
+    case("\\\\?\\\\C:\\\\x", false, false),
+    case("a\u{0000}b", false, false),
+    case("a\u{0001}b", false, false),
+    case("a\u{001F}b", false, false),
+    case("a\u{007F}b", false, false),
+    case("a\u{0080}b", false, false),
+    case("a\u{009F}b", false, false),
+    case("foo.", false, false),
+    case("a/b.", false, false),
+    case("a<b", false, false),
+    case("a>b", false, false),
+    case("a\"b", false, false),
+    case("a|b", false, false),
+    case("a?b", false, false),
+    case("a*b", false, false),
+    case("reference\n", false, false),
+    // The one superset class: Windows reserved device names, which the
+    // runtime refuses and the schema deliberately accepts.
+    case("CON", false, true),
+    case("PRN", false, true),
+    case("AUX", false, true),
+    case("NUL", false, true),
+    case("nul.txt", false, true),
+    case("COM1", false, true),
+    case("com9", false, true),
+    case("COM\u{00B9}", false, true),
+    case("COM\u{00B9}.txt", false, true),
+    case("LPT9", false, true),
+    case("lpt\u{00B3}.log", false, true),
+    case("CONIN$", false, true),
+    case("conin$", false, true),
+    case("CONOUT$", false, true),
+    case("CLOCK$", false, true),
+];
+
+/// One table row, const-constructed.
+const fn case(
+    value: &'static str,
+    runtime_accepts: bool,
+    schema_accepts: bool,
+) -> PlacementValueCase {
+    PlacementValueCase {
+        value,
+        runtime_accepts,
+        schema_accepts,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests unwrap freely")]

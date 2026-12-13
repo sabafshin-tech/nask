@@ -85,5 +85,5 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<related doc>](./<protocol-slug>.md) — <procedure this pairs with> -->
+<!-- - Related docs: [<related doc>](../research/<protocol-slug>.md) — <procedure this pairs with> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

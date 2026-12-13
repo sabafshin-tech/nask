@@ -225,7 +225,7 @@ fn import_fresh_conversion_needs_no_caller_version() {
     )
     .expect("fresh conversion needs no caller version");
     assert!(matches!(outcome, doc::ImportOutcome::Converted { .. }));
-    let on_disk = fs::read_to_string(&path).unwrap();
+    let on_disk = fs::read_to_string(vault.docs_dir().join("knowledge/legacy.md")).unwrap();
     for required in ["id:", "type:", "title:", "created:", "updated:"] {
         assert!(
             on_disk.contains(required),
@@ -483,7 +483,7 @@ fn doc_rename_with_no_op_target_returns_unchanged_version() {
     let vault = init_vault("rename-noop");
     let doc = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Stable",
         Some("# Stable\n\nbody\n"),
         None::<&str>,
@@ -620,11 +620,11 @@ link with title: [  hi  ](  anchor.md  \"a title\").
 
     let inbound_m_text = fs::read_to_string(&inbound_m.path).unwrap();
     assert!(
-        inbound_m_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
+        inbound_m_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
         "whitespace inside label and URI preserved, destination canonical: {inbound_m_text}"
     );
     assert!(
-        inbound_m_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
+        inbound_m_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved, destination canonical: {inbound_m_text}"
     );
     // The old URI form `](anchor.md)` (with the closing paren) must
@@ -756,9 +756,12 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
 
     // The plan the rename builds: both files still link `anchor`, so both
     // are inbound with their own captured version token.
-    let plan =
-        doc::plan_inbound_rewrites_for_test(&vault, "docs/anchor.md", "docs/renamed-anchor.md")
-            .expect("plan must build");
+    let plan = doc::plan_inbound_rewrites_for_test(
+        &vault,
+        "docs/knowledge/anchor.md",
+        "docs/renamed-anchor.md",
+    )
+    .expect("plan must build");
     assert_eq!(
         plan.len(),
         2,
@@ -1092,7 +1095,10 @@ fn import_normalizes_trailing_blank_lines() {
     )
     .unwrap();
     doc::import_doc(&vault, &path, false).unwrap();
-    assert_single_trailing_newline(&path, "doc import");
+    assert_single_trailing_newline(
+        &vault.docs_dir().join("knowledge/imported-dirty.md"),
+        "doc import",
+    );
 }
 
 #[test]

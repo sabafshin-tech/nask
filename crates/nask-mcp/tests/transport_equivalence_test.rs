@@ -553,10 +553,39 @@ async fn edit_splice_is_byte_identical_across_transports() {
     assert_trees_equivalent(&pair, "edit_splice");
 }
 
+/// Resolve a docs-tree file by name wherever its type's placement puts it.
+fn docs_path(vault: &Path, name: &str) -> PathBuf {
+    fn walk(dir: &Path, target: &str, found: &mut Option<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+                {
+                    continue;
+                }
+                walk(&path, target, found);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some(target)
+                && found.is_none()
+            {
+                *found = Some(path);
+            }
+        }
+    }
+    let mut found = None;
+    walk(&vault.join("docs"), name, &mut found);
+    found.unwrap_or_else(|| vault.join("docs").join(name))
+}
+
 /// 1-based line index of the first line containing `needle` in the doc
 /// file (both vaults share the same layout, so one index serves both).
 fn body_line_index(vault: &Path, file_name: &str, needle: &str) -> usize {
-    let text = fs::read_to_string(vault.join("docs").join(file_name)).expect("doc file exists");
+    let text = fs::read_to_string(docs_path(vault, file_name)).expect("doc file exists");
     text.lines()
         .position(|line| line.contains(needle))
         .map(|index| index + 1)
@@ -748,7 +777,7 @@ async fn link_add_on_issue_is_byte_identical_across_transports() {
             "--label",
             "Peer",
             "--uri",
-            "docs/peer.md",
+            "docs/knowledge/peer.md",
             &cli_issue,
             "Notes",
         ],
@@ -768,7 +797,7 @@ async fn link_add_on_issue_is_byte_identical_across_transports() {
             "operations": [{
                 "op": "link_add",
                 "label": "Peer",
-                "uri": "docs/peer.md",
+                "uri": "docs/knowledge/peer.md",
                 "path": ["Notes"],
             }],
         }),
@@ -1062,7 +1091,7 @@ fn policy_pair(name: &str) -> Pair {
 
 /// The doc path in a CLI vault.
 fn policy_doc_path(vault: &Path) -> PathBuf {
-    vault.join("docs").join("policy-doc.md")
+    docs_path(vault, "policy-doc.md")
 }
 
 /// The version token of the policy fixture via the CLI `read` face — the
@@ -1732,7 +1761,7 @@ async fn doc_create_demotes_the_same_conformance_findings_on_both_transports() {
     );
     assert!(stdout.contains("demoted.md"), "the create lands: {stdout}");
     assert!(
-        stderr.contains("warning: docs/demoted.md:") && stderr.contains("SECTIONS"),
+        stderr.contains("warning: docs/knowledge/demoted.md:") && stderr.contains("SECTIONS"),
         "the CLI renders the demoted finding on stderr: {stderr}"
     );
     assert!(
@@ -1757,7 +1786,7 @@ async fn doc_create_demotes_the_same_conformance_findings_on_both_transports() {
         .find(|warning| warning["rule"] == "SECTIONS")
         .expect("a SECTIONS warning rides the payload");
     assert_eq!(sections["severity"], "error");
-    assert_eq!(sections["path"], "docs/demoted.md");
+    assert_eq!(sections["path"], "docs/knowledge/demoted.md");
     assert_eq!(sections["fix"], "doctor_fix");
     assert_eq!(payload["warnings_count"], warnings.len());
     assert!(

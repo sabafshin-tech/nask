@@ -510,9 +510,30 @@ fn doc_types_describe_the_manifest_shape_not_concrete_types() {
         "SectionSpec denies unknown fields"
     );
     assert_eq!(
-        manifest["required"],
-        serde_json::json!(["fields"]),
-        "DocType requires fields; sections default to empty"
+        manifest["anyOf"],
+        serde_json::json!([
+            {"required": ["fields"]},
+            {"required": ["dir"], "not": {"required": ["sections"]}}
+        ]),
+        "an entry carries a manifest, or a placement directory alone"
+    );
+    assert_eq!(
+        manifest["properties"]["dir"]["type"], "string",
+        "the placement directory is a relative path"
+    );
+
+    // A placement-only entry validates; sections without a fields map do
+    // not, because the manifest parser requires `fields` once a section
+    // skeleton is present.
+    let dir_only = "doc_types:\n  doc:\n    dir: reference\n";
+    assert!(
+        validate_against_schema(dir_only).is_empty(),
+        "a placement-only entry must validate"
+    );
+    let dir_with_sections = "doc_types:\n  doc:\n    dir: reference\n    sections:\n      - name: \"Summary\"\n        kind: required\n";
+    assert!(
+        !validate_against_schema(dir_with_sections).is_empty(),
+        "a section skeleton without a fields map must not validate"
     );
 
     // An override snippet that `doc::load_schema` accepts must validate
@@ -862,4 +883,50 @@ fn archive_and_graph_keys_are_schema_representable() {
             "expected {token:?} in errors for {bad:?}: {errors:?}"
         );
     }
+}
+
+#[test]
+fn the_editor_schema_and_the_runtime_agree_on_the_shared_table() {
+    for case in nask_core::test_support::PLACEMENT_VALUE_CASES {
+        let mut entry = serde_yaml::Mapping::new();
+        entry.insert(
+            serde_yaml::Value::String("dir".to_string()),
+            serde_yaml::Value::String(case.value.to_string()),
+        );
+        let mut types = serde_yaml::Mapping::new();
+        types.insert(
+            serde_yaml::Value::String("doc".to_string()),
+            serde_yaml::Value::Mapping(entry),
+        );
+        let mut config = serde_yaml::Mapping::new();
+        config.insert(
+            serde_yaml::Value::String("doc_types".to_string()),
+            serde_yaml::Value::Mapping(types),
+        );
+        let text = serde_yaml::to_string(&config).unwrap();
+        let errors = validate_against_schema(&text);
+        assert_eq!(
+            errors.is_empty(),
+            case.schema_accepts,
+            "schema verdict for {:?}: {errors:?}",
+            case.value
+        );
+        assert!(
+            case.schema_accepts || !case.runtime_accepts,
+            "no row may have the schema refuse a runtime-accepted value: {:?}",
+            case.value
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_drive_relative_dir_would_replace_the_base_on_windows() {
+    // The hazard the runtime predicate exists for: a path with a prefix
+    // replaces the base when joined, and `C:foo` is drive-relative (not
+    // absolute) on Windows.
+    assert_eq!(
+        std::path::PathBuf::from("docs").join("C:foo"),
+        std::path::PathBuf::from("C:foo")
+    );
 }

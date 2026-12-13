@@ -3281,7 +3281,7 @@ fn doc_links_report_fresh_paths_after_issue_status_moves() {
     let _ = &doc;
 
     let before = build_vault_graph_cached(&vault).expect("graph before the move");
-    let linker_path = "docs/move-linker.md";
+    let linker_path = "docs/knowledge/move-linker.md";
     assert_eq!(
         before.forward_links(linker_path),
         vec![format!("issues/open/{}-deferred-probe.md", issue.id)],
@@ -3357,7 +3357,7 @@ fn rename_report_identifies_every_touched_file_and_verifies() {
 
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -3699,7 +3699,7 @@ fn a_noop_report_never_claims_a_commit() {
     let vault = scratch_vault("report-noop-degraded");
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Noop Anchor",
         Some("# Noop Anchor\n\nbody\n"),
         None::<&str>,
@@ -3752,7 +3752,7 @@ fn rename_report_noop_when_path_unchanged() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Same",
         Some("# Same\n\nbody\n"),
         None::<&str>,
@@ -3791,7 +3791,7 @@ fn rename_report_counts_broken_inbound_links() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -3839,7 +3839,7 @@ fn rename_report_flags_a_self_referencing_documents_body_revision() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Self Anchor",
         Some("# Self Anchor\n\n- [[self-anchor]]\n"),
         None::<&str>,
@@ -3969,7 +3969,7 @@ fn rename_report_counts_inbound_files_not_references() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -3989,7 +3989,7 @@ fn rename_report_counts_inbound_files_not_references() {
     let inbound = pre_graph.backlinks("docs/anchor.md");
     assert_eq!(
         inbound,
-        vec!["docs/linker.md".to_string()],
+        vec!["docs/knowledge/linker.md".to_string()],
         "one file carries the three references"
     );
     let new_path = doc::doc_rename_checked(
@@ -4034,7 +4034,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -4084,7 +4084,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
     );
     assert!(
         nask_core::graph::rename_verification_notice(&new_path, &report)
-            .is_some_and(|notice| notice.contains("docs/span-only-linker.md")),
+            .is_some_and(|notice| notice.contains("docs/knowledge/span-only-linker.md")),
         "the notice names the skipped file"
     );
     fs::remove_dir_all(&dir).ok();
@@ -4100,7 +4100,7 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -4187,7 +4187,7 @@ fn rename_with_issue_backlinker_is_rewritten_and_reported() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -4264,7 +4264,7 @@ fn rename_with_plain_markdown_backlinker_is_rewritten_and_reported() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     let anchor = doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Anchor",
         Some("# Anchor\n\nbody\n"),
         None::<&str>,
@@ -4848,8 +4848,16 @@ fn vault_overview_clusters_stay_exact_and_deterministic_at_scale() {
         })
         .collect();
     assert_eq!(interleaved.len(), 2, "the interleaved rings stay separate");
-    let expected_a = ["docs/alp-01.md", "docs/bra-02.md", "docs/cha-01.md"];
-    let expected_b = ["docs/alp-02.md", "docs/bra-01.md", "docs/cha-02.md"];
+    let expected_a = [
+        "docs/knowledge/alp-01.md",
+        "docs/knowledge/bra-02.md",
+        "docs/knowledge/cha-01.md",
+    ];
+    let expected_b = [
+        "docs/knowledge/alp-02.md",
+        "docs/knowledge/bra-01.md",
+        "docs/knowledge/cha-02.md",
+    ];
     let strings = |members: &[&str]| members.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert!(
         interleaved.contains(&strings(&expected_a)),

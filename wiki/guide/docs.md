@@ -79,7 +79,9 @@ by frontmatter — wherever the file sits under `docs/`. A directory
 destination, or none at all, derives the next free number and names the file
 after the title. The default destination is `docs/adr/`; a named destination
 elsewhere in the docs tree is allowed and its number still counts, because
-placement is a conformance question and the create never gates on it. A
+placement is a conformance question and the create never gates on it.
+An import differs on both counts: it takes the name from the file's own
+stem and adopts the number the document already carries. A
 research note's destination names the category by its directory:
 `docs/research/<category>/`, which must agree with `--category` when both are
 given.
@@ -132,10 +134,13 @@ A research-note's `category` frontmatter matches its
 
 ## Import
 
-`doc_import` converts foreign Markdown under `docs/` into nask docs in
-place: the auto fields are added, every existing frontmatter key is
+`doc_import` converts foreign Markdown under `docs/` into nask docs:
+the auto fields are added, every existing frontmatter key is
 preserved, and the body stays byte-for-byte — no section backfill by
-default. `skeleton_only: true` backfills the missing required sections
+default. A converted doc whose type has a placement directory is
+relocated under that directory, and its inbound links are rewritten; a
+file already beneath its directory is converted in place.
+`skeleton_only: true` backfills the missing required sections
 as bare headings (never template placeholder prose; the added sections
 are listed in `sections_added`), and `raw: true` imports the file as
 the shape-free `raw` caliber instead — no required sections, title
@@ -145,13 +150,40 @@ verbatim as `original_type`.
 Partial or unknown frontmatter falls back gracefully: a file with no
 type (or an unknown type) imports as the schema's default type, and an
 unknown declared type is preserved in `original_type`. A research-note
-with a type but no category lands in the default category (`projects`)
-without moving the file — relocate it with the `category_set` element
-op. Imported docs validate clean (FRONTMATTER and schema) but may
+with a type but no category gets the default category (`projects`) in
+its frontmatter, and the import moves the file to the type's placement
+directory; changing the category afterwards is the `category_set`
+element op. Imported docs validate clean (FRONTMATTER and schema) but may
 carry SECTIONS findings until the sections are backfilled or added.
-Each path is independent: a failing file reports `outcome: error` in
-its own result while the other paths still convert, and re-importing a
-conformant doc is a no-op (`outcome: already_doc`).
+
+Every result reports the path the file lives at **after** the call: the
+placement destination when the import moved the file, the unchanged path
+when it did not. A move is reported too (`relocated_from`), and a
+`--dry-run` reports the destination the move would use, without writing.
+Each path is independent: a failing file reports `outcome: error` in its
+own result while the other paths still convert.
+
+An already-conformant doc is never converted again (`outcome:
+already_doc`), but it is still placed: a conformant doc sitting outside
+its type's placement directory is moved under it through the same locked
+transaction, and a doc already beneath its directory is left byte-for-
+byte. A destination already holding a file refuses the import before
+anything is written, so a second run answers the same way until the
+collision is resolved. An `already_doc` result also names the directory
+the type belongs under (`expected_base`).
+
+An ADR's number travels with the document. A source that names a number,
+in its file name or in its `adr` field, keeps it, whether or not the
+number follows the vault's own sequence; a source that names none takes
+the next free number. The destination keeps the document's own stem and
+gains the `ADR-NNNN-` prefix, so an import never renames a document
+further than the number requires, and the number is written in the
+document's frontmatter as well as in its address. A number another
+document already claims refuses the import before anything is written:
+give the incoming document a number no other document claims, then
+import it again. Two claims in one source that disagree refuse the
+import as well. Numbers are unique and never reused; they are not
+necessarily consecutive.
 
 ### Files that stay where they are
 

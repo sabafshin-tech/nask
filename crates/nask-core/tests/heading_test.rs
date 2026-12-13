@@ -355,6 +355,7 @@ fn toc_section_does_not_trip_strict_sections_lint() {
     let (graph, machine, layout, issues, trashed, links) = lint_context(&vault).expect("ctx");
     let input = LintInput {
         vault: &vault,
+        placement: nask_core::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

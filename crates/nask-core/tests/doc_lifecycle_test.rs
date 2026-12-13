@@ -552,7 +552,7 @@ fn rename_and_create_landing_the_same_stem_agree() {
     let creator = thread::spawn(move || {
         let vault = Vault::discover(&create_root).expect("discover vault");
         create_start.wait();
-        doc::create_doc(&vault, "doc", "Shared Stem", None)
+        doc::create_doc(&vault, "changelog", "Shared Stem", None)
     });
 
     let rename_result = renamer.join().expect("renamer thread");
@@ -676,8 +676,8 @@ fn update_auto_fields_strips_obsolete_derived_keys() {
 fn read_doc_accepts_docs_prefixed_path() {
     let vault = init_vault("docs-prefix");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let doc = doc::read_doc(&vault, "docs/hello-world.md").unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    let doc = doc::read_doc(&vault, "docs/knowledge/hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -685,8 +685,8 @@ fn read_doc_accepts_docs_prefixed_path() {
 fn read_doc_accepts_dot_docs_prefixed_path() {
     let vault = init_vault("dot-docs-prefix");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let doc = doc::read_doc(&vault, "./docs/hello-world.md").unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    let doc = doc::read_doc(&vault, "./docs/knowledge/hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -698,8 +698,8 @@ fn read_doc_refuses_a_dot_path_that_names_no_root_file() {
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
     let error = doc::read_doc(&vault, "./hello-world.md").unwrap_err();
     assert!(matches!(error, DocError::NotFound(_)), "{error}");
-    let doc = doc::read_doc(&vault, "docs/hello-world.md").unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    let doc = doc::read_doc(&vault, "docs/knowledge/hello-world.md").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -707,8 +707,8 @@ fn read_doc_refuses_a_dot_path_that_names_no_root_file() {
 fn read_doc_accepts_docs_prefixed_stem() {
     let vault = init_vault("docs-stem");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let doc = doc::read_doc(&vault, "docs/hello-world").unwrap();
-    assert_eq!(doc.path, vault.docs_dir().join("hello-world.md"));
+    let doc = doc::read_doc(&vault, "docs/knowledge/hello-world").unwrap();
+    assert_eq!(doc.path, vault.docs_dir().join("knowledge/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -716,7 +716,7 @@ fn read_doc_accepts_docs_prefixed_stem() {
 fn read_doc_accepts_absolute_path_within_docs_dir() {
     let vault = init_vault("absolute");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let absolute = vault.docs_dir().join("hello-world.md");
+    let absolute = vault.docs_dir().join("knowledge/hello-world.md");
     let doc = doc::read_doc(&vault, &absolute.display().to_string()).unwrap();
     assert_eq!(doc.path, absolute);
     fs::remove_dir_all(&vault.root).ok();
@@ -726,7 +726,7 @@ fn read_doc_accepts_absolute_path_within_docs_dir() {
 fn delete_doc_accepts_docs_prefixed_path() {
     let vault = init_vault("delete-docs-prefix");
     doc::create_doc(&vault, "doc", "Hello World", None).unwrap();
-    let target = doc::delete_doc(&vault, "docs/hello-world.md").unwrap();
+    let target = doc::delete_doc(&vault, "docs/knowledge/hello-world.md").unwrap();
     assert_eq!(target, vault.docs_dir().join(".trash/hello-world.md"));
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -859,7 +859,7 @@ fn import_plain_md_becomes_valid_doc_with_byte_identical_body() {
         "plain md must be converted: {outcome:?}"
     );
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     let doc = parse::Document::parse(&text).unwrap();
     let fm = doc.frontmatter.as_ref().expect("frontmatter added");
     for key in ["id", "type", "title", "created", "updated"] {
@@ -904,6 +904,7 @@ fn import_foreign_frontmatter_preserves_keys_and_adds_auto_fields() {
         added,
         sections_added,
         doc_type,
+        ..
     } = outcome
     else {
         panic!("foreign frontmatter doc must be converted: {outcome:?}");
@@ -915,7 +916,7 @@ fn import_foreign_frontmatter_preserves_keys_and_adds_auto_fields() {
     assert_eq!(doc_type, "doc");
     assert!(sections_added.is_empty(), "no backfill by default");
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     let doc = parse::Document::parse(&text).unwrap();
     let fm = doc.frontmatter.as_ref().expect("frontmatter present");
     assert_eq!(fm_str(fm, "title"), "Foreign", "existing title preserved");
@@ -952,7 +953,7 @@ fn import_of_a_complex_key_foreign_doc_is_refused_with_zero_bytes() {
     let error = doc::import_doc(&vault, &path, false).expect_err("a lossy import is refused");
     assert!(matches!(error, DocError::Parse(_)), "{error:?}");
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
+        imported_text(&vault, &path),
         text,
         "zero bytes: a refused import leaves the file unchanged"
     );
@@ -977,7 +978,7 @@ fn import_fills_title_and_type_when_foreign_auto_fields_are_present() {
         "schema fields must be filled: {outcome:?}"
     );
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     let doc = parse::Document::parse(&text).unwrap();
     let frontmatter = doc.frontmatter.as_ref().expect("frontmatter present");
     assert_eq!(fm_str(frontmatter, "title"), "Inferred title");
@@ -1010,7 +1011,7 @@ fn import_preserves_a_shape_valid_unclaimed_id() {
     fs::write(&path, text).unwrap();
 
     doc::import_doc(&vault, &path, false).expect("import");
-    let parsed = parse::Document::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let parsed = parse::Document::parse(&imported_text(&vault, &path)).unwrap();
     assert_eq!(
         fm_str(parsed.frontmatter.as_ref().expect("frontmatter"), "id"),
         "NASK-keep01"
@@ -1033,7 +1034,7 @@ fn import_remints_an_id_another_document_already_claims() {
     .unwrap();
 
     doc::import_doc(&vault, &path, false).expect("import");
-    let parsed = parse::Document::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let parsed = parse::Document::parse(&imported_text(&vault, &path)).unwrap();
     let imported_id = fm_str(parsed.frontmatter.as_ref().expect("frontmatter"), "id");
     assert_ne!(
         imported_id, real_id,
@@ -1072,7 +1073,7 @@ fn import_existing_doc_is_noop() {
 
     let outcome = doc::import_doc(&vault, &doc.path, false).unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "an existing nask doc is a no-op: {outcome:?}"
     );
     assert_eq!(
@@ -1121,6 +1122,7 @@ fn import_default_never_backfills_template_sections() {
         added,
         sections_added,
         doc_type,
+        ..
     } = &outcome
     else {
         panic!("plain md must be converted: {outcome:?}");
@@ -1135,7 +1137,7 @@ fn import_default_never_backfills_template_sections() {
         "title/type are inferred by the import: {added:?}"
     );
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     for section in ["## Summary", "## Context", "## Details", "## Related"] {
         assert!(
             !text.contains(section),
@@ -1168,7 +1170,7 @@ fn import_skeleton_only_backfills_required_headings_without_template_prose() {
         panic!("must be converted: {outcome:?}");
     };
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     for section in ["Summary", "Context", "Details", "Related"] {
         assert!(
             text.contains(&format!("## {section}")),
@@ -1237,7 +1239,7 @@ fn import_raw_pins_the_raw_caliber_and_preserves_declared_type() {
         "the raw caliber has no required sections: {sections_added:?}"
     );
 
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     let parsed = parse::Document::parse(&text).unwrap();
     let fm = parsed.frontmatter.as_ref().expect("frontmatter");
     assert_eq!(fm_str(fm, "type"), "raw");
@@ -1278,7 +1280,7 @@ fn import_raw_accepts_a_foreign_file_without_frontmatter() {
         panic!("foreign file must convert: {outcome:?}");
     };
     assert_eq!(doc_type, "raw");
-    let text = fs::read_to_string(&path).unwrap();
+    let text = imported_text(&vault, &path);
     assert!(text.contains("type: \"raw\""), "{text}");
     assert!(text.contains("title: \"Legacy readme\""), "{text}");
     assert!(text.contains("Arbitrary text."), "{text}");
@@ -1304,7 +1306,7 @@ fn import_with_flag_on_conformant_doc_is_unchanged_noop() {
     )
     .unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "a conformant doc with nothing to backfill stays a no-op: {outcome:?}"
     );
     assert_eq!(
@@ -1352,13 +1354,24 @@ fn import_dry_run_with_backfill_flag_reports_without_writing() {
 // doc import: partial/unknown frontmatter fallback
 // ---------------------------------------------------------------------------
 
+/// The text of an imported document, resolved by stem because a placed
+/// type relocates the file under its base during the import.
+fn imported_text(vault: &Vault, source: &std::path::Path) -> String {
+    let stem = source
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("foreign fixture stem");
+    let imported = doc::read_doc(vault, stem).expect("imported doc resolves");
+    fs::read_to_string(imported.path).expect("imported doc text")
+}
+
 /// Import the file at `path` (created by the caller) and re-parse it.
 fn import_and_parse(
     vault: &Vault,
     path: &std::path::Path,
 ) -> (doc::ImportOutcome, parse::Document) {
     let outcome = doc::import_doc(vault, path, false).unwrap();
-    let text = fs::read_to_string(path).unwrap();
+    let text = imported_text(vault, path);
     let parsed = parse::Document::parse(&text).unwrap();
     (outcome, parsed)
 }
@@ -1379,6 +1392,7 @@ fn import_unknown_type_falls_back_to_default_and_preserves_original() {
         added,
         sections_added,
         doc_type,
+        ..
     } = outcome
     else {
         panic!("unknown-type doc must import: {outcome:?}");
@@ -1478,7 +1492,7 @@ fn import_noop_path_skips_full_validation_when_fields_present() {
 
     let outcome = doc::import_doc(&vault, &path, false).unwrap();
     assert!(
-        matches!(outcome, doc::ImportOutcome::AlreadyNote),
+        matches!(outcome, doc::ImportOutcome::AlreadyNote { .. }),
         "hash-consistent doc is a no-op even with a missing mandatory \
          custom field (validate-on-convert): {outcome:?}"
     );
@@ -1564,7 +1578,7 @@ fn import_matrix_typed_type_missing_category_missing_unknown_all_validate() {
             schema.doc_types.contains_key(&doc_type),
             "{name}: resolved type {doc_type} must be declared"
         );
-        let text = fs::read_to_string(&path).unwrap();
+        let text = imported_text(&vault, &path);
         let parsed = parse::Document::parse(&text).unwrap();
         nask_core::schema::validate_doc(
             &schema,
@@ -2610,6 +2624,7 @@ fn lint_doc(vault: &Vault, path: &std::path::Path) -> Vec<nask_core::lint::Findi
         nask_core::lint::lint_context(vault).expect("lint context");
     let input = nask_core::lint::LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -4880,7 +4895,7 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
     assert_eq!(report.unresolved, vec![linker_rel]);
     assert!(!report.all_resolved, "the report must fail the link check");
     assert!(
-        rename_notice_names(&outcome.path, &report, "docs/masked-linker.md"),
+        rename_notice_names(&outcome.path, &report, "docs/knowledge/masked-linker.md",),
         "the notice names the file whose comment still points at the old stem"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -7892,11 +7907,11 @@ fn the_import_id_check_is_unmoved_by_a_registered_file() {
     )
     .unwrap();
     doc::import_doc(&vault, &foreign, false).unwrap();
+    let imported = imported_text(&vault, &foreign);
     assert_eq!(
-        frontmatter_id(&fs::read_to_string(&foreign).unwrap()),
+        frontmatter_id(&imported),
         Some("NASK-rec001".to_string()),
-        "the register's stale id claims nothing: {}",
-        fs::read_to_string(&foreign).unwrap()
+        "the register's stale id claims nothing: {imported}"
     );
 
     // The docs tree still does: the next file declaring the same id gets a
@@ -7914,11 +7929,11 @@ fn the_import_id_check_is_unmoved_by_a_registered_file() {
         ),
         other => panic!("expected a conversion, got {other:?}"),
     }
+    let second_text = imported_text(&vault, &second);
     assert_ne!(
-        frontmatter_id(&fs::read_to_string(&second).unwrap()),
+        frontmatter_id(&second_text),
         Some("NASK-rec001".to_string()),
-        "the claimed id is replaced: {}",
-        fs::read_to_string(&second).unwrap()
+        "the claimed id is replaced: {second_text}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -12845,6 +12860,331 @@ fn a_same_depth_relocated_inbound_issue_source_aborts_as_a_move() {
     assert!(
         !vault.docs_dir().join("research/infra/r.md").exists(),
         "no destination is written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Declared placement at import: a placed type relocates under its base
+// ---------------------------------------------------------------------------
+
+#[test]
+fn import_relocates_a_placed_type_and_rewrites_inbound_links() {
+    let vault = init_vault("import-placement");
+    // The inbound link lives in a markdown file already placed in its own
+    // family directory, so the emitted destination is a relative walk.
+    let linker = vault.docs_dir().join("knowledge/placement-linker.md");
+    fs::create_dir_all(linker.parent().unwrap()).unwrap();
+    fs::write(&linker, "# Linker\n\n[Brief](../foreign-brief.md)\n").unwrap();
+    let foreign = vault.docs_dir().join("foreign-brief.md");
+    fs::write(
+        &foreign,
+        "---\ntype: decision-brief\ntitle: Foreign Brief\n---\n\n# Foreign Brief\n\nBody.\n",
+    )
+    .unwrap();
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph
+            .inbound_files("docs/foreign-brief.md")
+            .contains(&nask_core::graph::vault_relative_path(&vault, &linker)),
+        "the fixture must be an inbound reference to the foreign file"
+    );
+
+    let outcome = doc::import_doc(&vault, &foreign, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+    let relocated = vault.docs_dir().join("knowledge/foreign-brief.md");
+    assert!(relocated.is_file(), "the doc lands under its family");
+    assert!(!foreign.exists(), "the source path is gone");
+    let imported = doc::read_doc(&vault, "foreign-brief").unwrap();
+    assert_eq!(imported.path, relocated);
+
+    // The inbound link is rewritten to the moved file's own destination,
+    // and the graph has no dangling reference left.
+    let rewritten = fs::read_to_string(&linker).unwrap();
+    assert!(
+        !rewritten.contains("../foreign-brief.md") && rewritten.contains("foreign-brief.md"),
+        "the inbound link is repointed at the moved file: {rewritten}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling().is_empty(),
+        "no dangling link after the move: {:?}",
+        graph.dangling()
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_converts_a_foreign_doc_already_beneath_its_base_in_place() {
+    let vault = init_vault("import-below-base");
+    let placed = vault.docs_dir().join("knowledge/already-here.md");
+    fs::create_dir_all(placed.parent().unwrap()).unwrap();
+    fs::write(&placed, "# Already here\n\nPlain body.\n").unwrap();
+
+    let outcome = doc::import_doc(&vault, &placed, false).unwrap();
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+    assert!(placed.is_file(), "the file stays where it was");
+    let text = fs::read_to_string(&placed).unwrap();
+    assert!(text.contains("type: \"doc\""), "{text}");
+    assert!(
+        !vault.docs_dir().join("knowledge/knowledge").exists(),
+        "a file beneath its base is not moved a second level down"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_places_a_conformant_doc_outside_its_base() {
+    let vault = init_vault("import-already-note-outside");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let path = vault.docs_dir().join("standing-brief.md");
+    let text = "---\nid: \"TEST-brf01\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Standing Brief\n\nBody.\n";
+    fs::write(&path, text).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    let doc::ImportOutcome::AlreadyNote {
+        expected_base,
+        path: final_path,
+        relocated_from,
+        added: _,
+    } = outcome
+    else {
+        panic!("a conformant doc is an AlreadyNote: {outcome:?}");
+    };
+    let base = vault.docs_dir().join("knowledge");
+    assert_eq!(expected_base.as_deref(), Some(base.as_path()));
+    assert_eq!(final_path, base.join("standing-brief.md"));
+    assert_eq!(relocated_from.as_deref(), Some(path.as_path()));
+    assert!(final_path.is_file(), "the doc lands under its base");
+    assert!(!path.exists(), "the source path is vacated");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_of_a_conformant_doc_beneath_its_base_is_a_no_op() {
+    let vault = init_vault("import-already-note-beneath");
+    let path = vault.docs_dir().join("knowledge/standing-brief.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = "---\nid: \"TEST-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Standing Brief\n\nBody.\n";
+    fs::write(&path, text).unwrap();
+
+    let outcome = doc::import_doc(&vault, &path, false).unwrap();
+    let doc::ImportOutcome::AlreadyNote {
+        expected_base,
+        path: final_path,
+        relocated_from,
+        added: _,
+    } = outcome
+    else {
+        panic!("a conformant doc is an AlreadyNote: {outcome:?}");
+    };
+    assert_eq!(
+        expected_base.as_deref(),
+        Some(vault.docs_dir().join("knowledge").as_path())
+    );
+    assert_eq!(final_path, path);
+    assert!(relocated_from.is_none(), "a doc at its base does not move");
+    assert!(path.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Import relocation: collisions under the transaction's locks, and the
+// partial state a move failure after the conversion leaves behind
+// ---------------------------------------------------------------------------
+
+/// Append a `doc_types:` block to the fixture's config.
+fn append_placement_config(vault: &Vault, block: &str) {
+    let mut text = config_text(vault);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(block);
+    fs::write(vault.root.join(".nask/nask.yaml"), text).unwrap();
+}
+
+#[test]
+fn a_planned_import_collision_refuses_with_the_source_untouched_and_reruns_the_same_way() {
+    let vault = init_vault("import-collision-locked");
+    append_placement_config(&vault, "doc_types:\n  doc:\n    dir: reference\n");
+    let source = vault.docs_dir().join("foreign-note.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let source_text = "# Foreign Note\n\nBody.\n";
+    fs::write(&source, source_text).unwrap();
+    // The occupied destination is a DIFFERENT document that already owns
+    // the name under the base.
+    let occupied = vault.docs_dir().join("reference/foreign-note.md");
+    fs::create_dir_all(occupied.parent().unwrap()).unwrap();
+    fs::write(&occupied, "# Another Note\n").unwrap();
+    // An inbound reference the move would have rewritten.
+    let linker = write_doc_at(
+        &vault,
+        "docs/zz-linker/linker.md",
+        "NASK-cl0001",
+        "Linker",
+        Some("[note](../foreign-note.md)"),
+    );
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let error = doc::import_doc(&vault, &source, false)
+        .expect_err("an occupied placement destination refuses the import");
+    let DocError::Exists(named) = error else {
+        panic!("the refusal is the destination collision: {error:?}");
+    };
+    assert_eq!(named, occupied, "the refusal names the destination");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        source_text,
+        "the conversion write never lands over a refused relocation"
+    );
+    assert_eq!(
+        fs::read_to_string(&occupied).unwrap(),
+        "# Another Note\n",
+        "the occupying document is untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "no inbound rewrite is committed"
+    );
+
+    // The re-run is refused the same way: the state is stable, never a
+    // half-moved doc a second pass could complete from a new location.
+    let error =
+        doc::import_doc(&vault, &source, false).expect_err("a re-run is refused the same way");
+    let DocError::Exists(named) = error else {
+        panic!("the re-run refusal is the same class: {error:?}");
+    };
+    assert_eq!(named, occupied);
+    assert_eq!(fs::read_to_string(&source).unwrap(), source_text);
+    assert_eq!(fs::read_to_string(&linker).unwrap(), linker_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_move_failure_after_the_conversion_leaves_the_converted_doc_at_the_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("import-partial-move");
+    append_placement_config(&vault, "doc_types:\n  doc:\n    dir: placement/notes\n");
+    let source = vault.docs_dir().join("foreign-note.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(&source, "# Foreign Note\n\nBody.\n").unwrap();
+    let linker = write_doc_at(
+        &vault,
+        "docs/zz-linker/linker.md",
+        "NASK-pm0001",
+        "Linker",
+        Some("[note](../foreign-note.md)"),
+    );
+    // The base's parent exists and cannot be written into, so the
+    // destination directory is never created: the move fails after the
+    // conversion write and after the inbound batch.
+    let placement = vault.docs_dir().join("placement");
+    fs::create_dir_all(&placement).unwrap();
+    let mut permissions = fs::metadata(&placement).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&placement, permissions).unwrap();
+
+    let error = doc::import_doc(&vault, &source, false)
+        .expect_err("an uncreatable destination directory fails the move");
+
+    let mut permissions = fs::metadata(&placement).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&placement, permissions).unwrap();
+
+    let DocError::PartialMove(partial) = error else {
+        panic!("a committed batch makes the failure a partial: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites],
+        "the inbound batch committed; the move never ran"
+    );
+    assert_eq!(
+        partial.report().inbound,
+        doc::InboundProgress {
+            written: 1,
+            planned: 1
+        }
+    );
+    let converted = fs::read_to_string(&source).unwrap();
+    assert!(
+        converted.contains("type: \"doc\"") || converted.contains("type: doc"),
+        "the conversion landed at the source: {converted}"
+    );
+    assert!(
+        !vault
+            .docs_dir()
+            .join("placement/notes/foreign-note.md")
+            .exists(),
+        "no destination bytes exist"
+    );
+    let rewritten = fs::read_to_string(&linker).unwrap();
+    assert!(
+        !rewritten.contains("../foreign-note.md"),
+        "the committed inbound batch points at the planned destination: {rewritten}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The relocation transaction's guards span the landing
+// ---------------------------------------------------------------------------
+
+/// The landing runs under the key set `prepare` acquired: the destination
+/// directory's key is still held at the entry of `apply` and again after
+/// the rename. The probe is the same non-blocking lock observation the
+/// transaction's own unit tests use, so it is deterministic — it reports
+/// ownership, never timing.
+#[test]
+fn the_import_holds_the_transaction_keys_across_the_landing() {
+    let vault = init_vault("import-guard-lifetime");
+    let source = vault.docs_dir().join("foreign-brief.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &source,
+        "---\ntype: decision-brief\ntitle: \"Foreign Brief\"\n---\n\n# Foreign Brief\n",
+    )
+    .unwrap();
+    let base = vault.docs_dir().join("knowledge");
+    let probes = std::cell::Cell::new(0usize);
+
+    let outcome = doc::import_doc_with_apply_hook_for_test(&vault, &source, &|target| {
+        let directory = target.parent().expect("a destination directory");
+        assert_eq!(directory, base.as_path(), "the probe sees the landing");
+        assert!(
+            nask_core::edit_batch::key_is_held(&vault, &format!("path:{}", directory.display()))
+                .unwrap(),
+            "the destination directory key must be held at probe {}",
+            probes.get() + 1
+        );
+        probes.set(probes.get() + 1);
+    })
+    .unwrap();
+
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        probes.get(),
+        2,
+        "the probe ran at the entry of the landing and again after the rename"
+    );
+    assert!(
+        vault
+            .docs_dir()
+            .join("knowledge/foreign-brief.md")
+            .is_file(),
+        "the doc landed"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

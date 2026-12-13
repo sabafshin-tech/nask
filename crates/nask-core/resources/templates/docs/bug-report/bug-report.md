@@ -74,5 +74,5 @@ unfixed.>
 
 ## Related
 
-<!-- - Related docs: [<related doc>](./<related-doc-slug>.md) — <relationship> -->
+<!-- - Related docs: [<related doc>](./knowledge/<related-doc-slug>.md) — <relationship> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <the tracker issue, if one exists> -->

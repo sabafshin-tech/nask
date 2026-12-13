@@ -43,6 +43,7 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -873,6 +874,7 @@ fn native_findings_reports_document_level_errors() {
     let rules = MarkdownRules::default();
     let input = LintInput {
         vault: &vault,
+        placement: nask_core::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -960,6 +962,7 @@ fn lint_body(vault: &Vault, text: &str) -> Vec<Finding> {
     let rules = MarkdownRules::default();
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -1010,7 +1013,7 @@ fn related_section_with_standard_links_is_clean() {
     // standard links alongside wikilinks (a canonical relative docs/ target
     // and an external URL are both clean).
     let vault = init_vault("related-standard");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
     let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](./other.md)\n- Related docs: [RFC](https://rfc-editor.org/rfc/rfc9686)\n";
     let findings = lint_body(&vault, text);
     assert!(
@@ -1028,7 +1031,7 @@ fn related_vault_root_form_errors_with_the_corrected_relative_path() {
     // relative to its containing file, so it fails like a dead destination
     // and the message carries the corrected source-relative path.
     let vault = init_vault("related-legacy-root");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
     let text = "---\ntype: doc\ntitle: Probe\n---\n\n# Probe\n\n## Related\n\n- Related docs: [Other](docs/other.md)\n";
     let findings = lint_body(&vault, text);
     let legacy: Vec<&Finding> = findings.iter().filter(|f| f.rule == "RELTARGET").collect();
@@ -1272,7 +1275,7 @@ fn related_rule_severities_are_configurable() {
 #[test]
 fn related_doc_link_targets_are_validated() {
     let vault = init_vault("related-reltarget");
-    doc::create_doc(&vault, "doc", "Other", Some("body")).expect("other doc");
+    doc::create_doc(&vault, "changelog", "Other", Some("body")).expect("other doc");
 
     // A vault-root form target that resolves only at the vault root fails
     // with the corrected source-relative path named.
@@ -2187,6 +2190,7 @@ fn lint_file_at(vault: &Vault, path: &std::path::Path) -> FileReport {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -2476,6 +2480,137 @@ fn a_typed_file_in_a_storage_tree_has_no_placement_finding() {
             .any(|finding| finding.rule.starts_with("PLACEMENT")),
         "{:?}",
         report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Placement fixture: the four-family corpus count
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_four_family_fixture_reports_eighteen_placement_findings() {
+    let vault = init_vault("placement-four-families");
+    // The historical relocation set as a fixture: 12 `doc`, 5
+    // `decision-brief` and 1 `plan` outside their family directories.
+    let mut index = 0;
+    for (doc_type, misplaced) in [("doc", 12), ("decision-brief", 5), ("plan", 1)] {
+        for _ in 0..misplaced {
+            write_typed_doc(
+                &vault,
+                &format!("misc/{doc_type}-{index}.md"),
+                &format!(
+                    "id: \"TEST-18{index:04}\"\ntype: \"{doc_type}\"\ntitle: \"{doc_type} {index}\"\n"
+                ),
+                "\n## Probe\n",
+            );
+            index += 1;
+        }
+    }
+    // One correctly placed document per family contributes nothing.
+    for (doc_type, relative) in [
+        ("doc", "knowledge/doc-placed.md"),
+        ("api-reference", "engineering/api-placed.md"),
+        ("research-brief", "research/research-placed.md"),
+        ("plan", "planning/plan-placed.md"),
+    ] {
+        write_typed_doc(
+            &vault,
+            relative,
+            &format!(
+                "id: \"TEST-19{}\"\ntype: \"{doc_type}\"\ntitle: \"placed {doc_type}\"\n",
+                relative.len()
+            ),
+            "\n## Probe\n",
+        );
+    }
+    let reports = lint_vault(&vault);
+    let findings = placement_findings(&reports);
+    assert_eq!(findings.len(), 18, "{findings:#?}");
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.rule == "PLACEMENT" && finding.severity == Severity::Warning),
+        "{findings:#?}"
+    );
+    let mut by_type = std::collections::BTreeMap::new();
+    for finding in &findings {
+        let doc_type = finding
+            .message
+            .split('`')
+            .nth(1)
+            .expect("the message names the type");
+        *by_type.entry(doc_type.to_string()).or_insert(0) += 1;
+    }
+    assert_eq!(
+        by_type,
+        std::collections::BTreeMap::from([
+            ("decision-brief".to_string(), 5),
+            ("doc".to_string(), 12),
+            ("plan".to_string(), 1),
+        ])
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// ADR numbers: a free number out of sequence is legal
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_out_of_sequence_adr_number_produces_no_finding() {
+    let vault = init_vault("adr-out-of-sequence");
+    // The ledger sits at 7.
+    let seed = vault.docs_dir().join("adr/ADR-0007-seed.md");
+    fs::create_dir_all(seed.parent().unwrap()).unwrap();
+    fs::write(
+        &seed,
+        "---\nid: \"TEST-adr07\"\ntype: \"adr\"\ntitle: \"Seed\"\nstatus: \"proposed\"\n\
+         adr: \"ADR-0007\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n\
+         ---\n\n# Seed\n\n## Context\n\nc\n",
+    )
+    .unwrap();
+    // A free number below the mark is adopted, not renumbered.
+    let source = vault.docs_dir().join("ADR-0003-mine.md");
+    fs::write(
+        &source,
+        "---\ntype: adr\ntitle: \"Mine\"\nstatus: \"proposed\"\n---\n\n# Mine\n\n## Context\n\nc\n",
+    )
+    .unwrap();
+    let outcome = nask_core::doc::import_doc(&vault, &source, false).expect("the import adopts 3");
+    assert!(
+        matches!(outcome, nask_core::doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+
+    let imported = vault.docs_dir().join("adr/ADR-0003-mine.md");
+    assert!(imported.is_file(), "the adopted number keeps its name");
+    let reports = lint_vault(&vault);
+    let display = nask_core::graph::vault_relative_path(&vault, &imported);
+    let report = reports
+        .iter()
+        .find(|report| report.path == display)
+        .unwrap_or_else(|| {
+            panic!(
+                "the imported ADR is linted: {display:?} among {:?}",
+                reports
+                    .iter()
+                    .map(|report| &report.path)
+                    .collect::<Vec<_>>()
+            )
+        });
+    let offending: Vec<&nask_core::lint::Finding> = report
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.rule == "PLACEMENT"
+                || finding.message.contains("ADR")
+                || finding.message.contains("sequence")
+        })
+        .collect();
+    assert!(
+        offending.is_empty(),
+        "an out-of-sequence number produces no finding: {offending:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

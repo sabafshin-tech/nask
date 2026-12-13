@@ -308,6 +308,40 @@ async fn read_version(client: &Client, id: &str) -> anyhow::Result<String> {
         .to_string())
 }
 
+/// Resolve a docs-tree file by name wherever the type placement put it.
+///
+/// Creation now lands built-in types under their family directory, so a
+/// fixture that reads back a tool-created document resolves the real path
+/// and falls back to the docs root for a file that is not written yet.
+fn doc_path(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    fn walk(dir: &std::path::Path, target: &str, found: &mut Option<std::path::PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+                {
+                    continue;
+                }
+                walk(&path, target, found);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some(target)
+                && found.is_none()
+            {
+                *found = Some(path);
+            }
+        }
+    }
+    let target = format!("{name}.md");
+    let mut found = None;
+    walk(&root.join("docs"), &target, &mut found);
+    found.unwrap_or_else(|| root.join("docs").join(target))
+}
+
 /// `ping` is absent (initialize/transport is the protocol health check;
 /// no user depends on it). It must be gone from the registry AND
 /// unroutable.
@@ -448,11 +482,11 @@ async fn vault_info_reports_root_and_counts() -> anyhow::Result<()> {
     // Two docs and one issue appear in the counts.
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("a.md"),
+        doc_path(&vault.root, "a"),
         "---\ntype: doc\ntitle: A\n---\n\n# A\n",
     )?;
     fs::write(
-        vault.docs_dir().join("b.md"),
+        doc_path(&vault.root, "b"),
         "---\ntype: doc\ntitle: B\n---\n\n# B\n",
     )?;
     fs::create_dir_all(vault.issues_dir())?;
@@ -908,7 +942,7 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     let vault = Vault::init(&root, "TEST")?;
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("numbered.md"),
+        doc_path(&vault.root, "numbered"),
         "---\nid: TEST-000100\ntype: doc\ntitle: Numbered\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Numbered\n\n## Editable\n\nbody\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\nr\n\n## History\n\n- old\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -1142,10 +1176,7 @@ async fn read_tool_accepts_issue_plain_and_archived_targets() -> anyhow::Result<
 
     // A plain Markdown file under docs/, read by path.
     fs::create_dir_all(vault.docs_dir())?;
-    fs::write(
-        vault.docs_dir().join("plain-unified.md"),
-        "# Plain\n\nbody\n",
-    )?;
+    fs::write(doc_path(&vault.root, "plain-unified"), "# Plain\n\nbody\n")?;
     let plain_read = client
         .call_tool(
             CallToolRequestParams::new("read")
@@ -1340,7 +1371,7 @@ async fn edit_tool_applies_versioned_batch_with_dry_run() -> anyhow::Result<()> 
     let dry_json = dry.structured_content.expect("dry run");
     assert_eq!(dry_json["dry_run"], true);
     assert_eq!(dry_json["changed"], true);
-    let file = fs::read_to_string(root.join("docs/editable.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "editable"))?;
     assert!(file.contains("old body"), "dry run must not write: {file}");
 
     // Real application persists with the canonical write path.
@@ -1383,7 +1414,7 @@ async fn edit_tool_applies_versioned_batch_with_dry_run() -> anyhow::Result<()> 
             .is_some_and(|v| v.starts_with("sha256:")),
         "the report carries the new version: {applied_json:?}"
     );
-    let file = fs::read_to_string(root.join("docs/editable.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "editable"))?;
     assert!(file.contains("new body"), "{file}");
 
     // A stale version is a loud error.
@@ -1612,7 +1643,7 @@ async fn edit_tool_rejects_mixed_batch_with_structured_per_op_verdicts() -> anyh
     );
 
     // Diagnostic only: the target bytes are untouched.
-    let file = fs::read_to_string(root.join("docs/verdicts.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "verdicts"))?;
     assert!(file.contains("target line"), "no partial write: {file}");
     assert!(!file.contains("updated line"), "no partial write: {file}");
 
@@ -1693,7 +1724,7 @@ async fn edit_tool_minimizes_update_deltas_and_reports_no_op_writes() -> anyhow:
     let applied_json = minimized.structured_content.expect("applied");
     assert_eq!(applied_json["changed"], true);
     assert_eq!(applied_json["operation_count"], 2);
-    let file = fs::read_to_string(root.join("docs/delta-doc.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "delta-doc"))?;
     assert!(file.contains("alpha line"), "{file}");
     assert!(file.contains("BETA line"), "{file}");
     assert!(file.contains("GAMMA line"), "{file}");
@@ -1911,7 +1942,7 @@ async fn edit_line_ops_preserve_managed_content_protection() -> anyhow::Result<(
         "expected protected error, got: {}",
         first_text(&hijack)
     );
-    let file = fs::read_to_string(root.join("docs/lined.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "lined"))?;
     assert!(file.contains("## History"), "History intact: {file}");
     assert!(!file.contains("## HACKED"), "no hijack: {file}");
 
@@ -1936,7 +1967,7 @@ async fn edit_line_ops_preserve_managed_content_protection() -> anyhow::Result<(
         hijack_shape["applied"].as_bool() == Some(false),
         "rejection carries the applied:false shape"
     );
-    let file = fs::read_to_string(root.join("docs/lined.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "lined"))?;
     assert!(file.contains("second"), "{file}");
 
     teardown(server_handle, client).await;
@@ -1963,11 +1994,11 @@ async fn list_kind_doc_reports_unimported_and_malformed_without_failing() -> any
         first_text(&created)
     );
     fs::write(
-        vault.docs_dir().join("legacy.md"),
+        doc_path(&vault.root, "legacy"),
         "# Legacy heading\n\nOld body.\n",
     )?;
     fs::write(
-        vault.docs_dir().join("malformed.md"),
+        doc_path(&vault.root, "malformed"),
         "---\ntitle: [unclosed\n---\nbody\n",
     )?;
 
@@ -2209,11 +2240,11 @@ async fn list_kind_doc_and_read_display_h1_title_for_title_less_docs() -> anyhow
     let (server_handle, client) = spawn_server(vault.clone()).await;
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("titleless.md"),
+        doc_path(&vault.root, "titleless"),
         "---\nid: TEST-ab1200\ntype: doc\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# Title from body H1 only\n\nSome body.\n",
     )?;
     fs::write(
-        vault.docs_dir().join("titled.md"),
+        doc_path(&vault.root, "titled"),
         "---\nid: TEST-ab1300\ntype: doc\ntitle: Frontmatter Title\ncreated: 2026-08-01T10:00:00Z\nupdated: 2026-08-01T10:00:00Z\n---\n\n# H1 That Must Lose\n\nBody.\n",
     )?;
 
@@ -2670,18 +2701,144 @@ async fn doc_import_registers_an_escaped_key_the_removal_can_address() -> anyhow
 }
 
 #[tokio::test]
+async fn doc_import_reports_the_move_and_reads_warnings_at_the_final_path() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("import-move-report"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    fs::create_dir_all(vault.docs_dir())?;
+    // A relative link the move cannot re-anchor — the target sits outside
+    // the graph's node space — so from `docs/` it resolves and from the
+    // family directory it does not. The cheap warning set is graph-free,
+    // so the finding is not itself a link rule; the discriminating signal
+    // is the read location and the reported path: the vacated path holds
+    // nothing, so reading there yields an empty set.
+    fs::write(
+        doc_path(&vault.root, "foreign-note"),
+        "# Foreign Note\n\n[A root file](../CONTRIBUTING.md)\n\nPlain body.\n",
+    )?;
+
+    let import = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["foreign-note.md"]}))),
+        )
+        .await?;
+    assert!(!import.is_error.unwrap_or(false), "{}", first_text(&import));
+    let files = import.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "converted", "{files:?}");
+    let final_path = vault.docs_dir().join("knowledge/foreign-note.md");
+    assert_eq!(
+        files[0]["path"].as_str(),
+        Some(final_path.display().to_string().as_str()),
+        "the payload reports the final path: {files:?}"
+    );
+    assert_eq!(
+        files[0]["relocated_from"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("foreign-note.md")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "the payload reports where the file came from: {files:?}"
+    );
+    assert!(
+        final_path.is_file(),
+        "the converted doc landed under its base"
+    );
+    let warnings = files[0]["warnings"]
+        .as_array()
+        .expect("a converted doc without its required sections warns");
+    assert!(
+        !warnings.is_empty(),
+        "the warning pass ran at the final path, not at the vacated one: {files:?}"
+    );
+    for warning in warnings {
+        assert_eq!(
+            warning["path"].as_str(),
+            Some(
+                vault
+                    .docs_dir()
+                    .join("knowledge/foreign-note.md")
+                    .strip_prefix(&vault.root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+                    .as_str()
+            ),
+            "every warning names the final path: {warning:?}"
+        );
+    }
+
+    // The same report from the other transport seam: a conformant doc
+    // outside its base reports the base it belongs under and the move it
+    // took.
+    fs::write(
+        doc_path(&vault.root, "standing-brief"),
+        "---\nid: \"TEST-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Standing Brief\n\nBody.\n",
+    )?;
+    let placed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["standing-brief.md"]}))),
+        )
+        .await?;
+    let files = placed.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "already_doc", "{files:?}");
+    assert_eq!(
+        files[0]["path"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("knowledge/standing-brief.md")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "an already-conformant doc is placed too: {files:?}"
+    );
+    assert_eq!(
+        files[0]["expected_base"].as_str(),
+        Some(
+            vault
+                .docs_dir()
+                .join("knowledge")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "the report names the base the type belongs under: {files:?}"
+    );
+    assert!(
+        files[0]["relocated_from"].is_string(),
+        "the report names where the doc came from: {files:?}"
+    );
+
+    drop(client.cancel().await);
+    let _ = server_handle.await;
+    fs::remove_dir_all(&vault.root).ok();
+    Ok(())
+}
+
+#[tokio::test]
 async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("import-tool"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
 
     // A plain markdown doc and a typed doc missing its required sections.
     fs::create_dir_all(vault.docs_dir())?;
+    fs::write(doc_path(&vault.root, "legacy"), "# Legacy\n\nPlain body.\n")?;
     fs::write(
-        vault.docs_dir().join("legacy.md"),
-        "# Legacy\n\nPlain body.\n",
-    )?;
-    fs::write(
-        vault.docs_dir().join("typed.md"),
+        doc_path(&vault.root, "typed"),
         "---\ntype: doc\ntitle: Typed\n---\n\n# Typed\n\nContent.\n",
     )?;
 
@@ -2718,7 +2875,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
         Some(0),
         "no backfill by default: {files:?}"
     );
-    let legacy_text = fs::read_to_string(vault.docs_dir().join("legacy.md"))?;
+    let legacy_text = fs::read_to_string(doc_path(&vault.root, "legacy"))?;
     assert!(
         !legacy_text.contains("## Summary"),
         "body untouched: {legacy_text}"
@@ -2729,7 +2886,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
     let again = client
         .call_tool(
             CallToolRequestParams::new("doc_import")
-                .with_arguments(args(&json!({"paths": ["legacy.md", "nope.md"]}))),
+                .with_arguments(args(&json!({"paths": ["knowledge/legacy.md", "nope.md"]}))),
         )
         .await?;
     let files = again.structured_content.expect("structured content")["files"]
@@ -2749,11 +2906,11 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
     // doc are backfilled as bare headings and listed in the result.
     // Re-read the version because the previous import already wrote the
     // file.
-    let typed_version_after = mcp_doc_version(&client, "typed.md").await;
+    let typed_version_after = mcp_doc_version(&client, "docs/knowledge/typed.md").await;
     let backfill = client
         .call_tool(
             CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
-                "paths": ["typed.md"],
+                "paths": ["knowledge/typed.md"],
                 "skeleton_only": true,
                 "expect_version": typed_version_after,
             }))),
@@ -2777,7 +2934,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
             "missing {required} in {section_names:?}"
         );
     }
-    let typed_text = fs::read_to_string(vault.docs_dir().join("typed.md"))?;
+    let typed_text = fs::read_to_string(doc_path(&vault.root, "typed"))?;
     assert!(
         typed_text.contains("## Summary"),
         "backfilled: {typed_text}"
@@ -2789,7 +2946,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
 
     // raw imports as the shape-free caliber: no sections, no prose.
     fs::write(
-        vault.docs_dir().join("shape-free.md"),
+        doc_path(&vault.root, "shape-free"),
         "# Shape free\n\nArbitrary text.\n",
     )?;
     let raw = client
@@ -2804,7 +2961,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
         .clone();
     assert_eq!(files[0]["outcome"], "converted", "{files:?}");
     assert_eq!(files[0]["doc_type"], "raw", "{files:?}");
-    let raw_text = fs::read_to_string(vault.docs_dir().join("shape-free.md"))?;
+    let raw_text = fs::read_to_string(doc_path(&vault.root, "shape-free"))?;
     assert!(raw_text.contains("type: \"raw\""), "{raw_text}");
     assert!(
         !raw_text.contains("## Summary"),
@@ -2812,11 +2969,11 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
     );
 
     // dry_run reports without writing.
-    let before = fs::read(vault.docs_dir().join("typed.md"))?;
+    let before = fs::read(doc_path(&vault.root, "typed"))?;
     let dry = client
         .call_tool(
             CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
-                "paths": ["legacy.md"],
+                "paths": ["knowledge/legacy.md"],
                 "dry_run": true,
                 "skeleton_only": true
             }))),
@@ -2828,7 +2985,7 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
         .clone();
     assert_eq!(files[0]["outcome"], "converted", "{files:?}");
     assert_eq!(
-        fs::read(vault.docs_dir().join("typed.md"))?,
+        fs::read(doc_path(&vault.root, "typed"))?,
         before,
         "dry-run must not write"
     );
@@ -2883,7 +3040,7 @@ async fn doc_rename_rejects_missing_version() -> anyhow::Result<()> {
         "missing-version error must mention version: {message}"
     );
     assert!(
-        vault.docs_dir().join("lonely.md").is_file(),
+        doc_path(&vault.root, "lonely").is_file(),
         "no rename must happen on missing version"
     );
     teardown(server_handle, client).await;
@@ -2984,17 +3141,17 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
         );
     }
     assert!(
-        vault.docs_dir().join("renamed-anchor.md").is_file(),
+        doc_path(&vault.root, "renamed-anchor").is_file(),
         "new path must hold the renamed doc"
     );
     assert!(
-        !vault.docs_dir().join("anchor.md").is_file(),
+        !doc_path(&vault.root, "anchor").is_file(),
         "old path must be gone"
     );
 
     // Inbound links rewritten to the new stem and still resolve.
     for stem in ["source-a", "source-b"] {
-        let text = fs::read_to_string(vault.docs_dir().join(format!("{stem}.md")))?;
+        let text = fs::read_to_string(doc_path(&vault.root, stem))?;
         assert!(
             text.contains("[[renamed-anchor]]"),
             "inbound link must rewrite to the new stem: {text}"
@@ -3065,7 +3222,7 @@ async fn doc_rename_rejects_unsafe_new_stem() -> anyhow::Result<()> {
         "unsafe stem must NOT surface the StaleVersion variant: {message}"
     );
     assert!(
-        vault.docs_dir().join("lonely.md").is_file(),
+        doc_path(&vault.root, "lonely").is_file(),
         "no rename on unsafe stem"
     );
     teardown(server_handle, client).await;
@@ -3139,7 +3296,7 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         first_text(&rename)
     );
 
-    let inbound_text = fs::read_to_string(vault.docs_dir().join("inbound.md"))?;
+    let inbound_text = fs::read_to_string(doc_path(&vault.root, "inbound"))?;
     assert!(
         inbound_text.contains("[[  renamed-anchor  ]]"),
         "whitespace inside wikilink target preserved: {inbound_text}"
@@ -3149,11 +3306,11 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         "whitespace around wikilink alias preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
+        inbound_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
         "whitespace inside markdown label and URI preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
+        inbound_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved: {inbound_text}"
     );
     assert!(
@@ -3197,7 +3354,7 @@ async fn doc_rename_aborts_when_inbound_file_is_externally_mutated() -> anyhow::
     let anchor_version = mcp_doc_version(&client, "anchor.md").await;
 
     // External mutation invalidates the captured anchor version.
-    let anchor_path = vault.docs_dir().join("anchor.md");
+    let anchor_path = doc_path(&vault.root, "anchor");
     let original = fs::read_to_string(&anchor_path)?;
     fs::write(&anchor_path, original.replace("body", "external edit"))?;
 
@@ -3228,7 +3385,7 @@ async fn doc_rename_aborts_when_inbound_file_is_externally_mutated() -> anyhow::
         "no rename must happen on stale anchor version"
     );
     assert!(
-        !vault.docs_dir().join("renamed-anchor.md").is_file(),
+        !doc_path(&vault.root, "renamed-anchor").is_file(),
         "new path must NOT exist on abort"
     );
     teardown(server_handle, client).await;
@@ -3348,7 +3505,7 @@ async fn edit_category_set_reports_the_reference_states_non_exclusively() -> any
             Some("tooling"),
         )?;
         let note_id = note.field_str("id").expect("the note carries an id");
-        let span_linker = vault.root.join("docs/span-only-linker.md");
+        let span_linker = doc_path(&vault.root, "span-only-linker");
         let span_before = match name {
             "protected-only" => {
                 write_comment_span_linker(
@@ -3618,7 +3775,7 @@ async fn edit_category_set_preserves_a_stem_reference_in_a_masked_span() -> anyh
         "TEST-mcp101",
         "See [[span-target]] for details.",
     );
-    let span_linker = vault.root.join("docs/span-only-linker.md");
+    let span_linker = doc_path(&vault.root, "span-only-linker");
     let before = fs::read(&span_linker)?;
 
     let (server_handle, client) = spawn_server(vault.clone()).await;
@@ -3722,8 +3879,8 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
         let (server_handle, client) = spawn_server(vault.clone()).await;
         let version = read_version(&client, "anchor").await?;
         let watcher = break_a_planned_linker_when_the_destination_appears(
-            vault.docs_dir().join("anchor-new.md"),
-            vault.docs_dir().join("linker-000.md"),
+            doc_path(&vault.root, "anchor-new"),
+            doc_path(&vault.root, "linker-000"),
         );
 
         let renamed = client
@@ -3773,7 +3930,7 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
             "the message names the new path: {text}"
         );
         assert!(
-            text.contains("docs/linker-000.md"),
+            text.contains("docs/knowledge/linker-000.md"),
             "the message names the unresolved file: {text}"
         );
         assert!(
@@ -3788,13 +3945,15 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
         );
         assert_eq!(
             renamed_json["to"],
-            json!(vault.docs_dir().join("anchor-new.md").display().to_string())
+            json!(doc_path(&vault.root, "anchor-new").display().to_string())
         );
         let unresolved = renamed_json["verification"]["unresolved"]
             .as_array()
             .expect("the verification names the unresolved files");
         assert!(
-            unresolved.iter().any(|path| path == "docs/linker-000.md"),
+            unresolved
+                .iter()
+                .any(|path| path == "docs/knowledge/linker-000.md"),
             "the verification carries the unresolved file: {unresolved:?}"
         );
         teardown(server_handle, client).await;
@@ -3847,7 +4006,7 @@ async fn doc_rename_counts_a_masked_comment_reference_unresolved() -> anyhow::Re
     assert_eq!(payload["verification"]["files_unresolved"], json!(1));
     assert_eq!(
         payload["verification"]["unresolved"],
-        json!(["docs/span-linker.md"])
+        json!(["docs/knowledge/span-linker.md"])
     );
     assert_eq!(payload["verification"]["all_resolved"], json!(false));
     assert!(
@@ -3926,11 +4085,11 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
     assert_eq!(payload["completed"], json!(["inbound_rewrites"]));
     assert_eq!(
         payload["from"],
-        json!(vault.docs_dir().join("anchor.md").display().to_string())
+        json!(doc_path(&vault.root, "anchor").display().to_string())
     );
     assert_eq!(
         payload["to"],
-        json!(vault.docs_dir().join("anchor-new.md").display().to_string())
+        json!(doc_path(&vault.root, "anchor-new").display().to_string())
     );
     assert!(
         payload["version"]
@@ -3943,7 +4102,7 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
         "a partial move never rides the applied:false envelope: {payload}"
     );
     assert!(
-        vault.docs_dir().join("anchor.md").is_file(),
+        doc_path(&vault.root, "anchor").is_file(),
         "the document never moved"
     );
     assert!(
@@ -4038,7 +4197,7 @@ async fn a_partial_move_payload_renders_a_wrapped_io_cause_with_one_prefix() -> 
         "a partial move never rides the applied:false envelope: {payload}"
     );
     assert!(
-        vault.docs_dir().join("anchor.md").is_file(),
+        doc_path(&vault.root, "anchor").is_file(),
         "the document never moved"
     );
     assert!(
@@ -4184,12 +4343,12 @@ async fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() -> anyho
     let vault = Vault::init(&temp_vault("rename-degraded-noop"), "TEST")?;
     doc::create_doc_with(
         &vault,
-        "doc",
+        "changelog",
         "Target",
         Some("# Target\n\nbody\n"),
         None::<&str>,
     )?;
-    fs::write(vault.docs_dir().join("broken.md"), [0x23, 0x20, 0xff, 0xfe])?;
+    fs::write(doc_path(&vault.root, "broken"), [0x23, 0x20, 0xff, 0xfe])?;
 
     let (server_handle, client) = spawn_server(vault.clone()).await;
     let version = read_version(&client, "target").await?;
@@ -4316,7 +4475,7 @@ async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be
         vault.docs_dir().join("research/projects/note.md").is_file(),
         "the document never moved"
     );
-    let linker = fs::read_to_string(vault.docs_dir().join("linker.md"))?;
+    let linker = fs::read_to_string(doc_path(&vault.root, "linker"))?;
     assert!(
         linker.contains("[[docs/research/tooling/note]]"),
         "the inbound rewrite committed before the failure: {linker}"
@@ -4566,7 +4725,7 @@ async fn doc_create_supports_category_and_surfaces_warnings() -> anyhow::Result<
     assert!(
         findings.iter().any(|finding| finding["rule"] == "SECTIONS"
             && finding["severity"] == "error"
-            && finding["path"] == "docs/slim.md"
+            && finding["path"] == "docs/knowledge/slim.md"
             && finding["fix"] == "doctor_fix"),
         "{slim_json:?}"
     );
@@ -4678,7 +4837,7 @@ async fn elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<()> {
     );
     assert_eq!(add_json["changed"], true);
     version = add_json["version"].as_str().expect("version").to_string();
-    let file = fs::read_to_string(root.join("docs/codeblocks.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "codeblocks"))?;
     assert!(file.contains("```python\nprint(1)\n```"), "{file}");
     assert!(!file.contains("content_hash"), "{file}");
     assert!(!file.contains("word_count"), "{file}");
@@ -4724,7 +4883,7 @@ async fn elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<()> {
         .as_str()
         .expect("version")
         .to_string();
-    let file = fs::read_to_string(root.join("docs/codeblocks.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "codeblocks"))?;
     assert!(
         file.contains("```text\nfn main() {\n    println!(\"hi\");\n}\n```"),
         "{file}"
@@ -4762,7 +4921,7 @@ async fn elements_codeblock_add_edit_remove_roundtrip() -> anyhow::Result<()> {
         removed.structured_content.expect("removed")["changed"],
         true
     );
-    let file = fs::read_to_string(root.join("docs/codeblocks.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "codeblocks"))?;
     assert!(!file.contains("mermaid"), "{file}");
     version = read_version(&client, &id).await?;
 
@@ -4849,7 +5008,7 @@ async fn edit_tool_codeblock_add_with_path_targets_the_section() -> anyhow::Resu
         "added code block 1 (lang: rust, into section [\"Alpha\"])",
         "the porcelain phrase names the section"
     );
-    let file = std::fs::read_to_string(root.join("docs/section-blocks.md"))?;
+    let file = std::fs::read_to_string(doc_path(&root, "section-blocks"))?;
     assert!(
         file.contains("## Alpha\n\nalpha text\n\n```rust\nfn main() {}\n```\n\n## Beta"),
         "the block lands at the end of Alpha, before Beta:\n{file}"
@@ -5040,7 +5199,7 @@ async fn elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
     );
     assert_eq!(add_json["changed"], true);
     version = add_json["version"].as_str().expect("version").to_string();
-    let file = fs::read_to_string(root.join("docs/details.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "details"))?;
     assert!(
         file.contains("<details>\n<summary>Why?</summary>\n\nBecause.\n</details>"),
         "{file}"
@@ -5062,7 +5221,7 @@ async fn elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
         .as_str()
         .expect("version")
         .to_string();
-    let file = fs::read_to_string(root.join("docs/details.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "details"))?;
     assert!(file.contains("<summary>Renamed?</summary>"), "{file}");
     assert!(file.contains("The answer."), "{file}");
 
@@ -5098,7 +5257,7 @@ async fn elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
         .as_str()
         .expect("version")
         .to_string();
-    let file = fs::read_to_string(root.join("docs/details.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "details"))?;
     assert!(!file.contains("<summary>Why?</summary>"), "{file}");
 
     // remove 2 drops the summary-less block.
@@ -5121,7 +5280,7 @@ async fn elements_details_add_edit_remove_roundtrip() -> anyhow::Result<()> {
         .expect("version")
         .to_string();
     assert_eq!(removed_json["changed"], true);
-    let file = fs::read_to_string(root.join("docs/details.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "details"))?;
     assert!(!file.contains("No summary here."), "{file}");
 
     // Errors: empty summary on add, out-of-range index (with the
@@ -5400,7 +5559,7 @@ async fn elements_reports_code_span_labels_unmasked() -> anyhow::Result<()> {
     // the target path.
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("labels.md"),
+        doc_path(&vault.root, "labels"),
         "---\nid: TEST-lab001\ntype: doc\ntitle: Labels\ncreated: now\nupdated: now\n---\n\n# Labels\n\n## Refs\n\n[`docs/a.md`](docs/a.md)\n\n## Related\n\n- [`docs/b.md`](docs/b.md)\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -5441,7 +5600,7 @@ async fn elements_reports_wikilink_code_span_aliases_unmasked() -> anyhow::Resul
     // the alias, not a masked blank.
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("wiki-alias.md"),
+        doc_path(&vault.root, "wiki-alias"),
         "---\nid: TEST-wik001\ntype: doc\ntitle: Wiki Alias\ncreated: now\nupdated: now\n---\n\n# Wiki Alias\n\n## Refs\n\n[[TEST-iss001|`tracked`]]\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -5548,7 +5707,7 @@ async fn elements_rejects_unsupported_combos_loudly() -> anyhow::Result<()> {
     );
 
     // Plain Markdown is never an element-listing target.
-    fs::write(root.join("docs/plain-note.md"), "# Plain\n\nbody\n")?;
+    fs::write(doc_path(&root, "plain-note"), "# Plain\n\nbody\n")?;
     let rejected = client
         .call_tool(
             CallToolRequestParams::new("elements").with_arguments(args(&json!({
@@ -5597,7 +5756,7 @@ async fn elements_window_defaults_capped_and_limit_zero_rejects() -> anyhow::Res
         let _ = writeln!(links, "[{i}](https://example.com/{i})");
     }
     fs::write(
-        vault.docs_dir().join("window.md"),
+        doc_path(&vault.root, "window"),
         format!(
             "---\nid: TEST-win001\ntype: doc\ntitle: Window\ncreated: now\nupdated: now\n---\n\n# Window\n\n## Refs\n\n{links}"
         ),
@@ -5761,7 +5920,7 @@ async fn doc_toc_computes_entries_and_block() -> anyhow::Result<()> {
     assert!(block.contains("  - [Sub](#sub)"), "{block}");
 
     // Read-only: the doc on disk is untouched.
-    let file = fs::read_to_string(root.join("docs/toccy.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "toccy"))?;
     assert!(!file.contains("Table of Contents"), "{file}");
 
     teardown(server_handle, client).await;
@@ -5795,7 +5954,7 @@ async fn edit_line_ops_roundtrip_with_loud_errors() -> anyhow::Result<()> {
         .as_str()
         .expect("doc id")
         .to_string();
-    let doc_path = root.join("docs/lined.md");
+    let doc_path = doc_path(&root, "lined");
 
     let read = client
         .call_tool(CallToolRequestParams::new("read").with_arguments(args(&json!({"target": id}))))
@@ -6033,7 +6192,7 @@ async fn edit_line_op_anchor_failure_carries_scored_candidates() -> anyhow::Resu
         "the recovery action is present: {suggestion}"
     );
     // Nothing was written.
-    let file = fs::read_to_string(root.join("docs/notes.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "notes"))?;
     assert!(file.contains("bravo line"), "{file}");
 
     // Ambiguity: the reason lists BOTH matches as numbered candidates.
@@ -6054,7 +6213,7 @@ async fn edit_line_op_anchor_failure_carries_scored_candidates() -> anyhow::Resu
         "{reason}"
     );
     assert!(reason.contains("2 lines"), "{reason}");
-    let file = fs::read_to_string(root.join("docs/notes.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "notes"))?;
     assert!(
         file.contains("alpha one") && file.contains("alpha two"),
         "{file}"
@@ -6127,7 +6286,7 @@ async fn edit_line_op_tolerant_replace_surfaces_match_class_and_verify() -> anyh
         "verify hint surfaced: {content}"
     );
     assert_eq!(content["changed"], true);
-    let file = fs::read_to_string(root.join("docs/drift.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "drift"))?;
     assert!(file.contains("intro fixed"), "{file}");
 
     teardown(server_handle, client).await;
@@ -6204,7 +6363,7 @@ async fn edit_line_op_stale_version_precedes_missing_anchor_error() -> anyhow::R
         .expect("version")
         .to_string();
 
-    let path = root.join("docs/lined.md");
+    let path = doc_path(&root, "lined");
     let current_text = fs::read_to_string(&path)?.replace("sum", "changed externally");
     fs::write(&path, &current_text)?;
     let read = client
@@ -6473,7 +6632,7 @@ async fn doc_section_read_add_move_delete_roundtrip() -> anyhow::Result<()> {
         add_json["elements"][0]["details"][0], r#"added section "Gamma2" after ["Alpha"]"#,
         "the porcelain phrase rides the element report"
     );
-    let file = fs::read_to_string(root.join("docs/sections.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "sections"))?;
     assert!(
         // The section block self-canonicalizes — the inserted
         // heading carries the blank line below it (MD022), however the
@@ -6507,7 +6666,7 @@ async fn doc_section_read_add_move_delete_roundtrip() -> anyhow::Result<()> {
         added_end_json["elements"][0]["details"][0],
         "added section \"Zeta\" at end of document",
     );
-    let file = fs::read_to_string(root.join("docs/sections.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "sections"))?;
     assert!(
         file.lines().any(|line| line == "## Zeta"),
         "the end section adopts the last section's level (2): {file}"
@@ -6656,7 +6815,7 @@ async fn doc_section_read_add_move_delete_roundtrip() -> anyhow::Result<()> {
         "{}",
         first_text(&after_missing)
     );
-    let file = fs::read_to_string(root.join("docs/sections.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "sections"))?;
     assert!(!file.contains("# X"), "doc must be untouched: {file}");
 
     teardown(server_handle, client).await;
@@ -6681,7 +6840,7 @@ async fn doc_section_mutators_reject_missing_and_stale_versions_before_target() 
         .as_str()
         .expect("doc id")
         .to_string();
-    let path = root.join("docs/section-version-errors.md");
+    let path = doc_path(&root, "section-version-errors");
     let before = fs::read_to_string(&path)?;
 
     let missing = call_edit_elements(
@@ -6764,7 +6923,7 @@ async fn doc_item_add_rejects_stale_version_before_target() -> anyhow::Result<()
     let root = temp_vault("item-version-mcp");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let id = create_doc_via_mcp(&client, "doc", "Item version", "# Notes\n").await?;
-    let path = root.join("docs/item-version.md");
+    let path = doc_path(&root, "item-version");
     let before = fs::read_to_string(&path)?;
 
     let stale = call_edit_elements(
@@ -6808,7 +6967,7 @@ async fn doc_callout_add_rejects_stale_version_before_target() -> anyhow::Result
     let root = temp_vault("callout-version-mcp");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let id = create_doc_via_mcp(&client, "doc", "Callout version", "# Notes\n").await?;
-    let path = root.join("docs/callout-version.md");
+    let path = doc_path(&root, "callout-version");
     let before = fs::read_to_string(&path)?;
 
     let stale = call_edit_elements(
@@ -6852,7 +7011,7 @@ async fn doc_link_add_edit_remove_reject_stale_version_before_target() -> anyhow
     let root = temp_vault("link-version-mcp");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let id = create_doc_via_mcp(&client, "doc", "Link version", "# Notes\n").await?;
-    let path = root.join("docs/link-version.md");
+    let path = doc_path(&root, "link-version");
     let before = fs::read_to_string(&path)?;
 
     // Re-pointed to the unified `edit` tool's element ops: the mandatory
@@ -6926,7 +7085,7 @@ async fn doc_wikilink_add_edit_remove_reject_stale_version_before_target() -> an
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let _target_id = create_doc_via_mcp(&client, "doc", "WikiTarget", "# T\n").await?;
     let id = create_doc_via_mcp(&client, "doc", "Wikilink version", "# Notes\n").await?;
-    let path = root.join("docs/wikilink-version.md");
+    let path = doc_path(&root, "wikilink-version");
     let before = fs::read_to_string(&path)?;
 
     let stale = call_edit_elements(
@@ -7000,7 +7159,7 @@ async fn doc_codeblock_add_edit_remove_reject_stale_version() -> anyhow::Result<
         "# Code\n\n```rust\nlet a = 1;\n```\n",
     )
     .await?;
-    let path = root.join("docs/codeblock-version.md");
+    let path = doc_path(&root, "codeblock-version");
     let before = fs::read_to_string(&path)?;
 
     let stale_add = call_edit_elements(
@@ -7068,7 +7227,7 @@ async fn doc_details_add_edit_remove_reject_stale_version() -> anyhow::Result<()
     let root = temp_vault("details-version-mcp");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let id = create_doc_via_mcp(&client, "doc", "Details version", "# Details\n").await?;
-    let path = root.join("docs/details-version.md");
+    let path = doc_path(&root, "details-version");
     let before = fs::read_to_string(&path)?;
 
     let stale = call_edit_elements(
@@ -7165,7 +7324,7 @@ async fn edit_elements_apply_a_new_mandatory_field_error_with_a_warning() -> any
         .as_str()
         .expect("doc id")
         .to_string();
-    let path = root.join("docs").join("schema-delta-target.md");
+    let path = doc_path(&root, "schema-delta-target");
     let before = fs::read_to_string(&path)?;
     let version = read_version(&client, &id).await?;
 
@@ -7285,7 +7444,7 @@ async fn doc_frontmatter_set_set_json_remove_reject_stale_version() -> anyhow::R
     let root = temp_vault("frontmatter-version-mcp");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
     let id = create_doc_via_mcp(&client, "doc", "FM version", "# Body\n").await?;
-    let path = root.join("docs/fm-version.md");
+    let path = doc_path(&root, "fm-version");
     let before = fs::read_to_string(&path)?;
 
     // Re-pointed to the unified `edit` tool's element ops:
@@ -7610,7 +7769,7 @@ async fn doc_frontmatter_tools_roundtrip() -> anyhow::Result<()> {
     );
 
     // Quoted storage lands in the .md file itself.
-    let file = fs::read_to_string(root.join("docs/fm-tools.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "fm-tools"))?;
     assert!(file.contains("note: \"# hash\""), "quoted storage: {file}");
 
     // Errors: malformed YAML value, non-object JSON, malformed JSON, and
@@ -7767,7 +7926,7 @@ async fn doc_frontmatter_set_reserved_keys_rejected() -> anyhow::Result<()> {
         )
         .await?;
     assert!(!check.is_error.unwrap_or(false), "{}", first_text(&check));
-    let file = fs::read_to_string(root.join("docs/guard.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "guard"))?;
     assert!(
         file.contains(&format!("id: \"{id}\"")),
         "id unchanged: {file}"
@@ -7844,7 +8003,7 @@ async fn doc_table_rows_insert_row_insert_column_roundtrip() -> anyhow::Result<(
         ins_json["elements"][0]["details"][0], r#"inserted row into table in section ["Report"]"#,
         "the porcelain phrase rides the element report"
     );
-    let file = fs::read_to_string(root.join("docs/tables.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "tables"))?;
     assert!(
         file.contains("| 日本語 | 10 |"),
         "CJK cell compact, single spaces (MD060-clean): {file}"
@@ -7994,7 +8153,7 @@ async fn doc_item_and_callout_add_roundtrip() -> anyhow::Result<()> {
         item_json["elements"][0]["details"][0], r#"added list item "three" to section ["Ops"]"#,
         "the porcelain phrase rides the element report"
     );
-    let file = fs::read_to_string(root.join("docs/elements.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "elements"))?;
     assert!(file.contains("- three\n"), "{file}");
     version = read_version(&client, &id).await?;
 
@@ -8012,7 +8171,7 @@ async fn doc_item_and_callout_add_roundtrip() -> anyhow::Result<()> {
         "{}",
         first_text(&numbered)
     );
-    let file = fs::read_to_string(root.join("docs/elements.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "elements"))?;
     assert!(file.contains("1. first\n"), "ordered list starts: {file}");
     version = read_version(&client, &id).await?;
 
@@ -8036,7 +8195,7 @@ async fn doc_item_and_callout_add_roundtrip() -> anyhow::Result<()> {
         callout_json["elements"][0]["details"][0], r#"added WARNING callout to section ["Ops"]"#,
         "the kind is uppercased like the porcelain"
     );
-    let file = fs::read_to_string(root.join("docs/elements.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "elements"))?;
     assert!(
         file.contains("> [!WARNING]\n> mind\n>\n> the gap\n"),
         "{file}"
@@ -8139,12 +8298,12 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_add", "path": ["Notes"], "label": "Peer doc",
-                "uri": "docs/peer.md"}]),
+                "uri": "docs/knowledge/peer.md"}]),
         false,
     )
     .await?;
     assert!(!added.is_error.unwrap_or(false), "{}", first_text(&added));
-    let file = fs::read_to_string(root.join("docs/links.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "links"))?;
     assert!(file.contains("[Peer doc](./peer.md)"), "{file}");
     version = read_version(&client, &id).await?;
 
@@ -8169,7 +8328,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_add", "related": true, "label": "Peer",
-                "uri": "docs/peer.md"}]),
+                "uri": "docs/knowledge/peer.md"}]),
         false,
     )
     .await?;
@@ -8183,7 +8342,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         related_report["details"][0],
         "added link [Peer](./peer.md) to ## Related"
     );
-    let file = fs::read_to_string(root.join("docs/links.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "links"))?;
     assert!(
         file.contains("## Related\n\n- [Peer](./peer.md)\n"),
         "related section: {file}"
@@ -8212,7 +8371,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_add", "path": ["Notes"], "label": "Me",
-                "uri": "docs/links.md"}]),
+                "uri": "docs/knowledge/links.md"}]),
         false,
     )
     .await?;
@@ -8239,7 +8398,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_add", "path": ["Notes"], "related": true,
-                "label": "X", "uri": "docs/peer.md"}]),
+                "label": "X", "uri": "docs/knowledge/peer.md"}]),
         false,
     )
     .await?;
@@ -8279,7 +8438,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_edit", "path": ["Notes"], "index": 1,
-                "uri": "docs/peer.md#intro"}]),
+                "uri": "docs/knowledge/peer.md#intro"}]),
         false,
     )
     .await?;
@@ -8296,7 +8455,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         &id,
         &version,
         json!([{"op": "link_edit", "path": ["Notes"], "index": 1,
-                "uri": "docs/peer.md#intro"}]),
+                "uri": "docs/knowledge/peer.md#intro"}]),
         false,
     )
     .await?;
@@ -8349,7 +8508,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
     assert!(!wl_add.is_error.unwrap_or(false), "{}", first_text(&wl_add));
     let wl_add_report = &wl_add.structured_content.expect("wl add")["elements"][0];
     assert_eq!(wl_add_report["op"], "wikilink_add");
-    let file = fs::read_to_string(root.join("docs/links.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "links"))?;
     assert!(file.contains("[[peer|Peer]]"), "{file}");
 
     let version = read_version(&client, &id).await?;
@@ -8428,7 +8587,7 @@ async fn doc_link_and_wikilink_roundtrip() -> anyhow::Result<()> {
         "{}",
         first_text(&wl_remove)
     );
-    let file = fs::read_to_string(root.join("docs/links.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "links"))?;
     assert!(!file.contains("[[peer"), "{file}");
 
     teardown(server_handle, client).await;
@@ -11010,7 +11169,7 @@ async fn validate_reports_schema_violations() -> anyhow::Result<()> {
     // An `adr` without the mandatory `status` field.
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("bad-adr.md"),
+        doc_path(&vault.root, "bad-adr"),
         "---\ntype: adr\ntitle: Missing Status\n---\n\n# Missing Status\n",
     )?;
 
@@ -11039,13 +11198,13 @@ async fn validate_scopes_paths_and_prunes_clean_files() -> anyhow::Result<()> {
     // "no findings for target X" check.
     let root = temp_vault("validate-scoped");
     let vault = Vault::init(&root, "TEST")?;
-    fs::create_dir_all(vault.docs_dir())?;
+    fs::create_dir_all(vault.docs_dir().join("knowledge"))?;
     fs::write(
-        vault.docs_dir().join("good.md"),
+        vault.docs_dir().join("knowledge/good.md"),
         "---\ntype: doc\ntitle: Good\n---\n\n# Good\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- [[good]]\n",
     )?;
     fs::write(
-        vault.docs_dir().join("linty.md"),
+        vault.docs_dir().join("knowledge/linty.md"),
         "---\ntype: doc\ntitle: Linty\n---\n\n# Linty\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [gone](docs/gone.md)\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -11054,7 +11213,7 @@ async fn validate_scopes_paths_and_prunes_clean_files() -> anyhow::Result<()> {
     // non-clean report.
     let result = client
         .call_tool(CallToolRequestParams::new("validate").with_arguments(args(
-            &json!({"paths": ["docs/linty.md"], "findings_only": true}),
+            &json!({"paths": ["docs/knowledge/linty.md"], "findings_only": true}),
         )))
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
@@ -11069,7 +11228,7 @@ async fn validate_scopes_paths_and_prunes_clean_files() -> anyhow::Result<()> {
     // the cheap "no findings for target X" answer.
     let result = client
         .call_tool(CallToolRequestParams::new("validate").with_arguments(args(
-            &json!({"paths": ["docs/good.md"], "findings_only": true}),
+            &json!({"paths": ["docs/knowledge/good.md"], "findings_only": true}),
         )))
         .await?;
     let report = result.structured_content.expect("structured content");
@@ -11251,7 +11410,7 @@ async fn validate_reports_strict_block_findings() -> anyhow::Result<()> {
     fs::write(&nask_yaml, format!("{existing}lint:\n  blocks: strict\n"))?;
     fs::create_dir_all(vault.docs_dir())?;
     fs::write(
-        vault.docs_dir().join("blocks.md"),
+        doc_path(&vault.root, "blocks"),
         "---\ntype: doc\ntitle: Blocks\n---\n\n# Blocks\n\n```mermaid\ngraph TD\nA --> B -->\n```\n\n```katex\n\\frac{a}{b\n```\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -12403,7 +12562,7 @@ async fn doc_related_and_supersedes_tools_roundtrip() -> anyhow::Result<()> {
         &client,
         &anchor_id,
         &version,
-        json!([{ "op": "related_add", "doc": "docs/peer.md" }]),
+        json!([{ "op": "related_add", "doc": "docs/knowledge/peer.md" }]),
         false,
     )
     .await?;
@@ -13925,7 +14084,7 @@ async fn concurrent_doc_codeblock_edits_both_persist() -> anyhow::Result<()> {
     let _v2 = v2.expect("edit 2");
 
     // Both edits must have landed — no lost update.
-    let file = fs::read_to_string(root.join("docs/concurrency.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "concurrency"))?;
     assert!(
         file.contains("fn edited_one() {}"),
         "edit 1 was lost: {file}"
@@ -16282,8 +16441,14 @@ async fn doc_links_reports_forward_backlinks_orphan_dangling() -> anyhow::Result
     assert_eq!(json["view"], "links");
     assert_eq!(json["id"], alpha);
     assert_eq!(json["title"], "Alpha");
-    assert_eq!(json["forward"], serde_json::json!(["docs/bravo.md"]));
-    assert_eq!(json["backlinks"], serde_json::json!(["docs/delta.md"]));
+    assert_eq!(
+        json["forward"],
+        serde_json::json!(["docs/knowledge/bravo.md"])
+    );
+    assert_eq!(
+        json["backlinks"],
+        serde_json::json!(["docs/knowledge/delta.md"])
+    );
     assert_eq!(json["orphans"], serde_json::json!(false));
     assert_eq!(json["dangling"], serde_json::json!(["ghost-target"]));
 
@@ -16493,7 +16658,7 @@ async fn doc_create_fields_map_sets_frontmatter() -> anyhow::Result<()> {
         "{}",
         first_text(&created)
     );
-    let text = fs::read_to_string(root.join("docs/fielded.md"))?;
+    let text = fs::read_to_string(doc_path(&root, "fielded"))?;
     assert!(text.contains("owner: \"alice\""), "{text}");
     assert!(text.contains("sprint: 12"), "{text}");
 
@@ -16952,7 +17117,7 @@ async fn concurrent_same_doc_writes_serialize_without_scramble() -> anyhow::Resu
             &raced_doc_b,
             json!({
                 "op": "related_add",
-                "doc": "docs/other-doc.md",
+                "doc": "docs/knowledge/other-doc.md",
             }),
         ),
         edit_element_with_retry(
@@ -16977,7 +17142,7 @@ async fn concurrent_same_doc_writes_serialize_without_scramble() -> anyhow::Resu
     // Every artifact must be present — no lost update. (The section
     // block self-canonicalizes, so the inserted heading carries the
     // blank line below it.)
-    let file = fs::read_to_string(root.join("docs/scramble-target.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "scramble-target"))?;
     assert!(
         file.contains("# Section 0\n\ncontent-0\n"),
         "section lost or torn: {file}"
@@ -17292,7 +17457,7 @@ async fn concurrent_same_doc_section_adds_reject_stale_snapshots() -> anyhow::Re
     assert_eq!(stale_errors, 4, "all later callers must be stale");
 
     // Exactly one section must be present — no stale caller may write.
-    let file = fs::read_to_string(root.join("docs/race-target.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "race-target"))?;
     let present = (0..5)
         .filter(|i| file.contains(&format!("# Section {i}\n\ncontent-{i}\n")))
         .count();
@@ -17384,7 +17549,7 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
 
     // All five comments landed, each with a distinct id — a lost update
     // duplicates an id (stale snapshot re-appends from the old body).
-    let file = fs::read_to_string(root.join("docs/comment-race.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "comment-race"))?;
     for (i, body) in [
         "comment zero",
         "comment one",
@@ -17601,7 +17766,7 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
     }
 
     // Every artifact must be present — no lost update.
-    let file = fs::read_to_string(root.join("docs/mixed-race.md"))?;
+    let file = fs::read_to_string(doc_path(&root, "mixed-race"))?;
     assert!(file.contains("fn raced() {}"), "code block lost: {file}");
     assert!(file.contains("raced comment"), "comment lost: {file}");
     assert!(
@@ -18729,7 +18894,7 @@ async fn edit_decodes_string_encoded_operations_and_keeps_sequence_rejections() 
         "{}",
         first_text(&stringy)
     );
-    let text = fs::read_to_string(root.join("docs/ops-tolerance.md"))?;
+    let text = fs::read_to_string(doc_path(&root, "ops-tolerance"))?;
     assert!(
         text.contains("tier: \"gold\""),
         "the proper-array write landed: {text}"
@@ -19976,12 +20141,12 @@ async fn read_neighbors_and_path_views_traverse_the_graph() -> anyhow::Result<()
     let hits = payload["neighbors"].as_array().expect("hits");
     let middle = hits
         .iter()
-        .find(|hit| hit["node"]["path"] == "docs/middle-doc.md")
+        .find(|hit| hit["node"]["path"] == "docs/knowledge/middle-doc.md")
         .expect("middle-doc in the neighborhood");
     assert_eq!(middle["depth"], 1);
     let leaf = hits
         .iter()
-        .find(|hit| hit["node"]["path"] == "docs/leaf-doc.md")
+        .find(|hit| hit["node"]["path"] == "docs/knowledge/leaf-doc.md")
         .expect("leaf-doc at depth 2");
     assert_eq!(leaf["depth"], 2, "two hops");
     // The island never joins.
@@ -20196,7 +20361,7 @@ async fn edit_accepts_current_token_from_a_non_read_surface() -> anyhow::Result<
 
     // The current token applies without any session gate. Locate the
     // probe line from disk so the splice is robust to frontmatter shape.
-    let before = fs::read_to_string(vault.docs_dir().join("non-read-token.md"))?;
+    let before = fs::read_to_string(doc_path(&vault.root, "non-read-token"))?;
     let probe = before
         .lines()
         .position(|line| line == "sum")
@@ -20216,7 +20381,7 @@ async fn edit_accepts_current_token_from_a_non_read_surface() -> anyhow::Result<
         "a current token from a non-read surface must apply: {}",
         first_text(&edited)
     );
-    let on_disk = fs::read_to_string(vault.docs_dir().join("non-read-token.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "non-read-token"))?;
     assert!(on_disk.contains("accepted"), "{on_disk}");
 
     // The pre-edit token is now stale: the CAS rejects it loudly.
@@ -20235,7 +20400,7 @@ async fn edit_accepts_current_token_from_a_non_read_surface() -> anyhow::Result<
         "{}",
         first_text(&stale)
     );
-    let after = fs::read_to_string(vault.docs_dir().join("non-read-token.md"))?;
+    let after = fs::read_to_string(doc_path(&vault.root, "non-read-token"))?;
     assert!(
         !after.contains("stale write"),
         "no write on the stale rejection"
@@ -20286,7 +20451,7 @@ async fn edit_search_replace_op_replaces_unique_anchor() -> anyhow::Result<()> {
     assert_eq!(json["changed"], true);
     assert_eq!(json["reparse_ok"], true);
     assert_eq!(json["new_lint_findings"], 0);
-    let on_disk = fs::read_to_string(vault.docs_dir().join("prose.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "prose"))?;
     assert!(on_disk.contains("replacement line"), "{on_disk}");
     assert!(!on_disk.contains("unique prose line"), "{on_disk}");
 
@@ -20321,7 +20486,7 @@ async fn edit_search_replace_op_replaces_unique_anchor() -> anyhow::Result<()> {
         "{}",
         first_text(&ambiguous)
     );
-    let amb_disk = fs::read_to_string(vault.docs_dir().join("ambiguous.md"))?;
+    let amb_disk = fs::read_to_string(doc_path(&vault.root, "ambiguous"))?;
     assert!(
         !amb_disk.contains("\nx\n") && amb_disk.contains("same text"),
         "no write on ambiguity"
@@ -20373,7 +20538,7 @@ async fn edit_anchor_only_op_applies_without_expect_version() -> anyhow::Result<
     );
     let json = replaced.structured_content.expect("result");
     assert_eq!(json["changed"], true);
-    let on_disk = fs::read_to_string(vault.docs_dir().join("opted.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "opted"))?;
     assert!(on_disk.contains("opted line"), "{on_disk}");
     assert!(!on_disk.contains("opt line"), "{on_disk}");
 
@@ -20425,7 +20590,7 @@ async fn edit_anchor_only_op_still_enforces_a_supplied_expect_version() -> anyho
         "{}",
         first_text(&stale)
     );
-    let on_disk = fs::read_to_string(vault.docs_dir().join("opted-stale.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "opted-stale"))?;
     assert!(
         !on_disk.contains("must not land"),
         "zero bytes on the stale rejection: {on_disk}"
@@ -20475,7 +20640,7 @@ async fn edit_search_replace_default_still_requires_expect_version_on_the_wire()
         message.contains("missing version token"),
         "the typed required class, not a transport error: {message}"
     );
-    let on_disk = fs::read_to_string(vault.docs_dir().join("default-gate.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "default-gate"))?;
     assert!(!on_disk.contains("\nx\n"), "no write: {on_disk}");
 
     teardown(server_handle, client).await;
@@ -20543,7 +20708,7 @@ async fn edit_anchor_only_op_miss_and_ambiguity_reject_on_the_wire() -> anyhow::
         "the named recovery survives: {miss_text}"
     );
 
-    let on_disk = fs::read_to_string(vault.docs_dir().join("rejects.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "rejects"))?;
     assert!(on_disk.contains("same text"), "no write: {on_disk}");
     assert!(!on_disk.contains("\nx\n"), "no write: {on_disk}");
 
@@ -20596,7 +20761,7 @@ async fn edit_dry_run_search_replace_leaves_bytes_unchanged() -> anyhow::Result<
         "{}",
         first_text(&rejected)
     );
-    let on_disk = fs::read_to_string(vault.docs_dir().join("dry-prose.md"))?;
+    let on_disk = fs::read_to_string(doc_path(&vault.root, "dry-prose"))?;
     assert!(
         on_disk.contains("do not write me") && !on_disk.contains("written"),
         "no write on the dry-run rejection: {on_disk}"
@@ -21651,7 +21816,7 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
         let _ = writeln!(body, "line {i:03} payload probe text");
     }
     fs::write(
-        vault.docs_dir().join("payload.md"),
+        doc_path(&vault.root, "payload"),
         format!(
             "---\nid: TEST-pay001\ntype: doc\ntitle: Payload\ncreated: now\nupdated: now\n---\n\n# Payload\n\n## Details\n\n{body}"
         ),
@@ -21671,7 +21836,7 @@ async fn content_policy_gates_large_results_and_the_escape_hatch_restores_them()
         let _ = writeln!(links, "- [[listed-{:02}]] item {i}", i % 30);
     }
     fs::write(
-        vault.docs_dir().join("elements.md"),
+        doc_path(&vault.root, "elements"),
         format!(
             "---\nid: TEST-el0001\ntype: doc\ntitle: Elements\ncreated: now\nupdated: now\n---\n\n# Elements\n\n## Links\n\n{links}"
         ),
@@ -21997,7 +22162,7 @@ async fn dotdot_vault_root_serves_path_addressed_reads() -> anyhow::Result<()> {
         .expect("stem")
         .to_string_lossy()
         .to_string();
-    let relative = format!("docs/{stem}.md");
+    let relative = format!("docs/knowledge/{stem}.md");
 
     for target in [&reported, &relative, &stem, &id] {
         let read = client
@@ -22046,7 +22211,7 @@ async fn dotdot_vault_root_serves_element_writes() -> anyhow::Result<()> {
         .expect("stem")
         .to_string_lossy()
         .to_string();
-    let relative = format!("docs/{stem}.md");
+    let relative = format!("docs/knowledge/{stem}.md");
 
     for (n, target) in [&id, &stem, &relative, &reported].into_iter().enumerate() {
         let version = mcp_doc_version(&client, &id).await;
@@ -22081,7 +22246,7 @@ async fn dotdot_vault_root_serves_delete() -> anyhow::Result<()> {
     let created = client
         .call_tool(
             CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
-                "doc_type": "doc",
+                "doc_type": "changelog",
                 "title": "Dotdot Root Delete",
             }))),
         )

@@ -3185,7 +3185,8 @@ fn lock_keyed(vault: &Vault, key: &str) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Test-only lock observation: whether `key` is held through some other
+/// Lock observation — the seam a test uses to prove a transaction still
+/// holds a key at a chosen moment: whether `key` is held through some other
 /// open file description. The probe opens the lock file exactly as
 /// [`lock_keyed`] does and takes a non-blocking exclusive lock; a free key
 /// is acquired and released immediately, so a probe never leaves a holder
@@ -3194,8 +3195,8 @@ fn lock_keyed(vault: &Vault, key: &str) -> std::io::Result<File> {
 /// The lock-file layout must keep mirroring [`lock_keyed`]: a drift makes
 /// the probe address a different file, and its caller then reports the
 /// expected key as never held — a loud bounded failure, never a false pass.
-#[cfg(test)]
-pub(crate) fn key_is_held(vault: &Vault, key: &str) -> std::io::Result<bool> {
+#[doc(hidden)]
+pub fn key_is_held(vault: &Vault, key: &str) -> std::io::Result<bool> {
     let lock_dir = vault.root.join(".nask").join("locks");
     fs::create_dir_all(&lock_dir)?;
     let digest = version_for(key);

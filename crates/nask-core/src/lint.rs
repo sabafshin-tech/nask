@@ -68,6 +68,7 @@ pub use crate::lint_block::{
     BlockDiagnostic, BlockFinding, BlockParserMode, validate_blocks, validate_blocks_in_mode,
 };
 
+use crate::config::PlacementTable;
 use crate::conformance::{self, ConformanceConfig};
 use crate::doc_sections::{DocSectionsConfig, Section};
 use crate::edit_ops::SpanOwnership;
@@ -1139,7 +1140,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // already in the scan-key form the containment question needs.
     let placement_storage = crate::storage::StorageRoots::for_scan_keys(&docs_root, &issues_root);
     if !placement_storage.is_storage(Path::new(&display)) {
-        placement_findings(vault, path, doc_type, &mut findings);
+        placement_findings(input, path, doc_type, &mut findings);
     }
     let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
     let link_text = masked.as_deref().unwrap_or(text);
@@ -1713,11 +1714,17 @@ pub fn ambiguous_wikilink_findings(
 /// beneath that base is the document's group, so a grouped document is
 /// conformant at any depth. The base comes from the one type→directory
 /// table ([`crate::config::doc_type_dir`]).
-fn placement_findings(vault: &Vault, path: &Path, doc_type: &str, findings: &mut Vec<Finding>) {
+fn placement_findings(
+    input: &LintInput<'_>,
+    path: &Path,
+    doc_type: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let vault = input.vault;
     if path.starts_with(vault.issues_dir()) || !path.starts_with(vault.docs_dir()) {
         return;
     }
-    let Some(base) = crate::config::doc_type_dir(vault, doc_type) else {
+    let Some(base) = input.placement.dir(doc_type) else {
         return;
     };
     if path.starts_with(&base) {
@@ -2012,6 +2019,9 @@ fn doc_section_findings(
 pub struct LintInput<'a> {
     /// The vault being linted (root + issues dir, display paths).
     pub vault: &'a Vault,
+    /// The type→directory table this run resolves placement from: the
+    /// config is read once when the table is built, never per document.
+    pub placement: PlacementTable,
     /// The doc/issue frontmatter schema.
     pub schema: &'a schema::DocSchema,
     /// The doc-conformance configuration (per-rule severities + strict

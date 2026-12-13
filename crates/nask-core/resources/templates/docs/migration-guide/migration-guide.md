@@ -80,5 +80,5 @@ documentation.>
 
 ## Related
 
-<!-- - Related docs: [<related doc>](./<related-doc-slug>.md) — <relationship> -->
+<!-- - Related docs: [<related doc>](../knowledge/<related-doc-slug>.md) — <relationship> -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

@@ -13,6 +13,8 @@ A path inside the docs tree takes the frontmatter route. A path outside both con
 `\-\-skeleton\-only` backfills the doc type\*(Aqs missing required sections as bare headings — never the template\*(Aqs placeholder prose. `\-\-raw` imports as the shape\-free `raw` caliber instead: no required sections, title optional, no backfill (a declared type of another name is preserved verbatim as `original_type`).
 .PP
 The overwrite path — a re\-import that rewrites an existing nask doc\*(Aqs frontmatter — requires a `\-\-expect\-version` token for the doc\*(Aqs current bytes. The fresh\-conversion path — a foreign file with no `type` frontmatter — needs no caller version because the freshly generated artifact IS the version.
+.PP
+An ADR keeps the number it names, in its file name or in its `adr` field, and takes the next free number when it names none. The number is written in the frontmatter and welded into the destination name; a number another document claims, or two disagreeing claims in one source, refuse that path before anything is written while the other paths still import.
 .SH OPTIONS
 .TP
 \fB\-\-dry\-run\fR

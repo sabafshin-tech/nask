@@ -381,7 +381,7 @@ fn doc_writer_ops_keep_history_last_and_lint_clean() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let path = dir.join("docs/writer-order.md");
+    let path = dir.join("docs/knowledge/writer-order.md");
     let file = fs::read_to_string(&path).unwrap();
     assert!(file.contains("## History"), "auto History: {file}");
 
@@ -546,7 +546,7 @@ fn doc_frontmatter_ops_e2e_in_temp_vault() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/frontmatter-e2e.md");
+    let doc_path = docs_file(&dir, "frontmatter-e2e");
     let before = fs::read_to_string(&doc_path).unwrap();
     let body_before = before.split("---").nth(2).unwrap_or_default().to_string();
     let updated_before = frontmatter_updated(&before);
@@ -894,7 +894,7 @@ fn doc_frontmatter_set_reserved_keys_and_bad_ids_rejected() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/guard.md");
+    let doc_path = dir.join("docs/knowledge/guard.md");
     let before = fs::read_to_string(&doc_path).unwrap();
     let id = before
         .split("---")
@@ -1123,7 +1123,7 @@ fn doc_section_ops_roundtrip_in_temp_vault() {
         String::from_utf8_lossy(&add.stderr)
     );
     version = read_doc_version(&dir, "section-ops");
-    let file = fs::read_to_string(dir.join("docs/section-ops.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "section-ops")).unwrap();
     assert!(file.contains("## Gamma"), "level normalization: {file}");
 
     let moved = nask()
@@ -1172,7 +1172,7 @@ fn doc_section_ops_roundtrip_in_temp_vault() {
         "delete: {}",
         String::from_utf8_lossy(&deleted.stderr)
     );
-    let file = fs::read_to_string(dir.join("docs/section-ops.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "section-ops")).unwrap();
     assert!(
         !file.contains("Gamma"),
         "deleted section must be gone: {file}"
@@ -1215,7 +1215,7 @@ fn doc_section_add_rejects_stale_version_before_missing_target() {
         String::from_utf8_lossy(&created.stderr)
     );
 
-    let path = dir.join("docs/section-stale-target.md");
+    let path = docs_file(&dir, "section-stale-target");
     let before = fs::read_to_string(&path).unwrap();
     let add = nask()
         .current_dir(&dir)
@@ -1278,7 +1278,7 @@ fn doc_section_add_after_missing_section_fails_loudly() {
         "create: {}",
         String::from_utf8_lossy(&created.stderr)
     );
-    let before = fs::read_to_string(dir.join("docs/section-add-missing.md")).unwrap();
+    let before = fs::read_to_string(docs_file(&dir, "section-add-missing")).unwrap();
     let version = read_doc_version(&dir, "section-add-missing");
 
     // `--position after` with an unresolvable anchor must fail loudly and
@@ -1314,7 +1314,7 @@ fn doc_section_add_after_missing_section_fails_loudly() {
         stderr.contains("NoSuchSection"),
         "error names the anchor: {stderr}"
     );
-    let after = fs::read_to_string(dir.join("docs/section-add-missing.md")).unwrap();
+    let after = fs::read_to_string(docs_file(&dir, "section-add-missing")).unwrap();
     assert_eq!(before, after, "doc must be untouched on failure");
     fs::remove_dir_all(&dir).ok();
 }
@@ -1329,7 +1329,7 @@ fn doc_table_mutators_require_current_version_and_report_new_version() {
         "Table versioned",
         "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n",
     );
-    let path = dir.join("docs/table-versioned.md");
+    let path = docs_file(&dir, "table-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // `table insert-row` is a relaxed append class — the tokenless
@@ -1469,7 +1469,7 @@ fn doc_item_add_rejects_missing_or_stale_version_before_target() {
     let dir = temp_dir("item-versioned");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Item versioned", "# Notes\n\nfirst item\n");
-    let path = dir.join("docs/item-versioned.md");
+    let path = docs_file(&dir, "item-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // `item add` is a relaxed append class — the missing token is no
@@ -1588,7 +1588,7 @@ fn doc_callout_add_rejects_missing_or_stale_version_before_target() {
     let dir = temp_dir("callout-versioned");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Callout versioned", "# Notes\n\ntext\n");
-    let path = dir.join("docs/callout-versioned.md");
+    let path = docs_file(&dir, "callout-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // `callout add` is a relaxed append class — the tokenless
@@ -1684,7 +1684,7 @@ fn doc_link_add_edit_remove_reject_missing_or_stale_version_before_target() {
     let dir = temp_dir("link-versioned");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Link versioned", "# Notes\n");
-    let path = dir.join("docs/link-versioned.md");
+    let path = docs_file(&dir, "link-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     let missing_add = nask()
@@ -1821,7 +1821,7 @@ fn doc_wikilink_add_edit_remove_reject_missing_or_stale_version_before_target() 
     // A second doc for a valid wikilink target.
     create_doc_with_body(&dir, "doc", "Target", "# Target\n");
     create_doc_with_body(&dir, "doc", "Wikilink versioned", "# Notes\n");
-    let path = dir.join("docs/wikilink-versioned.md");
+    let path = docs_file(&dir, "wikilink-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // `wikilink add` is a relaxed append class — the tokenless
@@ -1953,7 +1953,7 @@ fn doc_codeblock_add_edit_remove_reject_missing_or_stale_version() {
         "Codeblock versioned",
         "# Code\n\n```rust\nlet a = 1;\n```\n",
     );
-    let path = dir.join("docs/codeblock-versioned.md");
+    let path = docs_file(&dir, "codeblock-versioned");
 
     // Append-mode `codeblock add` is a relaxed class — the tokenless
     // call applies through the in-call CAS-RMW (matching its sibling
@@ -2104,7 +2104,7 @@ fn doc_details_add_edit_remove_reject_missing_or_stale_version() {
     let dir = temp_dir("details-versioned");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Details versioned", "# Details\n");
-    let path = dir.join("docs/details-versioned.md");
+    let path = docs_file(&dir, "details-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // Append-mode `details add` is a relaxed class — the tokenless
@@ -2235,7 +2235,7 @@ fn doc_comment_add_rejects_missing_or_stale_version() {
     // literal `# Comments` H1 collides with the injected `## Comments`
     // section — MD080) — the version contract is what rides here.
     create_doc_with_body(&dir, "doc", "Comment versioned", "# Comment versioned\n");
-    let path = dir.join("docs/comment-versioned.md");
+    let path = docs_file(&dir, "comment-versioned");
     let _before = fs::read_to_string(&path).unwrap();
 
     // `comment add` is a relaxed append class — the tokenless
@@ -2313,7 +2313,7 @@ fn doc_comment_add_absorbs_prose_after_the_comments_section() {
     let dir = temp_dir("doc-comments-prose");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Comments prose", "# Comments prose\n");
-    let path = dir.join("docs/comments-prose.md");
+    let path = docs_file(&dir, "comments-prose");
 
     let version = read_doc_version(&dir, "comments-prose");
     let first = nask()
@@ -2425,7 +2425,7 @@ fn doc_frontmatter_set_set_json_remove_reject_missing_or_stale_version() {
     let dir = temp_dir("frontmatter-versioned");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Frontmatter versioned", "# Body\n");
-    let path = dir.join("docs/frontmatter-versioned.md");
+    let path = docs_file(&dir, "frontmatter-versioned");
     let before = fs::read_to_string(&path).unwrap();
 
     let missing_set = nask()
@@ -3929,9 +3929,15 @@ fn doc_related_adds_are_archive_aware_and_lint_clean() {
     let _peer = cli_create_doc(&dir, "plan", "Peer");
 
     // Baseline: the anchor doc lints clean before any tool write.
+    let anchor_path = docs_file(&dir, &anchor);
+    let anchor_path = anchor_path
+        .strip_prefix(&dir)
+        .unwrap_or(&anchor_path)
+        .display()
+        .to_string();
     let baseline = nask()
         .current_dir(&dir)
-        .args(["vault", "lint", &format!("docs/{anchor}.md")])
+        .args(["vault", "lint", &anchor_path])
         .output()
         .unwrap();
     assert!(
@@ -4055,7 +4061,7 @@ fn doc_related_adds_are_archive_aware_and_lint_clean() {
             "--expect-version",
             &cli_doc_version(&dir, &anchor),
             "--doc",
-            "docs/peer.md",
+            "docs/planning/peer.md",
         ])
         .output()
         .unwrap();
@@ -4117,13 +4123,16 @@ fn doc_related_adds_are_archive_aware_and_lint_clean() {
         "{list_out}"
     );
     // The writer persisted the canonical source-relative destination.
-    assert!(list_out.contains("link ./peer.md [Peer]"), "{list_out}");
+    assert!(
+        list_out.contains("link ../planning/peer.md [Peer]"),
+        "{list_out}"
+    );
 
     // Tool-generated writes never produce lint failures: the doc that
     // was clean before the writes is clean after them.
     let lint_after = nask()
         .current_dir(&dir)
-        .args(["vault", "lint", &format!("docs/{anchor}.md")])
+        .args(["vault", "lint", &path])
         .output()
         .unwrap();
     assert!(
@@ -4286,7 +4295,7 @@ fn doc_related_add_padded_targets_round_trip_trimmed_cli() {
             "--expect-version",
             &cli_doc_version(&dir, &anchor),
             "--doc",
-            "  docs/peer-b.md  ",
+            "  docs/knowledge/peer-b.md  ",
             "--label",
             "Peer B",
         ])
@@ -4328,7 +4337,7 @@ fn doc_related_add_padded_targets_round_trip_trimmed_cli() {
             "--expect-version",
             &cli_doc_version(&dir, &anchor),
             "--doc",
-            "docs/peer-b.md",
+            "docs/knowledge/peer-b.md",
         ])
         .output()
         .unwrap();
@@ -4390,7 +4399,7 @@ fn issue_related_add_padded_targets_round_trip_trimmed_cli() {
             "--expect-version",
             &cli_issue_version(&dir, &issue),
             "--doc",
-            "  docs/peer-c.md  ",
+            "  docs/knowledge/peer-c.md  ",
             "--label",
             "Peer C",
         ])
@@ -4647,14 +4656,14 @@ fn doc_supersedes_writes_both_sides_and_rejects_cycles() {
     );
     let add_out = String::from_utf8_lossy(&add.stdout);
     assert!(add_out.contains("supersedes edge"), "{add_out}");
-    let a_text = fs::read_to_string(dir.join("docs").join(format!("{a}.md"))).unwrap();
+    let a_text = fs::read_to_string(docs_file(&dir, &a)).unwrap();
     assert!(
         a_text.contains("supersedes:"),
         "source must carry supersedes: {a_text}"
     );
 
     // The inverse lands on the target's frontmatter (ID-based).
-    let b_text = fs::read_to_string(dir.join("docs").join(format!("{b}.md"))).unwrap();
+    let b_text = fs::read_to_string(docs_file(&dir, &b)).unwrap();
     assert!(
         b_text.contains("superseded_by:"),
         "target must carry superseded_by: {b_text}"
@@ -4721,8 +4730,8 @@ fn doc_supersedes_writes_both_sides_and_rejects_cycles() {
         "{}",
         String::from_utf8_lossy(&remove.stderr)
     );
-    let a_text = fs::read_to_string(dir.join("docs").join(format!("{a}.md"))).unwrap();
-    let b_text = fs::read_to_string(dir.join("docs").join(format!("{b}.md"))).unwrap();
+    let a_text = fs::read_to_string(docs_file(&dir, &a)).unwrap();
+    let b_text = fs::read_to_string(docs_file(&dir, &b)).unwrap();
     assert!(
         !a_text.contains("supersedes:\n- "),
         "edge must be gone: {a_text}"
@@ -7835,7 +7844,7 @@ fn doctor_flags_readonly_mutation_target() {
     let dir = temp_dir("doctor-readonly-target");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Readonly doc", "# Readonly doc\n\nbody\n");
-    let target = dir.join("docs/readonly-doc.md");
+    let target = docs_file(&dir, "readonly-doc");
     fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
     if !std::fs::metadata(&target).unwrap().permissions().readonly() {
         // Container root ignores mode bits — nothing to assert.
@@ -7999,7 +8008,7 @@ fn doc_create_custom_type_end_to_end() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let path = dir.join("docs/server-down.md");
+    let path = docs_file(&dir, "server-down");
     assert!(path.is_file(), "doc must exist at {path:?}");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("severity: \"high\""), "{text}");
@@ -8173,7 +8182,7 @@ fn validate_reports_missing_mandatory_field() {
     // An adr without the mandatory `status` field.
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
-        dir.join("docs/broken.md"),
+        docs_file(&dir, "broken"),
         "---\ntype: adr\ntitle: Broken\n---\nbody\n",
     )
     .unwrap();
@@ -8219,7 +8228,7 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
     // `--schema-only` restores the schema-only gate.
     let out = nask()
         .current_dir(&dir)
-        .args(["vault", "validate", "docs/linty.md", "--json"])
+        .args(["vault", "validate", "docs/knowledge/linty.md", "--json"])
         .output()
         .unwrap();
     assert_eq!(
@@ -8250,7 +8259,7 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
         .args([
             "vault",
             "validate",
-            "docs/linty.md",
+            "docs/knowledge/linty.md",
             "--json",
             "--schema-only",
         ])
@@ -8269,7 +8278,7 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
         .args([
             "vault",
             "validate",
-            "docs/good.md",
+            "docs/knowledge/good.md",
             "--json",
             "--findings-only",
         ])
@@ -8282,7 +8291,7 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
 
     // A schema violation still exits 1 and rides the violations channel.
     fs::write(
-        dir.join("docs/bad-adr.md"),
+        docs_file(&dir, "bad-adr"),
         "---\ntype: adr\ntitle: Broken\n---\nbody\n",
     )
     .unwrap();
@@ -8572,7 +8581,7 @@ fn lint_accepts_a_single_file_path() {
     );
     let good = nask()
         .current_dir(&dir)
-        .args(["vault", "lint", "docs/lone.md"])
+        .args(["vault", "lint", "docs/knowledge/lone.md"])
         .output()
         .unwrap();
     assert!(
@@ -8858,7 +8867,7 @@ fn doc_edit_surfaces_findings_after_save_without_blocking() {
     let dir = temp_dir("lint-edit");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Editable", "# Editable\n");
-    let doc_path = dir.join("docs/editable.md");
+    let doc_path = docs_file(&dir, "editable");
     // The editor appends a broken plantuml block and a heading skip.
     let script = editor_script(
         &dir,
@@ -9033,7 +9042,7 @@ fn doc_toc_prints_the_rendered_block() {
     assert!(text.contains("- [Summary](#summary)"), "{text}");
     assert!(text.contains("- [Context](#context)"), "{text}");
     // Read-only: the doc on disk is untouched.
-    let file = fs::read_to_string(dir.join("docs/toccy.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "toccy")).unwrap();
     assert!(!file.contains("Table of Contents"), "{file}");
     fs::remove_dir_all(&dir).ok();
 }
@@ -9079,7 +9088,7 @@ fn doc_line_insert_replace_remove_roundtrip() {
         "Lined",
         "# Lined\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nfirst\n\nsecond\n\n## Related\n\nrel\n",
     );
-    let doc_path = dir.join("docs/lined.md");
+    let doc_path = docs_file(&dir, "lined");
     let version = read_doc_version(&dir, "lined");
 
     // insert after the anchor line (content is positional; `-` reads
@@ -9209,7 +9218,7 @@ fn doc_line_requires_version_token() {
         "required version guidance: {err}"
     );
 
-    let file = fs::read_to_string(dir.join("docs/lined.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "lined")).unwrap();
     assert!(file.contains("sum"), "parse failure must not write: {file}");
     fs::remove_dir_all(&dir).ok();
 }
@@ -9229,7 +9238,7 @@ fn doc_line_insert_anchored_tokenless_applies_but_numbered_rejects() {
         "Lined",
         "# Lined\n\n## Summary\n\nsum\n\n## Context\n\nctx\n",
     );
-    let doc_path = dir.join("docs/lined.md");
+    let doc_path = docs_file(&dir, "lined");
 
     // The tokenless anchored insert must pass: the class-aware seam
     // applies it instead of the mandatory eager gate rejecting it.
@@ -9349,7 +9358,7 @@ fn doc_line_ambiguous_anchor_errors_loudly() {
     assert!(err.contains("disambiguate"), "{err}");
     assert!(err.contains("--line N"), "{err}");
     // Nothing changed.
-    let file = fs::read_to_string(dir.join("docs/lined.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "lined")).unwrap();
     assert!(file.contains("note one"), "{file}");
     fs::remove_dir_all(&dir).ok();
 }
@@ -9471,7 +9480,7 @@ fn doc_line_missing_anchor_suggests_closest_lines() {
     assert!(err.contains("(similarity"), "scored candidates: {err}");
     assert!(err.contains("pass --line N"), "next action: {err}");
     // The suggested line is the real target.
-    let file = fs::read_to_string(dir.join("docs/lined.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "lined")).unwrap();
     let bravo = file.lines().position(|l| l == "bravo line").unwrap() + 1;
     assert!(
         err.contains(&format!("line {bravo}")),
@@ -9521,7 +9530,7 @@ fn doc_line_missing_anchor_json_emits_structured_suggestion() {
             .contains("brvo line"),
         "{value}"
     );
-    let file = fs::read_to_string(dir.join("docs/lined.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "lined")).unwrap();
     let bravo = file.lines().position(|l| l == "bravo line").unwrap() + 1;
     assert_eq!(value["candidates"][0]["line"], bravo);
     assert_eq!(value["candidates"][0]["content"], "bravo line");
@@ -9580,7 +9589,7 @@ fn doc_line_tolerant_replace_surfaces_match_class_and_verify_hint() {
     // re-lint of the result is genuinely non-empty.
     std::fs::create_dir_all(dir.join("docs")).unwrap();
     std::fs::write(
-        dir.join("docs/drift.md"),
+        docs_file(&dir, "drift"),
         "# Drift\n\nintro  line   with   spacing\n\nkeep  spaced   line\n",
     )
     .unwrap();
@@ -9624,7 +9633,7 @@ fn doc_line_tolerant_replace_surfaces_match_class_and_verify_hint() {
         value["verify"].is_array() && !value["verify"].as_array().unwrap().is_empty(),
         "HEJ-Robust verify findings returned: {value}"
     );
-    let file = fs::read_to_string(dir.join("docs/drift.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "drift")).unwrap();
     assert!(file.contains("intro fixed"), "{file}");
     fs::remove_dir_all(&dir).ok();
 }
@@ -9679,7 +9688,7 @@ fn doc_line_stale_version_precedes_missing_anchor_error() {
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Lined", "# Lined\n\n## Summary\n\nsum\n");
     let old_version = read_doc_version(&dir, "lined");
-    let path = dir.join("docs/lined.md");
+    let path = docs_file(&dir, "lined");
     let current_text = fs::read_to_string(&path)
         .unwrap()
         .replace("sum", "changed externally");
@@ -10768,7 +10777,7 @@ fn doc_details_add_list_edit_remove_roundtrip() {
     let dir = temp_dir("details-roundtrip");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Detailed", "# Detailed\n");
-    let doc_path = dir.join("docs/detailed.md");
+    let doc_path = docs_file(&dir, "detailed");
 
     // add appends a canonical details block.
     let mut version = read_doc_version(&dir, "detailed");
@@ -11655,7 +11664,7 @@ fn init_create_list_show_delete_round_trip() {
         String::from_utf8_lossy(&create.stderr)
     );
     assert!(
-        dir.join("docs/hello-world.md").is_file(),
+        docs_file(&dir, "hello-world").is_file(),
         "expected docs/hello-world.md"
     );
 
@@ -11700,7 +11709,7 @@ fn init_create_list_show_delete_round_trip() {
         "delete: {}",
         String::from_utf8_lossy(&delete.stderr)
     );
-    assert!(!dir.join("docs/hello-world.md").exists());
+    assert!(!docs_file(&dir, "hello-world").exists());
     let trashed = dir.join("docs/.trash/hello-world.md");
     assert!(trashed.is_file(), "expected {trashed:?}");
 
@@ -11765,7 +11774,10 @@ fn search_stdout_has_no_log_noise() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("docs/mcp-test.md"), "no results in: {text}");
+    assert!(
+        text.contains("docs/knowledge/mcp-test.md"),
+        "no results in: {text}"
+    );
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         assert!(
             !is_tracing_log_line(line),
@@ -11842,7 +11854,7 @@ fn plain_unimported_doc_numbered_read_is_unmanaged() {
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
-        dir.join("docs").join("plain2.md"),
+        docs_file(&dir, "plain2"),
         "# Plain\n\nBody paragraph here.\n\n## History\n\n- 2026-08-01T10:00:00Z created\n",
     )
     .unwrap();
@@ -11882,15 +11894,11 @@ fn doc_list_survives_malformed_doc_and_lists_unimported() {
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Good Doc", "hello body");
     fs::write(
-        dir.join("docs/malformed.md"),
+        docs_file(&dir, "malformed"),
         "---\ntitle: [unclosed\n---\nbody\n",
     )
     .unwrap();
-    fs::write(
-        dir.join("docs/legacy.md"),
-        "# Legacy heading\n\nOld body.\n",
-    )
-    .unwrap();
+    fs::write(docs_file(&dir, "legacy"), "# Legacy heading\n\nOld body.\n").unwrap();
 
     // One malformed doc must not take the listing down (user
     // reproduction: bare parse error, EXIT=1, no file path).
@@ -12157,7 +12165,7 @@ fn doctor_does_not_flag_external_edits_anymore() {
         .output()
         .unwrap();
     assert!(create.status.success());
-    let path = dir.join("docs").join("drift-me.md");
+    let path = docs_file(&dir, "drift-me");
 
     // Hand-edit the frontmatter title. Git-native integrity means nask
     // stores no content_hash, so doctor reports nothing — the file still
@@ -12218,7 +12226,7 @@ fn validate_passes_after_external_edit() {
         .output()
         .unwrap();
     assert!(create.status.success());
-    let path = dir.join("docs").join("drift-me.md");
+    let path = docs_file(&dir, "drift-me");
 
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, text.replace("title: Drift me", "title: Drifted")).unwrap();
@@ -12563,6 +12571,40 @@ fn init_ok(dir: &std::path::Path) {
         "init: {}",
         String::from_utf8_lossy(&init.stderr)
     );
+}
+
+/// The on-disk path of `docs/<name>.md`, wherever placement put it: a
+/// created doc lands in its type's family directory, while a directly
+/// written fixture stays at the docs root. A name that exists nowhere is
+/// returned as its docs-root path, so a write-before-create target and a
+/// not-exists assertion both keep their meaning.
+fn docs_file(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    fn walk(dir: &std::path::Path, target: &str, found: &mut Option<std::path::PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+                {
+                    continue;
+                }
+                walk(&path, target, found);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some(target)
+                && found.is_none()
+            {
+                *found = Some(path);
+            }
+        }
+    }
+    let target = format!("{name}.md");
+    let mut found = None;
+    walk(&dir.join("docs"), &target, &mut found);
+    found.unwrap_or_else(|| dir.join("docs").join(target))
 }
 
 /// A byte-exact snapshot of a vault tree: every entry's vault-relative
@@ -13282,10 +13324,10 @@ fn doc_show_accepts_docs_prefixed_path() {
     // A `./` path is vault-root-relative: the docs tree is named by its
     // `docs/` path or its bare stem, never by a docs-relative dot form.
     for form in [
-        "docs/hello-world.md",
-        "./docs/hello-world.md",
+        "docs/knowledge/hello-world.md",
+        "./docs/knowledge/hello-world.md",
         "hello-world",
-        "docs/hello-world",
+        "docs/knowledge/hello-world",
     ] {
         let out = nask()
             .current_dir(&dir)
@@ -13340,7 +13382,7 @@ fn read_and_doc_show_agree_when_a_stem_spells_another_docs_id() {
     init_ok(&dir);
     let (id_owner, id) = create_doc_for_resolution(&dir, "Id Alpha");
     let (stem_owner, _) = create_doc_for_resolution(&dir, "Stem Alpha");
-    let renamed = dir.join("docs").join(format!("{id}.md"));
+    let renamed = docs_file(&dir, &id);
     fs::rename(&stem_owner, &renamed).unwrap();
 
     let read = nask()
@@ -13520,7 +13562,7 @@ fn doc_delete_accepts_docs_prefixed_path() {
         .args([
             "doc",
             "delete",
-            "docs/hello-world.md",
+            "docs/knowledge/hello-world.md",
             "--expect-version",
             &version,
         ])
@@ -13531,7 +13573,7 @@ fn doc_delete_accepts_docs_prefixed_path() {
         "doc delete: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(!dir.join("docs/hello-world.md").exists());
+    assert!(!docs_file(&dir, "hello-world").exists());
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -13545,7 +13587,7 @@ fn unified_delete_and_restore_round_trip_doc_and_issue() {
 
     // doc: delete → trash → restore (bytes identical).
     create_doc_with_body(&dir, "doc", "Restore Doc", "body text");
-    let doc_before = fs::read_to_string(dir.join("docs/restore-doc.md")).unwrap();
+    let doc_before = fs::read_to_string(docs_file(&dir, "restore-doc")).unwrap();
     let version = read_doc_version(&dir, "restore-doc");
     let del = nask()
         .current_dir(&dir)
@@ -13561,7 +13603,7 @@ fn unified_delete_and_restore_round_trip_doc_and_issue() {
         dir.join("docs/.trash/restore-doc.md").exists(),
         "doc lands in docs/.trash"
     );
-    assert!(!dir.join("docs/restore-doc.md").exists());
+    assert!(!docs_file(&dir, "restore-doc").exists());
     let res = nask()
         .current_dir(&dir)
         .args(["restore", "restore-doc"])
@@ -13572,8 +13614,8 @@ fn unified_delete_and_restore_round_trip_doc_and_issue() {
         "restore doc: {}",
         String::from_utf8_lossy(&res.stderr)
     );
-    assert!(dir.join("docs/restore-doc.md").exists());
-    let doc_after = fs::read_to_string(dir.join("docs/restore-doc.md")).unwrap();
+    assert!(docs_file(&dir, "restore-doc").exists());
+    let doc_after = fs::read_to_string(docs_file(&dir, "restore-doc")).unwrap();
     assert_eq!(doc_after, doc_before, "doc round-trip is byte-identical");
 
     // issue: delete → trash.jsonl → restore (content + frontmatter).
@@ -13707,7 +13749,7 @@ fn doc_delete_requires_current_version_token() {
         "error must name the version token: {err}"
     );
     assert!(
-        dir.join("docs/doomed-doc.md").exists(),
+        docs_file(&dir, "doomed-doc").exists(),
         "nothing is deleted without a token"
     );
 
@@ -13725,7 +13767,7 @@ fn doc_delete_requires_current_version_token() {
         .unwrap();
     assert!(!stale.status.success(), "a stale token must be rejected");
     assert!(
-        dir.join("docs/doomed-doc.md").exists(),
+        docs_file(&dir, "doomed-doc").exists(),
         "nothing is deleted with a stale token"
     );
 
@@ -13736,7 +13778,7 @@ fn doc_delete_requires_current_version_token() {
         .output()
         .unwrap();
     assert!(!empty.status.success(), "an empty token must be rejected");
-    assert!(dir.join("docs/doomed-doc.md").exists());
+    assert!(docs_file(&dir, "doomed-doc").exists());
 
     // The current token deletes.
     let version = read_doc_version(&dir, "doomed-doc");
@@ -13750,7 +13792,7 @@ fn doc_delete_requires_current_version_token() {
         "the current token deletes: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
-    assert!(!dir.join("docs/doomed-doc.md").exists());
+    assert!(!docs_file(&dir, "doomed-doc").exists());
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -13899,7 +13941,7 @@ fn doctor_fix_reports_backfill_failure_when_template_lacks_section() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/findings-report.md");
+    let doc_path = docs_file(&dir, "findings-report");
     let before = fs::read_to_string(&doc_path).unwrap();
     assert!(!before.contains("Recommendations"), "{before}");
 
@@ -14213,7 +14255,7 @@ fn doctor_fix_skeleton_only_strips_template_prose_and_keeps_headings() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/guide.md");
+    let doc_path = docs_file(&dir, "guide");
     let text = fs::read_to_string(&doc_path).unwrap();
     assert!(
         text.contains("<2-4 sentences"),
@@ -14251,7 +14293,7 @@ fn doctor_fix_skeleton_only_strips_template_prose_and_keeps_headings() {
     );
     assert!(
         report.contains("conformance: skeleton-only:")
-            && report.contains("docs/guide.md")
+            && report.contains("docs/knowledge/guide.md")
             && report.contains("Summary"),
         "per-file evidence line: {report}"
     );
@@ -14493,7 +14535,7 @@ fn init_prefix_is_used_for_doc_and_issue_ids() {
         "doc create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/prefixed-doc.md");
+    let doc_path = docs_file(&dir, "prefixed-doc");
     let text = fs::read_to_string(&doc_path).unwrap();
     assert!(
         text.contains("id: \"FOO-"),
@@ -14553,7 +14595,7 @@ fn custom_type_with_mandatory_fields_creates_via_template() {
         String::from_utf8_lossy(&create.stderr)
     );
 
-    let doc = fs::read_to_string(dir.join("docs/v1-0-0.md")).unwrap();
+    let doc = fs::read_to_string(docs_file(&dir, "v1-0-0")).unwrap();
     assert!(
         doc.contains("version: \"0.0.0\""),
         "template frontmatter must land in doc frontmatter: {doc}"
@@ -15264,7 +15306,7 @@ fn doc_edit_updates_auto_fields_and_revalidates() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/edit-doc.md");
+    let doc_path = docs_file(&dir, "edit-doc");
 
     let script = editor_script(
         &dir,
@@ -15321,7 +15363,7 @@ fn doc_edit_rejects_changes_that_break_parse_or_schema() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = dir.join("docs/fragile.md");
+    let doc_path = docs_file(&dir, "fragile");
     // The editor clobbers the file with text that violates the schema
     // (no frontmatter → no title).
     let script = editor_script(
@@ -16848,7 +16890,7 @@ fn init_writes_the_builtin_default_types_and_schema_marks_type_mandatory() {
     );
     // Write a broken adr without status and validate it's caught.
     fs::write(
-        dir.join("docs/broken-adr.md"),
+        docs_file(&dir, "broken-adr"),
         "---\ntype: adr\ntitle: Broken\n---\n\nbody\n",
     )
     .unwrap();
@@ -18100,7 +18142,7 @@ fn doc_codeblock_add_with_section_targets_the_section() {
         out.contains("into section [\"Alpha\"]"),
         "the porcelain line names the section: {out}"
     );
-    let file = fs::read_to_string(dir.join("docs/section-blocks.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "section-blocks")).unwrap();
     assert!(
         file.contains("## Alpha\n\nalpha text\n\n```rust\nfn main() {}\n```\n\n## Beta"),
         "the block lands at the end of Alpha:\n{file}"
@@ -18121,7 +18163,7 @@ fn doc_codeblock_list_add_edit_remove_roundtrip() {
     // are document-relative (frontmatter included): the rust block spans
     // 5 lines (fence, 3 content lines, closing fence), the mermaid block
     // 4 lines, two lines after the rust block (blank + fence).
-    let file = fs::read_to_string(dir.join("docs/codeblocks.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "codeblocks")).unwrap();
     let rust_line = 1 + file[..file.find("```rust").expect("rust fence")]
         .matches('\n')
         .count();
@@ -18181,7 +18223,7 @@ fn doc_codeblock_list_add_edit_remove_roundtrip() {
         "add: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/codeblocks.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "codeblocks")).unwrap();
     assert!(text.contains("```python\nprint(1)\n```"), "{text}");
 
     // The doc still validates after the write (schema channel —
@@ -18221,7 +18263,7 @@ fn doc_codeblock_list_add_edit_remove_roundtrip() {
         "edit: {}",
         String::from_utf8_lossy(&edited.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/codeblocks.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "codeblocks")).unwrap();
     assert!(
         text.contains("```text\nfn main() {\n    println!(\"hi\");\n}\n```"),
         "lang-only edit keeps content byte-identical: {text}"
@@ -18249,7 +18291,7 @@ fn doc_codeblock_list_add_edit_remove_roundtrip() {
         "remove: {}",
         String::from_utf8_lossy(&removed.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/codeblocks.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "codeblocks")).unwrap();
     assert!(!text.contains("mermaid"), "{text}");
     assert!(text.contains("```text"), "{text}");
     assert!(text.contains("```python"), "{text}");
@@ -18389,7 +18431,7 @@ fn doc_comment_add_list_round_trip_with_reply() {
     // The stored section is the canonical anchored-markdown shape: the
     // element headings, the attribution line carrying the author from the
     // chain, and the reply as a level-4 element.
-    let file = fs::read_to_string(dir.join("docs/commented.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "commented")).unwrap();
     assert!(file.contains("## Comments"), "{file}");
     assert!(file.contains("### comment-c1"), "{file}");
     assert!(
@@ -18493,7 +18535,7 @@ fn doc_comment_add_resolves_author_through_the_chain() {
         "add: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let file = fs::read_to_string(dir.join("docs/authored.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "authored")).unwrap();
     assert!(file.contains("env-actor,"), "author from the chain: {file}");
 
     // Unset NASK_ACTOR → the vault `author:` config. The subprocess is
@@ -18555,7 +18597,7 @@ fn doc_comment_add_resolves_author_through_the_chain() {
         "config author: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let file = fs::read_to_string(dir.join("docs/authored.md")).unwrap();
+    let file = fs::read_to_string(docs_file(&dir, "authored")).unwrap();
     assert!(
         file.contains("Config Author,"),
         "author from the chain: {file}"
@@ -19035,7 +19077,7 @@ fn doc_edit_editor_with_args_splits_and_runs() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        fs::read_to_string(dir.join("docs/args.md"))
+        fs::read_to_string(docs_file(&dir, "args"))
             .unwrap()
             .contains("args-split"),
         "the editor's change must persist"
@@ -19080,7 +19122,7 @@ fn doc_edit_code_shim_auto_waits_and_detects_delayed_change() {
         "the delayed edit must be detected (--wait was appended): {stdout}"
     );
     assert!(
-        fs::read_to_string(dir.join("docs/wait.md"))
+        fs::read_to_string(docs_file(&dir, "wait"))
             .unwrap()
             .contains("user edit"),
         "the delayed edit must persist"
@@ -19099,7 +19141,7 @@ fn doctor_reports_foreign_docs_and_import_converts_them() {
     // A foreign doc without frontmatter under docs/.
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
-        dir.join("docs/legacy.md"),
+        docs_file(&dir, "legacy"),
         "# Legacy\n\nPlain content, no frontmatter.\n",
     )
     .unwrap();
@@ -19131,7 +19173,7 @@ fn doctor_reports_foreign_docs_and_import_converts_them() {
         "import must succeed: {}",
         String::from_utf8_lossy(&import.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/legacy.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "legacy")).unwrap();
     assert!(text.contains("updated:"), "import must add the auto fields");
     assert!(!text.contains("content_hash"), "{text}");
     assert!(text.contains("Plain content"), "body preserved");
@@ -19154,7 +19196,7 @@ fn doctor_reports_foreign_docs_and_import_converts_them() {
         err2.contains("required section `Summary` is empty"),
         "backfilled headings are empty-section warnings: {err2}"
     );
-    let text = fs::read_to_string(dir.join("docs/legacy.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "legacy")).unwrap();
     assert!(text.contains("## Summary"), "headings backfilled: {text}");
     assert!(
         !text.contains("<2-4 sentences"),
@@ -19180,7 +19222,7 @@ fn doctor_advises_repair_for_schema_drift_and_import_for_foreign_docs() {
     // frontmatter edit fixes it. The stale content_hash/word_count keys
     // do not affect the decision.
     fs::write(
-        dir.join("docs/drifted.md"),
+        docs_file(&dir, "drifted"),
         "---\ntype: adr\ntitle: Drifted\nid: NASK-drft01\n\
          created: 2026-08-08T00:00:00Z\nupdated: 2026-08-08T00:00:00Z\n\
          content_hash: sha256:0b45133d6f89528b77a33d8e07008c24c3af6cb7904e4b0205f59230b8b975ca\n\
@@ -19188,11 +19230,7 @@ fn doctor_advises_repair_for_schema_drift_and_import_for_foreign_docs() {
     )
     .unwrap();
     // Foreign: no frontmatter — `nask doc import` converts it.
-    fs::write(
-        dir.join("docs/foreign.md"),
-        "# Foreign\n\nNo frontmatter.\n",
-    )
-    .unwrap();
+    fs::write(docs_file(&dir, "foreign"), "# Foreign\n\nNo frontmatter.\n").unwrap();
 
     let out = nask()
         .current_dir(&dir)
@@ -19229,8 +19267,8 @@ fn doc_import_dry_run_reports_without_writing() {
     let dir = temp_dir("import-dry-run");
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
-    fs::write(dir.join("docs/legacy.md"), "# Legacy\n\nBody.\n").unwrap();
-    let before = fs::read(dir.join("docs/legacy.md")).unwrap();
+    fs::write(docs_file(&dir, "legacy"), "# Legacy\n\nBody.\n").unwrap();
+    let before = fs::read(docs_file(&dir, "legacy")).unwrap();
 
     let out = nask()
         .current_dir(&dir)
@@ -19248,9 +19286,213 @@ fn doc_import_dry_run_reports_without_writing() {
         "dry-run reports the pending import: {stdout}"
     );
     assert_eq!(
-        fs::read(dir.join("docs/legacy.md")).unwrap(),
+        fs::read(docs_file(&dir, "legacy")).unwrap(),
         before,
         "dry-run must not modify the file"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_register_type_placement_declaration_fails_config_check_and_the_create() {
+    let dir = temp_dir("register-placement-cli");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut text = fs::read_to_string(&config_path).unwrap();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("doc_types:\n  contributing-guide:\n    dir: community\n");
+    fs::write(&config_path, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "the checker refuses the declaration: {}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let reported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+        reported.contains("doc_types.contributing-guide.dir"),
+        "the finding names the key: {reported}"
+    );
+
+    let created = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "contributing-guide",
+            "--title",
+            "CONTRIBUTING",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !created.status.success(),
+        "the create refuses the declaration"
+    );
+    assert!(
+        String::from_utf8_lossy(&created.stderr).contains("must not be declared"),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert!(
+        !dir.join("docs/community").exists(),
+        "the retired directory is never built"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_import_reports_the_placement_move_in_the_dry_run_and_on_both_runs() {
+    let dir = temp_dir("import-move-prose");
+    init_ok(&dir);
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(docs_file(&dir, "foreign-note"), "# Foreign Note\n\nBody.\n").unwrap();
+    // A conformant doc outside its type's base: an AlreadyNote that is
+    // still placed.
+    fs::write(
+        dir.join("docs/standing-brief.md"),
+        "---\nid: \"NASK-brf02\"\ntype: \"decision-brief\"\ntitle: \"Standing Brief\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n\
+         # Standing Brief\n\nBody.\n",
+    )
+    .unwrap();
+
+    // The dry run reports the planned final location, never the vacated
+    // one alone.
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "import",
+            "foreign-note.md",
+            "standing-brief.md",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "dry-run: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains("dry-run: would import") && stdout.contains("→"),
+        "the dry run reports the planned move: {stdout}"
+    );
+    assert!(
+        stdout.contains("foreign-note.md") && stdout.contains("knowledge"),
+        "the planned destination is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("dry-run: would move") && stdout.contains("standing-brief.md"),
+        "the already-conformant doc reports its planned move: {stdout}"
+    );
+    assert!(
+        docs_file(&dir, "foreign-note").is_file(),
+        "the dry run writes nothing"
+    );
+
+    // The real run reports the same move and the file lives at the final
+    // path afterwards.
+    let real = nask()
+        .current_dir(&dir)
+        .args(["doc", "import", "foreign-note.md", "standing-brief.md"])
+        .output()
+        .unwrap();
+    assert!(
+        real.status.success(),
+        "import: {}",
+        String::from_utf8_lossy(&real.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&real.stdout);
+    assert!(
+        stdout.contains("imported") && stdout.contains("→"),
+        "the run reports the move it took: {stdout}"
+    );
+    assert!(
+        stdout.contains("already a doc:") && stdout.contains("→"),
+        "the placed AlreadyNote reports its move: {stdout}"
+    );
+    assert!(
+        dir.join("docs/knowledge/foreign-note.md").is_file(),
+        "the converted doc landed under its family: {stdout}"
+    );
+    assert!(
+        !dir.join("docs/foreign-note.md").exists(),
+        "the source path is vacated"
+    );
+    assert!(
+        dir.join("docs/knowledge/standing-brief.md").is_file(),
+        "the already-conformant doc was placed too: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_refused_adr_import_leaves_the_other_paths_of_the_call_converting() {
+    let dir = temp_dir("adr-import-independent");
+    init_ok(&dir);
+    // A number the vault already holds, and a plain foreign doc beside it.
+    fs::create_dir_all(dir.join("docs/adr")).unwrap();
+    fs::write(
+        dir.join("docs/adr/ADR-0007-other.md"),
+        "---\ntype: adr\ntitle: Other\nstatus: proposed\nadr: \"ADR-0007\"\n---\n\n# Other\n",
+    )
+    .unwrap();
+    // Conformant, so the call needs no version token: the collision is the
+    // only reason this path fails.
+    fs::write(
+        dir.join("docs/ADR-0007-mine.md"),
+        "---\nid: \"NASK-adr07\"\ntype: \"adr\"\ntitle: \"Mine\"\nstatus: \"proposed\"\n\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n---\n\n# Mine\n",
+    )
+    .unwrap();
+    fs::write(docs_file(&dir, "plain"), "# Plain\n\nBody.\n").unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "import", "ADR-0007-mine.md", "plain.md"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "the refused path fails the call: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ADR-0007") && stderr.contains("already holds"),
+        "the refusal names the claim: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("imported") && stdout.contains("plain"),
+        "the sibling still converts: {stdout}"
+    );
+    assert!(
+        dir.join("docs/knowledge/plain.md").is_file(),
+        "the sibling landed under its base"
+    );
+    assert!(
+        !dir.join("docs/adr/ADR-0007-mine.md").exists(),
+        "the refused path wrote nothing"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -19263,7 +19505,7 @@ fn doc_import_already_doc_is_noop_and_bad_files_error() {
 
     let out = nask()
         .current_dir(&dir)
-        .args(["doc", "import", "existing.md"])
+        .args(["doc", "import", "knowledge/existing.md"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -19315,7 +19557,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
-        dir.join("docs/typed.md"),
+        docs_file(&dir, "typed"),
         "---\ntype: doc\ntitle: Typed\n---\n\n# Typed\n\nContent.\n",
     )
     .unwrap();
@@ -19348,7 +19590,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
         "per-file detail present: {out}"
     );
     assert!(out.contains("imported 1 file(s)"), "summary line: {out}");
-    let text = fs::read_to_string(dir.join("docs/typed.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "typed")).unwrap();
     assert!(
         !text.contains("## Summary"),
         "no backfill by default: {text}"
@@ -19363,7 +19605,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
         .args([
             "doc",
             "import",
-            "typed.md",
+            "knowledge/typed.md",
             "--skeleton-only",
             "--expect-version",
             &typed_version_after,
@@ -19376,7 +19618,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
         out.contains("sections added:") && out.contains("Summary"),
         "report names the added sections: {out}"
     );
-    let text = fs::read_to_string(dir.join("docs/typed.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "typed")).unwrap();
     assert!(text.contains("## Summary"), "backfilled: {text}");
     assert!(text.contains("## Related"), "backfilled: {text}");
     assert!(
@@ -19386,7 +19628,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
 
     // --raw imports as the shape-free caliber: no sections, no prose.
     fs::write(
-        dir.join("docs/shape-free.md"),
+        docs_file(&dir, "shape-free"),
         "# Shape free\n\nArbitrary text.\n",
     )
     .unwrap();
@@ -19402,7 +19644,7 @@ fn doc_import_default_preserves_body_and_flag_backfills_sections() {
     );
     let out = String::from_utf8_lossy(&raw.stdout);
     assert!(out.contains("type: raw"), "report carries raw: {out}");
-    let raw_text = fs::read_to_string(dir.join("docs/shape-free.md")).unwrap();
+    let raw_text = fs::read_to_string(docs_file(&dir, "shape-free")).unwrap();
     assert!(raw_text.contains("type: \"raw\""), "{raw_text}");
     assert!(
         !raw_text.contains("## Summary"),
@@ -19679,7 +19921,7 @@ fn doc_category_set_reports_the_reference_states_non_exclusively() {
         if row.unresolved > 0 {
             assert!(
                 stderr.contains("the move committed")
-                    && stderr.contains("docs/span-only-linker.md"),
+                    && stderr.contains("docs/knowledge/span-only-linker.md"),
                 "{}: the notice states the committed move and names the file: {stderr}",
                 row.name
             );
@@ -19795,7 +20037,7 @@ fn doc_category_set_leaves_a_protected_reference_byte_identical() {
         "Span Only Linker",
         "See [[docs/research/tooling/span-target]] for details.",
     );
-    let linker = dir.join("docs/span-only-linker.md");
+    let linker = docs_file(&dir, "span-only-linker");
     let before = fs::read(&linker).unwrap();
 
     let (code, stdout, _stderr) = run_category_move(&dir);
@@ -19811,7 +20053,18 @@ fn doc_category_set_leaves_a_protected_reference_byte_identical() {
 
 /// The `id:` a created doc carries, read from its file.
 fn cli_doc_id(dir: &std::path::Path, rel: &str) -> String {
-    let text = fs::read_to_string(dir.join(rel)).unwrap();
+    let path = dir.join(rel);
+    let path = if path.is_file() {
+        path
+    } else {
+        let stem = rel
+            .rsplit('/')
+            .next()
+            .unwrap_or(rel)
+            .trim_end_matches(".md");
+        docs_file(dir, stem)
+    };
+    let text = fs::read_to_string(&path).unwrap();
     text.lines()
         .find_map(|line| line.strip_prefix("id: "))
         .map(|id| id.trim().trim_matches('"').to_string())
@@ -19853,12 +20106,12 @@ fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
             build: |dir| {
                 create_category_matrix_target(dir);
                 create_comment_span_linker(dir, "Span Only Linker", "See [[span-target]] here.");
-                Some(dir.join("docs/span-only-linker.md"))
+                Some(docs_file(dir, "span-only-linker"))
             },
             resolved: 0,
             unresolved: 0,
             probe: None,
-            links: Some("docs/span-only-linker.md"),
+            links: Some("docs/knowledge/span-only-linker.md"),
         },
         Row {
             name: "id in a managed span",
@@ -19867,12 +20120,12 @@ fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
                 let id = cli_doc_id(dir, "docs/research/tooling/span-target.md");
                 assert!(note.is_file(), "the note exists");
                 create_comment_span_linker(dir, "Span Only Linker", &format!("See [[{id}]] here."));
-                Some(dir.join("docs/span-only-linker.md"))
+                Some(docs_file(dir, "span-only-linker"))
             },
             resolved: 0,
             unresolved: 0,
             probe: None,
-            links: Some("docs/span-only-linker.md"),
+            links: Some("docs/knowledge/span-only-linker.md"),
         },
         Row {
             name: "external URL in a managed span",
@@ -19883,7 +20136,7 @@ fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
                     "Span Only Linker",
                     "[Example](https://example.com/span-target)",
                 );
-                Some(dir.join("docs/span-only-linker.md"))
+                Some(docs_file(dir, "span-only-linker"))
             },
             resolved: 0,
             unresolved: 0,
@@ -19905,8 +20158,8 @@ fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
             },
             resolved: 1,
             unresolved: 0,
-            probe: Some(("docs/mixed-linker.md", "[[span-target]]")),
-            links: Some("docs/mixed-linker.md"),
+            probe: Some(("docs/knowledge/mixed-linker.md", "[[span-target]]")),
+            links: Some("docs/knowledge/mixed-linker.md"),
         },
         Row {
             name: "self stem in the moved document's own span",
@@ -19996,9 +20249,10 @@ fn doc_category_set_preserves_the_references_the_move_leaves_valid() {
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&links.stdout);
+            let link_err = String::from_utf8_lossy(&links.stderr);
             assert!(
                 text.contains("dangling: (none)"),
-                "{}: the untouched reference does not dangle: {text}",
+                "{}: the untouched reference does not dangle: {text}{link_err}",
                 row.name
             );
         }
@@ -20024,7 +20278,7 @@ fn doc_rename_protects_only_the_references_it_invalidates() {
             name: "id in a managed span",
             build: |dir| {
                 create_doc_with_body(dir, "doc", "Anchor", "# Anchor\n\nbody\n");
-                let id = cli_doc_id(dir, "docs/anchor.md");
+                let id = cli_doc_id(dir, "docs/knowledge/anchor.md");
                 create_doc_with_body(dir, "doc", "Span Linker", "# Span Linker\n\nbody\n");
                 add_doc_comment(dir, "span-linker", &format!("See [[{id}]] for details."));
             },
@@ -20106,7 +20360,7 @@ fn doc_rename_protects_only_the_references_it_invalidates() {
                 row.name
             ),
         }
-        assert!(dir.join("docs/anchor-new.md").is_file(), "{}", row.name);
+        assert!(docs_file(&dir, "anchor-new").is_file(), "{}", row.name);
         fs::remove_dir_all(&dir).ok();
     }
 }
@@ -20266,12 +20520,12 @@ fn doc_import_falls_back_for_partial_and_unknown_frontmatter() {
     init_ok(&dir);
     fs::create_dir_all(dir.join("docs")).unwrap();
     fs::write(
-        dir.join("docs/unknown.md"),
+        docs_file(&dir, "unknown"),
         "---\ntype: foobar\ntitle: Strange\n---\n\n# Strange\n\nBody.\n",
     )
     .unwrap();
     fs::write(
-        dir.join("docs/research-note.md"),
+        docs_file(&dir, "research-note"),
         "---\ntype: research-note\ntitle: No Category\n---\n\n# No Category\n\nBody.\n",
     )
     .unwrap();
@@ -20313,12 +20567,12 @@ fn doc_import_falls_back_for_partial_and_unknown_frontmatter() {
     );
     assert!(stdout.contains("imported 2 file(s)"), "summary: {stdout}");
 
-    let unknown = fs::read_to_string(dir.join("docs/unknown.md")).unwrap();
+    let unknown = fs::read_to_string(docs_file(&dir, "unknown")).unwrap();
     assert!(
         unknown.contains("original_type: \"foobar\""),
         "preserved: {unknown}"
     );
-    let note = fs::read_to_string(dir.join("docs/research-note.md")).unwrap();
+    let note = fs::read_to_string(docs_file(&dir, "research-note")).unwrap();
     assert!(
         note.contains("category: \"projects\""),
         "default category: {note}"
@@ -20374,7 +20628,7 @@ fn doc_rename_rejects_missing_version() {
         "missing-version error must mention version: {stderr}"
     );
     assert!(
-        dir.join("docs/lonely.md").is_file(),
+        docs_file(&dir, "lonely").is_file(),
         "no rename must happen on missing version"
     );
     fs::remove_dir_all(&dir).ok();
@@ -20393,7 +20647,7 @@ fn doc_rename_rejects_stale_version_before_rename() {
     let pre_version = cli_doc_version(&dir, "stale-renamable.md");
 
     // External edit invalidates the captured version.
-    let path = dir.join("docs/stale-renamable.md");
+    let path = docs_file(&dir, "stale-renamable");
     let external = fs::read_to_string(&path)
         .unwrap()
         .replace("body", "external edit");
@@ -20463,17 +20717,17 @@ fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() {
         "rename reports the new path: {stdout}"
     );
     assert!(
-        dir.join("docs/renamed-anchor.md").is_file(),
+        docs_file(&dir, "renamed-anchor").is_file(),
         "new path must exist"
     );
     assert!(
-        !dir.join("docs/anchor.md").is_file(),
+        !dir.join("docs/knowledge/anchor.md").is_file(),
         "old path must be gone"
     );
 
     // Every inbound link was rewritten to the new stem.
     for stem in ["source-a", "source-b"] {
-        let text = fs::read_to_string(dir.join(format!("docs/{stem}.md"))).unwrap();
+        let text = fs::read_to_string(dir.join(format!("docs/knowledge/{stem}.md"))).unwrap();
         assert!(
             text.contains("[[renamed-anchor]]"),
             "inbound link must rewrite to the new stem: {text}"
@@ -20603,10 +20857,10 @@ fn doc_rename_counts_a_managed_comment_reference_unresolved() {
         "the report counts the file: {stdout}"
     );
     assert!(
-        stderr.contains("the rename committed") && stderr.contains("docs/span-linker.md"),
+        stderr.contains("the rename committed") && stderr.contains("docs/knowledge/span-linker.md"),
         "the notice names the file whose comment still points at the old stem: {stderr}"
     );
-    let span = fs::read_to_string(dir.join("docs/span-linker.md")).unwrap();
+    let span = fs::read_to_string(docs_file(&dir, "span-linker")).unwrap();
     assert!(
         span.contains("See [[anchor]] for details."),
         "the managed comment stays verbatim: {span}"
@@ -20695,7 +20949,7 @@ fn doc_rename_reports_a_partial_move_when_the_landing_fails_after_the_rewrites()
         "the notice states the partial effect and the retry token: {stderr}"
     );
     assert!(
-        dir.join("docs/anchor.md").is_file(),
+        docs_file(&dir, "anchor").is_file(),
         "the document never moved"
     );
     let agents = fs::read_to_string(&agents).unwrap();
@@ -20917,11 +21171,11 @@ fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_cli() {
         "the notice is the ordinary error: {stderr}"
     );
     assert!(
-        dir.join("docs/anchor.md").is_file(),
+        docs_file(&dir, "anchor").is_file(),
         "the document never moved"
     );
     assert!(
-        !dir.join("docs/anchor-new.md").exists(),
+        !docs_file(&dir, "anchor-new").exists(),
         "no destination exists"
     );
     fs::remove_dir_all(&dir).ok();
@@ -20935,8 +21189,8 @@ fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
     // file it never checked.
     let dir = temp_dir("doc-rename-cli-degraded-noop");
     init_ok(&dir);
-    create_doc_with_body(&dir, "doc", "Target", "# Target\n\nbody\n");
-    fs::write(dir.join("docs/broken.md"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
+    create_doc_with_body(&dir, "changelog", "Target", "# Target\n\nbody\n");
+    fs::write(docs_file(&dir, "broken"), [0x23, 0x20, 0xff, 0xfe]).unwrap();
     let version = cli_doc_version(&dir, "target.md");
 
     let out = nask()
@@ -20944,7 +21198,7 @@ fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
         .args([
             "doc",
             "rename",
-            "target.md",
+            "docs/target.md",
             "--new-stem",
             "target",
             "--expect-version",
@@ -20963,7 +21217,7 @@ fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
     assert!(
         stdout.contains("files: 0 resolved, 0 unresolved")
             && stdout.contains("verification: incomplete"),
-        "unverified is not unresolved: {stdout}"
+        "unverified is not unresolved: {stdout}\n{stderr}"
     );
     assert!(
         stderr.contains("made no change") && stderr.contains("could not be completed"),
@@ -20974,7 +21228,7 @@ fn a_degraded_noop_rename_names_the_reason_and_claims_no_commit() {
         "the notice claims no commit and no stale file: {stderr}"
     );
     assert!(
-        dir.join("docs/target.md").is_file(),
+        docs_file(&dir, "target").is_file(),
         "the no-op leaves the document where it was"
     );
     fs::remove_dir_all(&dir).ok();
@@ -21033,7 +21287,7 @@ fn doc_category_set_reports_a_partial_move_when_the_destination_cannot_be_create
         dir.join("docs/research/projects/note.md").is_file(),
         "the document never moved"
     );
-    let linker = fs::read_to_string(dir.join("docs/linker.md")).unwrap();
+    let linker = fs::read_to_string(docs_file(&dir, "linker")).unwrap();
     assert!(
         linker.contains("[[docs/research/tooling/note]]"),
         "the inbound rewrite committed before the failure: {linker}"
@@ -21050,8 +21304,8 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
     init_ok(&dir);
     // The template's conformant sections keep the lint claim about the LINK
     // alone: append the self-reference to the document's Related list.
-    let selfy = cli_create_doc(&dir, "doc", "Selfy Doc");
-    let path = dir.join(format!("docs/{selfy}.md"));
+    let selfy = cli_create_doc(&dir, "changelog", "Selfy Doc");
+    let path = docs_file(&dir, &selfy);
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("{text}- [[{selfy}]]\n")).unwrap();
     let version = cli_doc_version(&dir, &format!("{selfy}.md"));
@@ -21080,7 +21334,7 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
         "the report claims no broken inbound link: {stdout}"
     );
 
-    let moved = fs::read_to_string(dir.join("docs/selfy-doc2.md")).unwrap();
+    let moved = fs::read_to_string(docs_file(&dir, "selfy-doc2")).unwrap();
     assert!(
         moved.contains("[[selfy-doc2]]"),
         "the moved body carries the rewritten self-link: {moved}"
@@ -21149,7 +21403,7 @@ fn doc_rename_rejects_unsafe_new_stem() {
         "unsafe stem must NOT surface the StaleVersion variant: {stderr}"
     );
     assert!(
-        dir.join("docs/lonely.md").is_file(),
+        docs_file(&dir, "lonely").is_file(),
         "no rename on unsafe stem"
     );
     fs::remove_dir_all(&dir).ok();
@@ -21203,7 +21457,7 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let inbound_text = fs::read_to_string(dir.join("docs/inbound.md")).unwrap();
+    let inbound_text = fs::read_to_string(docs_file(&dir, "inbound")).unwrap();
     assert!(
         inbound_text.contains("[[  renamed-anchor  ]]"),
         "whitespace inside wikilink target preserved: {inbound_text}"
@@ -21213,11 +21467,11 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         "whitespace around wikilink alias preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
+        inbound_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
         "whitespace inside markdown label and URI preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
+        inbound_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved: {inbound_text}"
     );
     assert!(
@@ -21264,7 +21518,7 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
     // External mutation of the anchor doc invalidates the captured
     // anchor version. The seam's outer preflight validates the
     // caller token against the current anchor bytes and aborts.
-    let anchor_path = dir.join("docs/anchor.md");
+    let anchor_path = docs_file(&dir, "anchor");
     let original = fs::read_to_string(&anchor_path).unwrap();
     fs::write(&anchor_path, original.replace("body", "external edit")).unwrap();
 
@@ -21300,7 +21554,7 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
         "no rename must happen on stale anchor version"
     );
     assert!(
-        !dir.join("docs/renamed-anchor.md").is_file(),
+        !docs_file(&dir, "renamed-anchor").is_file(),
         "new path must NOT exist on abort"
     );
     fs::remove_dir_all(&dir).ok();
@@ -21362,8 +21616,8 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
         seed_inbound_linkers(&dir, 120);
         let anchor_version = cli_doc_version(&dir, "anchor.md");
         let watcher = break_a_planned_linker_when_the_destination_appears(
-            dir.join("docs/anchor-new.md"),
-            dir.join("docs/linker-000.md"),
+            docs_file(&dir, "anchor-new"),
+            docs_file(&dir, "linker-000"),
         );
 
         let out = nask()
@@ -21421,10 +21675,10 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
             "a committed mutation is never reported through the rejection envelope: {stderr}"
         );
         assert!(
-            dir.join("docs/anchor-new.md").is_file(),
+            docs_file(&dir, "anchor-new").is_file(),
             "the rename stays committed"
         );
-        assert!(!dir.join("docs/anchor.md").exists(), "the old path is gone");
+        assert!(!docs_file(&dir, "anchor").exists(), "the old path is gone");
         fs::remove_dir_all(&dir).ok();
         return;
     }
@@ -21434,7 +21688,7 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
 fn doctor_reports_malformed_foreign_docs_without_rewriting_them() {
     let dir = temp_dir("doctor-malformed-foreign");
     init_ok(&dir);
-    let path = dir.join("docs/malformed.md");
+    let path = docs_file(&dir, "malformed");
     let original = "---\ntitle: [broken\n---\n\nBody.\n";
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, original).unwrap();
@@ -21506,7 +21760,7 @@ fn doctor_fix_leaves_docs_templates_untouched() {
 fn doctor_reports_schema_invalid_foreign_frontmatter() {
     let dir = temp_dir("doctor-schema-invalid-foreign");
     init_ok(&dir);
-    let path = dir.join("docs/foreign.md");
+    let path = docs_file(&dir, "foreign");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(
         &path,
@@ -21820,9 +22074,12 @@ fn doc_links_reports_forward_backlinks_orphan_dangling() {
     assert_eq!(out.status.code(), Some(0), "linked doc exits 0");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("forward:"), "{text}");
-    assert!(text.contains("docs/bravo.md"), "forward link: {text}");
+    assert!(
+        text.contains("docs/knowledge/bravo.md"),
+        "forward link: {text}"
+    );
     assert!(text.contains("backlinks:"), "{text}");
-    assert!(text.contains("docs/delta.md"), "backlink: {text}");
+    assert!(text.contains("docs/knowledge/delta.md"), "backlink: {text}");
     assert!(text.contains("dangling:"), "{text}");
     assert!(text.contains("ghost-target"), "dangling link: {text}");
     assert!(text.contains("orphans: false"), "{text}");
@@ -21846,7 +22103,7 @@ fn doc_links_reports_forward_backlinks_orphan_dangling() {
         .unwrap();
     assert_eq!(bravo.status.code(), Some(0));
     assert!(
-        String::from_utf8_lossy(&bravo.stdout).contains("docs/alpha.md"),
+        String::from_utf8_lossy(&bravo.stdout).contains("docs/knowledge/alpha.md"),
         "bravo's backlink must be alpha: {}",
         String::from_utf8_lossy(&bravo.stdout)
     );
@@ -21875,7 +22132,10 @@ fn doc_links_json_shape() {
         "doc id: {json}"
     );
     assert_eq!(json["title"], "Alpha");
-    assert_eq!(json["forward"], serde_json::json!(["docs/bravo.md"]));
+    assert_eq!(
+        json["forward"],
+        serde_json::json!(["docs/knowledge/bravo.md"])
+    );
     assert_eq!(json["backlinks"], serde_json::json!([]));
     assert_eq!(json["orphans"], serde_json::json!(false));
     assert_eq!(json["dangling"], serde_json::json!(["ghost-target"]));
@@ -23325,7 +23585,7 @@ fn doc_create_field_flag_sets_frontmatter_and_passes_through() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/fielded.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "fielded")).unwrap();
     assert!(text.contains("owner: \"alice\""), "{text}");
     assert!(text.contains("sprint: 12"), "{text}");
     fs::remove_dir_all(&dir).ok();
@@ -23698,7 +23958,7 @@ fn doc_show_json_carries_sha256_version_token() {
         .expect("doc_show --json must carry version")
         .to_string();
     assert!(version.starts_with("sha256:"), "{parsed}");
-    let on_disk = std::fs::read_to_string(dir.join("docs/show-version.md")).unwrap();
+    let on_disk = std::fs::read_to_string(docs_file(&dir, "show-version")).unwrap();
     let expected = nask_core::edit_batch::version_for(&on_disk);
     assert_eq!(version, expected, "version must match on-disk bytes");
     fs::remove_dir_all(&dir).ok();
@@ -23969,7 +24229,7 @@ fn read_version_then_mutate_succeeds_and_stale_fails_via_cli() {
     let stale_token = parsed2["version"].as_str().expect("version").to_string();
 
     // Step 4: external edit while the caller holds the stale token.
-    let path = dir.join("docs/round-trip-cli.md");
+    let path = docs_file(&dir, "round-trip-cli");
     let on_disk = std::fs::read_to_string(&path).unwrap();
     let external = on_disk.replace("rewritten summary", "external edit");
     std::fs::write(&path, &external).unwrap();
@@ -24823,7 +25083,7 @@ fn gated_leaf_is_rejected_at_parse_time_not_only_hidden() {
         "names the gate: {stderr}"
     );
     assert!(
-        !dir.join("docs/nope.md").exists(),
+        !docs_file(&dir, "nope").exists(),
         "a rejected gated command never executes"
     );
 
@@ -25449,11 +25709,11 @@ fn unified_read_integrity_mode_reports_link_integrity() {
         .output()
         .unwrap();
     fs::write(
-        dir.join("docs").join("a.md"),
+        docs_file(&dir, "a"),
         "---\nid: NASK-intg01\n---\n\n# Integrity\n\n[[a]] and [[no-such]] and [ok](./b.md)\n",
     )
     .unwrap();
-    fs::write(dir.join("docs").join("b.md"), "# B\n").unwrap();
+    fs::write(docs_file(&dir, "b"), "# B\n").unwrap();
 
     // JSON mode: the full machine contract (view discriminator, id, path,
     // title, version, entries, summary, truncated).
@@ -25576,22 +25836,14 @@ fn unified_read_neighbors_and_path_modes_traverse_the_graph() {
     let init = nask().current_dir(&dir).arg("init").output().unwrap();
     assert!(init.status.success());
     fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(docs_file(&dir, "a"), "---\ntitle: A\n---\n\n# A\n\n[[b]]\n").unwrap();
     fs::write(
-        dir.join("docs").join("a.md"),
-        "---\ntitle: A\n---\n\n# A\n\n[[b]]\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.join("docs").join("b.md"),
+        docs_file(&dir, "b"),
         "---\ntitle: B\n---\n\n# B\n\n[c](docs/c.md)\n",
     )
     .unwrap();
-    fs::write(dir.join("docs").join("c.md"), "---\ntitle: C\n---\n\n# C\n").unwrap();
-    fs::write(
-        dir.join("docs").join("iso.md"),
-        "---\ntitle: Iso\n---\n\n# Iso\n",
-    )
-    .unwrap();
+    fs::write(docs_file(&dir, "c"), "---\ntitle: C\n---\n\n# C\n").unwrap();
+    fs::write(docs_file(&dir, "iso"), "---\ntitle: Iso\n---\n\n# Iso\n").unwrap();
 
     let neighbors = nask()
         .current_dir(&dir)
@@ -25723,7 +25975,7 @@ fn vault_overview_prints_deterministic_counts() {
     create_doc_with_body(&dir, "doc", "Beta", "# Beta\n\nbody\n");
     create_doc_with_body(&dir, "adr", "Gamma", "# Gamma\n\nbody\n");
     // A plain file under docs/ (unimported).
-    fs::write(dir.join("docs/plain.md"), "# Plain\n\nnote\n").unwrap();
+    fs::write(docs_file(&dir, "plain"), "# Plain\n\nnote\n").unwrap();
 
     let out = nask()
         .current_dir(&dir)
@@ -25790,7 +26042,7 @@ fn edit_search_replace_kind_replaces_unique_anchor() {
         stdout.contains("reparse: ok") && stdout.contains("lint: 0 new"),
         "report carries the verification fields: {stdout}"
     );
-    let text = fs::read_to_string(dir.join("docs/prose-doc.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "prose-doc")).unwrap();
     assert!(text.contains("replacement line"), "{text}");
     assert!(!text.contains("unique prose line"), "{text}");
     fs::remove_dir_all(&dir).ok();
@@ -25843,7 +26095,7 @@ fn edit_search_replace_content_dash_reads_stdin() {
         "search_replace with stdin content must succeed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/stdin-doc.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "stdin-doc")).unwrap();
     assert!(
         text.contains("carried by stdin"),
         "the stdin payload reaches the target: {text}"
@@ -25896,7 +26148,7 @@ fn edit_search_replace_content_at_file_carries_a_multiline_payload() {
         "search_replace with a file carrier must succeed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let text = fs::read_to_string(dir.join("docs/carrier-doc.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "carrier-doc")).unwrap();
     assert!(
         text.contains("first carried line") && text.contains("second carried line"),
         "the multiline file payload reaches the target: {text}"
@@ -25945,7 +26197,7 @@ fn edit_anchor_only_applies_without_expect_version() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("applied (changed)"), "{stdout}");
-    let text = fs::read_to_string(dir.join("docs/opt-out.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "opt-out")).unwrap();
     assert!(text.contains("opted in line"), "{text}");
     assert!(!text.contains("opt out line"), "{text}");
     fs::remove_dir_all(&dir).ok();
@@ -25987,7 +26239,7 @@ fn edit_anchor_only_still_enforces_a_supplied_expect_version() {
     );
     let err = String::from_utf8_lossy(&stale.stderr);
     assert!(err.contains("stale"), "{err}");
-    let text = fs::read_to_string(dir.join("docs/opt-stale.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "opt-stale")).unwrap();
     assert!(
         !text.contains("must not land"),
         "zero bytes on the stale rejection"
@@ -26070,7 +26322,7 @@ fn edit_search_replace_rejects_range_and_section() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("search_replace"), "{err}");
     }
-    let text = fs::read_to_string(dir.join("docs/selector-guard.md")).unwrap();
+    let text = fs::read_to_string(docs_file(&dir, "selector-guard")).unwrap();
     assert!(
         !text.contains("must not land"),
         "zero bytes on the selector rejection: {text}"
@@ -27302,7 +27554,7 @@ fn expect_version_stdin_intake_works_beyond_nask_edit() {
         String::from_utf8_lossy(&comment.stderr)
     );
     assert!(
-        fs::read_to_string(dir.join("docs/stdin-token.md"))
+        fs::read_to_string(docs_file(&dir, "stdin-token"))
             .unwrap()
             .contains("from a pipeline"),
         "the stdin-token comment landed"
@@ -27937,13 +28189,9 @@ fn doc_read_is_doc_scoped_on_a_shadowed_name() {
         "doc create: {}",
         String::from_utf8_lossy(&doc.stderr)
     );
-    let created_doc = fs::read_dir(dir.join("docs"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "md"))
-        .expect("doc create writes one Markdown file");
-    let shadowed = dir.join("docs").join(format!("{id}.md"));
+    let created_doc = docs_file(&dir, "shadowed-doc");
+    assert!(created_doc.is_file(), "doc create writes one Markdown file");
+    let shadowed = docs_file(&dir, &id);
     fs::rename(&created_doc, &shadowed).unwrap();
 
     // The kind-agnostic surface keeps the shared precedence: the issue.
@@ -28001,7 +28249,7 @@ fn doc_read_is_doc_scoped_on_a_shadowed_name() {
         "the alias token must drive a doc mutation: {}",
         String::from_utf8_lossy(&renamed.stderr)
     );
-    assert!(dir.join("docs").join("renamed.md").is_file());
+    assert!(docs_file(&dir, "renamed").is_file());
     let issues: Vec<_> = fs::read_dir(dir.join("issues").join("open"))
         .unwrap()
         .filter_map(Result::ok)
@@ -30909,7 +31157,7 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
         String::from_utf8_lossy(&rename.stdout),
         String::from_utf8_lossy(&rename.stderr)
     );
-    let landed = dir.join("docs/note-two.md");
+    let landed = docs_file(&dir, "note-two");
     let text = fs::read_to_string(&landed).unwrap();
     let target = format!("issues/open/{file_name}");
     let expected = nask_core::link_form::emit("docs/note-two.md", &target);
@@ -30968,7 +31216,7 @@ fn c9_a_rename_leaves_a_dead_forward_destination_byte_identical() {
         String::from_utf8_lossy(&rename.stdout),
         String::from_utf8_lossy(&rename.stderr)
     );
-    let after = fs::read_to_string(dir.join("docs/note-two.md")).unwrap();
+    let after = fs::read_to_string(docs_file(&dir, "note-two")).unwrap();
     assert_eq!(
         after, before,
         "a dead forward destination plans no write: the file is byte-identical"
@@ -31020,6 +31268,157 @@ fn c16b_a_category_move_on_a_missing_source_answers_the_typed_not_found() {
         tree_snapshot(&dir),
         before,
         "a missing source writes nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Declared placement: `doc_types.<name>.dir` at the CLI surface
+// ---------------------------------------------------------------------------
+
+#[test]
+fn declared_placement_is_visible_and_steers_create() {
+    let dir = temp_dir("declared-placement");
+    init_ok(&dir);
+    // `doc create` prints the created file's absolute path.
+    let created_path = |relative: &str| dir.join(relative).display().to_string();
+
+    // The built-in family is the row's default, visible before the key is
+    // declared in the file.
+    let get = nask()
+        .current_dir(&dir)
+        .args(["config", "get", "doc_types.doc.dir", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        get.status.success(),
+        "config get doc_types.doc.dir: {}",
+        String::from_utf8_lossy(&get.stderr)
+    );
+    let entry: serde_json::Value =
+        serde_json::from_slice(&get.stdout).expect("config get --json emits JSON");
+    assert_eq!(entry["default"], "knowledge");
+    assert!(entry["value"].is_null(), "the key is not declared: {entry}");
+
+    // A register type carries no placement default.
+    let register = nask()
+        .current_dir(&dir)
+        .args(["config", "get", "doc_types.changelog.dir", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        register.status.success(),
+        "config get doc_types.changelog.dir: {}",
+        String::from_utf8_lossy(&register.stderr)
+    );
+    let entry: serde_json::Value =
+        serde_json::from_slice(&register.stdout).expect("config get --json emits JSON");
+    assert!(
+        entry["default"].is_null(),
+        "a register type has no placement: {entry}"
+    );
+
+    // A family type lands in its directory; a register type keeps the
+    // docs-root fallback and never creates the retired `docs/community/`.
+    let created = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Placement probe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "create doc: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert_eq!(
+        created_line(&created.stdout),
+        created_path("docs/knowledge/placement-probe.md")
+    );
+
+    let created = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "changelog",
+            "--title",
+            "Changelog probe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "create changelog: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert_eq!(
+        created_line(&created.stdout),
+        created_path("docs/changelog-probe.md")
+    );
+    assert!(
+        !dir.join("docs/community").exists(),
+        "the community directory is retired"
+    );
+
+    // A declared directory overrides the family for that type alone.
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut text = fs::read_to_string(&config_path).unwrap();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("doc_types:\n  doc:\n    dir: reference\n");
+    fs::write(&config_path, text).unwrap();
+
+    let created = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Declared probe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "create into the declared dir: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert_eq!(
+        created_line(&created.stdout),
+        created_path("docs/reference/declared-probe.md")
+    );
+
+    let sibling = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "decision-brief",
+            "--title",
+            "Sibling probe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sibling.status.success(),
+        "create sibling: {}",
+        String::from_utf8_lossy(&sibling.stderr)
+    );
+    assert_eq!(
+        created_line(&sibling.stdout),
+        created_path("docs/knowledge/sibling-probe.md")
     );
     fs::remove_dir_all(&dir).ok();
 }

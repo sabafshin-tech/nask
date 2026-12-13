@@ -8,7 +8,7 @@
 
 set -u
 
-STEPS="fmt clippy test doc audit deny"
+STEPS="fmt clippy test doc placement audit deny"
 KEEP_RUNS=20
 
 usage() {
@@ -23,15 +23,16 @@ Run the integrate gate and record the result. The exit status is the verdict:
 definition; this script runs it.
 
 Steps (always run in this order):
-  fmt      cargo fmt --all -- --check
-  clippy   cargo clippy --workspace --all-targets [-j N] -- -D warnings
-  test     cargo test --workspace [-j N]
-  doc      RUSTDOCFLAGS="-D warnings" cargo doc --no-deps [-j N]
-  audit    cargo audit
-  deny     cargo deny check
+  fmt        cargo fmt --all -- --check
+  clippy     cargo clippy --workspace --all-targets [-j N] -- -D warnings
+  test       cargo test --workspace [-j N]
+  doc        RUSTDOCFLAGS="-D warnings" cargo doc --no-deps [-j N]
+  placement  cargo xtask placement     (the placement parity gate; needs node)
+  audit      cargo audit
+  deny       cargo deny check
 
 Options:
-  STEP...        run only the named steps (default: all six)
+  STEP...        run only the named steps (default: all seven)
   --skip LIST    leave out steps; comma-separated, repeatable
   -j, --jobs N   jobs for the cargo steps that take -j (default: unset;
                  cargo chooses from the machine it runs on)
@@ -72,8 +73,10 @@ Tools:
   cargo, rustc, rustfmt and clippy come from PATH. When PATH cannot supply
   them, the toolchain pinned in rust-toolchain.toml is used from
   \${RUSTUP_HOME:-\$HOME/.rustup}/toolchains/<channel>-*/bin. cargo-audit and
-  cargo-deny must be on PATH (mise install). Every tool the selected steps
-  need is checked before any step runs; a missing tool stops the run (exit 3).
+  cargo-deny must be on PATH (mise install) when the audit and deny steps are
+  selected; node must be on PATH when the placement step is selected. Every
+  tool the selected steps need is checked before any step runs; a missing
+  tool stops the run (exit 3).
 
 One run at a time: a second run is refused (exit 4) while the lock under
 target/gate/ is held. flock (util-linux) is required.
@@ -435,6 +438,7 @@ probe() {
     clippy) PROBE_OUT=$(cargo clippy --version 2>&1 </dev/null 9>&-) ;;
     cargo-audit) PROBE_OUT=$(cargo audit --version 2>&1 </dev/null 9>&-) ;;
     cargo-deny) PROBE_OUT=$(cargo deny --version 2>&1 </dev/null 9>&-) ;;
+    node) PROBE_OUT=$(node --version 2>&1 </dev/null 9>&-) ;;
   esac
 }
 
@@ -539,10 +543,19 @@ preflight() {
       case $step in
         audit) id=cargo-audit ;;
         deny) id=cargo-deny ;;
+        placement) id=node ;;
         *) continue ;;
       esac
-      check_tool "$id" ||
-        problem "$id" "$PROBE_LINE" "run mise install in the repository root (mise.toml declares $id), or install it with: cargo install $id --locked"
+      case $id in
+        node)
+          check_tool "$id" ||
+            problem "$id" "$PROBE_LINE" "install Node (the placement parity gate evaluates the schema pattern in ECMA-262): mise install, or your distribution's nodejs package"
+          ;;
+        *)
+          check_tool "$id" ||
+            problem "$id" "$PROBE_LINE" "run mise install in the repository root (mise.toml declares $id), or install it with: cargo install $id --locked"
+          ;;
+      esac
     done
   fi
   [ "$PROBLEMS" -eq 0 ]
@@ -614,6 +627,7 @@ step_argv() {
     clippy) STEP_ARGV=(cargo clippy --workspace --all-targets "${jobs_arg[@]}" -- -D warnings) ;;
     test) STEP_ARGV=(cargo test --workspace "${jobs_arg[@]}") ;;
     doc) STEP_ARGV=(env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps "${jobs_arg[@]}") ;;
+    placement) STEP_ARGV=(cargo xtask placement) ;;
     audit) STEP_ARGV=(cargo audit) ;;
     deny) STEP_ARGV=(cargo deny check) ;;
   esac

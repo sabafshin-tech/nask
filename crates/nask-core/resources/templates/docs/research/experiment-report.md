@@ -110,5 +110,5 @@ tags:
 
 ## Related
 
-<!-- - Related docs: [<research note>](./research/<category>/<research-note-slug>.md) — parent investigation -->
+<!-- - Related docs: [<research note>](./<category>/<research-note-slug>.md) — parent investigation -->
 <!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->

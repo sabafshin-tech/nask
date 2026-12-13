@@ -75,6 +75,7 @@ pub fn validate_run(
     let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault)?;
     let input = lint::LintInput {
         vault,
+        placement: crate::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config()?,

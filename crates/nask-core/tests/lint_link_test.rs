@@ -66,6 +66,7 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

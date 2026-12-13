@@ -14,15 +14,15 @@
 //! because the stored legacy forms below are deliberately broken links
 //! and the repository's markdown hook scans every checked-in `.md`.
 //!
-//! Layout (vault-relative), source at `docs/alpha/beta/gamma/source.md`:
+//! Layout (vault-relative), source at `docs/knowledge/alpha/beta/source.md`:
 //!
 //! ```text
 //! docs/
 //!   top.md                              ../../../top.md
-//!   alpha/
-//!     beta/
+//!   knowledge/
+//!     alpha/
 //!       parent.md                       ../parent.md
-//!       gamma/
+//!       beta/
 //!         source.md                     (the source)
 //!         sibling.md                    ./sibling.md
 //!         nested/
@@ -55,7 +55,7 @@ use nask_core::unified::{self, UnifiedReadOptions};
 use nask_core::vault::Vault;
 
 /// The nested source: three directory levels below `docs/`.
-const SOURCE_REL: &str = "docs/alpha/beta/gamma/source.md";
+const SOURCE_REL: &str = "docs/knowledge/alpha/beta/source.md";
 
 /// A schema-conformant `doc`-type body carrying the required sections.
 fn doc_text(id: &str, title: &str) -> String {
@@ -88,17 +88,22 @@ fn nested_vault(name: &str) -> (Vault, PathBuf) {
     let source = write_doc(&vault, SOURCE_REL, "TEST-src001", "Source");
     write_doc(
         &vault,
-        "docs/alpha/beta/gamma/sibling.md",
+        "docs/knowledge/alpha/beta/sibling.md",
         "TEST-sib001",
         "Sibling",
     );
     write_doc(
         &vault,
-        "docs/alpha/beta/gamma/nested/leaf.md",
+        "docs/knowledge/alpha/beta/nested/leaf.md",
         "TEST-leaf01",
         "Leaf",
     );
-    write_doc(&vault, "docs/alpha/beta/parent.md", "TEST-par001", "Parent");
+    write_doc(
+        &vault,
+        "docs/knowledge/alpha/parent.md",
+        "TEST-par001",
+        "Parent",
+    );
     write_doc(&vault, "docs/top.md", "TEST-top001", "Top");
     (vault, source)
 }
@@ -160,6 +165,7 @@ fn lint_findings(vault: &Vault, path: &Path) -> Vec<Finding> {
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
+        placement: nask_core::config::PlacementTable::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -188,34 +194,34 @@ const CANONICAL_FORMS: &[(&str, &str, &str)] = &[
     (
         "SameDir",
         "./sibling.md",
-        "docs/alpha/beta/gamma/sibling.md",
+        "docs/knowledge/alpha/beta/sibling.md",
     ),
     (
         "NestedSibling",
         "./nested/leaf.md",
-        "docs/alpha/beta/gamma/nested/leaf.md",
+        "docs/knowledge/alpha/beta/nested/leaf.md",
     ),
     (
         "ParentRelative",
         "../parent.md",
-        "docs/alpha/beta/parent.md",
+        "docs/knowledge/alpha/parent.md",
     ),
     ("GrandParent", "../../../top.md", "docs/top.md"),
     (
         "Fragment",
         "./sibling.md#heading",
-        "docs/alpha/beta/gamma/sibling.md",
+        "docs/knowledge/alpha/beta/sibling.md",
     ),
 ];
 
 /// The vault-root inputs the writers accept for the same targets — the
 /// vocabulary stays vault-root-relative, only emission is relative.
 const ROOT_INPUTS: &[(&str, &str)] = &[
-    ("SameDir", "docs/alpha/beta/gamma/sibling.md"),
-    ("NestedSibling", "docs/alpha/beta/gamma/nested/leaf.md"),
-    ("ParentRelative", "docs/alpha/beta/parent.md"),
+    ("SameDir", "docs/knowledge/alpha/beta/sibling.md"),
+    ("NestedSibling", "docs/knowledge/alpha/beta/nested/leaf.md"),
+    ("ParentRelative", "docs/knowledge/alpha/parent.md"),
     ("GrandParent", "docs/top.md"),
-    ("Fragment", "docs/alpha/beta/gamma/sibling.md#heading"),
+    ("Fragment", "docs/knowledge/alpha/beta/sibling.md#heading"),
 ];
 
 #[test]
@@ -262,7 +268,7 @@ fn related_add_emits_the_canonical_form_from_three_levels_down() {
         &[
             ElementOp::RelatedAdd(RelatedAddOp {
                 issue: None,
-                doc: Some("docs/alpha/beta/gamma/nested/leaf.md".to_string()),
+                doc: Some("docs/knowledge/alpha/beta/nested/leaf.md".to_string()),
                 uri: None,
                 label: Some("Leaf".to_string()),
             }),
@@ -279,7 +285,7 @@ fn related_add_emits_the_canonical_form_from_three_levels_down() {
         (
             "Leaf",
             "./nested/leaf.md",
-            "docs/alpha/beta/gamma/nested/leaf.md",
+            "docs/knowledge/alpha/beta/nested/leaf.md",
         ),
         ("Top", "../../../top.md", "docs/top.md"),
     ] {
@@ -348,7 +354,7 @@ fn the_bare_stem_form_is_rejected_by_the_writers() {
 fn a_stored_vault_root_form_is_reported_with_the_corrected_path() {
     let (vault, source) = nested_vault("stored-root");
     let mut body = fs::read_to_string(&source).unwrap();
-    body.push_str("[RootForm](docs/alpha/beta/gamma/sibling.md)\n");
+    body.push_str("[RootForm](docs/knowledge/alpha/beta/sibling.md)\n");
     fs::write(&source, body).unwrap();
     let findings = markdown_link_findings(&vault, &source);
     assert_eq!(

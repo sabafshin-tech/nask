@@ -11,6 +11,7 @@
 //! resolution both tasks use.
 
 pub mod manpages;
+pub mod placement;
 
 use std::path::{Path, PathBuf};
 

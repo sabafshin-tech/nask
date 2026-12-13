@@ -251,6 +251,7 @@ fn lint_enforces_declared_issue_field_types() {
         nask_core::lint::lint_context(&vault).unwrap();
     let input = nask_core::lint::LintInput {
         vault: &vault,
+        placement: nask_core::config::PlacementTable::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().unwrap(),

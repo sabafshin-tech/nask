@@ -926,11 +926,13 @@ pub fn create_doc_with_fields(
 /// carries one, else from the sequence.
 ///
 /// Research-note docs follow the category convention: they land at
-/// `docs/research/<category>/<slug>.md` with the frontmatter `category:`
-/// set to the subdir. `category` (the explicit value, or the destination
-/// subdir under `docs/research/`, or `projects` when neither exists) is
-/// the `--category` flag's fallback. Other doc types ignore `category`
-/// and keep the flat `docs/` layout.
+/// `<type dir>/<category>/<slug>.md` (`docs/research/<category>/` under
+/// the built-in placement) with the frontmatter `category:` set to the
+/// subdir. `category` (the explicit value, or the destination subdir
+/// under `docs/research/`, or `projects` when neither exists) is the
+/// `--category` flag's fallback. Other doc types ignore `category` and
+/// land under their type's placement directory, or at the docs root when
+/// the type carries none.
 ///
 /// **The destination decides the storage route.** A `.md` destination
 /// names the file and a `/` destination names the directory (the file
@@ -1138,13 +1140,37 @@ pub fn create_doc_with_destination(
     // this file or waits for it. A same-title loser still fails loudly
     // with `Exists`, and its read-back can no longer describe the
     // survivor.
-    let target_dir = match &resolved {
-        Some(resolved) => resolved.directory.clone(),
-        None if doc_type == "adr" => vault.docs_dir().join("adr"),
-        None => match &research_category {
-            Some(category) => vault.docs_dir().join("research").join(category),
-            None => vault.docs_dir(),
-        },
+    let target_dir = if let Some(resolved) = &resolved {
+        resolved.directory.clone()
+    } else {
+        // A declared placement directory (or the built-in family) is the
+        // base; a research-note's category still names its create subpath
+        // until the field is retired, and a type with no base keeps the
+        // docs root. A declaration the config cannot honour refuses the
+        // create before anything is written.
+        let placement = crate::config::PlacementTable::load(vault);
+        if let Some(reason) = placement.refusal(doc_type) {
+            return Err(DocError::Config(reason));
+        }
+        let base = placement.dir(doc_type).unwrap_or_else(|| vault.docs_dir());
+        let base = match &research_category {
+            Some(category) => base.join(category),
+            None => base,
+        };
+        let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
+            DocError::Config(format!(
+                "the declared placement `{}` does not resolve under the docs root {}",
+                base.display(),
+                vault.docs_dir().display()
+            ))
+        })?;
+        // The derived base runs the same containment guard as an explicit
+        // destination, with the resolved docs root as its containment
+        // root: a placement directory must be reached without a redirect,
+        // and the resolved form is what the lock, the write and the key
+        // use.
+        let docs_root = docs_route_root(vault)?;
+        guard_contained_directory(vault, &docs_root, relative, &base, "docs root")?
     };
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &target_dir)?;
     // ADRs are documents with a sequential number: derive the next
@@ -1300,7 +1326,7 @@ pub fn create_doc_with_destination(
             refuse_occupied_create_path(vault, &path, &metadata)?;
         }
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(DocError::Io(error));
+            return Err(create_path_context(vault, &path, doc_type, &error));
         }
         _ => {}
     }
@@ -1346,14 +1372,9 @@ pub fn create_doc_with_destination(
         &frontmatter,
         Document::parse(&text).map(|parsed| parsed.frontmatter.unwrap_or_default()),
     )?;
-    fs::create_dir_all(&target_dir)?;
-    // The create path writes through the shared atomic writer, so a
-    // crash mid-write cannot truncate the new doc.
-    crate::edit_batch::write_atomic(&path, &text)?;
-
-    // The post-write read-back is the round-trip assertion: the bytes on
-    // disk parse back to the doc just rendered.
-    let doc = Document::parse(&fs::read_to_string(&path)?)?;
+    // The key is derived from the guard-resolved path BEFORE the write:
+    // a path the vault cannot name as a key refuses while the vault is
+    // still untouched, never leaving a created file behind.
     let key = vault_key_from_absolute(vault, &path).ok_or_else(|| {
         create_refusal(
             vault,
@@ -1364,6 +1385,15 @@ pub fn create_doc_with_destination(
             ),
         )
     })?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|cause| create_path_context(vault, &path, doc_type, &cause))?;
+    // The create path writes through the shared atomic writer, so a
+    // crash mid-write cannot truncate the new doc.
+    crate::edit_batch::write_atomic(&path, &text)?;
+
+    // The post-write read-back is the round-trip assertion: the bytes on
+    // disk parse back to the doc just rendered.
+    let doc = Document::parse(&fs::read_to_string(&path)?)?;
     // The ambiguity report belongs to the candidate set, not to one route:
     // a docs-tree create can share a stem exactly as a register entry can.
     let (collision, collision_error) = create_collision_report(vault, &key);
@@ -1384,6 +1414,24 @@ fn create_refusal(vault: &Vault, path: &Path, reason: impl Into<String>) -> DocE
     DocError::EntryPath {
         path: display.clone(),
         reason: format!("destination `{display}` {}", reason.into()),
+    }
+}
+
+/// A create path the filesystem refused to inspect or create: the refusal
+/// names the document type and the path, never a bare I/O error.
+fn create_path_context(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    cause: &std::io::Error,
+) -> DocError {
+    let display = vault_relative_display(vault, path);
+    DocError::EntryPath {
+        path: display.clone(),
+        reason: format!(
+            "could not create the `{doc_type}` document at `{display}`: {cause} — a \
+             component of the path is not a directory or is not writable"
+        ),
     }
 }
 
@@ -1441,31 +1489,9 @@ fn resolve_create_destination(
         CreateDestination::File(path) => path.parent().map_or_else(PathBuf::new, Path::to_path_buf),
         CreateDestination::Directory(path) => path.clone(),
     };
-    walk_create_destination_components(vault, destination, &relative_dir)?;
-    let canonical_root = fs::canonicalize(&vault.root)?;
     let label = destination.absolute(vault);
     let resolved_dir =
-        resolve_existing_prefix(&vault.root.join(&relative_dir)).ok_or_else(|| {
-            create_refusal(
-                vault,
-                &label,
-                format!(
-                    "does not resolve inside the vault root {}",
-                    vault.root.display()
-                ),
-            )
-        })?;
-    if !resolved_dir.starts_with(&canonical_root) {
-        return Err(create_refusal(
-            vault,
-            &label,
-            format!(
-                "resolves outside the vault root {} (`{}`)",
-                vault.root.display(),
-                resolved_dir.display()
-            ),
-        ));
-    }
+        guard_contained_directory(vault, &vault.root, &relative_dir, &label, "vault root")?;
     let absolute = match destination {
         CreateDestination::File(path) => {
             let name = path.file_name().and_then(OsStr::to_str).ok_or_else(|| {
@@ -1505,64 +1531,156 @@ fn resolve_create_destination(
     })
 }
 
-/// Walk every existing directory component of a destination below the
-/// vault root: each one must be real (`symlink_metadata`) and a directory.
-/// A missing component must not be an ASCII-case variant of an existing
-/// entry — a case-insensitive filesystem would resolve it there, so the
-/// create would land somewhere it did not name.
-fn walk_create_destination_components(
-    vault: &Vault,
-    destination: &CreateDestination,
-    relative_dir: &Path,
-) -> Result<(), DocError> {
-    let label = destination.absolute(vault);
-    let components: Vec<String> = relative_dir
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str().map(str::to_string),
-            _ => None,
-        })
-        .collect();
-    let mut current = vault.root.clone();
-    for component in &components {
-        let exact = current.join(component);
-        match fs::symlink_metadata(&exact) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(create_refusal(
-                    vault,
-                    &label,
-                    format!(
-                        "has a symlinked component below the vault root (`{component}`): every \
-                         directory between the file and the root must be real"
-                    ),
-                ));
-            }
-            Ok(metadata) if !metadata.file_type().is_dir() => {
-                return Err(create_refusal(
-                    vault,
-                    &label,
-                    format!("has an ancestor that is not a directory (`{component}`)"),
-                ));
-            }
-            Ok(_) => current = exact,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(existing) = case_variant_entry(&current, component) {
-                    return Err(create_refusal(
-                        vault,
-                        &label,
-                        format!(
-                            "differs only by ASCII case from the existing `{existing}`: a \
-                             case-insensitive filesystem would resolve it there, so it names no \
-                             new path"
-                        ),
-                    ));
-                }
-                return Ok(());
-            }
-            Err(error) => return Err(DocError::Io(error)),
+/// Why an existing entry redirects a path: a symbolic link, or on
+/// Windows any reparse point (a junction, a mount point) — the walk must
+/// see the entry, never its destination.
+fn entry_redirect_kind(metadata: &fs::Metadata) -> Option<&'static str> {
+    if metadata.file_type().is_symlink() {
+        return Some("symlinked");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Some("reparse-point");
         }
     }
-    Ok(())
+    None
+}
+
+/// The docs root a docs-route write resolves against: the resolved form of
+/// `paths.docs`, refused when it lies outside the canonical vault root.
+///
+/// An external document store is not supported, so the refusal comes
+/// before any write. A docs root that is a symlink *inside* the vault is
+/// this route's containment root; the explicit `--path` route refuses the
+/// same link, because its own root is the vault.
+fn docs_route_root(vault: &Vault) -> Result<PathBuf, DocError> {
+    let canonical_vault = fs::canonicalize(&vault.root)?;
+    let docs = vault.docs_dir();
+    let resolved = resolve_existing_prefix(&docs).ok_or_else(|| {
+        DocError::Config(format!(
+            "the docs root `{}` does not resolve under the vault root {}",
+            vault_relative_display(vault, &docs),
+            vault.root.display()
+        ))
+    })?;
+    if !resolved.starts_with(&canonical_vault) {
+        return Err(DocError::Config(format!(
+            "the docs root `{}` resolves outside the vault root (`{}`): an external document \
+             store is not supported",
+            vault_relative_display(vault, &docs),
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+/// The containment guard every route that derives a path below the vault
+/// shares: walk the existing directory components of `relative_dir` under
+/// `root`, refuse a redirecting entry ([`entry_redirect_kind`]) and a
+/// ancestor that is not a directory, then return the resolved directory
+/// the caller must write, lock and key with.
+///
+/// `root_name` names the containment root in the refusal ("vault root",
+/// "docs root"); `label` is the path the refusal quotes. The canonical
+/// prefix assertion is the backstop: whatever the walk saw, the resolved
+/// form must stay under the root's canonical form. A component that does
+/// not exist must not be an ASCII-case variant of an existing entry,
+/// because a case-insensitive filesystem would resolve it there.
+fn guard_contained_directory(
+    vault: &Vault,
+    root: &Path,
+    relative_dir: &Path,
+    label: &Path,
+    root_name: &str,
+) -> Result<PathBuf, DocError> {
+    let mut current = root.to_path_buf();
+    let mut literal = false;
+    for component in relative_dir.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                current.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(create_refusal(
+                    vault,
+                    label,
+                    format!("is absolute: a destination is relative to the {root_name}"),
+                ));
+            }
+            Component::Normal(name) => {
+                if literal {
+                    current.push(name);
+                    continue;
+                }
+                let exact = current.join(name);
+                let display = name.to_string_lossy();
+                match fs::symlink_metadata(&exact) {
+                    Ok(metadata) if entry_redirect_kind(&metadata).is_some() => {
+                        let kind = entry_redirect_kind(&metadata).unwrap_or("linked");
+                        return Err(create_refusal(
+                            vault,
+                            label,
+                            format!(
+                                "has a {kind} component below the {root_name} (`{display}`): every directory between the file and the root must be real",
+                            ),
+                        ));
+                    }
+                    Ok(metadata) if !metadata.file_type().is_dir() => {
+                        return Err(create_refusal(
+                            vault,
+                            label,
+                            format!("has an ancestor that is not a directory (`{display}`)"),
+                        ));
+                    }
+                    Ok(_) => current = exact,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(existing) = case_variant_entry(&current, &display) {
+                            return Err(create_refusal(
+                                vault,
+                                label,
+                                format!(
+                                    "differs only by ASCII case from the existing `{existing}`: a case-insensitive filesystem would resolve it there, so it names no new path",
+                                ),
+                            ));
+                        }
+                        current = exact;
+                        literal = true;
+                    }
+                    Err(error) => return Err(DocError::Io(error)),
+                }
+            }
+        }
+    }
+    let canonical_root = resolve_existing_prefix(root).ok_or_else(|| {
+        create_refusal(
+            vault,
+            label,
+            format!("has no resolvable {root_name} at {}", root.display()),
+        )
+    })?;
+    let resolved = resolve_existing_prefix(&root.join(relative_dir)).ok_or_else(|| {
+        create_refusal(
+            vault,
+            label,
+            format!("does not resolve inside the {root_name} {}", root.display()),
+        )
+    })?;
+    if !resolved.starts_with(&canonical_root) {
+        return Err(create_refusal(
+            vault,
+            label,
+            format!(
+                "resolves outside the {root_name} {} (`{}`)",
+                root.display(),
+                resolved.display()
+            ),
+        ));
+    }
+    Ok(resolved)
 }
 
 /// The entry in `directory` whose name differs from `component` only by
@@ -1839,19 +1957,25 @@ fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, 
         .map(|claim| claim.path))
 }
 
-/// The numeric value a canonical `ADR-NNNN` number spells.
+/// The numeric value an `ADR-NNNN` number spells; the marker's case is not
+/// semantic, so `adr-0003` and `ADR-0003` are one number.
 fn adr_number_value(number: &str) -> Option<u32> {
-    number
-        .strip_prefix("ADR-")
-        .and_then(|digits| digits.parse::<u32>().ok())
+    let (marker, digits) = number.split_at_checked(4)?;
+    if !marker.eq_ignore_ascii_case("adr-") {
+        return None;
+    }
+    digits.parse::<u32>().ok()
 }
 
-/// The ADR number a file name spells: `ADR-NNNN` with an optional
-/// `-<slug>` suffix and the `.md` extension. A name that spells none is
-/// `None`.
+/// The ADR number a file name spells: `ADR-NNNN` — the marker read
+/// case-insensitively — with an optional `-<slug>` suffix and the `.md`
+/// extension. A name that spells none is `None`.
 fn adr_number_from_file_name(name: &str) -> Option<String> {
     let stem = name.strip_suffix(".md")?;
-    let rest = stem.strip_prefix("ADR-")?;
+    let (marker, rest) = stem.split_at_checked(4)?;
+    if !marker.eq_ignore_ascii_case("adr-") {
+        return None;
+    }
     let (digits, tail) = rest.split_at_checked(4)?;
     if digits.bytes().all(|byte| byte.is_ascii_digit())
         && (tail.is_empty() || tail.starts_with('-'))
@@ -3650,9 +3774,29 @@ pub enum ImportOutcome {
         /// The doc type the file was imported as: the declared type when
         /// it is known, else the schema default.
         doc_type: String,
+        /// The path the document lives at after the import — the
+        /// conversion path, unless the type's placement base relocated
+        /// it. Under dry-run, the path it would live at.
+        path: PathBuf,
+        /// Where the document was before the relocation; `None` when the
+        /// import did not move it.
+        relocated_from: Option<PathBuf>,
     },
-    /// The file was already a conformant nask doc; nothing to do.
-    AlreadyNote,
+    /// The file was already a conformant nask doc: no conversion, but the
+    /// import still places it under its type's base when it sits outside,
+    /// and writes the `adr` field an ADR's number requires.
+    AlreadyNote {
+        /// The type's placement base, when the type has one — where a doc
+        /// of the type belongs even when this import moved nothing.
+        expected_base: Option<PathBuf>,
+        /// The path the document lives at after the import.
+        path: PathBuf,
+        /// Where the document was before the relocation; `None` when the
+        /// import did not move it.
+        relocated_from: Option<PathBuf>,
+        /// Frontmatter keys the import added or rewrote (`adr`).
+        added: Vec<String>,
+    },
     /// The path is already managed by a `managed_paths:` register entry, so
     /// the import has nothing to create and reports the management it
     /// found. The file is left byte-identical.
@@ -3794,8 +3938,8 @@ pub fn import_can_convert(reason: &str) -> bool {
     !reason.starts_with("schema error:")
 }
 
-/// Convert a foreign markdown file under `docs/` into a nask doc, in
-/// place: add the missing auto fields (`id` via the ids generator, `type`
+/// Convert a foreign markdown file under `docs/` into a nask doc: add
+/// the missing auto fields (`id` via the ids generator, `type`
 /// from the schema default, `title` from the first heading or file name,
 /// `created`/`updated`; a filled `updated` takes the body's last auto
 /// `## History` entry stamp when the type enables History, so the managed
@@ -3806,7 +3950,9 @@ pub fn import_can_convert(reason: &str) -> bool {
 /// `--raw` switches the doc to the shape-free caliber). The
 /// obsolete derived keys (`content_hash`, `word_count`) written by
 /// earlier nask versions are stripped; any other unknown key is
-/// preserved.
+/// preserved. A converted doc whose type carries a placement base is
+/// then relocated under that base (the move rewrites its inbound links);
+/// a doc already beneath its base stays where it is.
 ///
 /// Conversion is an explicit opt-in — `doctor --fix` never auto-converts.
 /// With `dry_run`, nothing is written. Re-importing a conformant doc is a
@@ -3828,8 +3974,30 @@ pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOut
     )
 }
 
-/// Convert a foreign markdown file under `docs/` into a nask doc, in
-/// place, honoring [`ImportOptions`].
+/// [`import_doc`] with a landing probe, for tests that observe the lock
+/// lifetime across the relocation.
+#[doc(hidden)]
+pub fn import_doc_with_apply_hook_for_test(
+    vault: &Vault,
+    path: &Path,
+    probe: &dyn Fn(&Path),
+) -> Result<ImportOutcome, DocError> {
+    let schema = load_schema(vault)?;
+    import_doc_with_probe(
+        vault,
+        path,
+        ImportOptions {
+            dry_run: false,
+            skeleton_only: false,
+            raw: false,
+        },
+        &schema,
+        Some(probe),
+    )
+}
+
+/// Convert a foreign markdown file under `docs/` into a nask doc,
+/// honoring [`ImportOptions`].
 ///
 /// The default never touches the body (byte-for-byte preservation); with
 /// `skeleton_only`, the missing required sections of the resolved doc
@@ -3837,6 +4005,13 @@ pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOut
 /// before the remaining auto fields are set and reported in
 /// [`ImportOutcome::Converted::sections_added`]. With `raw`, the doc is
 /// converted to the shape-free `raw` caliber instead (no sections).
+///
+/// A converted doc of a type with a placement base
+/// ([`crate::config::doc_type_dir`]) is then relocated under that base;
+/// the move rewrites inbound links through the same plan/apply cycle
+/// `doc rename` uses. A doc already beneath its base — and an
+/// already-conformant doc, which returns [`ImportOutcome::AlreadyNote`] —
+/// stays where it is.
 ///
 /// # Errors
 ///
@@ -3868,15 +4043,28 @@ pub fn import_doc_opts(
 ///
 /// Same as [`import_doc_opts`], minus the schema-load failure (the
 /// caller owns it).
-#[expect(
-    clippy::too_many_lines,
-    reason = "import pipeline (classify, frontmatter merge, section checks, write) is one narrative; splitting would scatter the invariants"
-)]
 pub fn import_doc_opts_with_schema(
     vault: &Vault,
     path: &Path,
     opts: ImportOptions,
     schema: &DocSchema,
+) -> Result<ImportOutcome, DocError> {
+    import_doc_with_probe(vault, path, opts, schema, None)
+}
+
+/// [`import_doc_opts_with_schema`] with an observation hook: `probe` runs
+/// at the entry of the relocation's landing and again after the rename, so
+/// a test can prove the transaction's keys are still held at both points.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one import narrative; the probe is a parameter, not a second path"
+)]
+fn import_doc_with_probe(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    schema: &DocSchema,
+    probe: Option<&dyn Fn(&Path)>,
 ) -> Result<ImportOutcome, DocError> {
     // A register entry already manages the file in place: the report is
     // `already managed`, not the docs-tree miss an out-of-root path would
@@ -3978,7 +4166,7 @@ pub fn import_doc_opts_with_schema(
         && !raw_type_change
         && frontmatter_field_problem(&doc, schema).is_none()
     {
-        return Ok(ImportOutcome::AlreadyNote);
+        return already_note_outcome(vault, path, &doc_type, opts.dry_run, probe);
     }
 
     // Re-parse the working text (the backfill may have extended it) and
@@ -4091,17 +4279,455 @@ pub fn import_doc_opts_with_schema(
         .ok_or_else(|| SchemaError::MissingMandatory("frontmatter".to_string()))?;
     schema::validate_doc(schema, &doc_type, final_fm).map_err(DocError::Schema)?;
 
-    if !opts.dry_run {
+    // The relocation is planned and LOCKED before the conversion write:
+    // a collision refuses with the source untouched, and the transaction
+    // holds its whole key set across the write, the inbound batch and the
+    // move. An ADR's number is resolved inside that same lock, so the
+    // field the write carries is the number the name will carry. A dry run
+    // plans the destination without locking or writing.
+    let (path, relocated_from) = if opts.dry_run {
+        let (planned, relocated_from, adr) = planned_import_location(vault, path, &doc_type)?;
+        note_adr_field(
+            adr.as_ref().is_some_and(|identity| identity.writes_field),
+            &mut added,
+        );
+        (planned, relocated_from)
+    } else {
+        let relocation = PreparedRelocation::prepare(vault, path, &doc_type)?;
+        let mut text = final_text;
+        if let Some(identity) = relocation.as_ref().and_then(PreparedRelocation::adr)
+            && identity.writes_field
+        {
+            text = parse::set_frontmatter_key(&text, "adr", string(&identity.number))?;
+            note_adr_field(identity.writes_field, &mut added);
+            // The key the lock resolved changes the document the schema
+            // sees, so the converted text is validated again before it is
+            // written.
+            let with_adr = Document::parse(&text)?;
+            let frontmatter = with_adr
+                .frontmatter
+                .as_ref()
+                .ok_or_else(|| SchemaError::MissingMandatory("frontmatter".to_string()))?;
+            schema::validate_doc(schema, &doc_type, frontmatter).map_err(DocError::Schema)?;
+        }
         // The converted document is written through the shared
         // atomic writer (same-dir temp → sync_all → rename) — a direct
-        // `fs::write` would bypass the write_atomic class.
-        crate::edit_batch::write_atomic(path, &final_text)?;
-    }
+        // `fs::write` would bypass the write_atomic class — with the
+        // relocation's keys held.
+        crate::edit_batch::write_atomic(path, &text)?;
+        match relocation {
+            Some(relocation) => {
+                let target = relocation.target().to_path_buf();
+                relocation.apply(vault, probe)?;
+                (target, Some(path.to_path_buf()))
+            }
+            None => (path.to_path_buf(), None),
+        }
+    };
     Ok(ImportOutcome::Converted {
         added,
         sections_added,
         doc_type,
+        path,
+        relocated_from,
     })
+}
+
+/// The reported location of a dry-run import: the relocation target when a
+/// move is planned, else the current path, plus the ADR identity the move
+/// would weld on.
+fn planned_import_location(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+) -> Result<(PathBuf, Option<PathBuf>, Option<AdrImportIdentity>), DocError> {
+    let Some(planned) = import_relocation_target(vault, path, doc_type)? else {
+        return Ok((path.to_path_buf(), None, None));
+    };
+    let adr = adr_import_identity(vault, path, doc_type)?;
+    let target = match &adr {
+        Some(identity) => planned
+            .parent()
+            .map(|base| base.join(&identity.file_name))
+            .unwrap_or(planned),
+        None => planned,
+    };
+    Ok((target, Some(path.to_path_buf()), adr))
+}
+
+/// Record the `adr` field the import writes, once.
+fn note_adr_field(writes_field: bool, added: &mut Vec<String>) {
+    if writes_field && !added.iter().any(|key| key == "adr") {
+        added.push("adr".to_string());
+    }
+}
+
+/// The `AlreadyNote` outcome: the doc is already conformant, so no
+/// conversion runs — but a doc sitting outside its type's base is still
+/// placed under it through the same locked move a converting import uses,
+/// so a re-run can never strand it.
+fn already_note_outcome(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    dry_run: bool,
+    probe: Option<&dyn Fn(&Path)>,
+) -> Result<ImportOutcome, DocError> {
+    let expected_base = crate::config::PlacementTable::load(vault).dir(doc_type);
+    let mut added: Vec<String> = Vec::new();
+    let (path, relocated_from) = if dry_run {
+        let (planned, relocated_from, adr) = planned_import_location(vault, path, doc_type)?;
+        note_adr_field(
+            adr.as_ref().is_some_and(|identity| identity.writes_field),
+            &mut added,
+        );
+        (planned, relocated_from)
+    } else {
+        match PreparedRelocation::prepare(vault, path, doc_type)? {
+            Some(relocation) => {
+                let target = relocation.target().to_path_buf();
+                // A conformant ADR that names its number keeps the field;
+                // one that carries none gains it, and the write lands under
+                // the transaction's source key.
+                if relocation
+                    .adr()
+                    .is_some_and(|identity| identity.writes_field)
+                    && let Some(number) = relocation.adr_number()
+                {
+                    let text = fs::read_to_string(path)?;
+                    let with_adr = parse::set_frontmatter_key(&text, "adr", string(number))?;
+                    crate::edit_batch::write_atomic(path, &with_adr)?;
+                    note_adr_field(true, &mut added);
+                }
+                relocation.apply(vault, probe)?;
+                (target, Some(path.to_path_buf()))
+            }
+            None => (path.to_path_buf(), None),
+        }
+    };
+    Ok(ImportOutcome::AlreadyNote {
+        expected_base,
+        path,
+        relocated_from,
+        added,
+    })
+}
+
+/// The destination an import relocates to: the document's type has a
+/// placement base and the file sits outside it. `None` keeps the file where
+/// it is. A declaration the config cannot honour refuses the import before
+/// any write.
+fn import_relocation_target(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+) -> Result<Option<PathBuf>, DocError> {
+    let placement = crate::config::PlacementTable::load(vault);
+    // A declaration the config cannot honour refuses the write before the
+    // built-in base is considered: reads may fall back, a relocation may
+    // not.
+    if let Some(reason) = placement.refusal(doc_type) {
+        return Err(DocError::Config(reason));
+    }
+    let Some(base) = placement.dir(doc_type) else {
+        return Ok(None);
+    };
+    if path.starts_with(&base) {
+        return Ok(None);
+    }
+    let Some(name) = path.file_name() else {
+        return Ok(None);
+    };
+    // The relocation target runs the same containment guard as an explicit
+    // destination, with the docs root as its containment root; the guarded
+    // form is the path the move, its locks and its key use.
+    let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
+        DocError::Config(format!(
+            "the declared placement `{}` does not resolve under the docs root {}",
+            base.display(),
+            vault.docs_dir().display()
+        ))
+    })?;
+    let docs_root = docs_route_root(vault)?;
+    let resolved = guard_contained_directory(vault, &docs_root, relative, &base, "docs root")?;
+    Ok(Some(resolved.join(name)))
+}
+
+/// The identity one ADR import writes: the number the document keeps (or
+/// gains) and the file name the marker is welded into.
+struct AdrImportIdentity {
+    /// The canonical number, `ADR-NNNN`.
+    number: String,
+    /// The destination file name: the source's own stem, with the canonical
+    /// marker welded on.
+    file_name: String,
+    /// Whether the frontmatter must gain or replace the `adr` key.
+    writes_field: bool,
+}
+
+/// The ADR identity one import writes, or `None` when the document is not
+/// an ADR. `doc_type` decides: the number space belongs to the `adr` type,
+/// so a knowledge-base document that happens to be called `ADR-0003-x.md`
+/// is not enrolled in it.
+///
+/// The claim, in order: the file name's marker, then the `adr` field; two
+/// claims that disagree refuse, and a source that claims none takes the
+/// next free number. A claim another document already holds refuses —
+/// numbers are identity, never renumbered. `max + 1` over the whole docs
+/// tree is the allocator the create uses; the caller holds the destination
+/// directory's lock across this call and the write, so two imports cannot
+/// allocate one number.
+fn adr_import_identity(
+    vault: &Vault,
+    source: &Path,
+    doc_type: &str,
+) -> Result<Option<AdrImportIdentity>, DocError> {
+    if doc_type != "adr" {
+        return Ok(None);
+    }
+    let name = source
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+    let text = fs::read_to_string(source)?;
+    let document = Document::parse(&text)?;
+    let field_raw = document
+        .frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let name_claim = adr_number_from_file_name(name).and_then(|number| adr_number_value(&number));
+    let field_claim = field_raw.as_deref().and_then(adr_number_value);
+    let claim = match (name_claim, field_claim) {
+        (Some(from_name), Some(from_field)) if from_name != from_field => {
+            return Err(create_refusal(
+                vault,
+                source,
+                format!(
+                    "names ADR number {} in its file name and ADR number {} in its `adr` \
+                     field: one document carries one number — make the two agree, or remove \
+                     the `adr` field",
+                    adr_number_label(from_name),
+                    adr_number_label(from_field)
+                ),
+            ));
+        }
+        (Some(number), _) | (None, Some(number)) => Some(number),
+        (None, None) => None,
+    };
+    // The source is outside its base here, so the ledger is every OTHER
+    // document's claims: the source's own field must not refuse it.
+    let claims: Vec<AdrClaim> = adr_claims(vault)?
+        .into_iter()
+        .filter(|claim| claim.path != source)
+        .collect();
+    let number = if let Some(number) = claim {
+        if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&number)) {
+            return Err(create_refusal(
+                vault,
+                source,
+                format!(
+                    "claims ADR number {}, which {} already holds: give this document a \
+                     number no other document claims, then import it again",
+                    adr_number_label(number),
+                    vault_relative_display(vault, &holder.path)
+                ),
+            ));
+        }
+        number
+    } else {
+        let highest = claims
+            .iter()
+            .flat_map(|claim| claim.numbers.iter().copied())
+            .max()
+            .unwrap_or(0);
+        highest.saturating_add(1)
+    };
+    let canonical = adr_number_label(number);
+    let file_name = if name_claim.is_some() {
+        // The name already wears a marker: canonicalise its case and keep
+        // the rest of the caller's stem verbatim.
+        format!("ADR-{}", &name[4..])
+    } else {
+        let stem = source
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+        format!("{canonical}-{stem}.md")
+    };
+    let writes_field = field_raw.as_deref() != Some(canonical.as_str());
+    Ok(Some(AdrImportIdentity {
+        number: canonical,
+        file_name,
+        writes_field,
+    }))
+}
+
+/// The canonical label one number is written and named with.
+fn adr_number_label(number: u32) -> String {
+    format!("ADR-{number:04}")
+}
+
+/// A relocation planned and locked, held across the caller's conversion
+/// write: the destination check, the inbound plan and the transaction's
+/// whole key set are settled before any byte is written, so a collision
+/// refuses with the source untouched and a re-run can never strand a
+/// converted doc outside its base.
+struct PreparedRelocation {
+    source: PathBuf,
+    target: PathBuf,
+    old_rel: String,
+    plan: MovePlan,
+    register: crate::target::RegisterSnapshot,
+    /// The ADR identity the move welds into the destination name, when the
+    /// document is an ADR; resolved under the destination directory's lock.
+    adr: Option<AdrImportIdentity>,
+    /// The destination directory's key, held before every file key.
+    _directory_lock: fs::File,
+    /// The transaction's whole ordered key set, held to the end.
+    _locks: Vec<fs::File>,
+}
+
+impl PreparedRelocation {
+    /// Plan and lock the move of `source` under its type's base; `None`
+    /// when the file already sits there. A declaration the config cannot
+    /// honour refuses here, before any write.
+    fn prepare(vault: &Vault, source: &Path, doc_type: &str) -> Result<Option<Self>, DocError> {
+        let Some(planned) = import_relocation_target(vault, source, doc_type)? else {
+            return Ok(None);
+        };
+        let target_parent = planned
+            .parent()
+            .ok_or_else(|| DocError::NotFound(planned.display().to_string()))?
+            .to_path_buf();
+        // The destination directory's lock comes FIRST: an ADR's number is
+        // allocated by a scan-then-write, the same critical section the
+        // create holds, so two imports cannot allocate one number.
+        let directory_lock = crate::edit_batch::lock_target_path(vault, &target_parent)?;
+        let adr = adr_import_identity(vault, source, doc_type)?;
+        let target = match &adr {
+            Some(identity) => target_parent.join(&identity.file_name),
+            None => planned,
+        };
+        // An occupied destination refuses before the plan; the authoritative
+        // check runs again under the transaction's locks.
+        if target.exists() {
+            return Err(DocError::Exists(target));
+        }
+        let register = crate::target::RegisterSnapshot::load(vault);
+        let old_rel = graph_normalize_path(vault, source);
+        let new_rel = graph_normalize_path(vault, &target);
+        let plan = plan_inbound_rewrites(vault, &register, &old_rel, &new_rel)?;
+        let locks = lock_move_transaction(vault, source, &target, &plan)?;
+        if target.exists() {
+            return Err(DocError::Exists(target));
+        }
+        let _ = new_rel;
+        Ok(Some(Self {
+            source: source.to_path_buf(),
+            target,
+            old_rel,
+            plan,
+            register,
+            adr,
+            _directory_lock: directory_lock,
+            _locks: locks,
+        }))
+    }
+
+    /// The path the move lands at.
+    fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// The ADR identity the move welds on, when the document is an ADR.
+    const fn adr(&self) -> Option<&AdrImportIdentity> {
+        self.adr.as_ref()
+    }
+
+    /// The number the document keeps or gains, when it is an ADR.
+    fn adr_number(&self) -> Option<&str> {
+        self.adr.as_ref().map(|identity| identity.number.as_str())
+    }
+
+    /// Apply the prepared move: the inbound batch, then the move itself.
+    /// Every failure after the batch is reported as the partial move it
+    /// leaves.
+    fn apply(self, vault: &Vault, probe: Option<&dyn Fn(&Path)>) -> Result<(), DocError> {
+        let Self {
+            source,
+            target,
+            old_rel,
+            plan,
+            register,
+            adr: _,
+            // The guards are bound to this scope, so they live until the
+            // function returns: the inbound batch, the destination check,
+            // `create_dir_all` and the rename all run under the key set
+            // `prepare` acquired.
+            _directory_lock,
+            _locks,
+        } = self;
+        if let Some(probe) = probe {
+            probe(&target);
+        }
+        let planned = plan.rewrites.len();
+        apply_inbound_rewrites_locked(
+            vault,
+            &plan.rewrites,
+            Some(&register),
+            &old_rel,
+            &plan.forward_targets,
+        )
+        .map_err(|error| inbound_batch_error(vault, &source, &target, planned, error))?;
+        let target_parent = target
+            .parent()
+            .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+        let inbound = InboundProgress {
+            written: planned,
+            planned,
+        };
+        let completed = if planned > 0 {
+            vec![MovePhase::InboundRewrites]
+        } else {
+            Vec::new()
+        };
+        fs::create_dir_all(target_parent).map_err(|cause| {
+            partial_move_error(
+                vault,
+                &source,
+                &target,
+                inbound,
+                completed.clone(),
+                DocError::Io(cause),
+            )
+        })?;
+        if target.exists() {
+            return Err(partial_move_error(
+                vault,
+                &source,
+                &target,
+                inbound,
+                completed,
+                DocError::Exists(target.clone()),
+            ));
+        }
+        fs::rename(&source, &target).map_err(|cause| {
+            partial_move_error(
+                vault,
+                &source,
+                &target,
+                inbound,
+                completed,
+                DocError::Io(cause),
+            )
+        })?;
+        if let Some(probe) = probe {
+            probe(&target);
+        }
+        Ok(())
+    }
 }
 
 /// Convert one foreign markdown file under `docs/` into a nask doc,
@@ -8784,7 +9410,11 @@ pub fn load_schema(vault: &Vault) -> Result<DocSchema, DocError> {
     // base manifest. Config errors are loud and name the problem.
     let nask_yaml = vault.root.join(".nask").join("nask.yaml");
     let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
-    let config = schema::SchemaConfig::load_from_config(&text)
+    // The placement key belongs to vault config, not to the manifest:
+    // `DocType` carries `fields` and `sections` only, so `dir` is removed
+    // before the manifest parser reads the same `doc_types:` block.
+    let manifests = crate::config::without_doc_type_dirs(&text);
+    let config = schema::SchemaConfig::load_from_config(&manifests)
         .map_err(|error| DocError::Config(error.to_string()))?;
     schema::apply_doc_type_overrides(&mut schema, &config)
         .map_err(|error| DocError::Config(error.to_string()))?;
@@ -10518,13 +11148,13 @@ mod move_key_mutual_exclusion_tests {
     #[test]
     fn create_doc_waits_for_the_target_directory_key() -> Result<(), Box<dyn Error>> {
         let (vault, _plain, _research) = controls_vault("create")?;
-        assert_key_excludes(&vault, &vault.docs_dir(), None, |vault| {
+        assert_key_excludes(&vault, &vault.docs_dir().join("knowledge"), None, |vault| {
             create_doc(vault, "doc", "Fresh Title", None)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         })?;
         assert!(
-            vault.docs_dir().join("fresh-title.md").is_file(),
+            vault.docs_dir().join("knowledge/fresh-title.md").is_file(),
             "the create lands after the hold is released"
         );
         let _ = fs::remove_dir_all(&vault.root);

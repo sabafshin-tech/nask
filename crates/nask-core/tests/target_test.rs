@@ -188,7 +188,7 @@ fn resolves_imported_doc_by_id_stem_and_path() {
     let by_stem = resolve(&vault, &stem).unwrap();
     assert_eq!(by_stem.path(), &created.path);
 
-    let by_path = resolve(&vault, &format!("docs/{stem}.md")).unwrap();
+    let by_path = resolve(&vault, &format!("docs/knowledge/{stem}.md")).unwrap();
     assert_eq!(by_path.path(), &created.path);
 }
 
@@ -220,7 +220,7 @@ fn resolves_targets_under_a_dotdot_spelled_root() {
     let reread = doc::read_doc(&vault, &created.path.display().to_string()).unwrap();
     assert_eq!(reread.path, created.path);
 
-    let by_path = resolve(&vault, &format!("docs/{stem}.md")).unwrap();
+    let by_path = resolve(&vault, &format!("docs/knowledge/{stem}.md")).unwrap();
     assert_eq!(by_path.path(), &created.path);
 
     let by_id = resolve(&vault, &id).unwrap();
@@ -530,7 +530,7 @@ fn a_doc_surface_keeps_unique_stems_ids_and_paths_working() {
         .to_string_lossy()
         .to_string();
 
-    for form in [id, stem.clone(), format!("docs/{stem}.md")] {
+    for form in [id, stem.clone(), format!("docs/knowledge/{stem}.md")] {
         let target = resolve_doc(&vault, &form).unwrap();
         assert_eq!(target.path(), &created.path, "form {form:?}");
     }
@@ -636,7 +636,11 @@ fn a_foreign_type_id_never_shadows_a_document_stem() {
     .unwrap();
 
     // The stem still names the real document in every spelling.
-    for form in ["alpha-note", "docs/alpha-note.md", "docs/alpha-note"] {
+    for form in [
+        "alpha-note",
+        "docs/knowledge/alpha-note.md",
+        "docs/knowledge/alpha-note",
+    ] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &real.path, "form {form:?}");
         assert_eq!(target.kind(), TargetKind::ImportedDoc, "form {form:?}");
@@ -681,7 +685,11 @@ fn a_slug_shaped_id_never_claims_a_document_address() {
     .unwrap();
 
     // The stem names the real document; the borrowed id is not an address.
-    for form in ["alpha-note", "docs/alpha-note.md", "docs/alpha-note"] {
+    for form in [
+        "alpha-note",
+        "docs/knowledge/alpha-note.md",
+        "docs/knowledge/alpha-note",
+    ] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &real.path, "form {form:?}");
     }
@@ -980,7 +988,11 @@ fn docs_root_stem_forms_resolve_and_dot_paths_do_not_fall_through() {
     let vault = temp_vault("extensionless-docs-root");
     let created = imported_doc(&vault, "Hello World");
 
-    for form in ["hello-world", "docs/hello-world", "docs/hello-world.md"] {
+    for form in [
+        "hello-world",
+        "docs/knowledge/hello-world",
+        "docs/knowledge/hello-world.md",
+    ] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &created.path, "form {form:?}");
     }
@@ -1011,7 +1023,11 @@ fn extension_less_configured_docs_root_stem_resolves() {
     let vault = Vault::discover(&dir).unwrap();
     let created = imported_doc(&vault, "Cust Note");
 
-    for form in ["notes/cust-note", "cust-note", "notes/cust-note.md"] {
+    for form in [
+        "notes/knowledge/cust-note",
+        "cust-note",
+        "notes/knowledge/cust-note.md",
+    ] {
         let target = resolve_doc(&vault, form).unwrap();
         assert_eq!(target.path(), &created.path, "form {form:?}");
     }

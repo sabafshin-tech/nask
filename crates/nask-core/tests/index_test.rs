@@ -376,7 +376,7 @@ fn search_stems_english_plurals() {
     let hits = index.search("zebra", None, None, 20).unwrap();
     let paths = hit_paths(&hits);
     assert!(
-        paths.contains(&"docs/savanna-watchers.md".to_string()),
+        paths.contains(&"docs/knowledge/savanna-watchers.md".to_string()),
         "stemmed match expected in {paths:?}"
     );
 
@@ -384,7 +384,7 @@ fn search_stems_english_plurals() {
     // stem in the document.
     let plural_query = index.search("zebras", None, None, 20).unwrap();
     assert!(
-        hit_paths(&plural_query).contains(&"docs/savanna-watchers.md".to_string()),
+        hit_paths(&plural_query).contains(&"docs/knowledge/savanna-watchers.md".to_string()),
         "plural query must match: {plural_query:?}"
     );
 }
@@ -792,7 +792,11 @@ fn search_scope_docs_excludes_issues() {
             .search_scoped("banana", index::SearchScope::Docs, None, None, None, 20)
             .unwrap(),
     );
-    assert_eq!(docs, vec!["docs/doc-one.md".to_string()], "{docs:?}");
+    assert_eq!(
+        docs,
+        vec!["docs/knowledge/doc-one.md".to_string()],
+        "{docs:?}"
+    );
 }
 
 #[test]
