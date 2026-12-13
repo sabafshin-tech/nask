@@ -5071,8 +5071,10 @@ fn entry_key_from_path(vault: &Vault, path: &Path) -> Option<String> {
 
 /// `path` with every directory that exists canonicalised and the components
 /// that do not exist appended literally. The one spelling rule both key
-/// derivation and containment read.
-fn resolve_existing_prefix(path: &Path) -> Option<PathBuf> {
+/// derivation and containment read, and the rule every path-keyed lock
+/// renders through ([`crate::edit_batch`]), so one file has one lock file
+/// whatever spelling a caller used.
+pub(crate) fn resolve_existing_prefix(path: &Path) -> Option<PathBuf> {
     if let Ok(canonical) = fs::canonicalize(path) {
         return Some(canonical);
     }
@@ -10714,6 +10716,45 @@ mod control_fixtures {
         Ok((vault, note, third))
     }
 
+    /// A vault whose docs root is a symlink to a directory inside the
+    /// vault — the alias configuration the docs route permits. The walk
+    /// spells every document lexically (`docs/<stem>.md`); resolving the
+    /// same path yields `<storage>/<stem>.md`. Returns the vault, the real
+    /// storage directory, and the one document reached through both
+    /// spellings.
+    #[cfg(unix)]
+    pub(super) fn symlinked_docs_root_vault(
+        leaf: &str,
+    ) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
+        use std::os::unix::fs::symlink;
+
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-symlink-root-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        let storage = vault.root.join("storage");
+        if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+            fs::rename(vault.docs_dir(), &storage)?;
+        } else {
+            fs::create_dir_all(&storage)?;
+        }
+        symlink(&storage, vault.docs_dir())?;
+        let document = storage.join("alpha.md");
+        fs::write(
+            &document,
+            plain_doc_text("NASK-sym001", "Alpha Document", None),
+        )?;
+        // One inbound file, so a move of `alpha` plans a walk-spelled path
+        // member as well as its source and destination.
+        fs::write(
+            storage.join("linker.md"),
+            plain_doc_text("NASK-sym002", "Linker", Some("[[alpha]]")),
+        )?;
+        Ok((vault, storage, document))
+    }
+
     /// A travelling note `A` at `docs/research/cat-src/a.md` that links a
     /// live issue `I` by markdown destination, plus one docs-tree linker
     /// that names `A`. `I` links neither: the issue key is the plan's
@@ -11067,6 +11108,7 @@ mod move_key_mutual_exclusion_tests {
     use super::control_fixtures::{
         acquisition_order_pair_vault, controls_vault, forward_id_less_issue_vault,
         forward_issue_vault, forward_path_vault, live_issue_path, mixed_plan_vault,
+        symlinked_docs_root_vault,
     };
     use super::{
         DocError, ForwardTarget, InboundRewrite, apply_inbound_rewrites_for_test, create_doc,
@@ -11489,6 +11531,199 @@ mod move_key_mutual_exclusion_tests {
         assert!(
             vault.docs_dir().join("note-two.md").is_file(),
             "the rename lands at its destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_docs_root_excludes_a_rename_under_either_key_spelling()
+    -> Result<(), Box<dyn Error>> {
+        // One file, one lock file. The hold names the document by the
+        // resolved path in one arm and by the walked path in the other; the
+        // rename names it by the stem. All three must reach the same key, so
+        // an entry point that takes its key from either spelling is excluded
+        // by a hold on the other.
+        for (leaf, hold_resolved) in [("lock-resolved", true), ("lock-walked", false)] {
+            let (vault, storage, _document) = symlinked_docs_root_vault(leaf)?;
+            let walked = vault.docs_dir().join("alpha.md");
+            let resolved = storage.join("alpha.md");
+            assert_ne!(walked, resolved, "the fixture carries two spellings");
+            let token = read_doc(&vault, &walked.display().to_string())?.version();
+            let key = if hold_resolved {
+                resolved
+            } else {
+                walked.clone()
+            };
+            let source = walked.clone();
+            assert_key_excludes(&vault, &key, None, move |vault| {
+                doc_rename_checked(vault, &source.display().to_string(), "alpha-two", &token)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })?;
+            assert!(
+                vault.docs_dir().join("alpha-two.md").is_file(),
+                "the rename lands once the one key is free ({leaf})"
+            );
+            assert!(
+                !walked.exists(),
+                "the rename leaves no copy at its source ({leaf})"
+            );
+            let _ = fs::remove_dir_all(&vault.root);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_docs_root_lands_one_move_when_two_movers_name_one_file()
+    -> Result<(), Box<dyn Error>> {
+        // Two movers, one file, one landing path, two spellings: one mover
+        // names the source through the walked docs root, the other through
+        // the resolved directory. A destination key taken from the walk
+        // spelling alone lets a mover land inside the other's
+        // check-to-rename window, where the filesystem rename replaces a
+        // file nobody agreed to replace. Exactly one move may land and
+        // exactly one file may survive.
+        let (vault, storage, _document) = symlinked_docs_root_vault("replace")?;
+        let walked = vault.docs_dir().join("alpha.md");
+        let resolved = storage.join("alpha.md");
+        let landing = storage.join("alpha-two.md");
+        assert_ne!(walked, resolved, "the fixture carries two spellings");
+        assert_eq!(
+            super::resolve_existing_prefix(&vault.docs_dir().join("alpha-two.md")),
+            Some(landing.clone()),
+            "the movers and the hold name one landing path"
+        );
+        let token = read_doc(&vault, &walked.display().to_string())?.version();
+
+        let hold = crate::edit_batch::lock_target_path(&vault, &landing)?;
+        let (sender, receiver) = mpsc::channel::<(&'static str, Result<(), String>)>();
+        let spawn_mover =
+            |label: &'static str,
+             source: std::path::PathBuf,
+             sender: mpsc::Sender<(&'static str, Result<(), String>)>| {
+                let root = vault.root.clone();
+                let token = token.clone();
+                thread::spawn(move || {
+                    let result = Vault::discover(&root)
+                        .map_err(|error| error.to_string())
+                        .and_then(|vault| {
+                            doc_rename_checked(
+                                &vault,
+                                &source.display().to_string(),
+                                "alpha-two",
+                                &token,
+                            )
+                            .map(|_| ())
+                            .map_err(|error| error.to_string())
+                        });
+                    let _ = sender.send((label, result));
+                })
+            };
+        let first = spawn_mover("walked", walked.clone(), sender.clone());
+        let second = spawn_mover("resolved", resolved, sender.clone());
+        for _ in 0..2 {
+            match receiver.recv_timeout(Duration::from_secs(1)) {
+                Ok((mover, result)) => {
+                    return Err(format!(
+                        "the {mover} mover landed while the one landing key was held: {result:?}"
+                    )
+                    .into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("a mover thread panicked before reporting".into());
+                }
+            }
+        }
+        drop(hold);
+        drop(sender);
+
+        let mut outcomes = Vec::new();
+        for _ in 0..2 {
+            match receiver.recv_timeout(Duration::from_secs(30)) {
+                Ok((mover, result)) => outcomes.push((mover, result)),
+                Err(error) => return Err(format!("a mover did not report: {error}").into()),
+            }
+        }
+        first.join().map_err(|_| "a mover thread panicked")?;
+        second.join().map_err(|_| "a mover thread panicked")?;
+
+        let landed: Vec<&str> = outcomes
+            .iter()
+            .filter_map(|(mover, result)| result.is_ok().then_some(*mover))
+            .collect();
+        assert_eq!(landed.len(), 1, "exactly one mover may land: {outcomes:?}");
+        let surviving: Vec<std::ffi::OsString> = fs::read_dir(&storage)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name == "alpha-two.md")
+            .collect();
+        assert_eq!(
+            surviving.len(),
+            1,
+            "exactly one file survives at the landing path"
+        );
+        assert!(!walked.exists(), "the source left no copy behind");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_docs_root_renders_one_file_as_one_key_set() -> Result<(), Box<dyn Error>> {
+        // The walk spells a document lexically (`docs/<stem>.md`) and the
+        // resolver hands out the resolved path for the same file. Every
+        // path-keyed lock renders through one helper, so the two spellings
+        // must produce the same key set: exclusion is canonical while the
+        // graph and the report keep the walked spelling.
+        let (vault, storage, document) = symlinked_docs_root_vault("keys")?;
+        let lexical = vault.docs_dir().join("alpha.md");
+        let canonical = storage.join("alpha.md");
+        assert_eq!(document, canonical, "the fixture's one real entry");
+        assert_ne!(lexical, canonical, "the fixture carries two spellings");
+        assert_eq!(
+            crate::vault::comparison_form(&lexical),
+            canonical,
+            "both spellings name one file"
+        );
+        let plan = move_plan_for_test(&vault, "docs/alpha.md", "docs/alpha-two.md")?;
+        let from_lexical = crate::edit_batch::move_transaction_keys(
+            &lexical,
+            &vault.docs_dir().join("alpha-two.md"),
+            &plan.rewrites,
+            &plan.forward_targets,
+        );
+        let from_canonical = crate::edit_batch::move_transaction_keys(
+            &canonical,
+            &storage.join("alpha-two.md"),
+            &plan.rewrites,
+            &plan.forward_targets,
+        );
+        assert_eq!(
+            from_lexical, from_canonical,
+            "one file renders one key set whichever spelling it is named by"
+        );
+        assert!(
+            from_lexical.contains(&format!("path:{}", canonical.display())),
+            "the source renders as its canonical spelling: {from_lexical:?}"
+        );
+        assert!(
+            from_lexical.contains(&format!("path:{}", storage.join("alpha-two.md").display())),
+            "a destination that does not exist yet resolves through its parent: {from_lexical:?}"
+        );
+        assert!(
+            from_lexical.contains(&format!("path:{}", storage.join("linker.md").display())),
+            "a walk-spelled inbound member renders canonically: {from_lexical:?}"
+        );
+        assert!(
+            !from_lexical.contains(&format!(
+                "path:{}",
+                vault.docs_dir().join("linker.md").display()
+            )),
+            "no walk-spelled path key remains in the pass: {from_lexical:?}"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
