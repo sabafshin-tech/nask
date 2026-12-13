@@ -62,7 +62,7 @@ so a committed config means the same thing on every clone; the editor
 schema accepts the device names as a documented superset, and every write
 refuses them.
 
-`dir` is file-only in v1: `nask config set` does not accept it. Edit
+`dir` is a file-only key: `nask config set` does not accept it. Edit
 `.nask/nask.yaml` and run `nask config check`: a value the resolver cannot
 honour is refused there and again at every create/import that resolves
 placement.

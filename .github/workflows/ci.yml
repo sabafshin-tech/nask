@@ -67,6 +67,9 @@ jobs:
       - name: Rustdoc
         if: steps.changes.outputs.rust == 'true'
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      - name: Placement parity
+        if: steps.changes.outputs.rust == 'true'
+        run: node --version && cargo xtask placement
       - name: Test
         if: steps.changes.outputs.rust == 'true'
         run: cargo test --workspace --locked --no-fail-fast

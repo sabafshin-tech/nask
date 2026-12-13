@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use nask_api::vocabulary::{VocabularyFinding, scan_text};
 
 /// Every gate step, in the order the script runs them.
-const STEPS: [&str; 6] = ["fmt", "clippy", "test", "doc", "audit", "deny"];
+const STEPS: [&str; 7] = ["fmt", "clippy", "test", "doc", "placement", "audit", "deny"];
 
 /// The only system utilities visible on a sandbox `PATH`. A new dependency
 /// of the script on any other tool fails these tests instead of failing on
@@ -52,6 +52,7 @@ first=${1-}
 key=$tool
 case $first in
   fmt | clippy | audit | deny | test | doc) key=$first ;;
+  xtask) key=${2-xtask} ;;
 esac
 probe=0
 case " $* " in
@@ -118,7 +119,7 @@ fn shared_stub() -> &'static Path {
 
 /// Link the stub into `dir` as `cargo` and `rustc`.
 fn install_stub_tools(dir: &Path) {
-    for tool in ["cargo", "rustc"] {
+    for tool in ["cargo", "rustc", "node"] {
         symlink(shared_stub(), dir.join(tool)).expect("link a stub tool");
     }
 }
@@ -433,13 +434,14 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-/// The six documented commands as the stubs record them, at `jobs` jobs.
+/// The seven documented commands as the stubs record them, at `jobs` jobs.
 fn documented_commands(jobs: u32) -> Vec<String> {
     vec![
         "cargo fmt --all -- --check".to_owned(),
         format!("cargo clippy --workspace --all-targets -j {jobs} -- -D warnings"),
         format!("cargo test --workspace -j {jobs}"),
         format!("cargo doc --no-deps -j {jobs} [RUSTDOCFLAGS=-D warnings]"),
+        "cargo xtask placement".to_owned(),
         "cargo audit".to_owned(),
         "cargo deny check".to_owned(),
     ]
@@ -452,6 +454,7 @@ fn documented_commands_auto() -> Vec<String> {
         "cargo clippy --workspace --all-targets -- -D warnings".to_owned(),
         "cargo test --workspace".to_owned(),
         "cargo doc --no-deps [RUSTDOCFLAGS=-D warnings]".to_owned(),
+        "cargo xtask placement".to_owned(),
         "cargo audit".to_owned(),
         "cargo deny check".to_owned(),
     ]
@@ -602,13 +605,13 @@ fn named_steps_run_alone_in_canonical_order_and_the_rest_are_skipped() {
     let run = sandbox.run(&["clippy", "fmt"]);
     assert_eq!(run.code, 0, "{}", run.report());
     assert_eq!(sandbox.step_calls(), documented_commands_auto()[..2]);
-    for step in ["test", "doc", "audit", "deny"] {
+    for step in ["test", "doc", "placement", "audit", "deny"] {
         assert_eq!(field(step_row(&run.out, step), "result"), "skipped");
     }
     let done = done_line(&run.out);
     assert_eq!(field(done, "scope"), "partial");
     assert_eq!(field(done, "pass"), "2");
-    assert_eq!(field(done, "skipped"), "4");
+    assert_eq!(field(done, "skipped"), "5");
     assert_eq!(field(done, "fails"), "0");
 }
 
@@ -621,7 +624,8 @@ fn skip_removes_steps_from_the_default_selection() {
     let wanted = [
         expected[0].as_str(),
         expected[1].as_str(),
-        expected[5].as_str(),
+        expected[4].as_str(),
+        expected[6].as_str(),
     ];
     assert_eq!(sandbox.step_calls(), wanted);
     for step in ["test", "doc", "audit"] {
@@ -638,7 +642,10 @@ fn usage_errors_exit_two_and_run_nothing() {
         (&["fmt", "--skip", "nonsense"], "nonsense"),
         (&["--nope"], "--nope"),
         (&["--skip"], "--skip"),
-        (&["--skip", "fmt,clippy,test,doc,audit,deny"], "no steps"),
+        (
+            &["--skip", "fmt,clippy,test,doc,placement,audit,deny"],
+            "no steps",
+        ),
         (&["--latest", "fmt"], "--latest"),
     ];
     for (args, needle) in cases {
@@ -876,13 +883,13 @@ fn a_failing_step_exits_one_and_is_marked_while_the_other_steps_still_run() {
     let clippy = step_row(&run.out, "clippy");
     assert_eq!(field(clippy, "result"), "fail");
     assert_eq!(field(clippy, "exit"), "101");
-    for step in ["fmt", "test", "doc", "audit", "deny"] {
+    for step in ["fmt", "test", "doc", "placement", "audit", "deny"] {
         assert_eq!(field(step_row(&run.out, step), "result"), "pass", "{step}");
     }
     let done = done_line(&run.out);
     assert_eq!(field(done, "fails"), "1");
     assert_eq!(field(done, "verdict"), "FAIL");
-    assert_eq!(field(done, "pass"), "5");
+    assert_eq!(field(done, "pass"), "6");
     assert_eq!(field(done, "fail"), "1");
     assert_eq!(field(done, "exit"), "1");
 }
@@ -902,7 +909,7 @@ fn exit_126_and_127_are_unrunnable_never_pass_or_fail() {
         assert_eq!(field(done, "fails"), "1");
         assert_eq!(field(done, "unrunnable"), "1");
         assert_eq!(field(done, "fail"), "0");
-        assert_eq!(field(done, "pass"), "5");
+        assert_eq!(field(done, "pass"), "6");
     }
 }
 
@@ -957,7 +964,7 @@ fn the_summary_records_head_tools_steps_totals_and_the_done_line() {
     assert!(line_starting(&run.out, "GATE ").contains(" started="));
     assert_eq!(
         field(line_starting(&run.out, "PLAN "), "steps"),
-        "fmt,clippy,test,doc,audit,deny"
+        "fmt,clippy,test,doc,placement,audit,deny"
     );
     for tool in [
         "cargo cargo 9.9.9 (stub)",
@@ -966,6 +973,7 @@ fn the_summary_records_head_tools_steps_totals_and_the_done_line() {
         "clippy clippy 9.9.9 (stub)",
         "cargo-audit cargo-audit 9.9.9 (stub)",
         "cargo-deny cargo-deny 9.9.9 (stub)",
+        "node node 9.9.9 (stub)",
     ] {
         assert!(
             run.out.lines().any(|line| line == format!("TOOL {tool}")),

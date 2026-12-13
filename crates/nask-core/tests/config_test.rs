@@ -1978,3 +1978,37 @@ fn the_placement_key_is_file_only_and_the_checker_is_what_validates_it() {
     );
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn the_placement_table_drops_a_directory_no_declared_type_names() {
+    // The loader refuses a placement-only `dir` for a name no type
+    // declares; the read path must agree, or lint reports a placement for
+    // a type that does not exist.
+    let root = temp_vault("doc-type-dir-undeclared-read");
+    append_config(&root, "doc_types:\n  desicion-brief:\n    dir: knowledge\n");
+    let vault = Vault::discover(&root).unwrap();
+    let text = fs::read_to_string(config::config_path(&vault)).unwrap();
+    let findings = config::validate_text(&vault, &text, &annotations());
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("names no doc type")),
+        "the loader refuses the name: {findings:?}"
+    );
+    let placement = config::PlacementTable::load(&vault);
+    assert_eq!(
+        placement.dir("desicion-brief"),
+        None,
+        "the read path agrees with the loader"
+    );
+    // A declared type's own placement still resolves.
+    append_config(&root, "  custom-type:\n    fields: {}\n    dir: notes\n");
+    let vault = Vault::discover(&root).unwrap();
+    let placement = config::PlacementTable::load(&vault);
+    assert_eq!(
+        placement.dir("custom-type"),
+        Some(vault.docs_dir().join("notes")),
+        "a declared type keeps its placement"
+    );
+    fs::remove_dir_all(&root).ok();
+}

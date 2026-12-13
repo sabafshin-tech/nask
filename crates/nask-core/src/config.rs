@@ -2333,6 +2333,19 @@ fn declaration_refusal(name: &str, value: &str) -> Option<String> {
     None
 }
 
+/// The names a placement declaration may address: every built-in type plus
+/// every type the candidate config's own manifest declares; `None` when the
+/// manifest does not parse (the name check is suppressed, matching the
+/// loader, which leaves that error to the manifest loader).
+fn placement_known_names(text: &str) -> Option<std::collections::BTreeSet<String>> {
+    let declared = crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text))
+        .ok()?
+        .doc_types
+        .into_keys();
+    let builtin = crate::schema::builtin_schema();
+    Some(builtin.doc_types.into_keys().chain(declared).collect())
+}
+
 /// The per-type placement table one operation resolves from: the declared
 /// `doc_types.<name>.dir` values are read once when the table is built, so
 /// a lint, validate, create or import run answers every type without
@@ -2348,9 +2361,16 @@ impl PlacementTable {
     /// Read the vault config once and collect every declared placement
     /// directory, safe or not: [`Self::dir`] filters an unhonourable one
     /// and [`Self::refusal`] reports it.
+    ///
+    /// The table applies the loader's name rule too: a `dir` whose name no
+    /// built-in type and no declared manifest entry names is dropped, so
+    /// the read path never resolves a placement for a type that does not
+    /// exist. When the manifest itself does not parse, the name check is
+    /// suppressed — the manifest loader already reports that error.
     #[must_use]
     pub fn load(vault: &Vault) -> Self {
         let text = read_text_lossy(vault);
+        let known_names = placement_known_names(&text);
         let declared = parse_mapping(&text)
             .ok()
             .and_then(|mapping| mapping.get(Value::String("doc_types".to_string())).cloned())
@@ -2362,6 +2382,11 @@ impl PlacementTable {
                         let name = name.as_str()?;
                         let directory =
                             value.as_mapping()?.get(Value::String("dir".to_string()))?;
+                        if let Some(known) = &known_names
+                            && !known.contains(name)
+                        {
+                            return None;
+                        }
                         Some((name.to_string(), directory.as_str().map(str::to_string)))
                     })
                     .collect::<std::collections::BTreeMap<String, Option<String>>>()

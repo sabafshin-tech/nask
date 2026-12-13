@@ -182,8 +182,11 @@ pub struct DocImportFileResult {
     /// base; omitted when the import did not move it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relocated_from: Option<String>,
-    /// The type's placement base, when the type has one: where a document
-    /// of the type belongs. Omitted for a type without a placement.
+    /// The type's placement base, reported on an `already_doc` result: the
+    /// directory a document of the type belongs under, stated even when
+    /// the import moved nothing. A `converted` result states the same
+    /// directory as its `path` once the placement relocation has run, so
+    /// the field is omitted there; omitted for a type without a placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
     /// `converted`, `already_doc` (a conformant no-op), `registered` (an
