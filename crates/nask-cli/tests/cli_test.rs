@@ -19294,6 +19294,68 @@ fn doc_import_dry_run_reports_without_writing() {
 }
 
 #[test]
+fn a_register_type_placement_declaration_fails_config_check_and_the_create() {
+    let dir = temp_dir("register-placement-cli");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut text = fs::read_to_string(&config_path).unwrap();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("doc_types:\n  contributing-guide:\n    dir: community\n");
+    fs::write(&config_path, text).unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "the checker refuses the declaration: {}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let reported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+        reported.contains("doc_types.contributing-guide.dir"),
+        "the finding names the key: {reported}"
+    );
+
+    let created = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "contributing-guide",
+            "--title",
+            "CONTRIBUTING",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !created.status.success(),
+        "the create refuses the declaration"
+    );
+    assert!(
+        String::from_utf8_lossy(&created.stderr).contains("must not be declared"),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert!(
+        !dir.join("docs/community").exists(),
+        "the retired directory is never built"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_import_reports_the_placement_move_in_the_dry_run_and_on_both_runs() {
     let dir = temp_dir("import-move-prose");
     init_ok(&dir);

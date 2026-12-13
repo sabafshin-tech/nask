@@ -1101,3 +1101,55 @@ fn a_non_portable_declaration_blocks_the_derived_create() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// The declared register-type hole: the config domain must refuse the key,
+/// the create must never build the retired directory, and the legal
+/// `docs/<FILE>.md` location must stay legal (no PLACEMENT finding).
+#[test]
+fn a_register_type_placement_declaration_is_refused_at_check_and_at_use() {
+    let vault = init_vault("register-placement-hole");
+    append_config(
+        &vault,
+        "doc_types:\n  contributing-guide:\n    dir: community\n",
+    );
+
+    let findings =
+        nask_core::config::validate_text(&vault, &config_text(&vault), &gating_annotations());
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("doc_types.contributing-guide.dir")),
+        "the checker is loud: {findings:?}"
+    );
+
+    let error = create_at(&vault, "contributing-guide", "CONTRIBUTING", None)
+        .expect_err("a register type claims no placement");
+    assert!(
+        error.to_string().contains("must not be declared"),
+        "the create refuses in user terms: {error}"
+    );
+    assert!(
+        !vault.root.join("docs/community").exists(),
+        "the retired directory is never built"
+    );
+
+    // The use-side rule: the table does not honour the declaration, so the
+    // legal docs/ location carries no PLACEMENT finding.
+    let placement = nask_core::config::PlacementTable::load(&vault);
+    assert_eq!(placement.dir("contributing-guide"), None);
+    assert!(placement.refusal("contributing-guide").is_some());
+
+    // PLACEMENT answers from the same lookup and returns before any
+    // finding when the type has no base, so an empty `dir` is exactly the
+    // no-finding state for the legal `docs/CONTRIBUTING.md` location.
+    write_tree_file(
+        &vault.root,
+        "docs/CONTRIBUTING.md",
+        "---\ntype: contributing-guide\ntitle: Contributing\n---\n\n# Contributing\n",
+    );
+    assert!(
+        placement.dir("contributing-guide").is_none(),
+        "a legal docs/ location carries no placement finding"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
