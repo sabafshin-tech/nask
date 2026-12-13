@@ -13134,3 +13134,57 @@ fn an_import_move_failure_after_the_conversion_leaves_the_converted_doc_at_the_s
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The relocation transaction's guards span the landing
+// ---------------------------------------------------------------------------
+
+/// The landing runs under the key set `prepare` acquired: the destination
+/// directory's key is still held at the entry of `apply` and again after
+/// the rename. The probe is the same non-blocking lock observation the
+/// transaction's own unit tests use, so it is deterministic — it reports
+/// ownership, never timing.
+#[test]
+fn the_import_holds_the_transaction_keys_across_the_landing() {
+    let vault = init_vault("import-guard-lifetime");
+    let source = vault.docs_dir().join("foreign-brief.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &source,
+        "---\ntype: decision-brief\ntitle: \"Foreign Brief\"\n---\n\n# Foreign Brief\n",
+    )
+    .unwrap();
+    let base = vault.docs_dir().join("knowledge");
+    let probes = std::cell::Cell::new(0usize);
+
+    let outcome = doc::import_doc_with_apply_hook_for_test(&vault, &source, &|target| {
+        let directory = target.parent().expect("a destination directory");
+        assert_eq!(directory, base.as_path(), "the probe sees the landing");
+        assert!(
+            nask_core::edit_batch::key_is_held(&vault, &format!("path:{}", directory.display()))
+                .unwrap(),
+            "the destination directory key must be held at probe {}",
+            probes.get() + 1
+        );
+        probes.set(probes.get() + 1);
+    })
+    .unwrap();
+
+    assert!(
+        matches!(outcome, doc::ImportOutcome::Converted { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        probes.get(),
+        2,
+        "the probe ran at the entry of the landing and again after the rename"
+    );
+    assert!(
+        vault
+            .docs_dir()
+            .join("knowledge/foreign-brief.md")
+            .is_file(),
+        "the doc landed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

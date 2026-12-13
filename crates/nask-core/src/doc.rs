@@ -3974,6 +3974,28 @@ pub fn import_doc(vault: &Vault, path: &Path, dry_run: bool) -> Result<ImportOut
     )
 }
 
+/// [`import_doc`] with a landing probe, for tests that observe the lock
+/// lifetime across the relocation.
+#[doc(hidden)]
+pub fn import_doc_with_apply_hook_for_test(
+    vault: &Vault,
+    path: &Path,
+    probe: &dyn Fn(&Path),
+) -> Result<ImportOutcome, DocError> {
+    let schema = load_schema(vault)?;
+    import_doc_with_probe(
+        vault,
+        path,
+        ImportOptions {
+            dry_run: false,
+            skeleton_only: false,
+            raw: false,
+        },
+        &schema,
+        Some(probe),
+    )
+}
+
 /// Convert a foreign markdown file under `docs/` into a nask doc,
 /// honoring [`ImportOptions`].
 ///
@@ -4021,15 +4043,28 @@ pub fn import_doc_opts(
 ///
 /// Same as [`import_doc_opts`], minus the schema-load failure (the
 /// caller owns it).
-#[expect(
-    clippy::too_many_lines,
-    reason = "import pipeline (classify, frontmatter merge, section checks, write) is one narrative; splitting would scatter the invariants"
-)]
 pub fn import_doc_opts_with_schema(
     vault: &Vault,
     path: &Path,
     opts: ImportOptions,
     schema: &DocSchema,
+) -> Result<ImportOutcome, DocError> {
+    import_doc_with_probe(vault, path, opts, schema, None)
+}
+
+/// [`import_doc_opts_with_schema`] with an observation hook: `probe` runs
+/// at the entry of the relocation's landing and again after the rename, so
+/// a test can prove the transaction's keys are still held at both points.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one import narrative; the probe is a parameter, not a second path"
+)]
+fn import_doc_with_probe(
+    vault: &Vault,
+    path: &Path,
+    opts: ImportOptions,
+    schema: &DocSchema,
+    probe: Option<&dyn Fn(&Path)>,
 ) -> Result<ImportOutcome, DocError> {
     // A register entry already manages the file in place: the report is
     // `already managed`, not the docs-tree miss an out-of-root path would
@@ -4131,7 +4166,7 @@ pub fn import_doc_opts_with_schema(
         && !raw_type_change
         && frontmatter_field_problem(&doc, schema).is_none()
     {
-        return already_note_outcome(vault, path, &doc_type, opts.dry_run);
+        return already_note_outcome(vault, path, &doc_type, opts.dry_run, probe);
     }
 
     // Re-parse the working text (the backfill may have extended it) and
@@ -4283,7 +4318,7 @@ pub fn import_doc_opts_with_schema(
         match relocation {
             Some(relocation) => {
                 let target = relocation.target().to_path_buf();
-                relocation.apply(vault)?;
+                relocation.apply(vault, probe)?;
                 (target, Some(path.to_path_buf()))
             }
             None => (path.to_path_buf(), None),
@@ -4336,6 +4371,7 @@ fn already_note_outcome(
     path: &Path,
     doc_type: &str,
     dry_run: bool,
+    probe: Option<&dyn Fn(&Path)>,
 ) -> Result<ImportOutcome, DocError> {
     let expected_base = crate::config::PlacementTable::load(vault).dir(doc_type);
     let mut added: Vec<String> = Vec::new();
@@ -4363,7 +4399,7 @@ fn already_note_outcome(
                     crate::edit_batch::write_atomic(path, &with_adr)?;
                     note_adr_field(true, &mut added);
                 }
-                relocation.apply(vault)?;
+                relocation.apply(vault, probe)?;
                 (target, Some(path.to_path_buf()))
             }
             None => (path.to_path_buf(), None),
@@ -4618,15 +4654,24 @@ impl PreparedRelocation {
     /// Apply the prepared move: the inbound batch, then the move itself.
     /// Every failure after the batch is reported as the partial move it
     /// leaves.
-    fn apply(self, vault: &Vault) -> Result<(), DocError> {
+    fn apply(self, vault: &Vault, probe: Option<&dyn Fn(&Path)>) -> Result<(), DocError> {
         let Self {
             source,
             target,
             old_rel,
             plan,
             register,
-            ..
+            adr: _,
+            // The guards are bound to this scope, so they live until the
+            // function returns: the inbound batch, the destination check,
+            // `create_dir_all` and the rename all run under the key set
+            // `prepare` acquired.
+            _directory_lock,
+            _locks,
         } = self;
+        if let Some(probe) = probe {
+            probe(&target);
+        }
         let planned = plan.rewrites.len();
         apply_inbound_rewrites_locked(
             vault,
@@ -4678,6 +4723,9 @@ impl PreparedRelocation {
                 DocError::Io(cause),
             )
         })?;
+        if let Some(probe) = probe {
+            probe(&target);
+        }
         Ok(())
     }
 }
