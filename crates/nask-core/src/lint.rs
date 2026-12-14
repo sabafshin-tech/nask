@@ -1014,6 +1014,10 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     let issues = input.issues;
     let mut findings = Vec::new();
     let is_issue = path.starts_with(vault.issues_dir());
+    let registered = matches!(
+        crate::target::register_membership(vault, path),
+        crate::target::RegisterMembership::Registered
+    );
 
     // FRONTMATTER YAML-syntax findings run on the raw frontmatter block,
     // so they fire even when the mapping itself fails to parse —
@@ -1058,11 +1062,16 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         .get(serde_yaml::Value::String("type".to_string()))
         .and_then(serde_yaml::Value::as_str);
     let doc_type = if is_issue {
-        "issue"
+        "issue".to_string()
+    } else if registered {
+        crate::config::registered_declared_type(vault, path).unwrap_or_else(|| "raw".to_string())
     } else {
-        declared.unwrap_or("doc")
+        declared.unwrap_or("doc").to_string()
     };
-    if let Err(error) = schema::validate_doc(schema, doc_type, frontmatter) {
+    // A registered file carries no frontmatter and no doc-shaped field or
+    // section contract: its declared type is the register entry's, so the
+    // manifest's frontmatter/required-section checks are skipped.
+    if !registered && let Err(error) = schema::validate_doc(schema, &doc_type, frontmatter) {
         findings.push(Finding {
             rule: "SCHEMA".to_string(),
             severity: Severity::Error,
@@ -1085,14 +1094,14 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     let conformance_spec = if is_issue {
         Some(schema::issue_spec_with(&schema.issue_fields))
     } else {
-        schema.doc_types.get(doc_type).cloned()
+        schema.doc_types.get(&doc_type).cloned()
     };
-    if let Some(spec) = &conformance_spec {
+    if !registered && let Some(spec) = &conformance_spec {
         for finding in conformance::check_spec(
             spec,
             input.conformance,
             input.doc_sections,
-            doc_type,
+            &doc_type,
             frontmatter,
             text,
         ) {
@@ -1140,7 +1149,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // already in the scan-key form the containment question needs.
     let placement_storage = crate::storage::StorageRoots::for_scan_keys(&docs_root, &issues_root);
     if !placement_storage.is_storage(Path::new(&display)) {
-        placement_findings(input, path, doc_type, &mut findings);
+        placement_findings(input, path, &doc_type, &mut findings);
     }
     let masked = crate::graph::mask_managed_comments_span(&display, text, &docs_root, &issues_root);
     let link_text = masked.as_deref().unwrap_or(text);
@@ -1339,7 +1348,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         &display,
         input.conformance,
         input.doc_sections,
-        doc_type,
+        &doc_type,
         &mut findings,
     );
 

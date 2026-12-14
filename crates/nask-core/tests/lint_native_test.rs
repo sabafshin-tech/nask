@@ -378,6 +378,86 @@ fn lint_respects_doc_sections_config() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// Lint one file through the same scoped `lint_file` seam `nask vault
+/// lint <path>` uses.
+fn lint_one_file(vault: &Vault, path: &std::path::Path) -> FileReport {
+    let schema = nask_core::schema::builtin_schema();
+    let rules = vault_markdown_rules(vault);
+    let (graph, machine, layout, issues, trashed, links) =
+        lint_context(vault).expect("lint context");
+    let input = LintInput {
+        vault,
+        placement: nask_core::config::PlacementTable::load(vault),
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("doc sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    lint_file(&input, path).expect("lint file")
+}
+
+/// A registered file carries no frontmatter and no doc-shaped field or
+/// section contract: a scoped lint reports no SCHEMA/SECTIONS findings.
+#[test]
+fn a_scoped_lint_of_a_registered_raw_file_reports_no_schema_or_section_findings() {
+    let vault = init_vault("registered-raw");
+    let path = vault.root.join("AGENTS.md");
+    fs::write(&path, "# Guides agents\n").unwrap();
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config.push_str("managed_paths:\n  AGENTS.md: raw\n");
+    fs::write(&nask_yaml, config).unwrap();
+
+    let report = lint_one_file(&vault, &path);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SCHEMA" && finding.rule != "SECTIONS"),
+        "a registered raw file reports no SCHEMA/SECTIONS findings: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs-tree file keeps the frontmatter and required-section contract
+/// on the scoped lint path.
+#[test]
+fn a_scoped_lint_of_a_docs_tree_file_still_reports_schema_and_sections() {
+    let vault = init_vault("docs-tree-control");
+    fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    let path = vault.docs_dir().join("knowledge/AGENTS.md");
+    fs::write(&path, "# Guides agents\n").unwrap();
+
+    let report = lint_one_file(&vault, &path);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA" && finding.message.contains("title")),
+        "the docs-tree file still reports SCHEMA: {:?}",
+        report.findings
+    );
+    for section in ["Summary", "Context", "Details", "Related"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "SECTIONS" && finding.message.contains(section)),
+            "the docs-tree file still reports SECTIONS for `{section}`: {:?}",
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 #[test]
 fn sections_conformance_via_lint_file() {
     let vault = init_vault("sections");

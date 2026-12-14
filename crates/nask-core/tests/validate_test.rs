@@ -301,6 +301,103 @@ fn validate_reports_duplicate_doc_ids() {
     );
 }
 
+/// A registered file carries no frontmatter and no doc-shaped field or
+/// section contract: its type is the register entry's `raw` caliber, so a
+/// scoped validate reports neither a mandatory-field violation nor
+/// SCHEMA/SECTIONS findings.
+#[test]
+fn a_scoped_validate_of_a_registered_raw_file_reports_no_schema_or_section_findings() {
+    let vault = init_vault("registered-raw");
+    std::fs::write(vault.root.join("AGENTS.md"), "# Guides agents\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str("managed_paths:\n  AGENTS.md: raw\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    let paths = [PathBuf::from("AGENTS.md")];
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect("scoped run");
+    assert_eq!(run.validated, 1);
+    assert!(
+        run.violations.is_empty(),
+        "a registered raw file reports no schema violation: {:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "AGENTS.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SCHEMA" && finding.rule != "SECTIONS"),
+        "a registered raw file reports no SCHEMA/SECTIONS findings: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs-tree file keeps the frontmatter and required-section contract:
+/// a scoped validate still reports the missing mandatory `title` and the
+/// missing required sections.
+#[test]
+fn a_scoped_validate_of_a_docs_tree_file_still_reports_schema_and_sections() {
+    let vault = init_vault("docs-tree-control");
+    std::fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    let path = vault.docs_dir().join("knowledge/AGENTS.md");
+    std::fs::write(&path, "# Guides agents\n").unwrap();
+
+    let paths = [path];
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect("scoped run");
+    assert_eq!(run.validated, 1);
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("missing mandatory field: title")),
+        "the docs-tree file still reports its schema violation: {:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "docs/knowledge/AGENTS.md")
+        .expect("report for the docs-tree file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA" && finding.message.contains("title")),
+        "the docs-tree file still reports SCHEMA: {:?}",
+        report.findings
+    );
+    for section in ["Summary", "Context", "Details", "Related"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "SECTIONS" && finding.message.contains(section)),
+            "the docs-tree file still reports SECTIONS for `{section}`: {:?}",
+            report.findings
+        );
+    }
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A stale register entry is a vault-level validate finding, reported by
 /// path; a scoped run keeps to the targets it was given.
 #[test]

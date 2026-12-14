@@ -28450,6 +28450,64 @@ fn issue_read_is_issue_scoped() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn scoped_validate_and_lint_type_a_registered_file_from_the_register() {
+    let dir = temp_dir("managed-scoped-typed");
+    init_ok(&dir);
+    fs::write(dir.join("AGENTS.md"), "# Guides agents\n").unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  AGENTS.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    for command in ["validate", "lint"] {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["vault", command, "AGENTS.md"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "scoped {command} over a registered raw file: {stdout}{stderr}"
+        );
+        assert!(
+            !stdout.contains("SCHEMA") && !stdout.contains("SECTIONS"),
+            "scoped {command} reports no SCHEMA/SECTIONS findings: {stdout}{stderr}"
+        );
+    }
+
+    // A docs-tree file keeps the frontmatter and required-section checks.
+    fs::create_dir_all(dir.join("docs/knowledge")).unwrap();
+    fs::write(dir.join("docs/knowledge/untitled.md"), "# Untitled\n").unwrap();
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "validate", "docs/knowledge/untitled.md"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "a docs-tree file with missing title and sections fails validate"
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("missing mandatory field: title"),
+        "the docs-tree file still reports the schema violation: {all}"
+    );
+    assert!(
+        all.contains("SCHEMA") && all.contains("SECTIONS"),
+        "the docs-tree file still reports SCHEMA/SECTIONS: {all}"
+    );
+}
+
+#[test]
 fn lint_reports_a_stale_registered_entry_by_path() {
     let dir = temp_dir("managed-lint-stale");
     init_ok(&dir);
