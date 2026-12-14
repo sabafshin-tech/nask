@@ -132,15 +132,20 @@ only door: `edit` carries no comment-write element ops.
 
 ## Rename a file stem
 
-`doc_rename` moves a doc to a new file stem under `docs/` and updates
-every inbound wikilink and markdown link it can relocate. The caller's
-version is validated before any change, and each inbound file is
-version-checked independently: a stale inbound-link file blocks the
-rename with no inbound file written, and the doc stays at its original
-path. The new stem must be a safe slug (lowercase alphanumerics and
-hyphens, no leading dot, no path separators); a stem equal to the
-current one is a no-op (`changed: false`). Resolution is by exact path,
-so an unrelated sibling with the same stem is untouched.
+`doc_rename` moves a doc to a new file stem and updates every inbound
+wikilink and markdown link it can relocate. The document keeps its place:
+it lands in its type's directory, preserving the sub-path it already
+occupies beneath that directory, and a document outside its type's
+directory moves into it. An ADR's name is `ADR-NNNN-<stem>` — the stem
+supplies the slug and the number is the document's own, or the next free
+one when it claims none. The caller's version is validated before any
+change, and each inbound file is version-checked independently: a stale
+inbound-link file blocks the rename with no inbound file written, and the
+doc stays at its original path. The new stem must be a safe slug
+(lowercase alphanumerics and hyphens, no leading dot, no path separators,
+no ADR number prefix); a destination equal to the document's current path
+is a no-op (`changed: false`). Resolution is by exact path, so an
+unrelated sibling with the same stem is untouched.
 
 Every reference keeps the identity it already uses: a wikilink naming the
 document by its id is left byte-identical, one naming it by path is

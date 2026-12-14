@@ -2,21 +2,21 @@
 .el .ds Aq '
 .TH NASK-DOC-RENAME 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
-nask\-doc\-rename \- Rename a doc to a new stem (file name under `docs/`) and update the inbound `wikilink/markdown_link` references the move can relocate
+nask\-doc\-rename \- Rename a doc to a new stem, landing it in its type\*(Aqs directory, and update the inbound `wikilink/markdown_link` references the move can relocate
 .SH SYNOPSIS
 \fBnask doc rename\fR [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-new\-stem\fR> <\fIID\fR>
 .SH DESCRIPTION
-Rename a doc to a new stem (file name under `docs/`) and update the inbound `wikilink/markdown_link` references the move can relocate.
+Rename a doc to a new stem, landing it in its type\*(Aqs directory, and update the inbound `wikilink/markdown_link` references the move can relocate.
 .PP
 An id\-spelled reference is left byte\-identical. A reference inside a managed `## Comments` span is never rewritten: when the move would have invalidated it, it is left as written and the report names the file.
 .PP
-The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot, no path separators. A new stem equal to the current stem is a no\-op (returns the unchanged path).
+The document keeps the sub\-path it occupies beneath its type\*(Aqs directory, and a document outside that directory moves into it. The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot, no path separators. A destination equal to the document\*(Aqs current path is a no\-op (returns the unchanged path).
 .PP
 The multi\-file operation is not atomic: the inbound references are rewritten before the rename, and a failure between the two is reported as a partial move with the completed phases and the version token to retry with. A per\-file stale token on any inbound file blocks the rename before the first write, so the doc stays at its original path with its inbound files unchanged.
 .SH OPTIONS
 .TP
 \fB\-\-new\-stem\fR \fI<NEW_STEM>\fR
-The new file stem (sans `.md`); the doc moves to `docs/<stem>.md`. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path separators)
+The new file stem (sans `.md`). The document keeps its place: it lands in its type\*(Aqs directory, preserving the sub\-path it already occupies beneath that directory, and a document outside its type\*(Aqs directory moves into it. An ADR\*(Aqs name is `ADR\-NNNN\-<stem>`: the stem supplies the slug and the number is the document\*(Aqs own, or the next free one when it claims none. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path separators, no ADR number prefix)
 .TP
 \fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
 Expect\-version token for the doc\*(Aqs current bytes (the rename class is MANDATORY — the seam validates a supplied token against the current doc before any rename or inbound\-link rewrite, and a stale inbound\-link file blocks the rename). The field is OPTIONAL on both transports so an omitted token reaches the typed `precondition_required` outcome, never a deserialize or clap transport error (absence rides the empty\-token convention)

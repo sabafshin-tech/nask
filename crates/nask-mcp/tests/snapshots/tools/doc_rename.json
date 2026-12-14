@@ -28,7 +28,7 @@
         "type": "string"
       },
       "new_stem": {
-        "description": "The new file stem (sans `.md`); the doc moves to\n`docs/<stem>.md`. Must be a safe slug (lowercase alnum +\nhyphens, no leading dot, no path separators).",
+        "description": "The new file stem (sans `.md`). The document keeps its place: it\nlands in its type's directory, preserving the sub-path it already\noccupies beneath that directory, and a document outside its type's\ndirectory moves into it. An ADR's name is `ADR-NNNN-<stem>`: the\nstem supplies the slug and the number is the document's own, or the\nnext free one when it claims none. Must be a safe slug (lowercase\nalnum + hyphens, no leading dot, no path separators, no ADR number\nprefix).",
         "type": "string"
       }
     },
