@@ -2070,7 +2070,7 @@ fn doc_rename_rejects_symlinked_dir_escaping_outward() {
         fs::read_to_string(&doc.path).unwrap()
     );
     assert!(
-        !vault.docs_dir().join("renamed.md").exists(),
+        !vault.docs_dir().join("knowledge/renamed.md").exists(),
         "no rename may land when the source failed containment"
     );
 

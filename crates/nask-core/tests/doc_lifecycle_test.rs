@@ -6235,9 +6235,9 @@ fn a_zero_effect_category_failure_is_an_ordinary_rejection() {
 fn a_zero_effect_rename_failure_is_an_ordinary_rejection() {
     use std::os::unix::fs::PermissionsExt;
 
-    // The filesystem move cannot land (the docs directory is read-only)
-    // and there are no inbound files, so no write committed anywhere: the
-    // failure is a rejection, not a partial move.
+    // The filesystem move cannot land (the destination directory is
+    // read-only) and there are no inbound files, so no write committed
+    // anywhere: the failure is a rejection, not a partial move.
     let vault = init_vault("rename-zero-effect");
     let target = write_doc_at(
         &vault,
@@ -6248,21 +6248,22 @@ fn a_zero_effect_rename_failure_is_an_ordinary_rejection() {
     );
     let before = fs::read_to_string(&target).unwrap();
     let token = file_version(&target);
-    let docs = vault.docs_dir();
-    let mode = fs::metadata(&docs).unwrap().permissions().mode();
-    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    let landing = vault.docs_dir().join("knowledge");
+    fs::create_dir_all(&landing).unwrap();
+    let mode = fs::metadata(&landing).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&landing).unwrap().permissions();
     permissions.set_mode(0o555);
-    fs::set_permissions(&docs, permissions).unwrap();
+    fs::set_permissions(&landing, permissions).unwrap();
     let error = doc::doc_rename_checked(
         &vault,
         &target.display().to_string(),
         "zero-target2",
         &token,
     )
-    .expect_err("the read-only docs directory refuses the move");
-    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    .expect_err("the read-only destination directory refuses the move");
+    let mut permissions = fs::metadata(&landing).unwrap().permissions();
     permissions.set_mode(mode);
-    fs::set_permissions(&docs, permissions).unwrap();
+    fs::set_permissions(&landing, permissions).unwrap();
 
     assert!(
         !matches!(error, doc::DocError::PartialMove(_)),
@@ -6274,7 +6275,7 @@ fn a_zero_effect_rename_failure_is_an_ordinary_rejection() {
         "the source is byte-identical"
     );
     assert!(
-        !docs.join("zero-target2.md").exists(),
+        !landing.join("zero-target2.md").exists(),
         "no destination exists"
     );
     fs::remove_dir_all(&vault.root).ok();
