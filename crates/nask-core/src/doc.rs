@@ -6747,6 +6747,21 @@ pub fn doc_rename_checked_with_move_hook_for_test(
     .map(|outcome| outcome.path)
 }
 
+/// Whether a computed destination names the document's own path: the two
+/// sides compared in their canonical form, so a destination derived from
+/// the walked docs root and a document carrying the resolved write path
+/// still compare equal. A side that does not resolve at all leaves the
+/// raw comparison as the answer — a destination is not required to exist.
+fn same_destination(destination: &Path, current: &Path) -> bool {
+    match (
+        resolve_existing_prefix(destination),
+        resolve_existing_prefix(current),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => destination == current,
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one linear transaction: validate, plan, lock, batch, move, confirm"
@@ -6830,9 +6845,13 @@ fn doc_rename_checked_inner(
     }
     let new_path = vault.docs_dir().join(format!("{new_stem_clean}.md"));
 
-    // No-op: same path. Return the unchanged path and the unchanged
+    // No-op: the same destination, compared canonically. The destination is
+    // derived from the walked docs root while the document carries the
+    // resolved write path, so a string equality is false for a document
+    // nobody moved and the existence check below then refuses the
+    // document's own path. Return the unchanged path and the unchanged
     // version (no-op mutators return the unchanged current version).
-    if new_path == current.path {
+    if same_destination(&new_path, &current.path) {
         let version = current.version();
         return Ok(DocRenameOutcome {
             path: current.path,
@@ -11531,6 +11550,58 @@ mod move_key_mutual_exclusion_tests {
         assert!(
             vault.docs_dir().join("note-two.md").is_file(),
             "the rename lands at its destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_same_stem_rename_under_a_symlinked_docs_root_is_a_no_op() -> Result<(), Box<dyn Error>> {
+        // The write path is resolved while the destination is derived from
+        // the walked docs root, so the two spellings differ for a document
+        // nobody moved. A string equality between them is false, and the
+        // next existence check then refuses the document's own path. A
+        // no-op is a no-op: the operation reports the path and the version
+        // it read and writes nothing.
+        let (vault, storage, _document) = symlinked_docs_root_vault("no-op")?;
+        let walked = vault.docs_dir().join("alpha.md");
+        let linker = storage.join("linker.md");
+        let before_text = fs::read(&walked)?;
+        let before_linker = fs::read(&linker)?;
+        let current = read_doc(&vault, &walked.display().to_string())?;
+        let outcome = super::doc_rename_checked_inner(
+            &vault,
+            "alpha",
+            "alpha",
+            &current.version(),
+            &|| {},
+            &|_| {},
+        )?;
+        assert_eq!(
+            outcome.path, current.path,
+            "the no-op reports the path it read"
+        );
+        assert_eq!(
+            outcome.version,
+            current.version(),
+            "the no-op reports the version unchanged"
+        );
+        assert!(
+            outcome.rewritten.is_empty(),
+            "a no-op rewrites nothing: {:?}",
+            outcome.rewritten
+        );
+        assert!(walked.is_file(), "the document is still at its path");
+        assert_eq!(
+            fs::read(&walked)?,
+            before_text,
+            "the document is byte-identical"
+        );
+        assert_eq!(
+            fs::read(&linker)?,
+            before_linker,
+            "the linker is byte-identical"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
