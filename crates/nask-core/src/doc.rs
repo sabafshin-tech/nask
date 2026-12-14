@@ -1153,7 +1153,10 @@ pub fn create_doc_with_destination(
     // another one-operation CLI process, the MCP server — either observes
     // this file or waits for it. A same-title loser still fails loudly
     // with `Exists`, and its read-back can no longer describe the
-    // survivor.
+    // survivor. The ADR number allocation is the exception to the lock's
+    // scope: it scans the whole docs tree while this key covers only the
+    // destination directory, so a concurrent writer landing in another
+    // directory can allocate the same number.
     let target_dir = if let Some(resolved) = &resolved {
         resolved.directory.clone()
     } else {
@@ -1198,7 +1201,10 @@ pub fn create_doc_with_destination(
         // One number space, wherever the file lands: the ledger covers the
         // whole docs tree, so a named destination outside the ADR directory
         // still advances the sequence the next derived create reads. The
-        // placement itself is a conformance question, never a create gate.
+        // held directory key covers the destination directory only, so a
+        // concurrent writer landing in another directory can allocate the
+        // same number. The placement itself is a conformance question,
+        // never a create gate.
         let (next, collision) = adr_sequence(vault, title)?;
         if let Some(existing) = collision {
             return Err(DocError::Exists(existing));
@@ -4509,8 +4515,10 @@ impl AdrMovement {
 /// next free number. A claim another document already holds refuses —
 /// numbers are identity, never renumbered. `max + 1` over the whole docs
 /// tree is the allocator the create uses; the caller holds the destination
-/// directory's lock across this call and the write, so two imports cannot
-/// allocate one number.
+/// directory's lock across this call and the write, so a concurrent writer
+/// landing in that directory waits, but allocation scans the docs tree
+/// while the held key is the destination directory — a concurrent writer
+/// landing in another directory can therefore allocate the same number.
 fn adr_import_identity(
     vault: &Vault,
     source: &Path,
@@ -4639,9 +4647,11 @@ impl PreparedRelocation {
             .parent()
             .ok_or_else(|| DocError::NotFound(planned.display().to_string()))?
             .to_path_buf();
-        // The destination directory's lock comes FIRST: an ADR's number is
-        // allocated by a scan-then-write, the same critical section the
-        // create holds, so two imports cannot allocate one number.
+        // The destination directory's lock comes FIRST. An ADR number is
+        // allocated by a scan-then-write over the whole docs tree while
+        // this key covers the destination directory only, so a concurrent
+        // import or create landing in another directory can allocate the
+        // same number.
         let directory_lock = crate::edit_batch::lock_target_path(vault, &target_parent)?;
         let adr = adr_import_identity(vault, source, doc_type, AdrMovement::Import)?;
         let target = match &adr {
@@ -6628,9 +6638,12 @@ fn land_category_checked(
 /// stem resolve by the path the caller named; the unrelated sibling
 /// is untouched.
 ///
-/// The destination directory's flock (the docs root — the name
-/// namespace the new stem allocates in) is held from before the
-/// destination check. After the plan, the transaction acquires its
+/// The destination directory's flock — the resolved directory the new
+/// stem lands in — is held from before the destination check. An ADR
+/// number is allocated from a scan of the whole docs tree while that key
+/// covers the destination directory only, so a concurrent writer in
+/// another directory can allocate the same number. After the plan, the
+/// transaction acquires its
 /// whole key set as ONE ordered list — one ascending path pass (the
 /// source file, the destination file, every planned inbound path, and the
 /// moved body's forward path targets) then one ascending issue pass (the
@@ -6993,8 +7006,10 @@ fn doc_rename_checked_inner(
         "docs root",
     )?;
     // The destination directory's flock comes first: it is the name
-    // namespace the file lands in, and the number space an ADR name
-    // allocates from. No source-directory and no docs-root key is taken.
+    // namespace the file lands in. An ADR name is allocated from a scan of
+    // the whole docs tree under this destination-directory key, so a
+    // concurrent writer in another directory can allocate the same number.
+    // No source-directory and no docs-root key is taken.
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &directory)?;
     // The identity is resolved under that lock and before the plan: an
     // allocated ADR name is an input to the destination address.
