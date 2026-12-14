@@ -2987,6 +2987,9 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     };
     let new_path = outcome.path;
     let new_version = outcome.version;
+    for warning in &outcome.warnings {
+        print_warning(warning);
+    }
     // The post-rename lint figure is the delta vs the pre-rename text
     // the caller just read — a rename does not touch the body of an
     // inbound file it only repoints. A report that cannot finish its own

@@ -647,6 +647,7 @@ impl NaskServer {
         };
         let new_path = outcome.path;
         let new_version = outcome.version;
+        let warnings = nask_core::warning::BoundedWarnings::new(outcome.warnings);
         // The result reports one spelling for both sides: the document's
         // address, not its resolved write path. The two differ under a
         // symlinked docs root, and comparing across them reports a change
@@ -675,6 +676,9 @@ impl NaskServer {
             changed: from_path != new_path,
             version: new_version,
             verification,
+            warnings: warnings.warnings,
+            warnings_count: warnings.count,
+            warnings_truncated: warnings.truncated,
         };
         // The payload is plain data (strings, bools, counts), so a
         // serialization failure is infrastructure, not a domain outcome.

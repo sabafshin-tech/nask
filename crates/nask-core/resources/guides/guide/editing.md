@@ -136,7 +136,10 @@ only door: `edit` carries no comment-write element ops.
 wikilink and markdown link it can relocate. The document keeps its place:
 it lands in its type's directory, preserving the sub-path it already
 occupies beneath that directory, and a document outside its type's
-directory moves into it. An ADR's name is `ADR-NNNN-<stem>` — the stem
+directory moves into it. A research-note that moves into its type's
+directory lands under the `category` its frontmatter names; with no
+`category` it lands at the directory root and the result carries a
+warning suggesting the field. An ADR's name is `ADR-NNNN-<stem>` — the stem
 supplies the slug and the number is the document's own, or the next free
 one when it claims none. The caller's version is validated before any
 change, and each inbound file is version-checked independently: a stale

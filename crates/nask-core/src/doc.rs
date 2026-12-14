@@ -6582,6 +6582,13 @@ fn land_category_checked(
 /// Rename a doc to `new_stem` (the file stem, sans `.md`), updating the
 /// inbound `wikilink/markdown_link` references the move can relocate.
 ///
+/// The destination is the document's type's declared base with the
+/// sub-path it occupies beneath that base preserved; a document outside
+/// its base re-homes under it. A research-note that re-homes takes its
+/// own `category` field as the directory beneath the research base and
+/// refuses an unsafe category; with no category it lands at the base and
+/// returns a warning suggesting the field.
+///
 /// Every inbound reference is classified by what the move does to it: a
 /// reference the move would change is rewritten to the document's new
 /// address; a reference the move leaves valid — an id-spelled one, or one
@@ -6656,6 +6663,8 @@ fn land_category_checked(
 ///
 /// - [`DocError::NotFound`] when `id_or_path` resolves to no doc.
 /// - [`DocError::Exists`] when the new path is already occupied.
+/// - [`DocError::InvalidCategory`] when a research-note's `category` is
+///   not a safe directory name.
 /// - [`DocError::Precondition`] with the `precondition_failed` class
 ///   when `expected_version` does not match the current on-disk doc, OR
 ///   when an inbound-link rewrite's captured version is stale (the rename
@@ -6737,6 +6746,11 @@ pub struct DocRenameOutcome {
     /// window is reported rather than claimed clean. Empty when every
     /// target held or the plan carried none.
     pub stale_forward_targets: Vec<String>,
+    /// Non-blocking warnings about the landed document: the rename
+    /// completed, and a warning names a placement or artifact condition
+    /// the caller can repair afterwards. Empty when the move needs no
+    /// advisory.
+    pub warnings: Vec<crate::warning::Warning>,
 }
 
 /// [`doc_rename_checked`] plus the plan's covered set, for a caller that
@@ -6997,7 +7011,26 @@ fn doc_rename_checked_inner(
         ))
     })?;
     let docs_root = docs_route_root(vault)?;
-    let sub_path = placement_sub_path(vault, &old_rel, &base);
+    // A research-note's category names the directory beneath its base: a
+    // note already beneath a category directory preserves that sub-path,
+    // while one that sits outside it re-homes under its own `category`
+    // field, validated with the same rule `doc category set` applies.
+    let mut sub_path = placement_sub_path(vault, &old_rel, &base);
+    let mut category_missing = false;
+    if doc_type == "research-note" && sub_path.as_os_str().is_empty() {
+        match current.field_str("category") {
+            Some(category) => {
+                validate_category(&category)?;
+                sub_path = PathBuf::from(category);
+            }
+            None => {
+                // An absent category is not a refusal: the note lands at the
+                // research base with an advisory naming the missing field
+                // and the frontmatter value that would place it.
+                category_missing = true;
+            }
+        }
+    }
     let directory = guard_contained_directory(
         vault,
         &docs_root,
@@ -7019,6 +7052,22 @@ fn doc_rename_checked_inner(
         None => format!("{new_stem_clean}.md"),
     };
     let new_path = directory.join(file_name);
+    let mut warnings: Vec<crate::warning::Warning> = Vec::new();
+    if category_missing {
+        let landed = graph_address(vault, &new_path);
+        warnings.push(crate::warning::Warning::new(
+            "SCHEMA",
+            crate::warning::WarningSeverity::Warning,
+            landed.as_str(),
+            0,
+            0,
+            format!(
+                "research-note has no `category` field, so it landed at `{landed}`; set \
+                 `category` in its frontmatter (for example, `category: projects`) to place \
+                 it under `docs/research/<category>/`"
+            ),
+        ));
+    }
 
     // No-op: the same destination, compared canonically. The destination is
     // derived from the walked docs root while the document carries the
@@ -7037,6 +7086,7 @@ fn doc_rename_checked_inner(
             managed_write: false,
             register,
             stale_forward_targets: Vec::new(),
+            warnings,
         });
     }
     // Exists check (loud, exact-path): a different file at the target
@@ -7202,6 +7252,7 @@ fn doc_rename_checked_inner(
         managed_write,
         register,
         stale_forward_targets,
+        warnings,
     })
 }
 
@@ -13517,7 +13568,7 @@ mod rename_destination_tests {
     )]
 
     use super::control_fixtures::{plain_doc_text, research_note_text};
-    use super::{DocError, doc_rename_checked, read_doc};
+    use super::{DocError, doc_rename_checked, doc_rename_checked_reporting, read_doc};
     use crate::vault::Vault;
     use std::error::Error;
     use std::fs;
@@ -13617,6 +13668,153 @@ mod rename_destination_tests {
         Ok(())
     }
 
+    /// A research-note at a vault-relative path with its `category` line
+    /// removed from the frontmatter.
+    fn write_research_note_without_category(
+        vault: &Vault,
+        rel: &str,
+        id: &str,
+        title: &str,
+    ) -> PathBuf {
+        let path = vault.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text =
+            research_note_text(id, title, "projects", "body").replace("category: projects\n", "");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_misplaced_research_note_re_homes_under_its_category() -> Result<(), Box<dyn Error>> {
+        // A research-note's home is `docs/research/<category>/`: a note
+        // sitting outside it re-homes under its own category directory
+        // rather than landing bare at the research root.
+        let vault = fixture("research-misplaced-category")?;
+        let source = vault.root.join("docs/loose.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(
+            &source,
+            research_note_text("NASK-rd0014", "Loose", "projects", "body"),
+        )?;
+        let landed = rename(&vault, &source, "settled")?;
+        assert_eq!(
+            landed,
+            vault.docs_dir().join("research/projects/settled.md"),
+            "the misplaced note lands under its category directory"
+        );
+        assert!(landed.is_file());
+        assert!(!source.exists(), "the misplaced source is gone");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_misplaced_research_note_without_a_category_lands_at_the_base_and_reports_an_advisory()
+    -> Result<(), Box<dyn Error>> {
+        // An absent `category` is not a refusal: the note lands at the
+        // research base and the result carries a warning naming the missing
+        // field and how to set it.
+        let vault = fixture("research-missing-category")?;
+        let source =
+            write_research_note_without_category(&vault, "docs/loose.md", "NASK-rd0016", "Loose");
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let outcome =
+            doc_rename_checked_reporting(&vault, &source.display().to_string(), "settled", &token)
+                .expect("a missing category never refuses the rename");
+        assert_eq!(
+            outcome.path,
+            vault.docs_dir().join("research/settled.md"),
+            "the note lands at the research base"
+        );
+        assert!(outcome.path.is_file());
+        assert!(!source.exists(), "the misplaced source is gone");
+        assert_eq!(
+            outcome.warnings.len(),
+            1,
+            "one advisory names the missing category: {:?}",
+            outcome.warnings
+        );
+        let warning = &outcome.warnings[0];
+        assert_eq!(warning.rule, "SCHEMA");
+        assert_eq!(warning.severity, crate::warning::WarningSeverity::Warning);
+        assert_eq!(warning.fix, crate::warning::WarningFix::Edit);
+        assert_eq!(warning.path, "docs/research/settled.md");
+        assert!(
+            warning.message.contains("category"),
+            "the advisory names the missing category: {}",
+            warning.message
+        );
+        assert!(
+            warning.message.contains("set `category`"),
+            "the advisory suggests the fix: {}",
+            warning.message
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_correctly_placed_research_note_keeps_its_directory_and_reports_no_advisory()
+    -> Result<(), Box<dyn Error>> {
+        let vault = fixture("research-placed")?;
+        let source = write_doc(
+            &vault,
+            "docs/research/cat-src/study.md",
+            "NASK-rd0017",
+            "research-note",
+            "Study",
+        );
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let outcome =
+            doc_rename_checked_reporting(&vault, &source.display().to_string(), "settled", &token)?;
+        assert_eq!(
+            outcome.path,
+            vault.docs_dir().join("research/cat-src/settled.md"),
+            "the preserved sub-path is the category directory"
+        );
+        assert!(
+            outcome.warnings.is_empty(),
+            "a correctly placed note needs no advisory: {:?}",
+            outcome.warnings
+        );
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_misplaced_research_note_with_an_unsafe_category_refuses_without_a_write()
+    -> Result<(), Box<dyn Error>> {
+        // The category segment comes from frontmatter, so it is validated
+        // with the same rule `doc category set` uses: a value that could
+        // escape the base refuses before anything is written.
+        let vault = fixture("research-unsafe-category")?;
+        let source = vault.root.join("docs/loose.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(
+            &source,
+            research_note_text("NASK-rd0015", "Loose", "../escape", "body"),
+        )?;
+        let before = fs::read_to_string(&source)?;
+        let error = rename(&vault, &source, "settled")
+            .expect_err("an unsafe category must refuse the rename");
+        assert!(
+            matches!(error, DocError::InvalidCategory(_)),
+            "an unsafe category is the typed refusal: {error:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&source)?,
+            before,
+            "the source is untouched"
+        );
+        assert!(
+            !vault.docs_dir().join("research/settled.md").exists(),
+            "nothing landed at the research root"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
     #[test]
     fn a_document_deeper_than_one_group_keeps_its_depth() -> Result<(), Box<dyn Error>> {
         // The depth beneath the base is preserved in full: flattening is the
@@ -13709,13 +13907,14 @@ mod rename_destination_tests {
             "Note",
             &["[Third](third.md)"],
         );
-        // The source is a research note sitting at the docs root, so its
-        // base is `docs/research` — a directory the fixture does not have.
+        // The source is a research note sitting at the docs root with a
+        // category, so its destination is `docs/research/cat-src` — a
+        // directory the fixture does not have.
         let text = research_note_text("NASK-rd0010", "Note", "cat-src", "summary");
         fs::write(&source, format!("{text}- [Third](third.md)\n"))?;
         let source_before = fs::read(&source)?;
-        let target_dir = vault.docs_dir().join("research");
-        assert!(!target_dir.exists(), "the base directory starts absent");
+        let target_dir = vault.docs_dir().join("research/cat-src");
+        assert!(!target_dir.exists(), "the category directory starts absent");
         let token = read_doc(&vault, &source.display().to_string())?.version();
         let third = vault.docs_dir().join("third.md");
         let error = super::doc_rename_checked_with_hook_for_test(
