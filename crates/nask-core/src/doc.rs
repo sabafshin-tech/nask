@@ -296,6 +296,19 @@ pub enum DocError {
         /// frontmatter status and project.
         canonical: String,
     },
+    /// A move's source address names no document the vault indexes: the
+    /// content walk does not report the file (a hidden component, for
+    /// instance), so the graph holds no node at that address and the search
+    /// for the files that link it finds nothing. The move would succeed and
+    /// leave every linker pointing at the old path, so it refuses before
+    /// anything is written, naming the address.
+    #[error(
+        "{path} is not part of the vault's documents, so the links pointing at it cannot be          found; move it into the documents tree and rename it there"
+    )]
+    MoveSourceNotIndexed {
+        /// The graph address the move derived for its source.
+        path: String,
+    },
     /// A move that changes the document's directory would silently
     /// retarget a reference the author wrote: a markdown destination that
     /// resolved to nothing before the move resolves to a file after it.
@@ -6015,7 +6028,14 @@ fn set_doc_category_with(
     // inbound link behind it.
     let old_rel = graph_normalize_path(vault, &doc.path);
     let new_rel = graph_normalize_path(vault, &target);
-    let plan = plan_inbound_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
+    let plan = plan_inbound_rewrites_with(
+        vault,
+        &register,
+        &old_rel,
+        &new_rel,
+        after_scan,
+        SourceNode::Optional,
+    )?;
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
@@ -6874,9 +6894,12 @@ fn doc_rename_checked_inner(
     // and the unambiguous stem form; each file's rewritten body carries
     // the destination computed from that file's OWN directory through the
     // one writer formatter, with its fragment and label preserved.
-    let old_rel = graph_normalize_path(vault, &current.path);
-    let new_rel = graph_normalize_path(vault, &new_path);
-    let plan = plan_inbound_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
+    // The move's two addresses are the graph's, not the write path's: a
+    // resolved path is not a node, so an address derived from it finds no
+    // linker and the plan comes back empty for a document that has them.
+    let old_rel = graph_address(vault, &current.path);
+    let new_rel = graph_address(vault, &new_path);
+    let plan = plan_move_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
@@ -7010,6 +7033,36 @@ fn graph_normalize_path(vault: &Vault, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// A document's graph address: the spelling the content walk reports,
+/// vault-relative and `/`-separated.
+///
+/// A document has three addresses and they are never the same value: the
+/// write path is resolved, the lock key is canonical, and the graph names
+/// the document by the walked spelling. This is the third one, and it is
+/// the exact inverse of [`docs_route_root`]: a path under the resolved docs
+/// root has that prefix restored to the walked docs root first. Pure path
+/// arithmetic, so a destination that is not a node yet maps the same way.
+fn graph_address(vault: &Vault, path: &Path) -> String {
+    graph_normalize_path(vault, &walked_spelling(vault, path))
+}
+
+/// [`graph_address`]'s first half: `path` with the resolved docs prefix
+/// restored to the walked one. A docs root that needs no resolution — and a
+/// path outside it — comes back unchanged.
+fn walked_spelling(vault: &Vault, path: &Path) -> PathBuf {
+    let walked_docs = vault.docs_dir();
+    let Some(resolved_docs) = resolve_existing_prefix(&walked_docs) else {
+        return path.to_path_buf();
+    };
+    if resolved_docs == walked_docs {
+        return path.to_path_buf();
+    }
+    match path.strip_prefix(&resolved_docs) {
+        Ok(rest) => walked_docs.join(rest),
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 /// The kind-aware address of one planned inbound-link rewrite: HOW the
@@ -7477,7 +7530,46 @@ fn plan_inbound_rewrites(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<MovePlan, DocError> {
-    plan_inbound_rewrites_with(vault, register, old_rel, new_rel, &|| {})
+    plan_inbound_rewrites_with(
+        vault,
+        register,
+        old_rel,
+        new_rel,
+        &|| {},
+        SourceNode::Optional,
+    )
+}
+
+/// Whether a plan requires its source address to name a graph node. A move
+/// of an existing document does: the address is the graph's, so a plan that
+/// finds no node is not an empty plan but a vacuous one — the document has
+/// linkers the search cannot see. An import plans from a file the graph does
+/// not hold yet, so it requires nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceNode {
+    /// The source address must be a path the graph holds a node at.
+    Required,
+    /// The source address may name a file the graph does not hold.
+    Optional,
+}
+
+/// [`plan_inbound_rewrites_with`] for a move of an existing document: the
+/// source address must name a node, or the move refuses before any write.
+fn plan_move_rewrites_with(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    old_rel: &str,
+    new_rel: &str,
+    after_scan: &dyn Fn(),
+) -> Result<MovePlan, DocError> {
+    plan_inbound_rewrites_with(
+        vault,
+        register,
+        old_rel,
+        new_rel,
+        after_scan,
+        SourceNode::Required,
+    )
 }
 
 /// [`plan_inbound_rewrites`] with a hook run after the graph scan and
@@ -7493,11 +7585,21 @@ fn plan_inbound_rewrites_with(
     old_rel: &str,
     new_rel: &str,
     after_scan: &dyn Fn(),
+    source_node: SourceNode,
 ) -> Result<MovePlan, DocError> {
     // The scan answers its register question from the command's snapshot,
     // so the whole move reads `nask.yaml` once.
     let graph = crate::graph::build_vault_graph_with_register(vault, Some(register))
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
+    // A move of an existing document addresses a node. An address the graph
+    // does not hold finds no linker, so the plan would be vacuous rather
+    // than empty — the state that lands a rename with every inbound link
+    // left stale. Refuse it while nothing has been written.
+    if source_node == SourceNode::Required && !graph.has_node(old_rel) {
+        return Err(DocError::MoveSourceNotIndexed {
+            path: old_rel.to_string(),
+        });
+    }
     let reported = graph.inbound_files(old_rel);
     let reported_len = reported.len();
     after_scan();
@@ -11795,6 +11897,145 @@ mod move_key_mutual_exclusion_tests {
                 vault.docs_dir().join("linker.md").display()
             )),
             "no walk-spelled path key remains in the pass: {from_lexical:?}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_addresses_the_document_the_way_the_graph_does() -> Result<(), Box<dyn Error>> {
+        // A document has three addresses and they are never the same value:
+        // the write path is resolved, the lock key is canonical, and the
+        // graph names the document by the spelling the content walk reports.
+        // Deriving the move's addresses from the write path yields the
+        // resolved prefix — an address no node carries — so the search for
+        // the files that link the document finds nothing and the rename
+        // leaves every linker stale.
+        let (vault, storage, _document) = symlinked_docs_root_vault("address")?;
+        let walked = vault.docs_dir().join("alpha.md");
+        let linker = storage.join("linker.md");
+        let pre_text = fs::read_to_string(&walked)?;
+        let current = read_doc(&vault, &walked.display().to_string())?;
+        let outcome = super::doc_rename_checked_inner(
+            &vault,
+            &walked.display().to_string(),
+            "alpha-two",
+            &current.version(),
+            &|| {},
+            &|_| {},
+        )?;
+        assert_eq!(
+            outcome.rewritten,
+            vec!["docs/linker.md".to_string()],
+            "the inbound file is planned under its graph address"
+        );
+        let linker_after = fs::read_to_string(&linker)?;
+        assert!(
+            linker_after.contains("alpha-two"),
+            "the linker is repointed at the destination: {linker_after}"
+        );
+        let report = crate::graph::rename_report(
+            &vault,
+            &walked,
+            &outcome.path,
+            crate::graph::RenameCoverage::rewritten_only(&outcome.rewritten),
+            &pre_text,
+        );
+        assert!(
+            report.all_resolved,
+            "every inbound reference resolves after the move: {report:?}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_move_on_a_real_docs_root_addresses_the_document_the_way_the_graph_does()
+    -> Result<(), Box<dyn Error>> {
+        // The same move on a docs root that needs no resolution: the walked
+        // spelling is already the graph's address, so nothing about the move
+        // changes.
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-real-root-address-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let document = vault.docs_dir().join("alpha.md");
+        fs::write(
+            &document,
+            super::control_fixtures::plain_doc_text("NASK-adr001", "Alpha Document", None),
+        )?;
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(
+            &linker,
+            super::control_fixtures::plain_doc_text("NASK-adr002", "Linker", Some("[[alpha]]")),
+        )?;
+        let current = read_doc(&vault, "alpha")?;
+        let outcome = super::doc_rename_checked_inner(
+            &vault,
+            "alpha",
+            "alpha-two",
+            &current.version(),
+            &|| {},
+            &|_| {},
+        )?;
+        assert_eq!(
+            outcome.rewritten,
+            vec!["docs/linker.md".to_string()],
+            "the inbound file is planned under its graph address"
+        );
+        assert!(
+            fs::read_to_string(&linker)?.contains("alpha-two"),
+            "the linker is repointed at the destination"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_move_refuses_a_document_the_content_walk_does_not_index() -> Result<(), Box<dyn Error>> {
+        // A document under a hidden component is reachable by its exact
+        // path but is not content, so the graph holds no node at its
+        // address and no linker can be found. Renaming it would succeed and
+        // leave every link behind, so it refuses before anything is written
+        // and names the path.
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-unindexed-move-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        let hidden = vault.docs_dir().join(".hidden");
+        fs::create_dir_all(&hidden)?;
+        let document = hidden.join("note.md");
+        let body = super::control_fixtures::plain_doc_text("NASK-hid001", "Hidden", None);
+        fs::write(&document, &body)?;
+        let current = read_doc(&vault, &document.display().to_string())?;
+        let Err(error) = super::doc_rename_checked_inner(
+            &vault,
+            &document.display().to_string(),
+            "note-two",
+            &current.version(),
+            &|| {},
+            &|_| {},
+        ) else {
+            return Err("a document the walk does not index must not be renamed".into());
+        };
+        assert!(
+            matches!(error, DocError::MoveSourceNotIndexed { ref path } if path == "docs/.hidden/note.md"),
+            "the refusal names the address: {error:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&document)?,
+            body,
+            "the refused move writes nothing"
+        );
+        assert!(
+            !vault.docs_dir().join("note-two.md").exists(),
+            "no destination is created"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())

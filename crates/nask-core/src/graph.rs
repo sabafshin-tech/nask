@@ -354,6 +354,13 @@ impl Graph {
         &self.nodes
     }
 
+    /// Whether `path` — vault-relative, `/`-separated, the graph's own
+    /// address form — is one of the live nodes this graph holds.
+    #[must_use]
+    pub fn has_node(&self, path: &str) -> bool {
+        self.nodes.iter().any(|node| node.path == path)
+    }
+
     /// The content roots this graph classifies links and nodes against:
     /// the configured docs and issues trees plus the register's resolvable
     /// keys. The lint and the graph both read this ONE value, so the two
