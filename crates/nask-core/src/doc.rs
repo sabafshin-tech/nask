@@ -7139,6 +7139,11 @@ fn doc_rename_checked_inner(
         ));
     }
     after_move(&new_path);
+    // The rename committed: the phase is recorded before every later write,
+    // so a failure in one is reported as the partial effect it is rather
+    // than as a rejection that claims nothing was written.
+    let mut completed = completed;
+    completed.push(MovePhase::Moved);
     // An allocated ADR number is recorded in the document as well as welded
     // into its name: the number ledger reads the field, so a name that claims
     // one without it leaves half the claim. The write lands on the moved file
@@ -7165,8 +7170,6 @@ fn doc_rename_checked_inner(
     // reached: the rename committed the move and writes no destination
     // text, so `destination_written` is the category arm's phase and is
     // never claimed here.
-    let mut completed = completed;
-    completed.push(MovePhase::Moved);
     let after = read_doc_at(&new_path).map_err(|cause| {
         partial_move_error(
             vault,
@@ -14058,6 +14061,62 @@ mod rename_identity_tests {
             fs::read_to_string(&linker)?,
             "# Linker\n\nsee [[note]]\n",
             "no inbound link was rewritten"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_adr_field_write_reports_the_move_it_committed() -> Result<(), Box<dyn Error>> {
+        // The allocated number is written into the landed document after the
+        // rename has committed. A failure there is a partial effect, not a
+        // rejection: the document is at its destination, and a caller told
+        // the rename failed would look for a file that is no longer where it
+        // was. The field write is the only schema read in the transaction, so
+        // a malformed schema fails it after the move and before the
+        // confirmation read.
+        let vault = fixture("field-write-fails")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/note.md",
+            "NASK-ri0008",
+            None,
+            "Unnumbered decision",
+        );
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let error = super::doc_rename_checked_inner(
+            &vault,
+            &source.display().to_string(),
+            "b",
+            &token,
+            &|| {},
+            &|_landed| {
+                fs::write(vault.schema_path(), "doc_types: [unclosed\n").unwrap();
+            },
+        )
+        .expect_err("the field write cannot succeed against a malformed schema");
+        let DocError::PartialMove(partial) = error else {
+            panic!("a post-rename write failure must report as a partial move: {error:?}");
+        };
+        assert_eq!(partial.from, source, "the pre-move path is carried");
+        assert_eq!(
+            partial.to,
+            vault.docs_dir().join("adr/ADR-0001-b.md"),
+            "the destination is carried"
+        );
+        assert_eq!(
+            partial.completed,
+            vec![super::MovePhase::Moved],
+            "the move completed; no inbound file was rewritten and a rename writes no \
+             destination text"
+        );
+        assert!(
+            partial.committed(),
+            "the document is at its destination and the caller needs the retry token"
+        );
+        assert!(
+            partial.to.is_file(),
+            "the rename landed before the field write failed"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
