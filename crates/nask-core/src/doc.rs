@@ -4357,7 +4357,7 @@ fn planned_import_location(
     let Some(planned) = import_relocation_target(vault, path, doc_type)? else {
         return Ok((path.to_path_buf(), None, None));
     };
-    let adr = adr_import_identity(vault, path, doc_type)?;
+    let adr = adr_import_identity(vault, path, doc_type, AdrMovement::Import)?;
     let target = match &adr {
         Some(identity) => planned
             .parent()
@@ -4478,6 +4478,26 @@ struct AdrImportIdentity {
     writes_field: bool,
 }
 
+/// Which move reads an ADR identity: the refusal's recovery sentence names
+/// the operation the caller can retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdrMovement {
+    /// An import converting a document into the vault.
+    Import,
+    /// A rename relocating a document that is already a node.
+    Rename,
+}
+
+impl AdrMovement {
+    /// The recovery clause a refusal appends: the command the caller re-runs.
+    const fn retry(self) -> &'static str {
+        match self {
+            Self::Import => "then import it again",
+            Self::Rename => "then rename it again",
+        }
+    }
+}
+
 /// The ADR identity one import writes, or `None` when the document is not
 /// an ADR. `doc_type` decides: the number space belongs to the `adr` type,
 /// so a knowledge-base document that happens to be called `ADR-0003-x.md`
@@ -4494,6 +4514,7 @@ fn adr_import_identity(
     vault: &Vault,
     source: &Path,
     doc_type: &str,
+    movement: AdrMovement,
 ) -> Result<Option<AdrImportIdentity>, DocError> {
     if doc_type != "adr" {
         return Ok(None);
@@ -4529,11 +4550,13 @@ fn adr_import_identity(
         (Some(number), _) | (None, Some(number)) => Some(number),
         (None, None) => None,
     };
-    // The source is outside its base here, so the ledger is every OTHER
-    // document's claims: the source's own field must not refuse it.
+    // The ledger is every OTHER document's claims: the source's own claim
+    // must not refuse it. The comparison is canonical because the ledger
+    // walks the docs root while the source carries its resolved write path,
+    // so a string equality would treat the document as its own holder.
     let claims: Vec<AdrClaim> = adr_claims(vault)?
         .into_iter()
-        .filter(|claim| claim.path != source)
+        .filter(|claim| !same_destination(&claim.path, source))
         .collect();
     let number = if let Some(number) = claim {
         if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&number)) {
@@ -4542,9 +4565,10 @@ fn adr_import_identity(
                 source,
                 format!(
                     "claims ADR number {}, which {} already holds: give this document a \
-                     number no other document claims, then import it again",
+                     number no other document claims, {}",
                     adr_number_label(number),
-                    vault_relative_display(vault, &holder.path)
+                    vault_relative_display(vault, &holder.path),
+                    movement.retry()
                 ),
             ));
         }
@@ -4618,7 +4642,7 @@ impl PreparedRelocation {
         // allocated by a scan-then-write, the same critical section the
         // create holds, so two imports cannot allocate one number.
         let directory_lock = crate::edit_batch::lock_target_path(vault, &target_parent)?;
-        let adr = adr_import_identity(vault, source, doc_type)?;
+        let adr = adr_import_identity(vault, source, doc_type, AdrMovement::Import)?;
         let target = match &adr {
             Some(identity) => target_parent.join(&identity.file_name),
             None => planned,
@@ -6767,6 +6791,80 @@ pub fn doc_rename_checked_with_move_hook_for_test(
     .map(|outcome| outcome.path)
 }
 
+/// Record an allocated ADR number in the moved document's frontmatter and
+/// write it back through the shared atomic writer.
+///
+/// The rendered text is re-parsed and re-validated before the write: the key
+/// changes what the schema sees, so a number the manifest cannot represent
+/// refuses instead of storing a document the next command rejects.
+fn write_adr_field(
+    vault: &Vault,
+    path: &Path,
+    doc_type: &str,
+    number: &str,
+) -> Result<(), DocError> {
+    let text = fs::read_to_string(path)?;
+    let labeled = parse::set_frontmatter_key(&text, "adr", string(number))?;
+    let schema = load_schema(vault)?;
+    let document = Document::parse(&labeled)?;
+    let frontmatter = document
+        .frontmatter
+        .as_ref()
+        .ok_or_else(|| SchemaError::MissingMandatory("frontmatter".to_string()))?;
+    crate::schema::validate_doc(&schema, doc_type, frontmatter).map_err(DocError::Schema)?;
+    crate::edit_batch::write_atomic(path, &labeled)?;
+    Ok(())
+}
+
+/// The sub-path a document occupies beneath its type's base, both as graph
+/// addresses; empty when the document is not beneath its base — the
+/// misplacement case, where the base wins and the finding clears.
+fn placement_sub_path(vault: &Vault, address: &str, base: &Path) -> PathBuf {
+    let base_address = graph_address(vault, base);
+    Path::new(address)
+        .strip_prefix(Path::new(&base_address))
+        .ok()
+        .and_then(|rest| rest.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+}
+
+/// The ADR identity a rename welds into its destination name, resolved under
+/// the destination directory's lock, or `None` for any other type.
+///
+/// The caller supplies the slug alone: the name is `ADR-<NNNN>-<slug>`, and
+/// the number is the document's own claim — the `adr` field, else the
+/// file-name marker. Two claims that disagree refuse, naming both; a number
+/// another document holds refuses before any write; a document that claims
+/// none takes the next free number over the docs tree and gains the field.
+/// A rename can therefore never produce a name without its marker.
+fn adr_rename_identity(
+    vault: &Vault,
+    source: &Path,
+    doc_type: &str,
+    new_stem: &str,
+) -> Result<Option<AdrImportIdentity>, DocError> {
+    if doc_type != "adr" {
+        return Ok(None);
+    }
+    if let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md")) {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: format!(
+                "carries the ADR number marker `{number}`: a rename supplies the slug alone, and \
+                 the number is welded from the document's own claim"
+            ),
+        });
+    }
+    adr_import_identity(vault, source, doc_type, AdrMovement::Rename)?.map_or_else(
+        || {
+            Err(DocError::Config(
+                "an `adr` document carries no identity to weld into its name".to_string(),
+            ))
+        },
+        |identity| Ok(Some(identity)),
+    )
+}
+
 /// Whether a computed destination names the document's own path: the two
 /// sides compared in their canonical form, so a destination derived from
 /// the walked docs root and a document carrying the resolved write path
@@ -6820,11 +6918,24 @@ fn doc_rename_checked_inner(
         ));
     }
     validate_version(&current, expected_version)?;
-    // The rename lands at `docs/<stem>.md`: acquire the destination
-    // directory's flock first (the name namespace the file lands in —
-    // directory keys precede file keys). The destination `exists`
-    // refusal below is binding under the directory hold.
-    let _dir_lock = crate::edit_batch::lock_target_path(vault, &vault.docs_dir())?;
+    // The move's source address is the graph's, computed once and used by
+    // the plan and by the depth this destination preserves.
+    let old_rel = graph_address(vault, &current.path);
+    let doc_type = current.field_str("type").unwrap_or_default();
+    // An `adr` document's number is identity, not a name component the
+    // caller types: the stem a rename supplies is the slug alone, and a stem
+    // that already carries a marker is refused before anything else runs.
+    if doc_type == "adr"
+        && let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md"))
+    {
+        return Err(DocError::InvalidStem {
+            stem: new_stem.to_string(),
+            reason: format!(
+                "carries the ADR number marker `{number}`: a rename supplies the slug alone, and \
+                 the number is welded from the document's own claim"
+            ),
+        });
+    }
 
     // Step 2: compute the new path. The new stem is sanitized through
     // the same slugify the create surface uses (lowercase ASCII, alnum +
@@ -6863,7 +6974,44 @@ fn doc_rename_checked_inner(
             reason: "must not contain path separators or `..`".to_string(),
         });
     }
-    let new_path = vault.docs_dir().join(format!("{new_stem_clean}.md"));
+    // The destination: the type's declared base, the sub-path the document
+    // occupies beneath it preserved in full, and the caller's stem. The base
+    // is turned into the locking, writable directory by create's own chain —
+    // strip the docs root, resolve it, guard every component — so the
+    // namespace the file lands in and the write path are one value.
+    let placement = register.placement();
+    if let Some(reason) = placement.refusal(&doc_type) {
+        return Err(DocError::Config(reason));
+    }
+    let base = placement.dir(&doc_type).unwrap_or_else(|| vault.docs_dir());
+    let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
+        DocError::Config(format!(
+            "the declared placement `{}` does not resolve under the docs root {}",
+            base.display(),
+            vault.docs_dir().display()
+        ))
+    })?;
+    let docs_root = docs_route_root(vault)?;
+    let sub_path = placement_sub_path(vault, &old_rel, &base);
+    let directory = guard_contained_directory(
+        vault,
+        &docs_root,
+        &relative.join(&sub_path),
+        &base,
+        "docs root",
+    )?;
+    // The destination directory's flock comes first: it is the name
+    // namespace the file lands in, and the number space an ADR name
+    // allocates from. No source-directory and no docs-root key is taken.
+    let _dir_lock = crate::edit_batch::lock_target_path(vault, &directory)?;
+    // The identity is resolved under that lock and before the plan: an
+    // allocated ADR name is an input to the destination address.
+    let adr = adr_rename_identity(vault, &current.path, &doc_type, &new_stem_clean)?;
+    let file_name = match &adr {
+        Some(identity) => format!("{}-{new_stem_clean}.md", identity.number),
+        None => format!("{new_stem_clean}.md"),
+    };
+    let new_path = directory.join(file_name);
 
     // No-op: the same destination, compared canonically. The destination is
     // derived from the walked docs root while the document carries the
@@ -6874,7 +7022,7 @@ fn doc_rename_checked_inner(
     if same_destination(&new_path, &current.path) {
         let version = current.version();
         return Ok(DocRenameOutcome {
-            path: current.path,
+            path: walked_spelling(vault, &current.path),
             version,
             rewritten: Vec::new(),
             skipped: Vec::new(),
@@ -6897,12 +7045,16 @@ fn doc_rename_checked_inner(
     // The move's two addresses are the graph's, not the write path's: a
     // resolved path is not a node, so an address derived from it finds no
     // linker and the plan comes back empty for a document that has them.
-    let old_rel = graph_address(vault, &current.path);
     let new_rel = graph_address(vault, &new_path);
     let plan = plan_move_rewrites_with(vault, &register, &old_rel, &new_rel, after_scan)?;
     let rewritten = plan.planned();
     let skipped = plan.skipped();
     let managed_write = plan.managed_write();
+    // The destination directory is created under the held directory key,
+    // after the plan's completeness gate and before the first content write:
+    // a plan that aborts leaves the tree untouched, and a creation failure is
+    // an ordinary IO error because nothing has committed yet.
+    fs::create_dir_all(&directory)?;
 
     // Step 4: acquire the transaction's whole key set as ONE ordered list —
     // the ascending path pass over the source, the destination and every
@@ -6987,6 +7139,23 @@ fn doc_rename_checked_inner(
         ));
     }
     after_move(&new_path);
+    // An allocated ADR number is recorded in the document as well as welded
+    // into its name: the number ledger reads the field, so a name that claims
+    // one without it leaves half the claim. The write lands on the moved file
+    // under the held keys, before the confirmation read, so the token the
+    // caller receives is the post-write one.
+    if let Some(identity) = adr.as_ref().filter(|identity| identity.writes_field) {
+        write_adr_field(vault, &new_path, &doc_type, &identity.number).map_err(|cause| {
+            partial_move_error(
+                vault,
+                &current.path,
+                &new_path,
+                inbound,
+                completed.clone(),
+                cause,
+            )
+        })?;
+    }
 
     // Step 7: confirm the move landed and read the token the caller uses
     // next. The source may be in its own inbound set, so its bytes can be
@@ -7015,7 +7184,7 @@ fn doc_rename_checked_inner(
     // clean.
     let stale_forward_targets = stale_forward_targets_after_commit(&new_rel, &plan.forward_targets);
     Ok(DocRenameOutcome {
-        path: new_path,
+        path: walked_spelling(vault, &new_path),
         version,
         rewritten,
         skipped,
@@ -10827,11 +10996,10 @@ mod control_fixtures {
             crate::link_form::canonical_relative("docs/research/cat-src/note.md", "docs/third.md");
         fs::write(
             &note,
-            research_note_with_link(
+            plain_doc_text(
                 "NASK-fp0001",
                 "Forward Path",
-                "cat-src",
-                &format!("[Third]({link})"),
+                Some(&format!("[Third]({link})")),
             ),
         )?;
         Ok((vault, note, third))
@@ -10862,7 +11030,8 @@ mod control_fixtures {
             fs::create_dir_all(&storage)?;
         }
         symlink(&storage, vault.docs_dir())?;
-        let document = storage.join("alpha.md");
+        let document = storage.join("knowledge/alpha.md");
+        fs::create_dir_all(document.parent().ok_or("the document path has a parent")?)?;
         fs::write(
             &document,
             plain_doc_text("NASK-sym001", "Alpha Document", None),
@@ -10904,11 +11073,10 @@ mod control_fixtures {
         let link = crate::link_form::canonical_relative("docs/research/cat-src/a.md", &issue_rel);
         fs::write(
             &note,
-            research_note_with_link(
+            plain_doc_text(
                 "NASK-fi0001",
                 "Forward Issue",
-                "cat-src",
-                &format!("[Issue]({link})"),
+                Some(&format!("[Issue]({link})")),
             ),
         )?;
         Ok((vault, note, linker, issue))
@@ -10939,11 +11107,10 @@ mod control_fixtures {
         );
         fs::write(
             &note,
-            research_note_with_link(
+            plain_doc_text(
                 "NASK-fl0001",
                 "Forward Loose",
-                "cat-src",
-                &format!("[Loose]({link})"),
+                Some(&format!("[Loose]({link})")),
             ),
         )?;
         Ok((vault, note, loose))
@@ -10991,11 +11158,10 @@ mod control_fixtures {
         let to_category = crate::link_form::canonical_relative(renamed_rel, category_rel);
         fs::write(
             &renamed,
-            research_note_with_link(
+            plain_doc_text(
                 "NASK-ao0002",
                 "Renamed Mover",
-                "zeta",
-                &format!("[Q]({to_category})"),
+                Some(&format!("[Q]({to_category})")),
             ),
         )?;
         fs::write(
@@ -11325,26 +11491,87 @@ mod move_key_mutual_exclusion_tests {
     }
 
     #[test]
-    fn doc_rename_checked_waits_for_the_docs_directory_key() -> Result<(), Box<dyn Error>> {
+    fn doc_rename_checked_waits_for_the_destination_directory_key() -> Result<(), Box<dyn Error>> {
+        // The rename lands under the type's directory, so that directory's
+        // key — not the docs root's — is the namespace the landing is
+        // excluded on.
         let (vault, plain, _research) = controls_vault("rename-dir")?;
         let token = read_doc(&vault, &plain.display().to_string())?.version();
         let linker = vault.docs_dir().join("linker.md");
         let source = plain.clone();
-        assert_key_excludes(&vault, &vault.docs_dir(), Some(&linker), move |vault| {
-            doc_rename_checked(
-                vault,
-                &source.display().to_string(),
-                "plain-doc-two",
-                &token,
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        })?;
+        assert_key_excludes(
+            &vault,
+            &vault.docs_dir().join("knowledge"),
+            Some(&linker),
+            move |vault| {
+                doc_rename_checked(
+                    vault,
+                    &source.display().to_string(),
+                    "plain-doc-two",
+                    &token,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            },
+        )?;
         assert!(!plain.exists(), "the rename leaves no copy at its source");
         assert!(
-            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            vault
+                .docs_dir()
+                .join("knowledge/plain-doc-two.md")
+                .is_file(),
             "the rename lands at its destination"
         );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn doc_rename_checked_does_not_wait_for_the_docs_root_key() -> Result<(), Box<dyn Error>> {
+        // The negative control: a destination below the docs root is not
+        // excluded by the docs root's key. Without this row, keeping the
+        // root key beside the destination key would pass every other lock
+        // row while serialising writers that never share a namespace.
+        let (vault, plain, _research) = controls_vault("rename-root")?;
+        let token = read_doc(&vault, &plain.display().to_string())?.version();
+        let hold = crate::edit_batch::lock_target_path(&vault, &vault.docs_dir())?;
+        let root = vault.root.clone();
+        let source = plain;
+        let (sender, receiver) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = Vault::discover(&root)
+                .map_err(|error| error.to_string())
+                .and_then(|vault| {
+                    doc_rename_checked(
+                        &vault,
+                        &source.display().to_string(),
+                        "plain-doc-two",
+                        &token,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                });
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => return Err(format!("the rename failed: {message}").into()),
+            Err(error) => {
+                return Err(format!(
+                    "the rename waited on a docs-root key it must not take: {error}"
+                )
+                .into());
+            }
+        }
+        handle.join().map_err(|_| "the rename thread panicked")?;
+        assert!(
+            vault
+                .docs_dir()
+                .join("knowledge/plain-doc-two.md")
+                .is_file(),
+            "the rename lands while the docs root's key is held"
+        );
+        drop(hold);
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
     }
@@ -11367,7 +11594,10 @@ mod move_key_mutual_exclusion_tests {
         })?;
         assert!(!plain.exists(), "the rename leaves no copy at its source");
         assert!(
-            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            vault
+                .docs_dir()
+                .join("knowledge/plain-doc-two.md")
+                .is_file(),
             "the rename lands at its destination"
         );
         let _ = fs::remove_dir_all(&vault.root);
@@ -11379,7 +11609,7 @@ mod move_key_mutual_exclusion_tests {
         let (vault, plain, _research) = controls_vault("rename-file-destination")?;
         let token = read_doc(&vault, &plain.display().to_string())?.version();
         let linker = vault.docs_dir().join("linker.md");
-        let destination = vault.docs_dir().join("plain-doc-two.md");
+        let destination = vault.docs_dir().join("knowledge/plain-doc-two.md");
         let source = plain.clone();
         assert_key_excludes(&vault, &destination, Some(&linker), move |vault| {
             doc_rename_checked(
@@ -11513,7 +11743,10 @@ mod move_key_mutual_exclusion_tests {
         })?;
         assert!(!plain.exists(), "the rename leaves no copy at its source");
         assert!(
-            vault.docs_dir().join("plain-doc-two.md").is_file(),
+            vault
+                .docs_dir()
+                .join("knowledge/plain-doc-two.md")
+                .is_file(),
             "the rename lands at its destination"
         );
         let linker_after = fs::read_to_string(&linker)?;
@@ -11595,11 +11828,11 @@ mod move_key_mutual_exclusion_tests {
                 .map_err(|error| error.to_string())
         })?;
         assert!(!note.exists(), "the rename leaves no copy at its source");
-        let landed = vault.docs_dir().join("note-two.md");
+        let landed = vault.docs_dir().join("knowledge/note-two.md");
         assert!(landed.is_file(), "the rename lands at its destination");
         let text = fs::read_to_string(&landed)?;
         assert!(
-            text.contains("(./third.md)"),
+            text.contains("(../third.md)"),
             "the forwarded destination is re-anchored from the new directory: {text}"
         );
         let _ = fs::remove_dir_all(&vault.root);
@@ -11623,7 +11856,7 @@ mod move_key_mutual_exclusion_tests {
                 .map_err(|error| error.to_string())
         })?;
         assert!(!note.exists(), "the rename leaves no copy at its source");
-        let landed = vault.docs_dir().join("a-two.md");
+        let landed = vault.docs_dir().join("knowledge/a-two.md");
         assert!(landed.is_file(), "the rename lands at its destination");
         let text = fs::read_to_string(&landed)?;
         assert!(
@@ -11650,7 +11883,7 @@ mod move_key_mutual_exclusion_tests {
         })?;
         assert!(!note.exists(), "the rename leaves no copy at its source");
         assert!(
-            vault.docs_dir().join("note-two.md").is_file(),
+            vault.docs_dir().join("knowledge/note-two.md").is_file(),
             "the rename lands at its destination"
         );
         let _ = fs::remove_dir_all(&vault.root);
@@ -11667,7 +11900,7 @@ mod move_key_mutual_exclusion_tests {
         // no-op is a no-op: the operation reports the path and the version
         // it read and writes nothing.
         let (vault, storage, _document) = symlinked_docs_root_vault("no-op")?;
-        let walked = vault.docs_dir().join("alpha.md");
+        let walked = vault.docs_dir().join("knowledge/alpha.md");
         let linker = storage.join("linker.md");
         let before_text = fs::read(&walked)?;
         let before_linker = fs::read(&linker)?;
@@ -11681,8 +11914,8 @@ mod move_key_mutual_exclusion_tests {
             &|_| {},
         )?;
         assert_eq!(
-            outcome.path, current.path,
-            "the no-op reports the path it read"
+            outcome.path, walked,
+            "the no-op reports the document's own address"
         );
         assert_eq!(
             outcome.version,
@@ -11720,8 +11953,8 @@ mod move_key_mutual_exclusion_tests {
         // by a hold on the other.
         for (leaf, hold_resolved) in [("lock-resolved", true), ("lock-walked", false)] {
             let (vault, storage, _document) = symlinked_docs_root_vault(leaf)?;
-            let walked = vault.docs_dir().join("alpha.md");
-            let resolved = storage.join("alpha.md");
+            let walked = vault.docs_dir().join("knowledge/alpha.md");
+            let resolved = storage.join("knowledge/alpha.md");
             assert_ne!(walked, resolved, "the fixture carries two spellings");
             let token = read_doc(&vault, &walked.display().to_string())?.version();
             let key = if hold_resolved {
@@ -11736,7 +11969,7 @@ mod move_key_mutual_exclusion_tests {
                     .map_err(|error| error.to_string())
             })?;
             assert!(
-                vault.docs_dir().join("alpha-two.md").is_file(),
+                vault.docs_dir().join("knowledge/alpha-two.md").is_file(),
                 "the rename lands once the one key is free ({leaf})"
             );
             assert!(
@@ -11760,12 +11993,12 @@ mod move_key_mutual_exclusion_tests {
         // file nobody agreed to replace. Exactly one move may land and
         // exactly one file may survive.
         let (vault, storage, _document) = symlinked_docs_root_vault("replace")?;
-        let walked = vault.docs_dir().join("alpha.md");
-        let resolved = storage.join("alpha.md");
-        let landing = storage.join("alpha-two.md");
+        let walked = vault.docs_dir().join("knowledge/alpha.md");
+        let resolved = storage.join("knowledge/alpha.md");
+        let landing = storage.join("knowledge/alpha-two.md");
         assert_ne!(walked, resolved, "the fixture carries two spellings");
         assert_eq!(
-            super::resolve_existing_prefix(&vault.docs_dir().join("alpha-two.md")),
+            super::resolve_existing_prefix(&vault.docs_dir().join("knowledge/alpha-two.md")),
             Some(landing.clone()),
             "the movers and the hold name one landing path"
         );
@@ -11829,7 +12062,7 @@ mod move_key_mutual_exclusion_tests {
             .filter_map(|(mover, result)| result.is_ok().then_some(*mover))
             .collect();
         assert_eq!(landed.len(), 1, "exactly one mover may land: {outcomes:?}");
-        let surviving: Vec<std::ffi::OsString> = fs::read_dir(&storage)?
+        let surviving: Vec<std::ffi::OsString> = fs::read_dir(storage.join("knowledge"))?
             .filter_map(Result::ok)
             .map(|entry| entry.file_name())
             .filter(|name| name == "alpha-two.md")
@@ -11853,8 +12086,8 @@ mod move_key_mutual_exclusion_tests {
         // must produce the same key set: exclusion is canonical while the
         // graph and the report keep the walked spelling.
         let (vault, storage, document) = symlinked_docs_root_vault("keys")?;
-        let lexical = vault.docs_dir().join("alpha.md");
-        let canonical = storage.join("alpha.md");
+        let lexical = vault.docs_dir().join("knowledge/alpha.md");
+        let canonical = storage.join("knowledge/alpha.md");
         assert_eq!(document, canonical, "the fixture's one real entry");
         assert_ne!(lexical, canonical, "the fixture carries two spellings");
         assert_eq!(
@@ -11862,16 +12095,20 @@ mod move_key_mutual_exclusion_tests {
             canonical,
             "both spellings name one file"
         );
-        let plan = move_plan_for_test(&vault, "docs/alpha.md", "docs/alpha-two.md")?;
+        let plan = move_plan_for_test(
+            &vault,
+            "docs/knowledge/alpha.md",
+            "docs/knowledge/alpha-two.md",
+        )?;
         let from_lexical = crate::edit_batch::move_transaction_keys(
             &lexical,
-            &vault.docs_dir().join("alpha-two.md"),
+            &vault.docs_dir().join("knowledge/alpha-two.md"),
             &plan.rewrites,
             &plan.forward_targets,
         );
         let from_canonical = crate::edit_batch::move_transaction_keys(
             &canonical,
-            &storage.join("alpha-two.md"),
+            &storage.join("knowledge/alpha-two.md"),
             &plan.rewrites,
             &plan.forward_targets,
         );
@@ -11884,7 +12121,10 @@ mod move_key_mutual_exclusion_tests {
             "the source renders as its canonical spelling: {from_lexical:?}"
         );
         assert!(
-            from_lexical.contains(&format!("path:{}", storage.join("alpha-two.md").display())),
+            from_lexical.contains(&format!(
+                "path:{}",
+                storage.join("knowledge/alpha-two.md").display()
+            )),
             "a destination that does not exist yet resolves through its parent: {from_lexical:?}"
         );
         assert!(
@@ -11913,7 +12153,7 @@ mod move_key_mutual_exclusion_tests {
         // the files that link the document finds nothing and the rename
         // leaves every linker stale.
         let (vault, storage, _document) = symlinked_docs_root_vault("address")?;
-        let walked = vault.docs_dir().join("alpha.md");
+        let walked = vault.docs_dir().join("knowledge/alpha.md");
         let linker = storage.join("linker.md");
         let pre_text = fs::read_to_string(&walked)?;
         let current = read_doc(&vault, &walked.display().to_string())?;
@@ -12077,30 +12317,33 @@ mod move_key_mutual_exclusion_tests {
         // source is an inbound path member of the category move; issue
         // `I` links both, so both carry `issue:<I>`.
         //
-        // Path order: q (category source) < q2 (category destination) < u
-        // (rename source) < u2 (rename destination). The merged file
-        // passes are therefore U: [q, u, u2] and Q: [q, q2, u]; a third
-        // forward-key pass would make U's [u, u2] then issue then [q].
+        // Path order, by graph address: q (category source) < q2 (category
+        // destination) < u (rename source), and U's destination `u2` sorts
+        // FIRST — it is `docs/knowledge/u2.md`, beneath the type base the
+        // rename re-homes the document to. The merged file passes are
+        // therefore U: [u2, q, u] and Q: [q, q2, u]; a third forward-key
+        // pass would make U's [u2, u] then issue then [q].
         //
-        // Schedule. Hold `u2`, start U, and wait until `u` is held: U is
-        // then parked on its destination holding its pass prefix. At that
-        // point the issue key must not be held — an acquisition split that
-        // takes the issue block before the path block keeps the returned
-        // key list byte-identical and reds on that probe. Start Q and wait
-        // until `q` is held — under the merged list that is U's own first
-        // file key, under a third pass it is Q's first key. Release `u2`.
-        // Merged: U takes `u2` and `issue:<I>`, lands, and Q then aborts on
-        // the inbound source U has left. Third pass: U holds `u`, `u2` and
-        // `issue:<I>` and wants `q`; Q holds `q` and `q2` and wants `u` — a
-        // cycle neither can leave, observed below only as a bounded
-        // failure, never as a hang.
+        // Schedule. Hold `u`, start U, and wait until `u2` and `q` are both
+        // held: U has taken its pass prefix and is parked on its source.
+        // The forward member `q` being held at that point is the row's
+        // discriminator — a third pass defers it past the issue block and
+        // leaves it free. The issue key must not be held either: an
+        // acquisition split that takes the issue block before the path
+        // block keeps the returned key list byte-identical and reds on that
+        // probe. Then start Q (merged: it parks on `q`; third pass: it takes
+        // `q`) and release `u`. Merged: U takes `u` and `issue:<I>`, lands,
+        // and Q then reports on the inbound source U has left. Third pass: U
+        // holds `u2` and `issue:<I>` and wants `q`; Q holds `q` and `q2` and
+        // wants `u` — a cycle neither can leave, observed below only as a
+        // bounded failure, never as a hang.
         let (vault, renamed, category, issue) = acquisition_order_pair_vault("c1d")?;
         let renamed_rel = "docs/research/zeta/u.md";
         let category_rel = "docs/research/cat-src/q.md";
         // Guard the fixture's two memberships: without the forward path
         // member a third pass changes nothing the row can observe, and
         // without Q's inbound member the cycle has no second edge.
-        let rename_plan = move_plan_for_test(&vault, renamed_rel, "docs/u2.md")?;
+        let rename_plan = move_plan_for_test(&vault, renamed_rel, "docs/knowledge/u2.md")?;
         assert!(
             rename_plan.forward_targets.iter().any(|target| matches!(
                 target,
@@ -12128,11 +12371,11 @@ mod move_key_mutual_exclusion_tests {
 
         let renamed_token = read_doc(&vault, &renamed.display().to_string())?.version();
         let category_token = read_doc(&vault, &category.display().to_string())?.version();
-        let destination = vault.docs_dir().join("u2.md");
-        let renamed_key = format!("path:{}", renamed.display());
+        let destination = vault.docs_dir().join("knowledge/u2.md");
         let category_key = format!("path:{}", category.display());
+        let destination_key = format!("path:{}", destination.display());
 
-        let hold = crate::edit_batch::lock_target_path(&vault, &destination)?;
+        let hold = crate::edit_batch::lock_target_path(&vault, &renamed)?;
         let (sender, receiver) = mpsc::channel::<(&'static str, Result<(), String>)>();
         let rename = {
             let root = vault.root.clone();
@@ -12154,7 +12397,12 @@ mod move_key_mutual_exclusion_tests {
                 let _ = sender.send(("rename", result));
             })
         };
-        wait_until_held(&vault, &renamed_key, "the rename")?;
+        wait_until_held(&vault, &destination_key, "the rename")?;
+        wait_until_held(&vault, &category_key, "the rename")?;
+        assert!(
+            crate::edit_batch::key_is_held(&vault, &category_key)?,
+            "the forward member is acquired inside the path block, not after it"
+        );
         // The acquisition cut: the rename is parked in its path block, so
         // the one list must not yet hold its issue key. A split of the
         // list into an issue-block acquisition followed by a path-block
@@ -13102,7 +13350,7 @@ mod forward_target_report_tests {
         );
         assert_eq!(
             report.unresolved,
-            vec!["docs/note-two.md".to_string()],
+            vec!["docs/knowledge/note-two.md".to_string()],
             "the moved document is named at its destination"
         );
         assert_eq!(
@@ -13182,5 +13430,717 @@ mod forward_target_report_tests {
             "the notice names the reason: {notice}"
         );
         let _ = fs::remove_dir_all(&vault.root);
+    }
+}
+
+#[cfg(test)]
+mod rename_destination_tests {
+    //! A rename lands the document under its type's declared directory: the
+    //! base from the placement table, the source's own sub-path beneath it
+    //! preserved, and the caller's stem. The write path is resolved, the lock
+    //! key canonical and the graph address the walked spelling, so a move of
+    //! a misplaced document re-homes it while every inbound link follows it.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::control_fixtures::{plain_doc_text, research_note_text};
+    use super::{DocError, doc_rename_checked, read_doc};
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn fixture(leaf: &str) -> Result<Vault, Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-rename-destination-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        Ok(Vault::init(&root, "NASK")?)
+    }
+
+    /// Write a conformant document of `doc_type` at a vault-relative path.
+    fn write_doc(vault: &Vault, rel: &str, id: &str, doc_type: &str, title: &str) -> PathBuf {
+        let path = vault.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = match doc_type {
+            "research-note" => research_note_text(id, title, "cat-src", "body"),
+            _ => plain_doc_text(id, title, None),
+        };
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn rename(vault: &Vault, source: &Path, stem: &str) -> Result<PathBuf, DocError> {
+        let token = read_doc(vault, &source.display().to_string())
+            .unwrap()
+            .version();
+        doc_rename_checked(vault, &source.display().to_string(), stem, &token)
+    }
+
+    /// A conformant plain document whose `## Related` list carries `links`.
+    fn write_doc_with_links(
+        vault: &Vault,
+        rel: &str,
+        id: &str,
+        title: &str,
+        links: &[&str],
+    ) -> PathBuf {
+        let path = vault.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let list = links.join("\n- ");
+        fs::write(&path, plain_doc_text(id, title, Some(&list))).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_misplaced_document_re_homes_under_its_type_directory() -> Result<(), Box<dyn Error>> {
+        // The document sits at the docs root but its type belongs under
+        // `knowledge`: a rename moves it beneath the base, which clears the
+        // placement finding at the same time as it renames the file.
+        let vault = fixture("misplaced-root")?;
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0001", "doc", "Loose");
+        let landed = rename(&vault, &source, "settled")?;
+        assert_eq!(landed, vault.docs_dir().join("knowledge/settled.md"));
+        assert!(landed.is_file());
+        assert!(!source.exists(), "the misplaced source is gone");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_document_misplaced_beneath_another_base_lands_under_its_own() -> Result<(), Box<dyn Error>>
+    {
+        let vault = fixture("misplaced-other-base")?;
+        let source = write_doc(
+            &vault,
+            "docs/research/cat-src/study.md",
+            "NASK-rd0002",
+            "doc",
+            "Study",
+        );
+        let landed = rename(&vault, &source, "settled")?;
+        assert_eq!(landed, vault.docs_dir().join("knowledge/settled.md"));
+        assert!(landed.is_file());
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_correctly_placed_document_keeps_its_directory() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("correctly-placed")?;
+        let source = write_doc(
+            &vault,
+            "docs/knowledge/alpha.md",
+            "NASK-rd0003",
+            "doc",
+            "Alpha",
+        );
+        let landed = rename(&vault, &source, "beta")?;
+        assert_eq!(landed, vault.docs_dir().join("knowledge/beta.md"));
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_document_deeper_than_one_group_keeps_its_depth() -> Result<(), Box<dyn Error>> {
+        // The depth beneath the base is preserved in full: flattening is the
+        // group move's declared normalisation, never a rename's side effect.
+        let vault = fixture("depth")?;
+        let source = write_doc(
+            &vault,
+            "docs/research/cat-src/deeper/study.md",
+            "NASK-rd0004",
+            "research-note",
+            "Study",
+        );
+        let landed = rename(&vault, &source, "settled")?;
+        assert_eq!(
+            landed,
+            vault.docs_dir().join("research/cat-src/deeper/settled.md")
+        );
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_same_stem_rename_of_a_misplaced_document_is_a_move() -> Result<(), Box<dyn Error>> {
+        // The destination is the base, so the same stem is a move, not a
+        // no-op: the document re-homes and its version may change.
+        let vault = fixture("same-stem-misplaced")?;
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0005", "doc", "Loose");
+        let landed = rename(&vault, &source, "loose")?;
+        assert_eq!(landed, vault.docs_dir().join("knowledge/loose.md"));
+        assert!(!source.exists(), "the misplaced source is gone");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stem_collision_in_the_resolved_destination_refuses_without_a_write()
+    -> Result<(), Box<dyn Error>> {
+        // The destination is the type's directory, so an occupied name there
+        // refuses — before the plan, so no inbound byte is rewritten.
+        let vault = fixture("collision")?;
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0006", "doc", "Loose");
+        let occupied = write_doc(
+            &vault,
+            "docs/knowledge/settled.md",
+            "NASK-rd0007",
+            "doc",
+            "Settled",
+        );
+        let source_before = fs::read(&source)?;
+        let occupied_before = fs::read(&occupied)?;
+        let error =
+            rename(&vault, &source, "settled").expect_err("an occupied destination refuses");
+        let DocError::Exists(path) = error else {
+            panic!("an occupied destination is an `Exists`: {error:?}");
+        };
+        assert_eq!(path, occupied);
+        assert_eq!(fs::read(&source)?, source_before, "the source is untouched");
+        assert_eq!(
+            fs::read(&occupied)?,
+            occupied_before,
+            "the occupying document is untouched"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn an_absent_destination_directory_is_created_before_the_first_write()
+    -> Result<(), Box<dyn Error>> {
+        // D7: the directory is created under the held key, after the plan's
+        // completeness gate and before the first content write. A move into
+        // a directory the tree does not have yet therefore lands without the
+        // caller creating anything — and a plan that aborts leaves the
+        // created directory empty with every byte unchanged.
+        let vault = fixture("absent-dir")?;
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0008", "doc", "Loose");
+        let target_dir = vault.docs_dir().join("knowledge");
+        assert!(!target_dir.exists(), "the type's directory starts absent");
+        let landed = rename(&vault, &source, "settled")?;
+        assert_eq!(landed, target_dir.join("settled.md"));
+        assert!(landed.is_file());
+
+        let vault = fixture("absent-dir-abort")?;
+        write_doc(&vault, "docs/third.md", "NASK-rd0009", "doc", "Third");
+        let source = write_doc_with_links(
+            &vault,
+            "docs/note.md",
+            "NASK-rd0010",
+            "Note",
+            &["[Third](third.md)"],
+        );
+        // The source is a research note sitting at the docs root, so its
+        // base is `docs/research` — a directory the fixture does not have.
+        let text = research_note_text("NASK-rd0010", "Note", "cat-src", "summary");
+        fs::write(&source, format!("{text}- [Third](third.md)\n"))?;
+        let source_before = fs::read(&source)?;
+        let target_dir = vault.docs_dir().join("research");
+        assert!(!target_dir.exists(), "the base directory starts absent");
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let third = vault.docs_dir().join("third.md");
+        let error = super::doc_rename_checked_with_hook_for_test(
+            &vault,
+            &source.display().to_string(),
+            "settled",
+            &token,
+            &|| fs::remove_file(&third).unwrap(),
+        )
+        .expect_err("a forward target deleted before the batch aborts the move");
+        assert!(
+            matches!(error, DocError::ReanchorTargetChanged { .. }),
+            "the abort names the forward target: {error:?}"
+        );
+        assert!(
+            target_dir.is_dir(),
+            "the destination directory was created under its key before the abort"
+        );
+        assert_eq!(
+            fs::read_dir(&target_dir)?.count(),
+            0,
+            "the abort wrote no content into the created directory"
+        );
+        assert_eq!(fs::read(&source)?, source_before, "the source is untouched");
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_base_that_is_a_regular_file_refuses_without_a_write() -> Result<(), Box<dyn Error>> {
+        // The declared base names a directory; a regular file wearing the
+        // base's name is not one, and creating the destination beneath it
+        // fails before any content write.
+        let vault = fixture("base-is-file")?;
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0011", "doc", "Loose");
+        let holder = vault.docs_dir().join("knowledge");
+        fs::write(&holder, "not a directory\n")?;
+        let source_before = fs::read(&source)?;
+        let error =
+            rename(&vault, &source, "settled").expect_err("a base that is a regular file refuses");
+        assert_eq!(fs::read(&source)?, source_before, "the source is untouched");
+        assert!(holder.is_file(), "the occupying file is untouched");
+        assert_eq!(fs::read_to_string(&holder)?, "not a directory\n");
+        assert!(
+            !holder.join("settled.md").exists(),
+            "nothing landed beneath a regular file: {error}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_registered_file_is_refused_before_its_destination_is_computed()
+    -> Result<(), Box<dyn Error>> {
+        // A registered file lives outside the docs tree, so every destination
+        // this arm can compute would move a repository file and leave its
+        // register entry naming nothing. The refusal stays: it is not made
+        // reachable by the destination change.
+        let vault = fixture("registered")?;
+        let path = vault.root.join("README.md");
+        let before = "# Readme\n\nBody prose.\n";
+        fs::write(&path, before)?;
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let config = fs::read_to_string(&config_path)?;
+        fs::write(
+            &config_path,
+            format!("{config}managed_paths:\n  README.md: raw\n"),
+        )?;
+        let token = read_doc(&vault, &path.display().to_string())?.version();
+        let error = doc_rename_checked(&vault, "README.md", "settled", &token)
+            .expect_err("a registered file refuses a rename");
+        assert!(
+            error.to_string().contains("registered file"),
+            "the refusal names the register: {error}"
+        );
+        assert_eq!(fs::read_to_string(&path)?, before, "the file is untouched");
+        assert!(
+            !vault.docs_dir().join("settled.md").exists(),
+            "nothing landed in the docs tree"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    /// A misplaced document and one linker naming it, at a docs root that is
+    /// either a real directory or a symlink to one inside the vault.
+    #[cfg(unix)]
+    fn misplaced_rehome_fixture(
+        leaf: &str,
+        symlinked: bool,
+    ) -> Result<(Vault, PathBuf, PathBuf), Box<dyn Error>> {
+        use std::os::unix::fs::symlink;
+
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-rename-rehome-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        if symlinked {
+            let storage = vault.root.join("storage");
+            if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+                fs::rename(vault.docs_dir(), &storage)?;
+            } else {
+                fs::create_dir_all(&storage)?;
+            }
+            symlink(&storage, vault.docs_dir())?;
+        }
+        let source = write_doc(&vault, "docs/loose.md", "NASK-rd0012", "doc", "Loose");
+        let linker = write_doc_with_links(
+            &vault,
+            "docs/linker.md",
+            "NASK-rd0013",
+            "Linker",
+            &["[[loose]]"],
+        );
+        Ok((vault, source, linker))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_misplaced_document_re_homes_under_either_docs_root_spelling() -> Result<(), Box<dyn Error>>
+    {
+        // The write path is resolved, the lock key canonical and the graph
+        // address the walked spelling: the same re-home lands at the same
+        // address and rewrites the same inbound link in both configurations.
+        for symlinked in [false, true] {
+            let (vault, source, linker) =
+                misplaced_rehome_fixture(&format!("rehome-{symlinked}"), symlinked)?;
+            let landed = rename(&vault, &source, "settled")?;
+            assert_eq!(
+                landed,
+                vault.docs_dir().join("knowledge/settled.md"),
+                "the destination is the type's directory (symlinked: {symlinked})"
+            );
+            assert!(landed.is_file());
+            assert!(!source.exists(), "the misplaced source is gone");
+            let linker_text = fs::read_to_string(&linker)?;
+            assert!(
+                !linker_text.contains("[[loose]]"),
+                "the inbound link follows the move (symlinked: {symlinked}): {linker_text}"
+            );
+            let graph = crate::graph::build_vault_graph(&vault)?;
+            assert!(
+                graph.dangling_links("docs/linker.md").is_empty(),
+                "the rewritten link resolves (symlinked: {symlinked}): {:?}",
+                graph.dangling_links("docs/linker.md")
+            );
+            assert!(
+                graph
+                    .backlinks("docs/knowledge/settled.md")
+                    .iter()
+                    .any(|linker_path| linker_path == "docs/linker.md"),
+                "the moved document keeps its inbound edge (symlinked: {symlinked}): {:?}",
+                graph.backlinks("docs/knowledge/settled.md")
+            );
+            let _ = fs::remove_dir_all(&vault.root);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rename_identity_tests {
+    //! An ADR's number is identity, not a name component the caller types: a
+    //! rename welds the number into the destination name, refuses a stem that
+    //! carries a marker of its own, and allocates the next free number for a
+    //! document that claims none — before the plan, because the allocated
+    //! name is an input to the destination address.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::{DocError, adr_number_from_file_name, doc_rename_checked, read_doc};
+    use crate::vault::Vault;
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn fixture(leaf: &str) -> Result<Vault, Box<dyn Error>> {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-rename-identity-{leaf}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        Ok(Vault::init(&root, "NASK")?)
+    }
+
+    /// A conformant `adr` document at a vault-relative path, carrying
+    /// `number` in its `adr` field when it is given one.
+    fn write_adr(vault: &Vault, rel: &str, id: &str, number: Option<&str>, title: &str) -> PathBuf {
+        let path = vault.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let field = number.map_or_else(String::new, |number| format!("adr: \"{number}\"\n"));
+        fs::write(
+            &path,
+            format!(
+                "---\nid: {id}\ntype: adr\ntitle: \"{title}\"\nstatus: \"proposed\"\n{field}\
+                 created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+                 # {title}\n\n## Context\n\ncontext\n\n## Decision\n\ndecision\n\n\
+                 ## Consequences\n\nconsequences\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    fn rename(vault: &Vault, source: &Path, stem: &str) -> Result<PathBuf, DocError> {
+        let token = read_doc(vault, &source.display().to_string())
+            .unwrap()
+            .version();
+        doc_rename_checked(vault, &source.display().to_string(), stem, &token)
+    }
+
+    #[test]
+    fn a_numbered_adr_welds_its_prefix_into_the_new_name() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("weld")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/ADR-0001-a.md",
+            "NASK-ri0001",
+            Some("ADR-0001"),
+            "First decision",
+        );
+        let before = fs::read_to_string(&source)?;
+        let landed = rename(&vault, &source, "b")?;
+        assert_eq!(landed, vault.docs_dir().join("adr/ADR-0001-b.md"));
+        assert!(!source.exists(), "the source is gone");
+        let field_line = "adr: \"ADR-0001\"\n";
+        assert!(
+            before.contains(field_line),
+            "the fixture carries the field: {before}"
+        );
+        let after = fs::read_to_string(&landed)?;
+        assert!(
+            after.contains(field_line),
+            "the `adr` field is byte-identical: {after}"
+        );
+        assert_eq!(
+            read_doc(&vault, &landed.display().to_string())?
+                .field_str("adr")
+                .as_deref(),
+            Some("ADR-0001")
+        );
+        // The landed name carries the marker, so the file-name scan reads the
+        // number beside the field rather than instead of it.
+        let name = landed
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("the landed file has a name");
+        assert_eq!(adr_number_from_file_name(name).as_deref(), Some("ADR-0001"));
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_field_borne_number_names_the_destination() -> Result<(), Box<dyn Error>> {
+        // The claim survives a marker-less file name: the field is the
+        // document's own number and the destination wears it.
+        let vault = fixture("field")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/note.md",
+            "NASK-ri0002",
+            Some("ADR-0003"),
+            "Third decision",
+        );
+        let landed = rename(&vault, &source, "b")?;
+        assert_eq!(landed, vault.docs_dir().join("adr/ADR-0003-b.md"));
+        let after = fs::read_to_string(&landed)?;
+        assert!(
+            after.contains("adr: \"ADR-0003\""),
+            "the field is unchanged: {after}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unnumbered_adr_allocates_the_next_free_number_before_the_plan()
+    -> Result<(), Box<dyn Error>> {
+        // K3: the allocation runs before the plan, because the allocated name
+        // is an input to the destination address. A plan built on the
+        // pre-allocation name would leave this linker pointing at a file the
+        // move never creates.
+        let vault = fixture("allocate")?;
+        write_adr(
+            &vault,
+            "docs/adr/ADR-0005-held.md",
+            "NASK-ri0003",
+            Some("ADR-0005"),
+            "Fifth decision",
+        );
+        let source = write_adr(
+            &vault,
+            "docs/adr/note.md",
+            "NASK-ri0004",
+            None,
+            "Sixth decision",
+        );
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(&linker, "# Linker\n\nsee [[note]]\n")?;
+        let landed = rename(&vault, &source, "b")?;
+        assert_eq!(landed, vault.docs_dir().join("adr/ADR-0006-b.md"));
+        let after = fs::read_to_string(&landed)?;
+        assert!(
+            after.contains("adr: \"ADR-0006\""),
+            "the allocated number is written into the field: {after}"
+        );
+        let linker_text = fs::read_to_string(&linker)?;
+        assert!(
+            linker_text.contains("ADR-0006-b"),
+            "the plan knew the allocated name: {linker_text}"
+        );
+        let graph = crate::graph::build_vault_graph(&vault)?;
+        assert!(
+            graph.dangling_links("docs/linker.md").is_empty(),
+            "the rewritten link resolves: {:?}",
+            graph.dangling_links("docs/linker.md")
+        );
+        // The next derived create allocates above the number the rename took.
+        let created = super::create_doc(&vault, "adr", "Seventh decision", None)?;
+        let created_name = created
+            .path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("the created file has a name");
+        assert_eq!(
+            adr_number_from_file_name(created_name).as_deref(),
+            Some("ADR-0007"),
+            "the create allocates above the rename's number"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stem_carrying_the_marker_is_refused() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("marker-stem")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/ADR-0001-a.md",
+            "NASK-ri0005",
+            Some("ADR-0001"),
+            "First decision",
+        );
+        let before = fs::read_to_string(&source)?;
+        let error = rename(&vault, &source, "adr-0007-x")
+            .expect_err("a stem carrying the marker is refused");
+        let DocError::InvalidStem { reason, .. } = error else {
+            panic!("a marker-bearing stem is an `InvalidStem`: {error:?}");
+        };
+        assert!(
+            reason.contains("ADR number marker"),
+            "the refusal names the prefix rule: {reason}"
+        );
+        assert_eq!(
+            fs::read_to_string(&source)?,
+            before,
+            "the source is untouched"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_another_document_holds_refuses_before_any_write() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("held-number")?;
+        write_adr(
+            &vault,
+            "docs/adr/ADR-0002-held.md",
+            "NASK-ri0006",
+            Some("ADR-0002"),
+            "Second decision",
+        );
+        let source = write_adr(
+            &vault,
+            "docs/adr/note.md",
+            "NASK-ri0007",
+            Some("ADR-0002"),
+            "Contested decision",
+        );
+        let linker = vault.docs_dir().join("linker.md");
+        fs::write(&linker, "# Linker\n\nsee [[note]]\n")?;
+        let before = fs::read_to_string(&source)?;
+        let error =
+            rename(&vault, &source, "b").expect_err("a number another document holds refuses");
+        assert!(
+            error.to_string().contains("ADR-0002"),
+            "the refusal names the number: {error}"
+        );
+        assert!(
+            error.to_string().contains("ADR-0002-held"),
+            "the refusal names the holder: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&source)?,
+            before,
+            "the source is untouched"
+        );
+        assert_eq!(
+            fs::read_to_string(&linker)?,
+            "# Linker\n\nsee [[note]]\n",
+            "no inbound link was rewritten"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_adr_keeps_its_own_number_under_either_docs_root_spelling() -> Result<(), Box<dyn Error>> {
+        // The claim ledger walks the docs root, so its paths carry the walked
+        // spelling while the source carries its resolved write path. Compared
+        // as strings the document holds its own number and the rename refuses
+        // itself; compared canonically it keeps it, in both configurations.
+        use std::os::unix::fs::symlink;
+
+        for symlinked in [false, true] {
+            let root = crate::test_support::scratch_path(format!(
+                "nask-doc-rename-identity-symlink-{symlinked}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let vault = Vault::init(&root, "NASK")?;
+            if symlinked {
+                let storage = vault.root.join("storage");
+                if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+                    fs::rename(vault.docs_dir(), &storage)?;
+                } else {
+                    fs::create_dir_all(&storage)?;
+                }
+                symlink(&storage, vault.docs_dir())?;
+            }
+            let source = write_adr(
+                &vault,
+                "docs/adr/ADR-0001-a.md",
+                "NASK-pro0001",
+                Some("ADR-0001"),
+                "First decision",
+            );
+            let landed = rename(&vault, &source, "b")?;
+            assert_eq!(
+                landed,
+                vault.docs_dir().join("adr/ADR-0001-b.md"),
+                "the document keeps its own number (symlinked: {symlinked})"
+            );
+            assert!(!source.exists(), "the source is gone");
+            let _ = fs::remove_dir_all(&vault.root);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_rename_path_produces_a_marker_less_adr_name() -> Result<(), Box<dyn Error>> {
+        // K4: the destination name always wears the number. Every rename
+        // path — a numbered source, a field-borne number, an allocation —
+        // lands a name the file-name scan reads as an ADR.
+        for (leaf, rel, number, id) in [
+            (
+                "k4-numbered",
+                "docs/adr/ADR-0001-a.md",
+                Some("ADR-0001"),
+                "NASK-ri0008",
+            ),
+            (
+                "k4-field",
+                "docs/adr/note.md",
+                Some("ADR-0004"),
+                "NASK-ri0009",
+            ),
+            ("k4-allocated", "docs/adr/plain.md", None, "NASK-ri0010"),
+        ] {
+            let vault = fixture(leaf)?;
+            let source = write_adr(&vault, rel, id, number, "Decision");
+            let landed = rename(&vault, &source, "settled")?;
+            let name = landed
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .expect("the landed file has a name");
+            assert!(
+                adr_number_from_file_name(name).is_some(),
+                "the landed name carries its marker: {name}"
+            );
+            assert_ne!(name, "settled.md", "no plain slug survives the weld");
+            let _ = fs::remove_dir_all(&vault.root);
+        }
+        Ok(())
     }
 }

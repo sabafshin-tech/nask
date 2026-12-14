@@ -247,6 +247,7 @@ pub(crate) fn register_read_count() -> usize {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegisterSnapshot {
     register: crate::config::ManagedPaths,
+    placement: crate::config::PlacementTable,
 }
 
 impl RegisterSnapshot {
@@ -256,7 +257,15 @@ impl RegisterSnapshot {
         let text = crate::config::read_text(vault).unwrap_or_default();
         Self {
             register: crate::config::managed_paths_register(&text),
+            placement: crate::config::PlacementTable::from_text(vault.docs_dir(), &text),
         }
+    }
+
+    /// The command's placement table: the declared per-type directories,
+    /// answered from the same config read that produced the register.
+    #[must_use]
+    pub const fn placement(&self) -> &crate::config::PlacementTable {
+        &self.placement
     }
 
     /// Whether the snapshot's register declares `path`. The path may be
