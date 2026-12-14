@@ -3219,6 +3219,11 @@ async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() 
         json["from"], json["to"],
         "a no-op reports one address for one file: {json:?}"
     );
+    assert_eq!(
+        json["verification"]["changed"],
+        json!(false),
+        "the report is of the same document at the same address: {json:?}"
+    );
     assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
     teardown(server_handle, client).await;
     Ok(())

@@ -311,8 +311,8 @@ pub struct DocRenameResult {
     pub from: String,
     /// The doc's path after the rename (`from == to` for a no-op).
     pub to: String,
-    /// `false` when the rename is a no-op (the new stem equals the
-    /// current stem — the file stays at its original path).
+    /// `false` when the rename is a no-op: the destination equals the
+    /// document's current path, so the file stays where it is.
     pub changed: bool,
     /// Version token of the renamed doc at the new path (the version
     /// of the renamed file's current bytes; a rename that does not

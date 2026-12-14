@@ -2024,8 +2024,15 @@ pub fn rename_report(
     pre_text: &str,
 ) -> RenameReport {
     let mut incomplete: Option<String> = None;
-    let from_rel = vault_relative_path(vault, from);
-    let to_rel = vault_relative_path(vault, to);
+    // Both sides are the graph's addresses, not whatever spelling the caller
+    // holds: the transport reads the document by its resolved write path
+    // while the move reports the walked one, so a report that took the `from`
+    // side as given would compare two spellings of one document — naming a
+    // path the vault no longer holds, counting the moved document as its own
+    // inbound file, and looking its protected references up at a file that
+    // does not exist.
+    let from_rel = crate::doc::graph_address(vault, from);
+    let to_rel = crate::doc::graph_address(vault, to);
     let changed = from_rel != to_rel;
 
     // The moved document is reported at its NEW path. Its own body may be

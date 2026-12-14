@@ -296,14 +296,15 @@ pub enum DocError {
         /// frontmatter status and project.
         canonical: String,
     },
-    /// A move's source address names no document the vault indexes: the
-    /// content walk does not report the file (a hidden component, for
-    /// instance), so the graph holds no node at that address and the search
-    /// for the files that link it finds nothing. The move would succeed and
-    /// leave every linker pointing at the old path, so it refuses before
-    /// anything is written, naming the address.
+    /// A move's source address names no document the vault lists: the
+    /// content walk does not report the file (a hidden or storage-root
+    /// component, for instance), so the graph holds no node at that address
+    /// and the search for the files that link it finds nothing. The move
+    /// would succeed and leave every linker pointing at the old path, so it
+    /// refuses before anything is written, naming the address.
     #[error(
-        "{path} is not part of the vault's documents, so the links pointing at it cannot be          found; move it into the documents tree and rename it there"
+        "{path} is not one of the documents the vault lists, so the links pointing at it \
+         cannot be found; move it under a directory the vault lists and rename it there"
     )]
     MoveSourceNotIndexed {
         /// The graph address the move derived for its source.
@@ -6836,24 +6837,16 @@ fn placement_sub_path(vault: &Vault, address: &str, base: &Path) -> PathBuf {
 /// file-name marker. Two claims that disagree refuse, naming both; a number
 /// another document holds refuses before any write; a document that claims
 /// none takes the next free number over the docs tree and gains the field.
-/// A rename can therefore never produce a name without its marker.
+/// A rename can therefore never produce a name without its marker. The stem
+/// a caller supplies is already proven free of a marker, for every type, by
+/// the caller's own check.
 fn adr_rename_identity(
     vault: &Vault,
     source: &Path,
     doc_type: &str,
-    new_stem: &str,
 ) -> Result<Option<AdrImportIdentity>, DocError> {
     if doc_type != "adr" {
         return Ok(None);
-    }
-    if let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md")) {
-        return Err(DocError::InvalidStem {
-            stem: new_stem.to_string(),
-            reason: format!(
-                "carries the ADR number marker `{number}`: a rename supplies the slug alone, and \
-                 the number is welded from the document's own claim"
-            ),
-        });
     }
     adr_import_identity(vault, source, doc_type, AdrMovement::Rename)?.map_or_else(
         || {
@@ -6900,9 +6893,9 @@ fn doc_rename_checked_inner(
     // Resolution is the shared precedence, so a duplicate stem is a loud
     // ambiguity here rather than a rename of whichever file sorted first.
     let current = read_doc_with(vault, id_or_path, &register)?;
-    // The gate that rides the widening: the shipped destination is
-    // `docs/<stem>.md`, so a rename of a registered file would move the
-    // repository file into the docs tree and leave its register entry
+    // The gate that rides the widening: a rename lands under the document's
+    // type's directory, so a rename of a registered file would move the
+    // repository file into the documents tree and leave its register entry
     // naming nothing. Refused against the RESOLVED target (an ambiguous
     // reference has already surfaced as an ambiguity), before the
     // version check: an inadmissible target is never reported stale.
@@ -6922,17 +6915,16 @@ fn doc_rename_checked_inner(
     // the plan and by the depth this destination preserves.
     let old_rel = graph_address(vault, &current.path);
     let doc_type = current.field_str("type").unwrap_or_default();
-    // An `adr` document's number is identity, not a name component the
-    // caller types: the stem a rename supplies is the slug alone, and a stem
-    // that already carries a marker is refused before anything else runs.
-    if doc_type == "adr"
-        && let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md"))
-    {
+    // A file name that spells an ADR number reserves that number: the ledger
+    // reads every document's name under the docs tree, whatever its type, so
+    // a name carrying a marker holds a number the next ADR cannot take. The
+    // stem a rename supplies is the slug alone for every type.
+    if let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md")) {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: format!(
-                "carries the ADR number marker `{number}`: a rename supplies the slug alone, and \
-                 the number is welded from the document's own claim"
+                "carries the ADR number marker `{number}`: a rename supplies the slug alone, \
+                 and a number comes from the document's own claim"
             ),
         });
     }
@@ -7006,7 +6998,7 @@ fn doc_rename_checked_inner(
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &directory)?;
     // The identity is resolved under that lock and before the plan: an
     // allocated ADR name is an input to the destination address.
-    let adr = adr_rename_identity(vault, &current.path, &doc_type, &new_stem_clean)?;
+    let adr = adr_rename_identity(vault, &current.path, &doc_type)?;
     let file_name = match &adr {
         Some(identity) => format!("{}-{new_stem_clean}.md", identity.number),
         None => format!("{new_stem_clean}.md"),
@@ -7217,18 +7209,18 @@ fn graph_normalize_path(vault: &Vault, path: &Path) -> String {
 /// the exact inverse of [`docs_route_root`]: a path under the resolved docs
 /// root has that prefix restored to the walked docs root first. Pure path
 /// arithmetic, so a destination that is not a node yet maps the same way.
-fn graph_address(vault: &Vault, path: &Path) -> String {
+pub(crate) fn graph_address(vault: &Vault, path: &Path) -> String {
     graph_normalize_path(vault, &walked_spelling(vault, path))
 }
 
-/// [`graph_address`]'s first half: `path` with the resolved docs prefix
-/// restored to the walked one. A docs root that needs no resolution — and a
-/// path outside it — comes back unchanged.
+/// A document's address in the spelling the content walk reports: `path`
+/// with the resolved docs prefix restored to the walked one. A docs root
+/// that needs no resolution — and a path outside it — comes back unchanged.
 ///
-/// This is the file form of a document's address, for a caller that
-/// reports or compares paths: two spellings of one document compare equal
-/// once both are in it, which a resolved write path and a walked
-/// destination never do.
+/// This is the file form of a document's graph address (the vault-relative
+/// form the link graph names it by), for a caller that reports or compares
+/// paths: two spellings of one document compare equal once both are in it,
+/// which a resolved write path and a walked destination never do.
 #[must_use]
 pub fn walked_spelling(vault: &Vault, path: &Path) -> PathBuf {
     let walked_docs = vault.docs_dir();
@@ -12291,6 +12283,56 @@ mod move_key_mutual_exclusion_tests {
         Ok(())
     }
 
+    #[test]
+    fn a_move_refusal_states_what_the_vault_lists_and_renders_on_one_line()
+    -> Result<(), Box<dyn Error>> {
+        // The refusal is reachable only for a path the resolver accepts as a
+        // document and the content walk does not report — a hidden or
+        // storage-root component. The message must state that condition, not
+        // tell the user the file is outside the documents tree it is sitting
+        // in, and it must render as one line rather than carrying a broken
+        // string continuation.
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-unlisted-move-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let vault = Vault::init(&root, "NASK")?;
+        let hidden = vault.docs_dir().join(".hidden");
+        fs::create_dir_all(&hidden)?;
+        let document = hidden.join("note.md");
+        fs::write(
+            &document,
+            super::control_fixtures::plain_doc_text("NASK-hid002", "Hidden", None),
+        )?;
+        let current = read_doc(&vault, &document.display().to_string())?;
+        let Err(error) = super::doc_rename_checked_inner(
+            &vault,
+            &document.display().to_string(),
+            "note-two",
+            &current.version(),
+            &|| {},
+            &|_| {},
+        ) else {
+            return Err("a document the walk does not list must not be renamed".into());
+        };
+        assert!(
+            matches!(error, DocError::MoveSourceNotIndexed { .. }),
+            "the refusal is the unlisted-source class: {error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("the documents the vault lists"),
+            "the refusal names the real condition: {text}"
+        );
+        assert!(
+            !text.contains("  "),
+            "the message renders as one line: {text}"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
     /// Wait until `key` is held through another open file description, or
     /// fail after a bounded wait. [`crate::edit_batch::key_is_held`] never
     /// acquires while the key is held and releases immediately when it is
@@ -14068,6 +14110,48 @@ mod rename_identity_tests {
             fs::read_to_string(&linker)?,
             "# Linker\n\nsee [[note]]\n",
             "no inbound link was rewritten"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_marker_bearing_stem_is_refused_for_a_document_of_any_type() -> Result<(), Box<dyn Error>> {
+        // A file name that spells an ADR number reserves that number whatever
+        // the document's type: the ledger reads the name of every document
+        // under the docs tree, so a knowledge document called `adr-0007-x`
+        // would hold number 7 and refuse the next ADR that claims it. The
+        // rule the surface states is a property of the new stem, so it holds
+        // for every type.
+        let vault = fixture("marker-stem-any-type")?;
+        fs::create_dir_all(vault.docs_dir())?;
+        let source = vault.docs_dir().join("note.md");
+        fs::write(
+            &source,
+            super::control_fixtures::plain_doc_text("NASK-ri0009", "Plain Note", None),
+        )?;
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let before = fs::read_to_string(&source)?;
+        let error = super::doc_rename_checked_inner(
+            &vault,
+            &source.display().to_string(),
+            "adr-0007-x",
+            &token,
+            &|| {},
+            &|_| {},
+        )
+        .expect_err("a stem carrying the ADR marker is refused for every type");
+        let DocError::InvalidStem { reason, .. } = error else {
+            panic!("a marker-bearing stem is an `InvalidStem`: {error:?}");
+        };
+        assert!(
+            reason.contains("ADR number marker"),
+            "the refusal names the prefix rule: {reason}"
+        );
+        assert_eq!(
+            fs::read_to_string(&source)?,
+            before,
+            "the source is untouched"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())
