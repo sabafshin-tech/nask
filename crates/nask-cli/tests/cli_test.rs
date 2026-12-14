@@ -20305,7 +20305,7 @@ fn doc_rename_protects_only_the_references_it_invalidates() {
             },
             resolved: 0,
             unresolved: 1,
-            named: Some("docs/anchor-new.md"),
+            named: Some("docs/knowledge/anchor-new.md"),
         },
     ];
     for row in rows {
@@ -20902,11 +20902,14 @@ fn doc_rename_reports_a_partial_move_when_the_landing_fails_after_the_rewrites()
     let text = fs::read_to_string(&agents).unwrap();
     fs::write(&agents, format!("{text}\nSee [[anchor]]\n")).unwrap();
     let version = cli_doc_version(&dir, "anchor.md");
-    let docs = dir.join("docs");
+    let landing = docs_file(&dir, "anchor")
+        .parent()
+        .expect("the anchor has a landing directory")
+        .to_path_buf();
     let mode = |bits: u32| {
-        let mut permissions = fs::metadata(&docs).unwrap().permissions();
+        let mut permissions = fs::metadata(&landing).unwrap().permissions();
         permissions.set_mode(bits);
-        fs::set_permissions(&docs, permissions).unwrap();
+        fs::set_permissions(&landing, permissions).unwrap();
     };
     mode(0o555);
 
@@ -21130,17 +21133,21 @@ fn a_zero_effect_category_failure_is_an_ordinary_rejection_on_the_cli() {
 fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_cli() {
     use std::os::unix::fs::PermissionsExt;
 
-    // With no inbound files and a read-only docs directory, the move cannot
-    // land and nothing was written: an ordinary rejection, not a partial.
+    // With no inbound files and a read-only destination directory, the move
+    // cannot land and nothing was written: an ordinary rejection, not a
+    // partial.
     let dir = temp_dir("doc-rename-cli-zero-effect");
     init_ok(&dir);
     create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
     let version = cli_doc_version(&dir, "anchor.md");
-    let docs = dir.join("docs");
-    let mode = fs::metadata(&docs).unwrap().permissions().mode();
-    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    let landing = docs_file(&dir, "anchor")
+        .parent()
+        .expect("the anchor has a landing directory")
+        .to_path_buf();
+    let mode = fs::metadata(&landing).unwrap().permissions().mode();
+    let mut permissions = fs::metadata(&landing).unwrap().permissions();
     permissions.set_mode(0o555);
-    fs::set_permissions(&docs, permissions).unwrap();
+    fs::set_permissions(&landing, permissions).unwrap();
 
     let out = nask()
         .current_dir(&dir)
@@ -21155,9 +21162,9 @@ fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_cli() {
         ])
         .output()
         .unwrap();
-    let mut permissions = fs::metadata(&docs).unwrap().permissions();
+    let mut permissions = fs::metadata(&landing).unwrap().permissions();
     permissions.set_mode(mode);
-    fs::set_permissions(&docs, permissions).unwrap();
+    fs::set_permissions(&landing, permissions).unwrap();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -21467,11 +21474,11 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         "whitespace around wikilink alias preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
+        inbound_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
         "whitespace inside markdown label and URI preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
+        inbound_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved: {inbound_text}"
     );
     assert!(
@@ -21615,8 +21622,12 @@ fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved() {
         create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
         seed_inbound_linkers(&dir, 120);
         let anchor_version = cli_doc_version(&dir, "anchor.md");
+        let destination = docs_file(&dir, "anchor")
+            .parent()
+            .expect("the anchor has a landing directory")
+            .join("anchor-new.md");
         let watcher = break_a_planned_linker_when_the_destination_appears(
-            docs_file(&dir, "anchor-new"),
+            destination,
             docs_file(&dir, "linker-000"),
         );
 
