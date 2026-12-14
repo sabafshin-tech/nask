@@ -3360,11 +3360,11 @@ markdown links: [  hello  ](  anchor.md  ) and [  hi  ](  anchor.md  \"a title\"
         "whitespace around wikilink alias preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
+        inbound_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
         "whitespace inside markdown label and URI preserved: {inbound_text}"
     );
     assert!(
-        inbound_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
+        inbound_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved: {inbound_text}"
     );
     assert!(
@@ -3914,7 +3914,7 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
     // was not applied.
     for attempt in 0..3 {
         let vault = Vault::init(&temp_vault(&format!("rename-committed-{attempt}")), "TEST")?;
-        doc::create_doc_with(
+        let anchor = doc::create_doc_with(
             &vault,
             "doc",
             "Anchor",
@@ -3932,8 +3932,13 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
         }
         let (server_handle, client) = spawn_server(vault.clone()).await;
         let version = read_version(&client, "anchor").await?;
+        let destination = anchor
+            .path
+            .parent()
+            .expect("the anchor has a directory")
+            .join("anchor-new.md");
         let watcher = break_a_planned_linker_when_the_destination_appears(
-            doc_path(&vault.root, "anchor-new"),
+            destination,
             doc_path(&vault.root, "linker-000"),
         );
 
@@ -4090,7 +4095,7 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
     use std::os::unix::fs::PermissionsExt;
 
     let vault = Vault::init(&temp_vault("rename-partial-landing"), "TEST")?;
-    doc::create_doc_with(
+    let anchor = doc::create_doc_with(
         &vault,
         "doc",
         "Anchor",
@@ -4107,10 +4112,14 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
 
     let (server_handle, client) = spawn_server(vault.clone()).await;
     let version = read_version(&client, "anchor").await?;
-    let docs = vault.docs_dir();
-    let mut permissions = fs::metadata(&docs)?.permissions();
+    let landing = anchor
+        .path
+        .parent()
+        .expect("the anchor has a directory")
+        .to_path_buf();
+    let mut permissions = fs::metadata(&landing)?.permissions();
     permissions.set_mode(0o555);
-    fs::set_permissions(&docs, permissions)?;
+    fs::set_permissions(&landing, permissions)?;
     let renamed = client
         .call_tool(
             CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
@@ -4120,9 +4129,9 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
             }))),
         )
         .await;
-    let mut permissions = fs::metadata(&docs)?.permissions();
+    let mut permissions = fs::metadata(&landing)?.permissions();
     permissions.set_mode(0o755);
-    fs::set_permissions(&docs, permissions)?;
+    fs::set_permissions(&landing, permissions)?;
     let renamed = renamed?;
 
     assert_eq!(
@@ -4143,7 +4152,8 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
     );
     assert_eq!(
         payload["to"],
-        json!(doc_path(&vault.root, "anchor-new").display().to_string())
+        json!(landing.join("anchor-new.md").display().to_string()),
+        "the destination the move was landing at is carried"
     );
     assert!(
         payload["version"]
@@ -4337,7 +4347,7 @@ async fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_mcp_transp
     use std::os::unix::fs::PermissionsExt;
 
     let vault = Vault::init(&temp_vault("zero-effect-rename"), "TEST")?;
-    doc::create_doc_with(
+    let anchor = doc::create_doc_with(
         &vault,
         "doc",
         "Anchor",
@@ -4346,11 +4356,15 @@ async fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_mcp_transp
     )?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
     let version = read_version(&client, "anchor").await?;
-    let docs = vault.docs_dir();
-    let mode = fs::metadata(&docs)?.permissions().mode();
-    let mut permissions = fs::metadata(&docs)?.permissions();
+    let landing = anchor
+        .path
+        .parent()
+        .expect("the anchor has a directory")
+        .to_path_buf();
+    let mode = fs::metadata(&landing)?.permissions().mode();
+    let mut permissions = fs::metadata(&landing)?.permissions();
     permissions.set_mode(0o555);
-    fs::set_permissions(&docs, permissions)?;
+    fs::set_permissions(&landing, permissions)?;
     let renamed = client
         .call_tool(
             CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
@@ -4360,9 +4374,9 @@ async fn a_zero_effect_rename_failure_is_an_ordinary_rejection_on_the_mcp_transp
             }))),
         )
         .await;
-    let mut permissions = fs::metadata(&docs)?.permissions();
+    let mut permissions = fs::metadata(&landing)?.permissions();
     permissions.set_mode(mode);
-    fs::set_permissions(&docs, permissions)?;
+    fs::set_permissions(&landing, permissions)?;
     let renamed = renamed?;
 
     assert_eq!(
