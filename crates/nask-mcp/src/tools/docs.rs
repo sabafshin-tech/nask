@@ -647,6 +647,11 @@ impl NaskServer {
         };
         let new_path = outcome.path;
         let new_version = outcome.version;
+        // The result reports one spelling for both sides: the document's
+        // address, not its resolved write path. The two differ under a
+        // symlinked docs root, and comparing across them reports a change
+        // for a no-op and two addresses for one file.
+        let from_path = doc::walked_spelling(&self.vault, &old_path);
         // The report is total: an enrichment that cannot finish degrades
         // through `verification_incomplete`, so a move that committed can
         // never come back as an unapplied envelope here.
@@ -665,9 +670,9 @@ impl NaskServer {
         );
         let result = DocRenameResult {
             id: doc_id,
-            from: old_path.display().to_string(),
+            from: from_path.display().to_string(),
             to: new_path.display().to_string(),
-            changed: old_path != new_path,
+            changed: from_path != new_path,
             version: new_version,
             verification,
         };

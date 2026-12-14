@@ -3175,6 +3175,55 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() -> anyhow::Result<()>
+{
+    // The write path is resolved while the destination the transaction
+    // reports is the walked address, so a no-op's two spellings differ.
+    // Comparing the resolved read path with the walked outcome reports a
+    // change that did not happen and two addresses for one file; the
+    // surface's contract is `changed: false` with `from == to`.
+    let root = temp_vault("rename-noop-symlinked");
+    let vault = Vault::init(&root, "TEST")?;
+    let created = doc::create_doc(&vault, "doc", "Alpha", None)?;
+    let walked = created.path.clone();
+    let storage = vault.root.join("storage");
+    fs::rename(vault.docs_dir(), &storage)?;
+    std::os::unix::fs::symlink(&storage, vault.docs_dir())?;
+    let before = fs::read(&walked)?;
+
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = mcp_doc_version(&client, "alpha.md").await;
+    let rename = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "alpha.md",
+                "new_stem": "alpha",
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !rename.is_error.unwrap_or(false),
+        "a no-op rename is not an error: {}",
+        first_text(&rename)
+    );
+    let json = rename.structured_content.expect("structured content");
+    assert_eq!(
+        json["changed"],
+        json!(false),
+        "a no-op changes nothing: {json:?}"
+    );
+    assert_eq!(
+        json["from"], json["to"],
+        "a no-op reports one address for one file: {json:?}"
+    );
+    assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn doc_rename_rejects_unsafe_new_stem() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("rename-unsafe"), "TEST")?;

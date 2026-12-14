@@ -7017,8 +7017,9 @@ fn doc_rename_checked_inner(
     // derived from the walked docs root while the document carries the
     // resolved write path, so a string equality is false for a document
     // nobody moved and the existence check below then refuses the
-    // document's own path. Return the unchanged path and the unchanged
-    // version (no-op mutators return the unchanged current version).
+    // document's own path. Report the document's own address and the
+    // unchanged version (no-op mutators return the unchanged current
+    // version).
     if same_destination(&new_path, &current.path) {
         let version = current.version();
         return Ok(DocRenameOutcome {
@@ -7223,7 +7224,13 @@ fn graph_address(vault: &Vault, path: &Path) -> String {
 /// [`graph_address`]'s first half: `path` with the resolved docs prefix
 /// restored to the walked one. A docs root that needs no resolution — and a
 /// path outside it — comes back unchanged.
-fn walked_spelling(vault: &Vault, path: &Path) -> PathBuf {
+///
+/// This is the file form of a document's address, for a caller that
+/// reports or compares paths: two spellings of one document compare equal
+/// once both are in it, which a resolved write path and a walked
+/// destination never do.
+#[must_use]
+pub fn walked_spelling(vault: &Vault, path: &Path) -> PathBuf {
     let walked_docs = vault.docs_dir();
     let Some(resolved_docs) = resolve_existing_prefix(&walked_docs) else {
         return path.to_path_buf();
