@@ -214,7 +214,13 @@ about the file.
 
 The writes that would give it nask metadata are refused, because the
 register entry is its identity: frontmatter edits, delete and restore,
-comment writes, rename and category moves. Its `## History`,
+comment writes and category moves. A rename is served: the file moves and
+the register key is rewritten in one transaction — the new key is set with
+the same declared type, then the old key removed, under one config lock.
+An interrupted rewrite leaves a stale key that `nask vault doctor`
+reports. A rename may not cross the content-root boundary: a registered
+file's destination must stay on the register route, and a docs-tree
+file's destination on the frontmatter route. Its `## History`,
 `## Comments` and `## Related` headings are ordinary authored prose.
 
 An entry whose file name (without `.md`) matches a docs-tree document
