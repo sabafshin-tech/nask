@@ -7143,9 +7143,9 @@ const fn rename_route_label(route: ImportRoute) -> &'static str {
     }
 }
 
-/// The D12.7 refusal: a rename may not convert one storage route into the
-/// other. The message names both routes and the three explicit operations
-/// that already exist, with no band or tracker vocabulary.
+/// The boundary refusal: a rename may not convert one storage route into
+/// the other. The message names both routes and the three explicit
+/// operations that already exist, with no band or tracker vocabulary.
 fn rename_boundary_refusal(
     old_rel: &str,
     new_rel: &str,
@@ -7334,8 +7334,8 @@ fn adr_explicit_path_identity(
     }
 }
 
-/// Validate a register-route rename's destination under the D6 entry rules
-/// and return its new register key.
+/// Validate a register-route rename's destination under the register
+/// entry rules and return its new register key.
 fn validate_register_rename_destination(
     vault: &Vault,
     register: &crate::target::RegisterSnapshot,
@@ -7643,9 +7643,10 @@ fn doc_rename_checked_inner_full(
             warnings,
         });
     }
-    // Destination checks. A registered destination obeys the D6 entry
-    // rules and its register key must be admissible; a docs-tree
-    // destination refuses an occupied leaf with `Exists`.
+    // Destination checks. A registered destination obeys the register
+    // entry rules and its key must be admissible; a docs-tree destination
+    // refuses an occupied leaf — a file, a directory, or a symlink
+    // (dangling included) — before any write.
     let mut new_key: Option<String> = None;
     if is_registered {
         let old_key = old_key.as_deref().ok_or_else(|| {
@@ -7654,8 +7655,12 @@ fn doc_rename_checked_inner_full(
         new_key = Some(validate_register_rename_destination(
             vault, &register, old_key, &new_path, None,
         )?);
-    } else if new_path.exists() {
-        return Err(DocError::Exists(new_path));
+    } else {
+        match fs::symlink_metadata(&new_path) {
+            Ok(metadata) => refuse_occupied_create_path(vault, &new_path, &metadata)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DocError::Io(error)),
+        }
     }
 
     // Step 3: plan the inbound-link rewrites from a FRESH graph. The
@@ -8676,9 +8681,9 @@ fn verify_reanchor_targets(
 /// — the canonical source-relative form, the vault-root form, and the
 /// unambiguous stem form all count. Each rewritten body carries the
 /// destination computed from that file's OWN directory through the one
-/// writer formatter ([`crate::link_form::emit`]), so two inbound files in
-/// different directories receive different strings, and the fragment and
-/// the label are preserved.
+/// writer formatter ([`crate::link_form::canonical_relative`]), so two
+/// inbound files in different directories receive different strings, and
+/// the fragment and the label are preserved.
 ///
 /// The read is KIND-AWARE: a live issue backlinker rides the issue reader
 /// (its writer re-renders canonically), a nask doc rides the doc reader
@@ -9852,9 +9857,10 @@ pub fn inbound_classification_for_test(
 ///   path, and a stem-spelled target takes the new stem. The alias and
 ///   any fragment are preserved.
 /// - Markdown link `[label](uri)`: the `uri` portion is replaced with the
-///   destination [`crate::link_form::emit`] computes from `emit_source`
-///   to `new_path` — the file's OWN relative destination, so two inbound
-///   files in different directories receive different strings — when
+///   destination [`crate::link_form::canonical_relative`] computes from
+///   `emit_source` to `new_path` — the file's OWN relative destination, so
+///   two inbound files in different directories receive different strings —
+///   when
 ///   `uri` names `old_path` in one of the three accepted forms (canonical
 ///   relative, vault-root, unambiguous stem). External URLs are never
 ///   rewritten, and a fragment carried by the URI is preserved.
@@ -10286,8 +10292,8 @@ fn in_protected_span(spans: &[(usize, usize)], start: usize, end: usize) -> bool
 }
 
 /// The fragment of a markdown destination (`#section`, `""` when it
-/// carries none) — what [`crate::link_form::emit`] preserves across a
-/// rewrite.
+/// carries none) — appended after the shared formatter's destination so a
+/// rewrite keeps the fragment.
 fn fragment_of(uri: &str) -> &str {
     let trimmed = uri.trim();
     match trimmed.find('#') {

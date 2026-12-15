@@ -3332,6 +3332,84 @@ async fn doc_rename_serves_path_and_registered_targets_over_mcp() -> anyhow::Res
 
 #[cfg(unix)]
 #[tokio::test]
+async fn doc_rename_registered_partial_move_reports_the_register_condition() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("rename-registered-partial"), "TEST")?;
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nBody prose.\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )?;
+    fs::create_dir_all(vault.root.join(".nask/locks"))?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = mcp_doc_version(&client, "./README.md").await;
+    let nask_dir = vault.root.join(".nask");
+    let mut permissions = fs::metadata(&nask_dir)?.permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&nask_dir, permissions)?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "README.md",
+                "new_stem": "contributing",
+                "expect_version": version,
+            }))),
+        )
+        .await;
+    let mut permissions = fs::metadata(&nask_dir)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions)?;
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let text = first_text(&renamed);
+    assert!(
+        text.contains("old key is stale"),
+        "the register condition is stated: {text}"
+    );
+    assert!(
+        text.contains("nask vault doctor"),
+        "the notice points at doctor: {text}"
+    );
+    let payload = renamed
+        .structured_content
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    assert_eq!(payload["completed"], json!(["moved"]));
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.root.join("contributing.md").is_file(),
+        "the file moved"
+    );
+    assert!(!readme.exists());
+    let config_after = fs::read_to_string(&config_path)?;
+    assert!(
+        config_after.contains("README.md: raw"),
+        "the old key stays declared: {config_after}"
+    );
+    assert!(
+        !config_after.contains("contributing.md"),
+        "the new key was never declared: {config_after}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() -> anyhow::Result<()>
 {
     // The write path is resolved while the destination the transaction
@@ -3378,6 +3456,29 @@ async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() 
         json["verification"]["changed"],
         json!(false),
         "the report is of the same document at the same address: {json:?}"
+    );
+    assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
+    // The explicit destination route resolves against the vault root, so
+    // the symlinked docs component is refused there while the derived
+    // default served the same vault.
+    let path_version = mcp_doc_version(&client, "alpha.md").await;
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "alpha.md",
+                "path": "docs/moved/alpha.md",
+                "expect_version": path_version,
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "the explicit --path route refuses a symlinked docs component"
+    );
+    let message = first_text(&refused);
+    assert!(
+        message.contains("symlink") && message.contains("docs"),
+        "the refusal names the symlinked component: {message}"
     );
     assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
     teardown(server_handle, client).await;

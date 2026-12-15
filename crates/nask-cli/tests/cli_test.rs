@@ -20955,6 +20955,187 @@ fn doc_repair_links_plans_dry_run_and_applies_a_manual_move() {
 }
 
 #[test]
+fn doc_repair_links_refuses_invalid_inputs_before_any_write() {
+    let dir = temp_dir("doc-repair-links-cli-refusals");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Live", "# Live\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Other", "# Other\n\nbody\n");
+    let live = docs_file(&dir, "live");
+    let other = docs_file(&dir, "other");
+    let live_before = fs::read_to_string(&live).unwrap();
+    let other_before = fs::read_to_string(&other).unwrap();
+
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/live.md",
+                "--moved-to",
+                "docs/knowledge/other.md",
+            ],
+            "live",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/knowledge/missing.md",
+            ],
+            "does not exist",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "./docs/knowledge/old.md",
+            ],
+            "same path",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "../escape.md",
+                "--moved-to",
+                "docs/knowledge/other.md",
+            ],
+            "`..`",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "/absolute.md",
+            ],
+            "absolute",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/back\\slash.md",
+            ],
+            "backslash",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/dir/",
+            ],
+            "names a directory",
+        ),
+    ];
+    for (args, needle) in cases {
+        let (ok, stdout, stderr) = run_in(&dir, args);
+        assert!(!ok, "{args:?} must fail: {stdout}\n{stderr}");
+        let message = format!("{stdout}\n{stderr}");
+        assert!(
+            message.contains(needle),
+            "{args:?} names `{needle}`: {message}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&live).unwrap(), live_before);
+    assert_eq!(fs::read_to_string(&other).unwrap(), other_before);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn doc_rename_registered_partial_move_reports_the_register_condition() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("doc-rename-cli-registered-partial");
+    init_ok(&dir);
+    let body = "# Readme\n\nBody prose.\n";
+    fs::write(dir.join("README.md"), body).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+    let version = cli_doc_version(&dir, "./README.md");
+    fs::create_dir_all(dir.join(".nask/locks")).unwrap();
+    let nask_dir = dir.join(".nask");
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "README.md",
+            "--new-stem",
+            "contributing",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("completed: moved"),
+        "the moved phase is carried: {stdout}"
+    );
+    assert!(
+        !stdout.contains("register_set"),
+        "a failed set records no register phase: {stdout}"
+    );
+    assert!(
+        stderr.contains("old key is stale"),
+        "the register condition is stated: {stderr}"
+    );
+    assert!(
+        stderr.contains("nask vault doctor"),
+        "the notice points at doctor: {stderr}"
+    );
+    assert!(dir.join("contributing.md").is_file(), "the file moved");
+    assert!(!dir.join("README.md").exists());
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("README.md: raw"),
+        "the old key stays declared: {config}"
+    );
+    assert!(
+        !config.contains("contributing.md"),
+        "the new key was never declared: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_rename_prints_verification_report() {
     // The CLI rename outcome is a verification report — it
     // names every touched file and reports reparse/lint/link/version so
