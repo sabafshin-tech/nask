@@ -289,7 +289,11 @@
         },
         {
           "name": "--new-stem",
-          "required": true
+          "required": false
+        },
+        {
+          "name": "--path",
+          "required": false
         }
       ],
       "positionals": [
@@ -307,12 +311,12 @@
       "properties": [
         "id",
         "new_stem",
+        "path",
         "expect_version",
         "full_payload"
       ],
       "required": [
-        "id",
-        "new_stem"
+        "id"
       ]
     }
   },

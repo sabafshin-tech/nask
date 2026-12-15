@@ -89,10 +89,13 @@ nask\-doc\-import(1)
 Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
 .TP
 nask\-doc\-rename(1)
-Rename a doc to a new stem, landing it in its type\*(Aqs directory, and update the inbound `wikilink/markdown_link` references the move can relocate
+Rename a doc to a new destination and update the inbound `wikilink/markdown_link` references the move can relocate
 .TP
 nask\-doc\-unmanage(1)
 Stop managing a file in place: remove its register entry and leave the file exactly as it is
+.TP
+nask\-doc\-repair\-links(1)
+Repair inbound links that named a vanished path after a user\-made move: `<moved\-from>` is the old vault\-root\-relative `.md` path and `<moved\-to>` the file\*(Aqs current path. Prints the plan before applying and supports `\-\-dry\-run` (plan only, no files written)
 .TP
 nask\-doc\-help(1)
 Print this message or the help of the given subcommand(s)
