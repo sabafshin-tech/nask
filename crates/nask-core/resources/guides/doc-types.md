@@ -39,13 +39,19 @@ templated `name` is refused at load: a section has one matching
 mechanism.
 
 The resolution source is the document's own title: the frontmatter
-`title` field for a docs-tree document. A templated declaration is
-trimmed, whitespace and newlines are collapsed to a single line, and
-both the rendered declaration and the parsed heading are normalised
-(trimmed, whitespace collapsed, inline Markdown stripped) before a
-case-insensitive comparison. `title: "**acme**"` renders
-`What **acme** is` and matches a heading parsed as `What acme is`; a
-title containing a newline still yields a single-line heading.
+`title` field for a docs-tree document. The two sides of the comparison
+are normalised as separate steps. The rendered declaration is Markdown
+source: it is trimmed and its whitespace and newlines are collapsed to a
+single line, then its inline Markdown is stripped for comparison. A
+parsed heading title is already plain text (inline markup stripped by
+the heading parser), so only its whitespace is collapsed; it is never
+re-parsed as Markdown, which would corrupt literal Markdown from inline
+code spans or escapes. The two results are then compared
+case-insensitively. `title: "**acme**"` renders `What **acme** is` and
+matches a heading parsed as `What acme is`; an inline-code title such as
+``Using `__init__` method`` keeps `__init__` literally and matches the
+heading ``## What Using `__init__` method is``; a title containing a
+newline still yields a single-line heading.
 
 An unresolved templated declaration — the document has no title, the
 title is empty, the render is empty, or the template fails — is one

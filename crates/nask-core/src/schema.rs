@@ -172,11 +172,13 @@ pub struct SectionSpec {
     pub level: u8,
     /// Required, optional, or repeatable.
     pub kind: SectionKind,
-    /// Regex for templated headings, authoritative over `name` when set
-    /// (case-insensitive), for any section kind: `^Option \d+: .*` for
+    /// Regex matching the heading title (case-insensitive), authoritative
+    /// over `name` when set, for any section kind: `^Option \d+: .*` for
     /// repeatable option blocks, `^\[?Unreleased\]?$` for the
     /// changelog's release heading (whose parsed title depends on
-    /// reference-link definitions elsewhere in the document).
+    /// reference-link definitions elsewhere in the document). `pattern` is
+    /// never interpolated and cannot be declared beside a templated
+    /// `name`; a section has one matching mechanism.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
     /// Minimum occurrences (repeatable; default 0).
