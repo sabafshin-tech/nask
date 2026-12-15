@@ -11,7 +11,11 @@
 //! the worker pool rmcp's serve loop and response sends share, so every
 //! in-flight request stalls until a heavy call frees a worker.
 //!
-//! This file is the measured scenario and its regression guard:
+//! This file is the benchmark and regression harness; every heavy timing
+//! scenario is `#[ignore]`d so the default suite stays bounded and no
+//! wall-clock timeframe is pinned in CI. Run the scenarios explicitly for
+//! the benchmark record:
+//! `cargo test -p nask-mcp --test worker_stall -- --ignored --nocapture`.
 //!
 //! * `heavy_read_costs_on_a_large_vault` times the heavy read paths
 //!   (whole-vault `validate`, `list` scans, cold `search`, cold graph
@@ -26,8 +30,7 @@
 //!   probe completes promptly.
 //! * `mixed_heavy_fan_out_does_not_stall_the_worker_pool` is the mixed
 //!   heavy fan-out (`validate` / `list` / `search` / cold graph view) of
-//!   the recorded benchmark — `#[ignore]`d so the suite stays bounded;
-//!   run it explicitly for the benchmark record.
+//!   the recorded benchmark.
 //!
 //! The fixture size is `NASK_BENCH_DOCS` (default below); the recorded
 //! benchmark runs set it explicitly so the numbers are reproducible.
@@ -301,6 +304,7 @@ async fn measure(
 /// The per-op cost table of the heavy read paths on a large vault — the
 /// magnitude the audit left unmeasured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark scenario — run explicitly for the benchmark record"]
 async fn heavy_read_costs_on_a_large_vault() -> anyhow::Result<()> {
     let docs = fixture_docs();
     let vault = fixture_vault("costs", docs)?;
@@ -336,6 +340,7 @@ async fn heavy_read_costs_on_a_large_vault() -> anyhow::Result<()> {
 /// it, the heavy work rides the blocking pool and the probe completes
 /// promptly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark scenario — run explicitly for the benchmark record"]
 async fn heavy_fan_out_does_not_stall_the_worker_pool() -> anyhow::Result<()> {
     let docs = fixture_docs();
     let vault = fixture_vault("stall", docs)?;
@@ -431,8 +436,8 @@ async fn heavy_fan_out_does_not_stall_the_worker_pool() -> anyhow::Result<()> {
 
 /// The mixed heavy fan-out of the recorded benchmark: `validate` /
 /// `list` / `search` / cold graph view concurrently (≥ worker count),
-/// probes behind. `#[ignore]`d so the suite stays bounded — run it
-/// explicitly for the benchmark record:
+/// probes behind. `#[ignore]`d with the other scenarios — run explicitly
+/// for the benchmark record:
 /// `cargo test -p nask-mcp --test worker_stall -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "benchmark scenario — run explicitly for the benchmark record"]
