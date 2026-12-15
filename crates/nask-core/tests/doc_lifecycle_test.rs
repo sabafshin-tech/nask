@@ -8187,14 +8187,13 @@ fn repair_links_dry_run_prints_the_plan_and_writes_nothing() {
             report.rewritten
         );
     }
-    assert!(
-        report
-            .skipped
-            .iter()
-            .any(|source| source == "docs/knowledge/protected.md"),
-        "protected references are reported: {:?}",
-        report.skipped
-    );
+    for source in ["docs/knowledge/protected.md", "docs/knowledge/comments.md"] {
+        assert!(
+            report.skipped.iter().any(|entry| entry == source),
+            "protected references are reported ({source}): {:?}",
+            report.skipped
+        );
+    }
     assert!(
         report
             .archived
@@ -8345,11 +8344,188 @@ fn repair_links_refuses_live_source_missing_destination_equal_pair_and_bad_gramm
         "docs/back\\slash.md",
         "docs/dir/",
     ] {
-        let error = doc::repair_links_checked(&vault, bad, "docs/knowledge/existing.md", true)
-            .expect_err("the grammar refuses the input");
-        assert!(!error.to_string().is_empty(), "{bad}: {error}");
+        for (from, to) in [
+            (bad, "docs/knowledge/existing.md"),
+            ("docs/knowledge/existing.md", bad),
+        ] {
+            let error = doc::repair_links_checked(&vault, from, to, true)
+                .expect_err("the grammar refuses the input");
+            assert!(!error.to_string().is_empty(), "{from} -> {to}: {error}");
+        }
     }
     assert!(existing.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A vanished-source repair refuses before writing when an emitted
+/// destination would not resolve to the moved document unambiguously after
+/// the move: a colliding destination stem is named with the source and
+/// every source stays byte-identical.
+#[test]
+fn repair_links_refuses_a_colliding_destination_stem_before_any_write() {
+    let vault = init_vault("repair-colliding-stem");
+    write_doc_at(&vault, "docs/knowledge/new.md", "NASK-new001", "New", None);
+    let old = write_doc_at(&vault, "docs/knowledge/old.md", "NASK-old001", "Old", None);
+    let linker = write_doc_at(
+        &vault,
+        "docs/notes/linker.md",
+        "NASK-lnk001",
+        "Linker",
+        Some("[[old]]"),
+    );
+    let new = vault.root.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let linker_before = fs::read_to_string(&linker).unwrap();
+    let new_before = fs::read_to_string(&new).unwrap();
+
+    let error =
+        doc::repair_links_checked(&vault, "docs/knowledge/old.md", "docs/other/new.md", false)
+            .expect_err("the ambiguous emitted stem refuses the repair");
+    let message = error.to_string();
+    assert!(
+        message.contains("docs/notes/linker.md"),
+        "names the source: {message}"
+    );
+    assert!(
+        message.contains("unambiguously resolve"),
+        "names the ambiguity: {message}"
+    );
+    assert!(message.contains("nothing was written"), "{message}");
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the source is byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&new).unwrap(),
+        new_before,
+        "the moved file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A `--moved-to` outside the vault's content roots is refused before any
+/// write when an emitted destination cannot resolve to it: the source is
+/// named with the ambiguity and every source stays byte-identical.
+#[test]
+fn repair_links_refuses_a_moved_to_outside_the_content_roots() {
+    let vault = init_vault("repair-outside-roots");
+    let old = write_doc_at(&vault, "docs/knowledge/old.md", "NASK-old001", "Old", None);
+    let linker = write_doc_at(
+        &vault,
+        "docs/notes/linker.md",
+        "NASK-lnk001",
+        "Linker",
+        Some("- [Old](../knowledge/old.md)\n- [[old]]\n"),
+    );
+    let new = vault.root.join("notes/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let linker_before = fs::read_to_string(&linker).unwrap();
+    let new_before = fs::read_to_string(&new).unwrap();
+
+    let error = doc::repair_links_checked(&vault, "docs/knowledge/old.md", "notes/new.md", false)
+        .expect_err("a destination outside the content roots cannot receive rewrites");
+    let message = error.to_string();
+    assert!(
+        message.contains("docs/notes/linker.md"),
+        "names the source: {message}"
+    );
+    assert!(
+        message.contains("unambiguously resolve"),
+        "names the ambiguity: {message}"
+    );
+    assert!(
+        message.contains("content roots"),
+        "names the cause: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the source is byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&new).unwrap(),
+        new_before,
+        "the moved file is byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A write-phase failure in `doc repair-links` reports the repair's own
+/// partial notice — the moved-to path, its version, and the file progress —
+/// never the move-shaped notice with an unreadable retry token.
+#[cfg(unix)]
+#[test]
+fn repair_links_reports_a_partial_rewrite_with_a_repair_specific_notice() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("repair-partial-write");
+    let old = write_doc_at(&vault, "docs/knowledge/old.md", "NASK-old001", "Old", None);
+    fs::create_dir_all(vault.root.join("docs/notes")).unwrap();
+    fs::write(
+        vault.root.join("docs/notes/a-linker.md"),
+        "See [Old](../knowledge/old.md) and [[old]].\n",
+    )
+    .unwrap();
+    let blocked_dir = vault.root.join("docs/notes/zzz");
+    fs::create_dir_all(&blocked_dir).unwrap();
+    fs::write(
+        blocked_dir.join("b-linker.md"),
+        "See [Old](../knowledge/old.md) and [[old]].\n",
+    )
+    .unwrap();
+    let new = vault.root.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let blocked_before = fs::read_to_string(blocked_dir.join("b-linker.md")).unwrap();
+
+    let mut permissions = fs::metadata(&blocked_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&blocked_dir, permissions).unwrap();
+    let result =
+        doc::repair_links_checked(&vault, "docs/knowledge/old.md", "docs/other/new.md", false);
+    let mut permissions = fs::metadata(&blocked_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&blocked_dir, permissions).unwrap();
+
+    let error = result.expect_err("the second write fails after the first committed");
+    let DocError::RepairLinksPartial(partial) = error else {
+        panic!("a repair write failure reports a repair-specific partial: {error:?}");
+    };
+    assert_eq!(partial.moved_to, "docs/other/new.md");
+    assert_eq!(partial.inbound.written, 1);
+    assert_eq!(partial.inbound.planned, 2);
+    assert!(
+        partial
+            .version
+            .as_deref()
+            .is_some_and(|version| version.starts_with("sha256:")),
+        "the moved-to version token is carried: {:?}",
+        partial.version
+    );
+    let notice = partial.notice();
+    assert!(
+        notice.contains("the repair did not complete"),
+        "repair-specific wording: {notice}"
+    );
+    assert!(notice.contains("1 of 2"), "{notice}");
+    assert!(notice.contains("docs/other/new.md"), "{notice}");
+    assert!(
+        !notice.contains("the move did not complete"),
+        "never the move-shaped notice: {notice}"
+    );
+    let first = fs::read_to_string(vault.root.join("docs/notes/a-linker.md")).unwrap();
+    assert!(
+        first.contains("[Old](../other/new.md)") && first.contains("[[new]]"),
+        "the first source was rewritten: {first}"
+    );
+    assert_eq!(
+        fs::read_to_string(blocked_dir.join("b-linker.md")).unwrap(),
+        blocked_before,
+        "the blocked source stays byte-identical"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

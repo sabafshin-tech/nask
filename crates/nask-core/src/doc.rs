@@ -141,6 +141,11 @@ pub enum DocError {
     /// A `doc repair-links` input or precondition failed.
     #[error("{0}")]
     RepairLinks(String),
+    /// A `doc repair-links` write batch failed after rewriting at least one
+    /// inbound source: the notice names the moved-to path, its version, the
+    /// file progress and the cause.
+    #[error("{}", .0.notice())]
+    RepairLinksPartial(Box<RepairLinksPartial>),
     /// An entry-creation path failed one of the boundary clauses. The
     /// `path` field carries it for structured consumers; the message states
     /// the clause, because every surface that shows the error already names
@@ -7952,6 +7957,38 @@ pub struct RepairLinksReport {
     pub managed_write: bool,
 }
 
+/// A `doc repair-links` batch that failed after rewriting part of its plan.
+#[derive(Debug)]
+pub struct RepairLinksPartial {
+    /// The path the moved document now occupies.
+    pub moved_to: String,
+    /// The moved document's version token, when it can be read.
+    pub version: Option<String>,
+    /// The batch's observed write progress.
+    pub inbound: InboundProgress,
+    /// The failure that stopped the write phase.
+    pub cause: Box<DocError>,
+}
+
+impl RepairLinksPartial {
+    /// One self-contained statement of the partial repair: the file
+    /// progress, the moved-to path and version, and the cause rendered once.
+    #[must_use]
+    pub fn notice(&self) -> String {
+        let retry = match &self.version {
+            Some(version) => format!("moved-to version: {version}"),
+            None => "the moved document's version could not be read".to_string(),
+        };
+        format!(
+            "the repair did not complete: rewrote {} of {} inbound file(s); moved-to: {};              {retry}; the write failed with: {}",
+            self.inbound.written,
+            self.inbound.planned,
+            self.moved_to,
+            cause_text(&self.cause),
+        )
+    }
+}
+
 /// Plan and apply `doc repair-links`: match links naming a vanished old
 /// path under the shared grammar and rewrite them to the moved destination
 /// through the shared inbound-link plan/apply cycle.
@@ -8045,158 +8082,38 @@ pub fn repair_links_checked_with_report(
     let moved_id = fs::read_to_string(&new_os)
         .ok()
         .and_then(|text| crate::graph::node_id(&text));
-    let pre_move = graph.pre_move_view(&old_rel, &new_rel, moved_id);
-    let reported = pre_move.inbound_files(&old_rel);
-    let mut rewritten: Vec<RepairLinkRewrite> = Vec::new();
-    let mut rewrites: InboundPlan = Vec::new();
-    let mut skipped = pre_move.protected_candidates(&old_rel);
-    let mut archived: Vec<String> = Vec::new();
-    let mut managed_write = false;
-    for source_rel in reported {
-        if pre_move.is_archived_path(&source_rel) {
-            archived.push(source_rel);
-            continue;
-        }
-        let source_os = vault
-            .root
-            .join(source_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-        if !source_os.is_file() {
-            return Err(DocError::InboundIncomplete {
-                path: source_rel,
-                moved: old_rel,
-                class: InboundClass::Vanished,
-                problem: "is no longer a live file",
-            });
-        }
-        let resolved =
-            crate::target::resolve_with(vault, &source_os.display().to_string(), &register).ok();
-        let context = resolved.as_ref().map_or(
-            crate::target::ProtectionContext::new(
-                crate::target::TargetKind::ImportedDoc,
-                crate::target::RegisterMembership::Unregistered,
-            ),
-            |target| inbound_rewrite_context_with(vault, &register, target),
-        );
-        let inbound = read_inbound_source(vault, &source_os, resolved.as_ref(), context)?;
-        let body_rewrite = rewrite_inbound_links(
-            &inbound.body,
-            &source_rel,
-            &source_rel,
-            &old_rel,
-            &new_rel,
-            &pre_move,
-            context,
-        );
-        if body_rewrite.protected > 0 {
-            skipped.push(source_rel.clone());
-        }
-        let class = if body_rewrite.relocated > 0 {
-            InboundClass::Planned
-        } else if body_rewrite.preserved > 0 {
-            InboundClass::Preserved
-        } else if body_rewrite.protected > 0 {
-            InboundClass::Protected
-        } else {
-            InboundClass::Unmatched
-        };
-        if class == InboundClass::Unmatched {
-            return Err(DocError::InboundIncomplete {
-                path: source_rel,
-                moved: old_rel,
-                class: InboundClass::Unmatched,
-                problem: "carries no reference to the moved document",
-            });
-        }
-        if class != InboundClass::Planned {
-            continue;
-        }
-        if matches!(
-            inbound.address,
-            InboundRewrite::Doc(_) | InboundRewrite::Issue(_)
-        ) {
-            managed_write = true;
-        }
-        let mut destinations: Vec<String> = body_rewrite
-            .emitted
-            .iter()
-            .map(emitted_report_text)
-            .collect();
-        destinations.sort();
-        destinations.dedup();
-        rewritten.push(RepairLinkRewrite {
-            source: source_rel.clone(),
-            destinations,
-        });
-        let text = match inbound.verbatim {
-            Some(mut parsed) => {
-                parsed.body = body_rewrite.text;
-                parsed.to_markdown()
-            }
-            None => body_rewrite.text,
-        };
-        rewrites.push((inbound.address, inbound.version, text, source_rel));
-    }
-    // The moved file itself, when it links its vanished old path, is an
-    // ordinary inbound source read from its current location.
-    if !rewritten.iter().any(|entry| entry.source == new_rel) {
-        let resolved =
-            crate::target::resolve_with(vault, &new_os.display().to_string(), &register).ok();
-        let context = resolved.as_ref().map_or(
-            crate::target::ProtectionContext::new(
-                crate::target::TargetKind::ImportedDoc,
-                crate::target::RegisterMembership::Unregistered,
-            ),
-            |target| inbound_rewrite_context_with(vault, &register, target),
-        );
-        let inbound = read_inbound_source(vault, &new_os, resolved.as_ref(), context)?;
-        let body_rewrite = rewrite_inbound_links(
-            &inbound.body,
-            &new_rel,
-            &new_rel,
-            &old_rel,
-            &new_rel,
-            &pre_move,
-            context,
-        );
-        if body_rewrite.protected > 0 {
-            skipped.push(new_rel.clone());
-        }
-        if body_rewrite.relocated > 0 {
-            if matches!(
-                inbound.address,
-                InboundRewrite::Doc(_) | InboundRewrite::Issue(_)
-            ) {
-                managed_write = true;
-            }
-            let mut destinations: Vec<String> = body_rewrite
-                .emitted
-                .iter()
-                .map(emitted_report_text)
-                .collect();
-            destinations.sort();
-            destinations.dedup();
-            rewritten.push(RepairLinkRewrite {
-                source: new_rel.clone(),
-                destinations,
-            });
-            let text = match inbound.verbatim {
-                Some(mut parsed) => {
-                    parsed.body = body_rewrite.text;
-                    parsed.to_markdown()
-                }
-                None => body_rewrite.text,
-            };
-            rewrites.push((inbound.address, inbound.version, text, new_rel.clone()));
-        }
-    }
+    let plan = plan_repair_rewrites_with(
+        vault,
+        &register,
+        &graph,
+        &old_rel,
+        &new_rel,
+        moved_id,
+        &|| {},
+    )
+    .map_err(|error| repair_verification_error(error, &new_rel))?;
+    let mut rewritten: Vec<RepairLinkRewrite> = plan
+        .destinations
+        .iter()
+        .map(|(source, destinations)| RepairLinkRewrite {
+            source: source.clone(),
+            destinations: destinations.clone(),
+        })
+        .collect();
     rewritten.sort_by(|left, right| left.source.cmp(&right.source));
-    skipped.sort();
-    skipped.dedup();
+    let skipped = plan.skipped();
+    let mut archived: Vec<String> = plan
+        .classification
+        .iter()
+        .filter(|(_, class)| *class == InboundClass::Archived)
+        .map(|(path, _)| path.clone())
+        .collect();
     archived.sort();
     archived.dedup();
+    let managed_write = plan.managed_write();
     let mut report = RepairLinksReport {
-        moved_from: old_rel,
-        moved_to: new_rel,
+        moved_from: old_rel.clone(),
+        moved_to: new_rel.clone(),
         dry_run,
         applied: false,
         rewritten,
@@ -8208,6 +8125,7 @@ pub fn repair_links_checked_with_report(
     if dry_run {
         return Ok(report);
     }
+    let rewrites = plan.rewrites;
     if !rewrites.is_empty() {
         let planned = rewrites.len();
         let paths = rewrites
@@ -8216,24 +8134,19 @@ pub fn repair_links_checked_with_report(
             .collect::<Vec<_>>();
         let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
         let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites, &[])?;
-        match apply_inbound_rewrites_locked(
-            vault,
-            &rewrites,
-            Some(&register),
-            &report.moved_from,
-            &[],
-        ) {
+        match apply_inbound_rewrites_locked(vault, &rewrites, Some(&register), &old_rel, &[]) {
             Ok(()) => {}
             Err(InboundBatchError::Preflight(cause)) => return Err(cause),
             Err(InboundBatchError::Partial { written, cause }) => {
-                return Err(partial_move_error(
-                    vault,
-                    &old_os,
-                    &new_os,
-                    InboundProgress { written, planned },
-                    Vec::new(),
-                    cause,
-                ));
+                let version = read_doc(vault, &new_os.display().to_string())
+                    .ok()
+                    .map(|doc| doc.version());
+                return Err(DocError::RepairLinksPartial(Box::new(RepairLinksPartial {
+                    moved_to: new_rel,
+                    version,
+                    inbound: InboundProgress { written, planned },
+                    cause: Box::new(cause),
+                })));
             }
         }
     }
@@ -8246,6 +8159,47 @@ fn emitted_report_text(emitted: &Emitted) -> String {
     match emitted {
         Emitted::Markdown(uri) | Emitted::Reanchored { uri, .. } => uri.clone(),
         Emitted::WikiPath(target) | Emitted::WikiStem(target) => format!("[[{target}]]"),
+    }
+}
+
+/// The sorted, deduplicated report strings for one rewrite's emitted
+/// destinations.
+fn emitted_destinations(emitted: &[Emitted]) -> Vec<String> {
+    let mut destinations: Vec<String> = emitted.iter().map(emitted_report_text).collect();
+    destinations.sort();
+    destinations.dedup();
+    destinations
+}
+
+/// Translate a pre-write verification refusal into the repair command's
+/// error vocabulary: the source is named with the ambiguity that stopped
+/// the rewrite, and nothing has been written.
+fn repair_verification_error(error: DocError, new_rel: &str) -> DocError {
+    match error {
+        DocError::InboundIncomplete { path, problem, .. } => {
+            let detail = if problem.contains("destination that does not resolve") {
+                "the emitted destination does not unambiguously resolve to the moved document \
+                 after the move (a colliding destination stem, or a destination outside the \
+                 vault's content roots)"
+            } else if problem.contains("still references") {
+                "the rewritten source still names the vanished path"
+            } else {
+                "the source could not be classified while planning the repair"
+            };
+            DocError::RepairLinks(format!(
+                "cannot repair links: the inbound source `{path}` {problem} against \
+                 `{new_rel}`: {detail}; nothing was written"
+            ))
+        }
+        DocError::ReanchorRetargets {
+            path,
+            uri,
+            resolves_to,
+        } => DocError::RepairLinks(format!(
+            "cannot repair links: the inbound source `{path}` destination `{uri}` would resolve \
+             to `{resolves_to}` after the move; nothing was written"
+        )),
+        other => other,
     }
 }
 
@@ -8411,6 +8365,10 @@ pub struct MovePlan {
     /// and the identities it revalidates under those holds, so an emitted
     /// destination is never written against a target that has moved.
     pub(crate) forward_targets: Vec<ForwardTarget>,
+    /// The destinations each planned source is emitted to, keyed by the
+    /// vault-relative source path and sorted/deduplicated per source: the
+    /// vanished-source repair report's source/destination pairs.
+    pub(crate) destinations: Vec<(String, Vec<String>)>,
 }
 
 impl MovePlan {
@@ -8805,10 +8763,6 @@ fn plan_move_rewrites_with(
 /// [`plan_inbound_rewrites`] with a hook run after the graph scan and
 /// before the first file is read — the seam a test uses to relocate a file
 /// between the two, which is the state a concurrent move produces.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear plan: scan, classify, rewrite, collect the masked-span candidates"
-)]
 fn plan_inbound_rewrites_with(
     vault: &Vault,
     register: &crate::target::RegisterSnapshot,
@@ -8819,23 +8773,104 @@ fn plan_inbound_rewrites_with(
 ) -> Result<MovePlan, DocError> {
     // The scan answers its register question from the command's snapshot,
     // so the whole move reads `nask.yaml` once.
-    let graph = crate::graph::build_vault_graph_with_register(vault, Some(register))
+    let live = crate::graph::build_vault_graph_with_register(vault, Some(register))
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
     // A move of an existing document addresses a node. An address the graph
     // does not hold finds no linker, so the plan would be vacuous rather
     // than empty — the state that lands a rename with every inbound link
     // left stale. Refuse it while nothing has been written.
-    if source_node == SourceNode::Required && !graph.has_node(old_rel) {
+    if source_node == SourceNode::Required && !live.has_node(old_rel) {
         return Err(DocError::MoveSourceNotIndexed {
             path: old_rel.to_string(),
         });
     }
+    let after = live.relocated(old_rel, new_rel);
+    plan_with_graphs(
+        vault,
+        register,
+        &live,
+        &after,
+        old_rel,
+        new_rel,
+        after_scan,
+        PlanBasis::Move,
+    )
+}
+
+/// Plan the vanished-source rewrites of a user-made move (`doc
+/// repair-links`) through the shared planner: the ghost pre-move view is
+/// the matching graph, the live post-move graph is the prospective view
+/// every emitted destination must resolve against, and the moved body is
+/// read at its new path without forward re-anchoring.
+///
+/// # Errors
+///
+/// The errors of [`plan_with_graphs`]; a verification refusal is
+/// translated into [`DocError::RepairLinks`] naming the source and the
+/// ambiguity before any write.
+fn plan_repair_rewrites_with(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    live: &crate::graph::Graph,
+    old_rel: &str,
+    new_rel: &str,
+    moved_id: Option<String>,
+    after_scan: &dyn Fn(),
+) -> Result<MovePlan, DocError> {
+    let pre_move = live.pre_move_view(old_rel, new_rel, moved_id);
+    plan_with_graphs(
+        vault,
+        register,
+        &pre_move,
+        live,
+        old_rel,
+        new_rel,
+        after_scan,
+        PlanBasis::Repair,
+    )
+}
+
+/// Whether a plan describes a move nask performs or a repair of a move the
+/// user made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlanBasis {
+    /// A move nask performs: the pre-move graph is the live graph, the
+    /// moved body is read at its old path and re-anchored, and the
+    /// post-move view is that graph relocated.
+    Move,
+    /// A repair after a user-made move: the pre-move view is a ghost at
+    /// the old path, and the moved body is read at its new path without
+    /// re-anchoring.
+    Repair,
+}
+
+/// The shared plan body both bases run: classify every reported inbound
+/// path, rewrite it through the one link formatter, collect the planned
+/// checks, verify them against the prospective post-move graph before any
+/// write, and return the plan.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one linear plan: classify, rewrite, collect the masked-span candidates, verify"
+)]
+fn plan_with_graphs(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    graph: &crate::graph::Graph,
+    after: &crate::graph::Graph,
+    old_rel: &str,
+    new_rel: &str,
+    after_scan: &dyn Fn(),
+    basis: PlanBasis,
+) -> Result<MovePlan, DocError> {
+    let repair = basis == PlanBasis::Repair;
     let reported = graph.inbound_files(old_rel);
     let reported_len = reported.len();
     after_scan();
     let mut classification: Vec<(String, InboundClass)> = Vec::with_capacity(reported.len());
     let mut rewrites: InboundPlan = Vec::new();
     let mut planned: Vec<PlannedCheck> = Vec::new();
+    let mut destinations: Vec<(String, Vec<String>)> = Vec::new();
     // Whether the moved document is among the reported paths (it names
     // itself), and whether its composed rewrite left a destination the
     // move may not touch.
@@ -8883,10 +8918,11 @@ fn plan_inbound_rewrites_with(
         );
         // A relative destination is emitted from where the rewritten body
         // will live. Every inbound file keeps its path, so its source is
-        // also its emit source — except the moved document itself, whose
-        // body travels to the destination: its links are read against the
-        // old directory and written against the new one.
-        let emit_source = if source_rel == old_rel {
+        // also its emit source — except a moved document whose body
+        // travels to the destination: its links are read against the old
+        // directory and written against the new one.
+        let is_travelling = !repair && source_rel == old_rel;
+        let emit_source = if is_travelling {
             new_rel
         } else {
             source_rel.as_str()
@@ -8917,7 +8953,7 @@ fn plan_inbound_rewrites_with(
             emit_source,
             old_rel,
             new_rel,
-            &graph,
+            graph,
             context,
         );
         let BodyRewrite {
@@ -8928,6 +8964,7 @@ fn plan_inbound_rewrites_with(
             emitted,
             rewritten_spans,
         } = rewritten;
+        let captured_destinations = emitted_destinations(&emitted);
         if protected > 0 {
             protected_rewrites.push(source_rel.clone());
         }
@@ -8948,7 +8985,7 @@ fn plan_inbound_rewrites_with(
                 problem: "carries no reference to the moved document",
             });
         }
-        if source_rel == old_rel {
+        if is_travelling {
             // The moved document is in its own inbound set (a self
             // reference): its single entry carries both the inbound
             // rewrite and the forward re-anchor the rewrite already
@@ -8959,7 +8996,7 @@ fn plan_inbound_rewrites_with(
         // The check list carries every rewrite, plus the moved body's own
         // entry whether or not it is written: the retarget audit runs over
         // its final bytes either way.
-        if class == InboundClass::Planned || source_rel == old_rel {
+        if class == InboundClass::Planned || is_travelling {
             planned.push(PlannedCheck {
                 path: source_rel.clone(),
                 resolution_source: source_rel.clone(),
@@ -8971,6 +9008,7 @@ fn plan_inbound_rewrites_with(
             });
         }
         if class == InboundClass::Planned {
+            destinations.push((source_rel.clone(), captured_destinations));
             let text = match inbound.verbatim {
                 Some(mut parsed) => {
                     parsed.body = text;
@@ -9005,10 +9043,15 @@ fn plan_inbound_rewrites_with(
     // already reported, its body is a SYNTHETIC entry appended here — a
     // body that owns no destination adds no rewrite, and one written zero
     // times still carries its check for the audit below.
+    // The moved body's path in the plan's own coordinates: the old path
+    // for a move whose body travels, the current path for a repair whose
+    // body already moved.
+    let moved_check_path = if repair { new_rel } else { old_rel };
     if !moved_reported {
+        let moved_body_rel = if repair { new_rel } else { old_rel };
         let moved_os = vault
             .root
-            .join(old_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            .join(moved_body_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         let resolved =
             crate::target::resolve_with(vault, &moved_os.display().to_string(), register);
         let context = resolved.as_ref().map_or(
@@ -9019,6 +9062,11 @@ fn plan_inbound_rewrites_with(
             |target| inbound_rewrite_context_with(vault, register, target),
         );
         let inbound = read_inbound_source(vault, &moved_os, resolved.as_ref().ok(), context)?;
+        let (resolution_source, emit_source) = if repair {
+            (new_rel, new_rel)
+        } else {
+            (old_rel, new_rel)
+        };
         let BodyRewrite {
             text,
             relocated,
@@ -9028,25 +9076,29 @@ fn plan_inbound_rewrites_with(
             ..
         } = rewrite_inbound_links(
             &inbound.body,
+            resolution_source,
+            emit_source,
             old_rel,
             new_rel,
-            old_rel,
-            new_rel,
-            &graph,
+            graph,
             context,
         );
         moved_protected = protected > 0;
         let relocated = relocated > 0;
+        let captured_destinations = emitted_destinations(&emitted);
         planned.push(PlannedCheck {
-            path: old_rel.to_string(),
-            resolution_source: old_rel.to_string(),
-            emit_source: new_rel.to_string(),
+            path: moved_check_path.to_string(),
+            resolution_source: resolution_source.to_string(),
+            emit_source: emit_source.to_string(),
             context,
             text: text.clone(),
             emitted,
             rewritten_spans,
         });
         if relocated {
+            if repair {
+                destinations.push((moved_check_path.to_string(), captured_destinations));
+            }
             let text = match inbound.verbatim {
                 Some(mut parsed) => {
                     parsed.body = text;
@@ -9054,14 +9106,24 @@ fn plan_inbound_rewrites_with(
                 }
                 None => text,
             };
-            rewrites.push((inbound.address, inbound.version, text, new_rel.to_string()));
+            rewrites.push((
+                inbound.address,
+                inbound.version,
+                text,
+                emit_source.to_string(),
+            ));
         }
     }
     // The prospective view proves every written destination resolves once
     // the move lands, and refuses a destination the move would silently
     // retarget, before anything is written.
-    let after = graph.relocated(old_rel, new_rel);
-    verify_planned_rewrites(&graph, &after, old_rel, new_rel, &planned)?;
+    if let Err(error) = verify_planned_rewrites(graph, after, old_rel, new_rel, &planned) {
+        return Err(if repair {
+            repair_verification_error(error, new_rel)
+        } else {
+            error
+        });
+    }
     // The moved body's re-anchored destinations are the transaction's
     // second key subject: carried out of the plan while the plan-time graph
     // is still alive, so no second resolution pass exists. Deduplicated by
@@ -9076,7 +9138,7 @@ fn plan_inbound_rewrites_with(
                 .iter()
                 .filter_map(|emitted| match emitted {
                     Emitted::Reanchored { uri, target } => {
-                        Some(classify_forward_target(vault, &graph, uri, target))
+                        Some(classify_forward_target(vault, graph, uri, target))
                     }
                     Emitted::Markdown(_) | Emitted::WikiPath(_) | Emitted::WikiStem(_) => None,
                 })
@@ -9093,16 +9155,23 @@ fn plan_inbound_rewrites_with(
     // each candidate once at emission.
     let mut protected_candidates = graph.protected_candidates(old_rel);
     protected_candidates.extend(protected_rewrites);
-    if moved_protected && !protected_candidates.iter().any(|path| path == old_rel) {
-        protected_candidates.push(old_rel.to_string());
+    if moved_protected
+        && !protected_candidates
+            .iter()
+            .any(|path| path == moved_check_path)
+    {
+        protected_candidates.push(moved_check_path.to_string());
     }
     protected_candidates.sort();
     protected_candidates.dedup();
+    destinations.sort_by(|left, right| left.0.cmp(&right.0));
+    destinations.dedup_by(|left, right| left.0 == right.0);
     Ok(MovePlan {
         classification,
         rewrites,
         protected_candidates,
         forward_targets,
+        destinations,
     })
 }
 
