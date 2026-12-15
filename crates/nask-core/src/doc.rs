@@ -129,6 +129,15 @@ pub enum DocError {
     /// computes a destination has no meaning on it.
     #[error("{0}")]
     RegisteredRelocation(String),
+    /// A rename destination value failed the shared destination grammar or
+    /// named no file.
+    #[error("{0}")]
+    RenameDestination(String),
+    /// A rename would convert one storage route into the other, which a
+    /// rename never does; the message names both routes and the explicit
+    /// operations.
+    #[error("{0}")]
+    RenameBoundary(String),
     /// An entry-creation path failed one of the boundary clauses. The
     /// `path` field carries it for structured consumers; the message states
     /// the clause, because every surface that shows the error already names
@@ -394,7 +403,7 @@ pub enum DocError {
 /// How far a move got before it failed. Values are ordered by the
 /// transaction's own order: the inbound-link batch first, then the file
 /// move, then the destination's own text write (the category arm's
-/// frontmatter refresh).
+/// frontmatter refresh), then the register rewrite's set and remove patches.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, schemars::JsonSchema,
 )]
@@ -408,6 +417,10 @@ pub enum MovePhase {
     /// The destination's own text was written (the category arm's
     /// frontmatter refresh).
     DestinationWritten,
+    /// The register's new key was declared for a registered move.
+    RegisterSet,
+    /// The register's old key was removed after the new key was declared.
+    RegisterRemoved,
 }
 
 impl MovePhase {
@@ -418,6 +431,8 @@ impl MovePhase {
             Self::InboundRewrites => "inbound_rewrites",
             Self::Moved => "moved",
             Self::DestinationWritten => "destination_written",
+            Self::RegisterSet => "register_set",
+            Self::RegisterRemoved => "register_removed",
         }
     }
 }
@@ -490,6 +505,9 @@ pub struct PartialMove {
     pub completed: Vec<MovePhase>,
     /// The retry token, when one is known.
     pub version: Option<String>,
+    /// Whether the failing move was a registered move whose register
+    /// rewrite runs after the file move.
+    pub register_move: bool,
     /// The failure that stopped the move.
     pub cause: Box<DocError>,
 }
@@ -521,6 +539,7 @@ impl PartialMove {
             inbound,
             completed,
             version,
+            register_move: false,
             cause: Box::new(cause),
         }
     }
@@ -561,9 +580,23 @@ impl PartialMove {
             Some(version) => format!("retry version: {version}"),
             None => "the document's current version could not be read".to_string(),
         };
+        let register = if self.register_move {
+            let state = if self.completed.contains(&MovePhase::RegisterRemoved) {
+                "the register entry was rewritten to the new path"
+            } else if self.completed.contains(&MovePhase::RegisterSet) {
+                "the managed_paths register holds both entries: the new key is declared and \
+                 the old key is stale — run `nask vault doctor` to report the stale entry"
+            } else {
+                "the managed_paths register was not updated: the old key is stale with the \
+                 file at the new path — run `nask vault doctor` to report the stale entry"
+            };
+            format!("; register: {state}")
+        } else {
+            String::new()
+        };
         format!(
             "{committed}: {} -> {}; completed: {completed}; inbound rewrites: {} of {}; \
-             {retry}; the operation failed with: {}",
+             {retry}{register}; the operation failed with: {}",
             self.from.display(),
             self.to.display(),
             self.inbound.written,
@@ -614,17 +647,62 @@ fn partial_move_error(
     completed: Vec<MovePhase>,
     cause: DocError,
 ) -> DocError {
+    partial_move_error_with_register(vault, from, to, inbound, completed, cause, false)
+}
+
+/// [`partial_move_error`] for a registered move: the notice states the
+/// register condition derived from the completed register phases.
+fn partial_register_move_error(
+    vault: &Vault,
+    from: &Path,
+    to: &Path,
+    inbound: InboundProgress,
+    completed: Vec<MovePhase>,
+    cause: DocError,
+) -> DocError {
+    partial_move_error_with_register(vault, from, to, inbound, completed, cause, true)
+}
+
+/// Choose the registered or docs-tree partial-move shape for a rename that
+/// failed after its move committed.
+fn partial_rename_error(
+    is_registered: bool,
+    vault: &Vault,
+    from: &Path,
+    to: &Path,
+    inbound: InboundProgress,
+    completed: Vec<MovePhase>,
+    cause: DocError,
+) -> DocError {
+    if is_registered {
+        partial_register_move_error(vault, from, to, inbound, completed, cause)
+    } else {
+        partial_move_error(vault, from, to, inbound, completed, cause)
+    }
+}
+
+fn partial_move_error_with_register(
+    vault: &Vault,
+    from: &Path,
+    to: &Path,
+    inbound: InboundProgress,
+    completed: Vec<MovePhase>,
+    cause: DocError,
+    register_move: bool,
+) -> DocError {
     if completed.is_empty() && inbound.written == 0 {
         return cause;
     }
-    DocError::PartialMove(Box::new(PartialMove::new(
+    let mut partial = PartialMove::new(
         vault,
         from.to_path_buf(),
         to.to_path_buf(),
         inbound,
         completed,
         cause,
-    )))
+    );
+    partial.register_move = register_move;
+    DocError::PartialMove(Box::new(partial))
 }
 
 /// Fold an inbound-batch failure into the move's error: a preflight
@@ -2847,13 +2925,10 @@ fn refuse_registered(vault: &Vault, operation: &'static str, input: &str) -> Res
 }
 
 /// The relocation operations a registered file is refused for. Each names
-/// the user-facing verb its refusal carries; the identity clause differs
-/// between a move into the docs tree (rename) and a group or category the
-/// file does not have.
+/// the user-facing verb its refusal carries; the identity clause states why
+/// a group or category the file does not have cannot be computed for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegisteredRelocation {
-    /// `doc rename`: the shipped destination is the docs tree.
-    Rename,
     /// `doc group set`: a register entry's directory is its location.
     #[cfg_attr(
         not(test),
@@ -2870,7 +2945,6 @@ pub(crate) enum RegisteredRelocation {
 impl RegisteredRelocation {
     const fn verb(self) -> &'static str {
         match self {
-            Self::Rename => "doc rename",
             Self::Group => "doc group set",
             Self::Category => "doc category set",
         }
@@ -2878,10 +2952,6 @@ impl RegisteredRelocation {
 
     const fn identity(self) -> &'static str {
         match self {
-            Self::Rename => {
-                "The file's identity is its register entry, so a rename would move it into \
-                 the docs tree and leave the entry naming nothing."
-            }
             Self::Group | Self::Category => {
                 "A registered file has no category or group: its path is its identity, and its \
                  directory is its location."
@@ -2891,12 +2961,12 @@ impl RegisteredRelocation {
 }
 
 /// The membership-keyed refusal shared by every operation that would
-/// relocate a resolved doc: a register entry's path is its identity, so an
-/// operation that computes a destination — rename, group, category — is
-/// inadmissible on it, and the answer is the same before and after any
-/// version check. The caller resolves first, so an ambiguous reference
-/// surfaces as [`crate::target::TargetError::Ambiguous`] rather than being
-/// reported as registered.
+/// relocate a resolved doc by group or category: a register entry's path is
+/// its identity, so an operation that computes a destination is inadmissible
+/// on it, and the answer is the same before and after any version check.
+/// The caller resolves first, so an ambiguous reference surfaces as
+/// [`crate::target::TargetError::Ambiguous`] rather than being reported as
+/// registered.
 #[cfg(test)]
 pub(crate) fn refuse_registered_relocation(
     vault: &Vault,
@@ -6696,13 +6766,59 @@ pub fn doc_rename_checked(
     new_stem: &str,
     expected_version: &str,
 ) -> Result<PathBuf, DocError> {
-    doc_rename_checked_inner(
+    doc_rename_checked_with_destination(vault, id_or_path, Some(new_stem), None, expected_version)
+}
+
+/// [`doc_rename_checked`] with the full destination pair: exactly one of
+/// `new_stem` / `path` is required.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked`], plus
+/// [`DocError::RenameDestination`] when neither or both destination
+/// arguments are supplied or the path grammar refuses the value, and
+/// [`DocError::RenameBoundary`] when the rename would cross the
+/// content-root boundary.
+pub fn doc_rename_checked_with_destination(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+) -> Result<PathBuf, DocError> {
+    doc_rename_checked_with_destination_annotated(
         vault,
         id_or_path,
         new_stem,
+        path,
         expected_version,
-        &|| {},
-        &|_| {},
+        &[],
+    )
+}
+
+/// [`doc_rename_checked_with_destination`] with the surface's tool
+/// annotations, so a register rewrite validates the edited config against
+/// the known tool set.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked_with_destination`].
+pub fn doc_rename_checked_with_destination_annotated(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<PathBuf, DocError> {
+    doc_rename_checked_inner_full(
+        vault,
+        id_or_path,
+        new_stem,
+        path,
+        expected_version,
+        RenameHooks::default(),
+        annotations,
     )
     .map(|outcome| outcome.path)
 }
@@ -6734,10 +6850,10 @@ pub struct DocRenameOutcome {
     /// writer owns. A plan that touches plain Markdown only reports
     /// `false`: those rewrites change link bytes alone.
     pub managed_write: bool,
-    /// The register view this command answered from. The report's
-    /// protected account confirms its candidates against this snapshot, so
-    /// one command reads `nask.yaml` exactly once — never once per node,
-    /// and never a second time at report assembly.
+    /// The register view this command answered from. A registered move's
+    /// register rewrite is followed by a refresh, so the returned snapshot
+    /// names the new key and the report's protected account confirms its
+    /// candidates against the post-rewrite view.
     pub register: crate::target::RegisterSnapshot,
     /// The forward destinations the move wrote whose targets could not be
     /// re-confirmed after the commit: `<vault-relative target>: <reason>`
@@ -6765,14 +6881,89 @@ pub fn doc_rename_checked_reporting(
     new_stem: &str,
     expected_version: &str,
 ) -> Result<DocRenameOutcome, DocError> {
-    doc_rename_checked_inner(
+    doc_rename_checked_reporting_with_destination(
+        vault,
+        id_or_path,
+        Some(new_stem),
+        None,
+        expected_version,
+    )
+}
+
+/// [`doc_rename_checked_reporting`] with the full destination pair:
+/// exactly one of `new_stem` / `path` is required.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked_with_destination`].
+pub fn doc_rename_checked_reporting_with_destination(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+) -> Result<DocRenameOutcome, DocError> {
+    doc_rename_checked_reporting_with_destination_annotated(
         vault,
         id_or_path,
         new_stem,
+        path,
         expected_version,
-        &|| {},
-        &|_| {},
+        &[],
     )
+}
+
+/// [`doc_rename_checked_reporting_with_destination`] with the surface's
+/// tool annotations, so a register rewrite validates the edited config
+/// against the known tool set.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked_with_destination`].
+pub fn doc_rename_checked_reporting_with_destination_annotated(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<DocRenameOutcome, DocError> {
+    doc_rename_checked_inner_full(
+        vault,
+        id_or_path,
+        new_stem,
+        path,
+        expected_version,
+        RenameHooks::default(),
+        annotations,
+    )
+}
+
+/// The post-scan hook shape for [`RenameHooks`].
+#[doc(hidden)]
+pub type RenameScanHook<'a> = &'a dyn Fn();
+
+/// The fallible post-move hook shape for [`RenameHooks`].
+#[doc(hidden)]
+pub type RenameMoveHook<'a> = &'a dyn Fn(&Path) -> Result<(), DocError>;
+
+/// Test-only hook set for the rename transaction: a hook after the plan's
+/// graph scan, fallible seams after the move and after the register set,
+/// and a switch for the strip-control ordering proof.
+#[doc(hidden)]
+#[derive(Default, Clone, Copy)]
+pub struct RenameHooks<'a> {
+    /// Runs after the graph scan and before the first file read.
+    pub after_scan: Option<RenameScanHook<'a>>,
+    /// Runs after the file move and its completed-phase push; an error
+    /// aborts the transaction with the completed phases reported.
+    pub after_move: Option<RenameMoveHook<'a>>,
+    /// Runs after the register's new key committed and before the old key
+    /// is removed; an error aborts with both entries present.
+    pub after_register_set: Option<RenameMoveHook<'a>>,
+    /// The strip control: perform remove-then-set so the proof shows the
+    /// inadmissible order fails the crash-point (b) assertion.
+    pub reverse_register_order: bool,
 }
 
 /// Test-only seam exposing the rename transaction with a hook run between
@@ -6817,6 +7008,29 @@ pub fn doc_rename_checked_with_move_hook_for_test(
         after_move,
     )
     .map(|outcome| outcome.path)
+}
+
+/// Test-only seam exposing the full rename transaction with the hook set —
+/// destination pair, fallible crash seams, and the strip-control ordering
+/// switch.
+#[doc(hidden)]
+pub fn doc_rename_checked_with_hooks_for_test(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+    hooks: RenameHooks<'_>,
+) -> Result<DocRenameOutcome, DocError> {
+    doc_rename_checked_inner_full(
+        vault,
+        id_or_path,
+        new_stem,
+        path,
+        expected_version,
+        hooks,
+        &[],
+    )
 }
 
 /// Record an allocated ADR number in the moved document's frontmatter and
@@ -6900,52 +7114,49 @@ fn same_destination(destination: &Path, current: &Path) -> bool {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear transaction: validate, plan, lock, batch, move, confirm"
-)]
-fn doc_rename_checked_inner(
-    vault: &Vault,
-    id_or_path: &str,
-    new_stem: &str,
-    expected_version: &str,
-    after_scan: &dyn Fn(),
-    after_move: &dyn Fn(&Path),
-) -> Result<DocRenameOutcome, DocError> {
-    // One register read for the command: the subject's own resolution, the
-    // refusal, the inbound-span decisions and the plan's candidates all
-    // answer from this snapshot.
-    let register = crate::target::RegisterSnapshot::load(vault);
-    // Step 1: validate the caller's version against the resolved doc.
-    // Resolution is the shared precedence, so a duplicate stem is a loud
-    // ambiguity here rather than a rename of whichever file sorted first.
-    let current = read_doc_with(vault, id_or_path, &register)?;
-    // The gate that rides the widening: a rename lands under the document's
-    // type's directory, so a rename of a registered file would move the
-    // repository file into the documents tree and leave its register entry
-    // naming nothing. Refused against the RESOLVED target (an ambiguous
-    // reference has already surfaced as an ambiguity), before the
-    // version check: an inadmissible target is never reported stale.
-    refuse_registered_relocation_with(
-        vault,
-        &register,
-        RegisteredRelocation::Rename,
-        &doc_target(&current),
-    )?;
-    if expected_version.is_empty() {
-        return Err(DocError::Precondition(
-            crate::mutation::PreconditionError::required(id_or_path),
-        ));
+/// Parse a rename destination with the shared create-destination grammar
+/// and require the file form: a rename names the destination file, and it
+/// has no title from which to derive a file name.
+fn parse_rename_path(input: &str) -> Result<PathBuf, DocError> {
+    match parse_create_destination(input)? {
+        CreateDestination::File(path) => Ok(path),
+        CreateDestination::Directory(_) => Err(DocError::RenameDestination(format!(
+            "rename destination `{input}` names a directory: a rename names the destination \
+             file ending in `.md` — it has no title to derive a file name from"
+        ))),
     }
-    validate_version(&current, expected_version)?;
-    // The move's source address is the graph's, computed once and used by
-    // the plan and by the depth this destination preserves.
-    let old_rel = graph_address(vault, &current.path);
-    let doc_type = current.field_str("type").unwrap_or_default();
-    // A file name that spells an ADR number reserves that number: the ledger
-    // reads every document's name under the docs tree, whatever its type, so
-    // a name carrying a marker holds a number the next ADR cannot take. The
-    // stem a rename supplies is the slug alone for every type.
+}
+
+/// A route's user-facing name for a boundary refusal.
+const fn rename_route_label(route: ImportRoute) -> &'static str {
+    match route {
+        ImportRoute::Frontmatter => "frontmatter route (docs tree)",
+        ImportRoute::Register => "register route (managed_paths)",
+    }
+}
+
+/// The D12.7 refusal: a rename may not convert one storage route into the
+/// other. The message names both routes and the three explicit operations
+/// that already exist, with no band or tracker vocabulary.
+fn rename_boundary_refusal(
+    old_rel: &str,
+    new_rel: &str,
+    source_route: ImportRoute,
+    destination_route: ImportRoute,
+) -> DocError {
+    DocError::RenameBoundary(format!(
+        "cannot rename `{old_rel}` to `{new_rel}`: the source takes the {}, the destination \
+         takes the {} — a rename may not cross the content-root boundary. Use the explicit \
+         operations instead: `doc unmanage {old_rel}`, `git mv {old_rel} {new_rel}`, \
+         `doc import {new_rel}`",
+        rename_route_label(source_route),
+        rename_route_label(destination_route)
+    ))
+}
+
+/// Validate a caller-supplied new stem through the shared slug rules and
+/// refuse an ADR marker: the stem names the slug alone for every type.
+fn validate_rename_stem(new_stem: &str) -> Result<String, DocError> {
     if let Some(number) = adr_number_from_file_name(&format!("{new_stem}.md")) {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
@@ -6955,104 +7166,439 @@ fn doc_rename_checked_inner(
             ),
         });
     }
-
-    // Step 2: compute the new path. The new stem is sanitized through
-    // the same slugify the create surface uses (lowercase ASCII, alnum +
-    // hyphens) — a stem with whitespace or path separators is a loud
-    // caller error. The dedicated `DocError::InvalidStem` variant keeps
-    // the error in the caller-input family so the agent corrects the
-    // input rather than re-reading the doc;
-    // `DocError::Precondition` is reserved for the caller-token vs
-    // current-doc mismatch.
-    let new_stem_clean = crate::ids::slugify(new_stem);
-    if new_stem_clean.is_empty() {
+    let clean = crate::ids::slugify(new_stem);
+    if clean.is_empty() {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: "empty after slugify (must contain lowercase alnum or hyphens)".to_string(),
         });
     }
-    if new_stem_clean != new_stem {
+    if clean != new_stem {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: "must be lowercase ASCII alnum + hyphens (no whitespace, no uppercase)"
                 .to_string(),
         });
     }
-    if new_stem_clean.starts_with('.') {
+    if clean.starts_with('.') {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: "must not start with a dot (hidden file)".to_string(),
         });
     }
-    if new_stem_clean.contains('/')
-        || new_stem_clean.contains('\\')
-        || new_stem_clean.contains("..")
-    {
+    if clean.contains('/') || clean.contains('\\') || clean.contains("..") {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: "must not contain path separators or `..`".to_string(),
         });
     }
-    // The destination: the type's declared base, the sub-path the document
-    // occupies beneath it preserved in full, and the caller's stem. The base
-    // is turned into the locking, writable directory by create's own chain —
-    // strip the docs root, resolve it, guard every component — so the
-    // namespace the file lands in and the write path are one value.
-    let placement = register.placement();
-    if let Some(reason) = placement.refusal(&doc_type) {
-        return Err(DocError::Config(reason));
+    Ok(clean)
+}
+
+/// The ADR identity an explicit `--path` rename carries: the destination
+/// file name must already wear the document's own `ADR-NNNN-` marker under
+/// the existing claim rules, and the path is never silently re-prefixed.
+///
+/// A document with a claim from its `adr` field or its file-name marker
+/// requires that number in the destination name; an unclaimed document
+/// adopts the destination name's marker as its claim and gains the `adr`
+/// field. A number another document holds refuses naming the holder.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear identity check: source claims, holder collisions, destination marker"
+)]
+fn adr_explicit_path_identity(
+    vault: &Vault,
+    source: &Path,
+    destination: &Path,
+    doc_type: &str,
+) -> Result<Option<AdrImportIdentity>, DocError> {
+    if doc_type != "adr" {
+        return Ok(None);
     }
-    let base = placement.dir(&doc_type).unwrap_or_else(|| vault.docs_dir());
-    let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
-        DocError::Config(format!(
-            "the declared placement `{}` does not resolve under the docs root {}",
-            base.display(),
-            vault.docs_dir().display()
-        ))
-    })?;
-    let docs_root = docs_route_root(vault)?;
-    // A research-note's category names the directory beneath its base: a
-    // note already beneath a category directory preserves that sub-path,
-    // while one that sits outside it re-homes under its own `category`
-    // field, validated with the same rule `doc category set` applies.
-    let mut sub_path = placement_sub_path(vault, &old_rel, &base);
+    let dest_name = destination
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(destination.display().to_string()))?;
+    let dest_marker = adr_number_from_file_name(dest_name);
+    let source_name = source
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+    let text = fs::read_to_string(source)?;
+    let document = Document::parse(&text)?;
+    let field_raw = document
+        .frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let name_claim =
+        adr_number_from_file_name(source_name).and_then(|number| adr_number_value(&number));
+    let field_claim = field_raw.as_deref().and_then(adr_number_value);
+    if let (Some(from_name), Some(from_field)) = (name_claim, field_claim)
+        && from_name != from_field
+    {
+        return Err(create_refusal(
+            vault,
+            source,
+            format!(
+                "names ADR number {} in its file name and ADR number {} in its `adr` field: \
+                 one document carries one number — make the two agree, or remove the `adr` field",
+                adr_number_label(from_name),
+                adr_number_label(from_field)
+            ),
+        ));
+    }
+    let claims: Vec<AdrClaim> = adr_claims(vault)?
+        .into_iter()
+        .filter(|claim| !same_destination(&claim.path, source))
+        .collect();
+    let writes_field_for = |label: &str| field_raw.as_deref() != Some(label);
+    if let Some(number) = name_claim.or(field_claim) {
+        let expected = adr_number_label(number);
+        if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&number)) {
+            return Err(create_refusal(
+                vault,
+                destination,
+                format!(
+                    "claims ADR number {expected}, which {} already holds: give this \
+                         document a number no other document claims, then rename it again",
+                    vault_relative_display(vault, &holder.path)
+                ),
+            ));
+        }
+        let dest_value = dest_marker.as_deref().and_then(adr_number_value);
+        if dest_value != Some(number) {
+            return Err(create_refusal(
+                vault,
+                destination,
+                format!(
+                    "{}: an `adr` destination must carry the document's own \
+                         `{expected}-<slug>.md` marker",
+                    dest_marker.map_or_else(
+                        || "carries no ADR number in its file name".to_string(),
+                        |label| format!(
+                            "carries ADR number {label}, but the document's own ADR \
+                                 number is {expected}"
+                        )
+                    )
+                ),
+            ));
+        }
+        Ok(Some(AdrImportIdentity {
+            number: expected.clone(),
+            file_name: dest_name.to_string(),
+            writes_field: writes_field_for(&expected),
+        }))
+    } else {
+        let Some(label) = dest_marker else {
+            return Err(create_refusal(
+                vault,
+                destination,
+                "carries no ADR number in its file name: name it `ADR-NNNN-<slug>.md` so \
+                     the explicit destination carries a number",
+            ));
+        };
+        let Some(value) = adr_number_value(&label) else {
+            return Err(create_refusal(
+                vault,
+                destination,
+                "carries no ADR number in its file name: name it `ADR-NNNN-<slug>.md`",
+            ));
+        };
+        if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&value)) {
+            return Err(create_refusal(
+                vault,
+                destination,
+                format!(
+                    "claims ADR number {label}, which {} already holds: give this \
+                         document a number no other document claims, then rename it again",
+                    vault_relative_display(vault, &holder.path)
+                ),
+            ));
+        }
+        Ok(Some(AdrImportIdentity {
+            number: label.clone(),
+            file_name: dest_name.to_string(),
+            writes_field: writes_field_for(&label),
+        }))
+    }
+}
+
+/// Validate a register-route rename's destination under the D6 entry rules
+/// and return its new register key.
+fn validate_register_rename_destination(
+    vault: &Vault,
+    register: &crate::target::RegisterSnapshot,
+    old_key: &str,
+    new_path: &Path,
+    new_key_expected: Option<&str>,
+) -> Result<String, DocError> {
+    let new_key = match new_key_expected {
+        Some(key) => key.to_string(),
+        None => entry_key_from_path(vault, new_path).ok_or_else(|| {
+            create_refusal(
+                vault,
+                new_path,
+                format!(
+                    "does not resolve inside the vault root {}",
+                    vault.root.display()
+                ),
+            )
+        })?,
+    };
+    if new_key != old_key && new_key.eq_ignore_ascii_case(old_key) {
+        return Err(DocError::EntryPath {
+            path: new_key.clone(),
+            reason: format!(
+                "destination `{new_key}` differs only by ASCII case from the current register \
+                 key `{old_key}`: a case-only register move is refused because two keys that \
+                 differ only by ASCII case cannot both be registered"
+            ),
+        });
+    }
+    if let Some(existing) = register
+        .entries()
+        .iter()
+        .find(|entry| entry.key != new_key && entry.key.eq_ignore_ascii_case(&new_key))
+    {
+        return Err(DocError::EntryPath {
+            path: new_key.clone(),
+            reason: format!(
+                "destination `{new_key}` differs only by ASCII case from the registered key \
+                 `{}`: two keys that differ only by ASCII case cannot both be registered",
+                existing.key
+            ),
+        });
+    }
+    if let Some(entry) = register.entries().iter().find(|entry| entry.key == new_key)
+        && entry.key != old_key
+    {
+        return Err(DocError::EntryPath {
+            path: new_key.clone(),
+            reason: format!(
+                "destination `{new_key}` is already managed: the managed_paths register \
+                 declares `{new_key}` as type `{}` — choose another destination, or remove \
+                 the entry first with `doc unmanage {new_key}`",
+                entry.declared_type
+            ),
+        });
+    }
+    match fs::symlink_metadata(new_path) {
+        Ok(metadata) => refuse_occupied_create_path(vault, new_path, &metadata)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(DocError::Io(error)),
+    }
+    if let Some(name) = new_path.file_name().and_then(OsStr::to_str)
+        && let Some(parent) = new_path.parent()
+        && fs::symlink_metadata(new_path).is_err()
+        && let Some(existing) = case_variant_entry(parent, name)
+    {
+        return Err(create_refusal(
+            vault,
+            new_path,
+            format!(
+                "differs only by ASCII case from the existing `{existing}`: a case-insensitive \
+                 filesystem would resolve it there, so it names no new path"
+            ),
+        ));
+    }
+    if let Some(reason) = entry_gitignored_reason(vault, &new_key) {
+        return Err(DocError::EntryPath {
+            path: new_key.clone(),
+            reason: format!(
+                "destination `{new_key}` is gitignored ({reason}); the register is committed \
+                 and the file is not — track the file, or choose another destination"
+            ),
+        });
+    }
+    if let Some(component) = rejected_entry_component(vault, &new_key) {
+        return Err(DocError::EntryPath {
+            path: new_key.clone(),
+            reason: format!(
+                "destination `{new_key}` is inside nask's own storage (`{component}`): a \
+                 storage path is never a document"
+            ),
+        });
+    }
+    Ok(new_key)
+}
+
+fn doc_rename_checked_inner(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: &str,
+    expected_version: &str,
+    after_scan: &dyn Fn(),
+    after_move: &dyn Fn(&Path),
+) -> Result<DocRenameOutcome, DocError> {
+    doc_rename_checked_inner_full(
+        vault,
+        id_or_path,
+        Some(new_stem),
+        None,
+        expected_version,
+        RenameHooks {
+            after_scan: Some(after_scan),
+            after_move: Some(&|path| {
+                after_move(path);
+                Ok(())
+            }),
+            after_register_set: None,
+            reverse_register_order: false,
+        },
+        &[],
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear transaction: validate, plan, lock, batch, move, confirm"
+)]
+fn doc_rename_checked_inner_full(
+    vault: &Vault,
+    id_or_path: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expected_version: &str,
+    hooks: RenameHooks<'_>,
+    annotations: &[crate::tool_filter::ToolAnnotation],
+) -> Result<DocRenameOutcome, DocError> {
+    let after_scan: &dyn Fn() = hooks.after_scan.unwrap_or(&|| {});
+    // One register read at the start of the command: the subject's own
+    // resolution, the inbound-span decisions and the plan's candidates all
+    // answer from this snapshot. A registered move refreshes it after the
+    // register rewrite and returns the refreshed view.
+    let mut register = crate::target::RegisterSnapshot::load(vault);
+    // Step 1: validate the caller's version against the resolved doc.
+    // Resolution is the shared precedence, so a duplicate stem is a loud
+    // ambiguity here rather than a rename of whichever file sorted first.
+    let current = read_doc_with(vault, id_or_path, &register)?;
+    if expected_version.is_empty() {
+        return Err(DocError::Precondition(
+            crate::mutation::PreconditionError::required(id_or_path),
+        ));
+    }
+    validate_version(&current, expected_version)?;
+    // The move's source address is the graph's, computed once and used by
+    // the plan and by the depth this destination preserves.
+    let old_rel = graph_address(vault, &current.path);
+    let old_key = crate::target::register_key(vault, &current.path);
+    let registered_entry = old_key.as_ref().and_then(|key| {
+        register
+            .entries()
+            .iter()
+            .find(|entry| entry.key == *key)
+            .cloned()
+    });
+    let is_registered = registered_entry.is_some();
+    let doc_type = registered_entry.as_ref().map_or_else(
+        || current.field_str("type").unwrap_or_default(),
+        |entry| entry.declared_type.clone(),
+    );
+    let source_route = if is_registered {
+        ImportRoute::Register
+    } else {
+        ImportRoute::Frontmatter
+    };
+    let mut warnings: Vec<crate::warning::Warning> = Vec::new();
+    let mut adr: Option<AdrImportIdentity> = None;
     let mut category_missing = false;
-    if doc_type == "research-note" && sub_path.as_os_str().is_empty() {
-        match current.field_str("category") {
-            Some(category) => {
-                validate_category(&category)?;
-                sub_path = PathBuf::from(category);
-            }
-            None => {
-                // An absent category is not a refusal: the note lands at the
-                // research base with an advisory naming the missing field
-                // and the frontmatter value that would place it.
-                category_missing = true;
+    let explicit_path = path.is_some();
+    let mut stem_clean: Option<String> = None;
+
+    let (mut new_path, directory) = match (new_stem, path) {
+        (Some(stem), None) => {
+            let clean = validate_rename_stem(stem)?;
+            stem_clean = Some(clean.clone());
+            if is_registered {
+                // The default for a registered file preserves the current
+                // parent directory; the `dir` key and placement rules never
+                // apply to it.
+                let parent = current
+                    .path
+                    .parent()
+                    .map_or_else(|| vault.root.clone(), Path::to_path_buf);
+                (parent.join(format!("{clean}.md")), parent)
+            } else {
+                let placement = register.placement();
+                if let Some(reason) = placement.refusal(&doc_type) {
+                    return Err(DocError::Config(reason));
+                }
+                let base = placement.dir(&doc_type).unwrap_or_else(|| vault.docs_dir());
+                let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
+                    DocError::Config(format!(
+                        "the declared placement `{}` does not resolve under the docs root {}",
+                        base.display(),
+                        vault.docs_dir().display()
+                    ))
+                })?;
+                let docs_root = docs_route_root(vault)?;
+                let mut sub_path = placement_sub_path(vault, &old_rel, &base);
+                if doc_type == "research-note" && sub_path.as_os_str().is_empty() {
+                    match current.field_str("category") {
+                        Some(category) => {
+                            validate_category(&category)?;
+                            sub_path = PathBuf::from(category);
+                        }
+                        None => category_missing = true,
+                    }
+                }
+                let directory = guard_contained_directory(
+                    vault,
+                    &docs_root,
+                    &relative.join(&sub_path),
+                    &base,
+                    "docs root",
+                )?;
+                (directory.join(format!("{clean}.md")), directory)
             }
         }
-    }
-    let directory = guard_contained_directory(
-        vault,
-        &docs_root,
-        &relative.join(&sub_path),
-        &base,
-        "docs root",
-    )?;
+        (None, Some(input)) => {
+            let parsed = parse_rename_path(input)?;
+            let destination = CreateDestination::File(parsed);
+            let resolved = resolve_create_destination(vault, &destination)?;
+            if resolved.route != source_route {
+                let new_rel = graph_address(vault, &resolved.absolute);
+                return Err(rename_boundary_refusal(
+                    &old_rel,
+                    &new_rel,
+                    source_route,
+                    resolved.route,
+                ));
+            }
+            (resolved.absolute, resolved.directory)
+        }
+        (Some(_), Some(_)) => {
+            return Err(DocError::RenameDestination(
+                "a rename takes exactly one destination: pass --new-stem or --path, not both"
+                    .to_string(),
+            ));
+        }
+        (None, None) => {
+            return Err(DocError::RenameDestination(
+                "a rename needs a destination: pass --new-stem or --path".to_string(),
+            ));
+        }
+    };
     // The destination directory's flock comes first: it is the name
     // namespace the file lands in. An ADR name is allocated from a scan of
     // the whole docs tree under this destination-directory key, so a
     // concurrent writer in another directory can allocate the same number.
     // No source-directory and no docs-root key is taken.
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &directory)?;
-    // The identity is resolved under that lock and before the plan: an
-    // allocated ADR name is an input to the destination address.
-    let adr = adr_rename_identity(vault, &current.path, &doc_type)?;
-    let file_name = match &adr {
-        Some(identity) => format!("{}-{new_stem_clean}.md", identity.number),
-        None => format!("{new_stem_clean}.md"),
-    };
-    let new_path = directory.join(file_name);
-    let mut warnings: Vec<crate::warning::Warning> = Vec::new();
+    if !is_registered && !explicit_path {
+        // The identity is resolved under that lock and before the plan: an
+        // allocated ADR name is an input to the destination address.
+        adr = adr_rename_identity(vault, &current.path, &doc_type)?;
+        if let Some(identity) = &adr {
+            let clean = stem_clean.as_deref().unwrap_or_default();
+            new_path = directory.join(format!("{}-{clean}.md", identity.number));
+        }
+    } else if !is_registered && explicit_path && doc_type == "adr" {
+        adr = adr_explicit_path_identity(vault, &current.path, &new_path, &doc_type)?;
+    }
     if category_missing {
         let landed = graph_address(vault, &new_path);
         warnings.push(crate::warning::Warning::new(
@@ -7089,9 +7635,18 @@ fn doc_rename_checked_inner(
             warnings,
         });
     }
-    // Exists check (loud, exact-path): a different file at the target
-    // path blocks the rename.
-    if new_path.exists() {
+    // Destination checks. A registered destination obeys the D6 entry
+    // rules and its register key must be admissible; a docs-tree
+    // destination refuses an occupied leaf with `Exists`.
+    let mut new_key: Option<String> = None;
+    if is_registered {
+        let old_key = old_key.as_deref().ok_or_else(|| {
+            DocError::Config("a registered file resolved without a register key".to_string())
+        })?;
+        new_key = Some(validate_register_rename_destination(
+            vault, &register, old_key, &new_path, None,
+        )?);
+    } else if new_path.exists() {
         return Err(DocError::Exists(new_path));
     }
 
@@ -7196,20 +7751,35 @@ fn doc_rename_checked_inner(
             DocError::Io(cause),
         ));
     }
-    after_move(&new_path);
     // The rename committed: the phase is recorded before every later write,
     // so a failure in one is reported as the partial effect it is rather
     // than as a rejection that claims nothing was written.
     let mut completed = completed;
     completed.push(MovePhase::Moved);
+    if let Some(hook) = hooks.after_move
+        && let Err(cause) = hook(&new_path)
+    {
+        return Err(partial_rename_error(
+            is_registered,
+            vault,
+            &current.path,
+            &new_path,
+            inbound,
+            completed,
+            cause,
+        ));
+    }
     // An allocated ADR number is recorded in the document as well as welded
     // into its name: the number ledger reads the field, so a name that claims
     // one without it leaves half the claim. The write lands on the moved file
     // under the held keys, before the confirmation read, so the token the
-    // caller receives is the post-write one.
-    if let Some(identity) = adr.as_ref().filter(|identity| identity.writes_field) {
+    // caller receives is the post-write one. A registered file never takes
+    // this write: its identity is the register entry.
+    if !is_registered && let Some(identity) = adr.as_ref().filter(|identity| identity.writes_field)
+    {
         write_adr_field(vault, &new_path, &doc_type, &identity.number).map_err(|cause| {
-            partial_move_error(
+            partial_rename_error(
+                is_registered,
                 vault,
                 &current.path,
                 &new_path,
@@ -7218,6 +7788,94 @@ fn doc_rename_checked_inner(
                 cause,
             )
         })?;
+    }
+
+    // Register rewrite: the config key is taken last, after the path, file
+    // and issue keys; the new key is set first and the old key removed
+    // second, so every intermediate state names the file and a crash leaves
+    // a stale entry rather than a phantom. Stop at the first failed patch.
+    if is_registered {
+        let old_key = old_key.as_deref().unwrap_or_default();
+        let new_key = new_key.as_deref().unwrap_or_default();
+        if hooks.reverse_register_order {
+            if let Err(error) = crate::config_edit::remove_managed_path(vault, old_key, annotations)
+            {
+                return Err(partial_rename_error(
+                    true,
+                    vault,
+                    &current.path,
+                    &new_path,
+                    inbound,
+                    completed,
+                    DocError::Config(error.to_string()),
+                ));
+            }
+            if let Some(hook) = hooks.after_register_set
+                && let Err(cause) = hook(&new_path)
+            {
+                return Err(partial_rename_error(
+                    true,
+                    vault,
+                    &current.path,
+                    &new_path,
+                    inbound,
+                    completed,
+                    cause,
+                ));
+            }
+            if let Err(error) =
+                crate::config_edit::set_managed_path(vault, new_key, &doc_type, annotations)
+            {
+                return Err(partial_rename_error(
+                    true,
+                    vault,
+                    &current.path,
+                    &new_path,
+                    inbound,
+                    completed,
+                    DocError::Config(error.to_string()),
+                ));
+            }
+            completed.push(MovePhase::RegisterRemoved);
+            completed.push(MovePhase::RegisterSet);
+        } else {
+            let after_set = || -> Result<(), crate::config::ConfigError> {
+                if let Some(hook) = hooks.after_register_set {
+                    hook(&new_path)
+                        .map_err(|error| crate::config::ConfigError::Config(error.to_string()))?;
+                }
+                Ok(())
+            };
+            match crate::config_edit::rewrite_managed_path_with_hook(
+                vault,
+                old_key,
+                new_key,
+                &doc_type,
+                annotations,
+                &after_set,
+            ) {
+                Ok(()) => {
+                    completed.push(MovePhase::RegisterSet);
+                    completed.push(MovePhase::RegisterRemoved);
+                }
+                Err(stop) => {
+                    if stop.set_applied {
+                        completed.push(MovePhase::RegisterSet);
+                    }
+                    let cause = DocError::Config(stop.error.to_string());
+                    return Err(partial_rename_error(
+                        true,
+                        vault,
+                        &current.path,
+                        &new_path,
+                        inbound,
+                        completed,
+                        cause,
+                    ));
+                }
+            }
+        }
+        register = crate::target::RegisterSnapshot::load(vault);
     }
 
     // Step 7: confirm the move landed and read the token the caller uses
@@ -7229,7 +7887,8 @@ fn doc_rename_checked_inner(
     // text, so `destination_written` is the category arm's phase and is
     // never claimed here.
     let after = read_doc_at(&new_path).map_err(|cause| {
-        partial_move_error(
+        partial_rename_error(
+            is_registered,
             vault,
             &current.path,
             &new_path,
@@ -8907,9 +9566,10 @@ fn rewrite_inbound_links(
         // destination comes from the shared writer formatter, with the
         // input's fragment carried through it.
         let written = out[uri_open..uri_close].to_string();
-        let new_uri = crate::link_form::emit(
-            emit_source,
-            &format!("{new_path}{}", fragment_of(&link.uri)),
+        let new_uri = format!(
+            "{}{}",
+            crate::link_form::canonical_relative(emit_source, new_path),
+            fragment_of(&link.uri)
         );
         if new_uri == written {
             preserved += 1;
@@ -10374,11 +11034,7 @@ mod tests {
             path: vault.root.join("README.md"),
             id: None,
         };
-        for operation in [
-            RegisteredRelocation::Rename,
-            RegisteredRelocation::Group,
-            RegisteredRelocation::Category,
-        ] {
+        for operation in [RegisteredRelocation::Group, RegisteredRelocation::Category] {
             let message = refuse_registered_relocation(&vault, operation, &registered)
                 .unwrap_err()
                 .to_string();
@@ -10397,11 +11053,7 @@ mod tests {
             path: vault.docs_dir().join("a.md"),
             id: Some("NASK-aaaaaa".to_string()),
         };
-        for operation in [
-            RegisteredRelocation::Rename,
-            RegisteredRelocation::Group,
-            RegisteredRelocation::Category,
-        ] {
+        for operation in [RegisteredRelocation::Group, RegisteredRelocation::Category] {
             assert!(
                 refuse_registered_relocation(&vault, operation, &docs_doc).is_ok(),
                 "a docs-tree document is not refused"
@@ -13967,12 +14619,10 @@ mod rename_destination_tests {
     }
 
     #[test]
-    fn a_registered_file_is_refused_before_its_destination_is_computed()
+    fn a_registered_file_renames_within_the_register_before_any_docs_tree_move()
     -> Result<(), Box<dyn Error>> {
-        // A registered file lives outside the docs tree, so every destination
-        // this arm can compute would move a repository file and leave its
-        // register entry naming nothing. The refusal stays: it is not made
-        // reachable by the destination change.
+        // The register-aware rename keeps a registered file where it lives:
+        // the new key is its destination and the docs tree is never touched.
         let vault = fixture("registered")?;
         let path = vault.root.join("README.md");
         let before = "# Readme\n\nBody prose.\n";
@@ -13984,13 +14634,19 @@ mod rename_destination_tests {
             format!("{config}managed_paths:\n  README.md: raw\n"),
         )?;
         let token = read_doc(&vault, &path.display().to_string())?.version();
-        let error = doc_rename_checked(&vault, "README.md", "settled", &token)
-            .expect_err("a registered file refuses a rename");
+        let landed = doc_rename_checked(&vault, "README.md", "settled", &token)?;
+        assert_eq!(landed, vault.root.join("settled.md"));
+        assert!(!path.exists(), "the old key's file moved");
+        assert_eq!(fs::read_to_string(&landed)?, before);
+        let config = fs::read_to_string(&config_path)?;
         assert!(
-            error.to_string().contains("registered file"),
-            "the refusal names the register: {error}"
+            config.contains("settled.md"),
+            "the new key is declared: {config}"
         );
-        assert_eq!(fs::read_to_string(&path)?, before, "the file is untouched");
+        assert!(
+            !config.contains("README.md"),
+            "the old key is removed: {config}"
+        );
         assert!(
             !vault.docs_dir().join("settled.md").exists(),
             "nothing landed in the docs tree"
@@ -14324,6 +14980,120 @@ mod rename_identity_tests {
             fs::read_to_string(&linker)?,
             "# Linker\n\nsee [[note]]\n",
             "no inbound link was rewritten"
+        );
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn an_explicit_adr_path_must_carry_the_documents_own_number() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("explicit-adr")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/ADR-0001-a.md",
+            "NASK-ri0010",
+            Some("ADR-0001"),
+            "First decision",
+        );
+        let before = fs::read_to_string(&source)?;
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        for path in ["docs/adr/custom.md", "docs/adr/ADR-0002-b.md"] {
+            let error = super::doc_rename_checked_with_destination(
+                &vault,
+                &source.display().to_string(),
+                None,
+                Some(path),
+                &token,
+            )
+            .expect_err("an explicit ADR path must carry the document's own marker");
+            let message = error.to_string();
+            assert!(
+                message.contains("ADR-0001"),
+                "{path}: the refusal names the expected marker: {message}"
+            );
+            assert!(
+                message.contains("ADR-"),
+                "{path}: the expected welded form is named: {message}"
+            );
+            assert_eq!(
+                fs::read_to_string(&source)?,
+                before,
+                "{path}: the source is untouched"
+            );
+            assert!(!vault.root.join(path).exists(), "{path}: nothing landed");
+        }
+
+        let landed = super::doc_rename_checked_with_destination(
+            &vault,
+            &source.display().to_string(),
+            None,
+            Some("docs/adr/ADR-0001-b.md"),
+            &token,
+        )?;
+        assert_eq!(landed, vault.docs_dir().join("adr/ADR-0001-b.md"));
+        assert!(landed.is_file());
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&vault.root);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unclaimed_explicit_adr_marker_becomes_the_claim() -> Result<(), Box<dyn Error>> {
+        let vault = fixture("explicit-adr-unclaimed")?;
+        let source = write_adr(
+            &vault,
+            "docs/adr/note.md",
+            "NASK-ri0011",
+            None,
+            "Unclaimed decision",
+        );
+        let token = read_doc(&vault, &source.display().to_string())?.version();
+        let error = super::doc_rename_checked_with_destination(
+            &vault,
+            &source.display().to_string(),
+            None,
+            Some("docs/adr/custom.md"),
+            &token,
+        )
+        .expect_err("a marker-less explicit path is refused");
+        assert!(
+            error.to_string().contains("ADR-"),
+            "the refusal names the expected welded form: {error}"
+        );
+
+        let landed = super::doc_rename_checked_with_destination(
+            &vault,
+            &source.display().to_string(),
+            None,
+            Some("docs/adr/ADR-0007-first.md"),
+            &token,
+        )?;
+        assert_eq!(landed, vault.docs_dir().join("adr/ADR-0007-first.md"));
+        let after = fs::read_to_string(&landed)?;
+        assert!(
+            after.contains("adr: \"ADR-0007\"") || after.contains("adr: ADR-0007"),
+            "the explicit marker becomes the field claim: {after}"
+        );
+
+        let second = write_adr(
+            &vault,
+            "docs/adr/second.md",
+            "NASK-ri0012",
+            None,
+            "Second unclaimed decision",
+        );
+        let second_token = read_doc(&vault, &second.display().to_string())?.version();
+        let error = super::doc_rename_checked_with_destination(
+            &vault,
+            &second.display().to_string(),
+            None,
+            Some("docs/adr/ADR-0007-second.md"),
+            &second_token,
+        )
+        .expect_err("a number another document holds refuses the explicit path");
+        assert!(
+            error.to_string().contains("ADR-0007-first.md"),
+            "the refusal names the holder: {error}"
         );
         let _ = fs::remove_dir_all(&vault.root);
         Ok(())

@@ -20741,6 +20741,151 @@ fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() {
 }
 
 #[test]
+fn doc_rename_path_lands_a_docs_tree_doc_verbatim() {
+    let dir = temp_dir("doc-rename-cli-path");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Source", "# Source\n\nlinks to [[anchor]]\n");
+    let anchor_version = cli_doc_version(&dir, "anchor.md");
+
+    let (ok, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "anchor.md",
+            "--path",
+            "docs/custom/placed.md",
+            "--expect-version",
+            &anchor_version,
+        ],
+    );
+    assert!(ok, "rename --path: {stderr}");
+    assert!(
+        stdout.contains("placed.md"),
+        "the report names the destination: {stdout}"
+    );
+    assert!(
+        dir.join("docs/custom/placed.md").is_file(),
+        "the explicit path lands verbatim"
+    );
+    assert!(!docs_file(&dir, "anchor").is_file(), "the old path is gone");
+    assert!(
+        !dir.join("docs/knowledge/placed.md").exists(),
+        "no silent re-home into the type directory"
+    );
+    let source = fs::read_to_string(dir.join("docs/knowledge/source.md")).unwrap();
+    assert!(
+        source.contains("[[placed]]"),
+        "the inbound stem link is rewritten: {source}"
+    );
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "docs/custom/placed.md",
+            "--new-stem",
+            "other",
+            "--path",
+            "docs/custom/other.md",
+            "--expect-version",
+            &cli_doc_version(&dir, "docs/custom/placed.md"),
+        ],
+    );
+    assert!(!ok, "both destination flags are refused");
+    assert!(
+        stderr.contains("not both") || stderr.contains("cannot be used with"),
+        "the refusal states mutual exclusion: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_rename_rewrites_a_registered_files_entry_and_refuses_a_boundary_crossing() {
+    let dir = temp_dir("doc-rename-cli-registered");
+    init_ok(&dir);
+    let body = "# Readme\n\nBody prose.\n";
+    fs::write(dir.join("README.md"), body).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n[Readme](../../README.md)\n",
+    );
+
+    let (ok, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "README.md",
+            "--new-stem",
+            "contributing",
+            "--expect-version",
+            &cli_doc_version(&dir, "./README.md"),
+        ],
+    );
+    assert!(ok, "registered rename: {stderr}");
+    assert!(stdout.contains("contributing.md"), "{stdout}");
+    assert!(
+        stdout.contains("reparse: ok"),
+        "the refreshed snapshot re-parses the registered move: {stdout}"
+    );
+    assert!(
+        stdout.contains("files: 1 resolved, 0 unresolved"),
+        "the backlink verification uses the refreshed register: {stdout}"
+    );
+    assert!(dir.join("contributing.md").is_file());
+    assert!(!dir.join("README.md").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("contributing.md")).unwrap(),
+        body
+    );
+    let linker = fs::read_to_string(docs_file(&dir, "linker")).unwrap();
+    assert!(
+        linker.contains("[Readme](../../contributing.md)"),
+        "the inbound link is repaired: {linker}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("contributing.md: raw"),
+        "the new key is declared: {config}"
+    );
+    assert!(
+        !config.contains("README.md"),
+        "the old key is removed: {config}"
+    );
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "contributing.md",
+            "--path",
+            "docs/knowledge/contributing.md",
+            "--expect-version",
+            &cli_doc_version(&dir, "./contributing.md"),
+        ],
+    );
+    assert!(!ok, "a register-to-docs-tree move is refused");
+    assert!(
+        stderr.contains("register") && stderr.contains("frontmatter"),
+        "both routes are named: {stderr}"
+    );
+    for remedy in ["doc unmanage", "git mv", "doc import"] {
+        assert!(stderr.contains(remedy), "remedy `{remedy}` named: {stderr}");
+    }
+    assert!(dir.join("contributing.md").is_file());
+    assert!(!dir.join("docs/knowledge/contributing.md").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_rename_prints_verification_report() {
     // The CLI rename outcome is a verification report — it
     // names every touched file and reports reparse/lint/link/version so

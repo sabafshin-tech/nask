@@ -1129,8 +1129,16 @@ pub struct DocLineRemoveParams {
 // ---------------------------------------------------------------------------
 
 /// Parameters for `doc_rename` (mirrors `nask doc rename`).
+///
+/// Exactly one of `new_stem` / `path` is required; the explicit `path`
+/// carries the stem, so both together are refused as mutually exclusive.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
+#[command(group(
+    clap::ArgGroup::new("rename_destination")
+        .required(true)
+        .multiple(false)
+))]
 pub struct DocRenameParams {
     /// Doc id, file stem, or path under docs/ (the source).
     //
@@ -1138,16 +1146,27 @@ pub struct DocRenameParams {
     // for the subject parameter; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,
-    /// The new file stem (sans `.md`). The document keeps its place: it
-    /// lands in its type's directory, preserving the sub-path it already
-    /// occupies beneath that directory, and a document outside its type's
-    /// directory moves into it. An ADR's name is `ADR-NNNN-<stem>`: the
-    /// stem supplies the slug and the number is the document's own, or the
-    /// next free one when it claims none. Must be a safe slug (lowercase
-    /// alnum + hyphens, no leading dot, no path separators, no ADR number
-    /// prefix).
-    #[arg(long)]
-    pub new_stem: String,
+    /// The new file stem (sans `.md`), mutually exclusive with `path`.
+    /// A docs-tree document keeps its place: it lands in its type's
+    /// directory, preserving the sub-path it already occupies beneath that
+    /// directory, and a document outside its type's directory moves into
+    /// it. An ADR's name is `ADR-NNNN-<stem>`: the stem supplies the slug
+    /// and the number is the document's own, or the next free one when it
+    /// claims none. A registered file keeps its current parent directory
+    /// and its register key is rewritten to the new stem. Must be a safe
+    /// slug (lowercase alnum + hyphens, no leading dot, no path separators,
+    /// no ADR number prefix).
+    #[serde(default)]
+    #[arg(long, group = "rename_destination")]
+    pub new_stem: Option<String>,
+    /// Vault-root-relative `.md` path naming the destination file exactly,
+    /// mutually exclusive with `new_stem`. A docs-tree destination is used
+    /// verbatim (no type directory is imposed); a registered destination
+    /// becomes the new register key. A rename may not cross the
+    /// content-root boundary between the register and the docs tree.
+    #[serde(default)]
+    #[arg(long = "path", group = "rename_destination")]
+    pub path: Option<String>,
     /// Expect-version token for the doc's current bytes (the rename
     /// class is MANDATORY — the seam validates a supplied token against
     /// the current doc before any rename or inbound-link rewrite, and a

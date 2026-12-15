@@ -3407,6 +3407,14 @@ pub(crate) fn lock_issue_keys_sorted(
 /// `lock_key_tests::a_forward_target_joins_the_pass_its_class_owns`, and
 /// the acquisition point by
 /// `c1d_a_separate_forward_key_pass_deadlocks`.
+///
+/// The config key is deliberately NOT a member here: a registered-file
+/// rename takes it terminal, after this whole path-and-issue set, through
+/// the single config lock in [`crate::config_edit::rewrite_managed_path`].
+/// Putting the config path in the move key set would invert the class
+/// order against another transaction that holds the config lock while
+/// waiting on a file key; the pin is the lock-order test in
+/// `doc_lifecycle_test` (`the_register_rewrite_takes_the_config_lock_terminal_and_blocks_another_writer`).
 pub(crate) fn move_transaction_keys(
     source: &Path,
     destination: &Path,

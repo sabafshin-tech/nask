@@ -942,12 +942,18 @@ impl Graph {
             }
         }
         nodes.sort_by(|left, right| left.path.cmp(&right.path));
+        let mut registered = self.registered.clone();
+        if let Some(position) = registered.iter().position(|key| key == from_rel) {
+            registered[position] = to_rel.to_string();
+            registered.sort();
+            registered.dedup();
+        }
         assemble(
             nodes,
             self.archived.clone(),
             self.docs_root.clone(),
             self.issue_root.clone(),
-            self.registered.clone(),
+            registered,
         )
     }
 }
@@ -1950,8 +1956,10 @@ pub struct RenameCoverage<'a> {
     /// The register view the move's transaction answered from, when the
     /// caller carried it out. The protected account confirms its candidates
     /// against this snapshot instead of reading `nask.yaml` again, so one
-    /// command reads the register exactly once. `None` — a caller reporting
-    /// on a move it did not run — makes the account load its own.
+    /// command reads the register exactly once (a registered-file rename
+    /// refreshes the snapshot once after its register rewrite and reports
+    /// the post-rewrite view). `None` — a caller reporting on a move it did
+    /// not run — makes the account load its own.
     pub register: Option<&'a crate::target::RegisterSnapshot>,
     /// The forward destinations the move could not re-confirm after the
     /// commit: `<vault-relative target>: <reason>` entries, from the

@@ -294,6 +294,119 @@ pub fn remove_managed_path(
     apply_register_patch(vault, &RegisterPatch::Remove, key, annotations)
 }
 
+/// How far the paired register rewrite got when it stopped.
+///
+/// `set_applied` is the observed commit point of the new-key patch: `false`
+/// when the set patch failed before writing, `true` when the set committed
+/// and the old-key removal failed.
+#[derive(Debug)]
+pub struct RegisterRewriteStop {
+    /// Whether the new key's entry committed before the failure.
+    pub set_applied: bool,
+    /// The patch failure that stopped the rewrite.
+    pub error: config::ConfigError,
+}
+
+/// Rewrite one register key to another as the ordered pair set-then-remove
+/// under ONE config-lock critical section.
+///
+/// The new key is declared with the source entry's declared type first; the
+/// old key is removed only after the set committed. A failure at either
+/// patch stops the rewrite immediately — a failed set is never followed by a
+/// remove, and a failed remove leaves both entries declared. No call nests
+/// another config lock: the lock is taken once here and the patches run
+/// through the unlocked patch internals.
+///
+/// # Errors
+///
+/// [`RegisterRewriteStop`] carrying which patch committed and the
+/// [`config::ConfigError`] that stopped the rewrite.
+pub fn rewrite_managed_path(
+    vault: &Vault,
+    old_key: &str,
+    new_key: &str,
+    declared_type: &str,
+    annotations: &[ToolAnnotation],
+) -> Result<(), RegisterRewriteStop> {
+    rewrite_managed_path_with_hook(vault, old_key, new_key, declared_type, annotations, &|| {
+        Ok(())
+    })
+}
+
+/// [`rewrite_managed_path`] with a test seam run under the held config lock
+/// after the new key's patch committed and before the old key is removed.
+///
+/// # Errors
+///
+/// Same as [`rewrite_managed_path`]; an error from `after_set` stops before
+/// the old-key removal with `set_applied: true`.
+pub fn rewrite_managed_path_with_hook(
+    vault: &Vault,
+    old_key: &str,
+    new_key: &str,
+    declared_type: &str,
+    annotations: &[ToolAnnotation],
+    after_set: &dyn Fn() -> Result<(), config::ConfigError>,
+) -> Result<(), RegisterRewriteStop> {
+    let config_path = config::config_path(vault);
+    let _lock =
+        edit_batch::lock_target_path(vault, &config_path).map_err(|error| RegisterRewriteStop {
+            set_applied: false,
+            error: config::ConfigError::Io(error),
+        })?;
+    let text = config::read_text(vault).map_err(|error| RegisterRewriteStop {
+        set_applied: false,
+        error,
+    })?;
+    let set_segments = ["managed_paths", new_key];
+    let (after_set_text, _) =
+        patch_set(&text, &set_segments, declared_type).map_err(|error| RegisterRewriteStop {
+            set_applied: false,
+            error,
+        })?;
+    let findings = config::validate_text(vault, &after_set_text, annotations);
+    if !findings.is_empty() {
+        return Err(RegisterRewriteStop {
+            set_applied: false,
+            error: config::ConfigError::ValidationFailed { findings },
+        });
+    }
+    if after_set_text != text {
+        edit_batch::write_atomic(&config_path, &after_set_text).map_err(|error| {
+            RegisterRewriteStop {
+                set_applied: false,
+                error: config::ConfigError::Io(error),
+            }
+        })?;
+    }
+    after_set().map_err(|error| RegisterRewriteStop {
+        set_applied: true,
+        error,
+    })?;
+    let remove_segments = ["managed_paths", old_key];
+    let after_remove =
+        patch_unset(&after_set_text, &remove_segments).map_err(|error| RegisterRewriteStop {
+            set_applied: true,
+            error,
+        })?;
+    let findings = config::validate_text(vault, &after_remove, annotations);
+    if !findings.is_empty() {
+        return Err(RegisterRewriteStop {
+            set_applied: true,
+            error: config::ConfigError::ValidationFailed { findings },
+        });
+    }
+    if after_remove != after_set_text {
+        edit_batch::write_atomic(&config_path, &after_remove).map_err(|error| {
+            RegisterRewriteStop {
+                set_applied: true,
+                error: config::ConfigError::Io(error),
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// The lock-held register patch both register ops share.
 fn apply_register_patch(
     vault: &Vault,

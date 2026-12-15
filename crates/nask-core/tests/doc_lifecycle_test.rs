@@ -7630,64 +7630,626 @@ fn a_register_key_whose_stem_is_a_live_issue_id_still_refuses_delete() {
 // destination would move it into the docs tree.
 // ---------------------------------------------------------------------------
 
-/// `doc rename` on a single hand-written registered target is refused
-/// against the resolved target, before the version gate: the file's
-/// identity is its register entry, a rename would move it into the docs
-/// tree and leave the entry naming nothing, and the remedy is stated in
-/// user terms. The path and the bytes are unchanged.
+/// The single-target registered rename A1b refused now moves within the
+/// register, rewrites the entry and repairs the inbound links. Empty and
+/// stale tokens still refuse before any write.
 #[test]
-fn a_registered_target_refuses_rename_naming_the_register_and_the_remedy() {
+fn a_registered_target_renames_within_the_register_and_rewrites_the_entry() {
     let vault = init_vault("registered-rename");
+    write_doc_at(
+        &vault,
+        "docs/knowledge/linker.md",
+        "NASK-rmk001",
+        "Linker",
+        Some("[Readme](../../README.md)"),
+    );
     let path = vault.root.join("README.md");
     let before = "# Readme\n\nBody prose.\n";
     fs::write(&path, before).unwrap();
-    let config_path = vault.root.join(".nask/nask.yaml");
-    let config = fs::read_to_string(&config_path).unwrap();
-    fs::write(
-        &config_path,
-        format!("{config}managed_paths:\n  README.md: raw\n"),
-    )
-    .unwrap();
+    register_raw_keys(&vault, &["README.md"]);
 
     let current = doc::read_doc(&vault, "README.md").unwrap();
     let version = current.version();
-    for token in ["", version.as_str()] {
+    let config_before = config_text(&vault);
+    for (token, required) in [("", true), ("sha256:stale", false)] {
         let error =
             doc::doc_rename_checked(&vault, "README.md", "contributing", token).unwrap_err();
-        let message = error.to_string();
         assert!(
-            message.contains("doc rename does not apply to a registered file"),
-            "{message}"
+            matches!(
+                error,
+                DocError::Precondition(
+                    nask_core::mutation::PreconditionError::Required { .. }
+                ) if required
+            ) || matches!(
+                error,
+                DocError::Precondition(
+                    nask_core::mutation::PreconditionError::Failed { .. }
+                ) if !required
+            ),
+            "the token check fires before any move: {error:?}"
         );
-        assert!(message.contains("README.md"), "{message}");
-        assert!(message.contains("managed_paths"), "{message}");
-        assert!(
-            message.contains("identity is its register entry"),
-            "the reason is stated: {message}"
-        );
-        assert!(
-            message.contains("move it into the docs tree and leave the entry naming nothing"),
-            "{message}"
-        );
-        assert!(
-            message
-                .contains("Move it with git, update its managed_paths key, and repair the links"),
-            "the interim remedy is stated: {message}"
-        );
-        assert!(!message.contains("A1b"), "no band letter: {message}");
-        assert!(!message.contains("A4"), "no band letter: {message}");
-        assert!(!message.contains("NASK-"), "no tracker id: {message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert!(path.is_file(), "no move on a refused token");
+        assert_eq!(config_text(&vault), config_before, "no config write");
     }
+
+    let outcome = doc::doc_rename_checked_reporting(&vault, "README.md", "contributing", &version)
+        .expect("the registered rename is served");
+    assert_eq!(outcome.path, vault.root.join("contributing.md"));
+    assert!(!path.exists(), "the old path is gone");
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
+        fs::read_to_string(&outcome.path).unwrap(),
         before,
-        "the refused rename left the file byte-identical"
+        "the file bytes are unchanged"
     );
-    assert!(path.is_file());
+    assert_eq!(
+        declared_type_of(&vault, "contributing.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        declared_type_of(&vault, "README.md"),
+        None,
+        "the old key is removed from the register"
+    );
+    assert!(
+        outcome.register.declares("contributing.md"),
+        "the returned snapshot is the post-rewrite view"
+    );
+    assert!(
+        !outcome.register.declares("README.md"),
+        "the returned snapshot no longer names the old key"
+    );
+    let linker = vault.docs_dir().join("knowledge/linker.md");
+    let text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        text.contains("[Readme](../../contributing.md)"),
+        "the inbound markdown link is repaired: {text}"
+    );
     assert!(
         !vault.docs_dir().join("contributing.md").exists(),
         "nothing landed in the docs tree"
     );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/knowledge/linker.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/knowledge/linker.md")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `doc rename --path` on a registered file addresses the destination key
+/// directly and rewrites the register entry to it.
+#[test]
+fn a_registered_target_rename_with_path_moves_and_rewrites_the_register() {
+    let vault = init_vault("registered-rename-path");
+    write_doc_at(
+        &vault,
+        "docs/knowledge/linker.md",
+        "NASK-rmk002",
+        "Linker",
+        Some("[Readme](../../README.md)"),
+    );
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+
+    let outcome = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        "README.md",
+        None,
+        Some("CONTRIBUTING.md"),
+        &version,
+    )
+    .expect("the registered rename with --path is served");
+    assert_eq!(outcome.path, vault.root.join("CONTRIBUTING.md"));
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&outcome.path).unwrap(), before);
+    assert_eq!(
+        declared_type_of(&vault, "CONTRIBUTING.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(declared_type_of(&vault, "README.md"), None);
+    let linker = vault.docs_dir().join("knowledge/linker.md");
+    let text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        text.contains("[Readme](../../CONTRIBUTING.md)"),
+        "the inbound markdown link is repaired: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Crash point (a): after the move and before the register set, the old key
+/// is stale, doctor reports it with its declared type, and the file is
+/// present at its new path. The failure is reported as a partial move with
+/// the completed phases.
+#[test]
+fn a_crash_after_the_move_leaves_the_old_key_stale_and_doctor_reports_it() {
+    let vault = init_vault("registered-rename-crash-a");
+    write_doc_at(
+        &vault,
+        "docs/knowledge/linker.md",
+        "NASK-cra001",
+        "Linker",
+        Some("[Readme](../../README.md)"),
+    );
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let error = doc::doc_rename_checked_with_hooks_for_test(
+        &vault,
+        "README.md",
+        Some("contributing"),
+        None,
+        &version,
+        doc::RenameHooks {
+            after_move: Some(&|_landed| Err(DocError::Config("simulated crash".to_string()))),
+            ..doc::RenameHooks::default()
+        },
+    )
+    .expect_err("the simulated crash aborts the rename");
+    let DocError::PartialMove(partial) = error else {
+        panic!("a failure after the move reports a partial move: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::InboundRewrites, doc::MovePhase::Moved]
+    );
+    assert!(partial.register_move, "the register condition is stated");
+    let landed = vault.root.join("contributing.md");
+    assert!(landed.is_file(), "the file sits at its new path");
+    assert!(!readme.exists(), "the old path is empty");
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        declared_type_of(&vault, "contributing.md"),
+        None,
+        "the new key was never set"
+    );
+    let findings = nask_core::config::managed_path_findings(&vault);
+    assert_eq!(
+        findings.len(),
+        1,
+        "exactly the old key is stale: {findings:?}"
+    );
+    assert_eq!(findings[0].key, "README.md");
+    assert_eq!(findings[0].declared_type, "raw");
+    assert_eq!(findings[0].rule, "MANAGED-STALE");
+    let notice = partial.notice();
+    assert!(notice.contains("old key is stale"), "{notice}");
+    assert!(notice.contains("doctor"), "points at doctor: {notice}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Crash point (b): between the register set and the remove, both entries
+/// exist, doctor reports exactly one stale (the old key), and the file
+/// resolves at its new path.
+#[test]
+fn a_crash_between_register_set_and_remove_leaves_both_entries_with_one_stale() {
+    let vault = init_vault("registered-rename-crash-b");
+    write_doc_at(
+        &vault,
+        "docs/knowledge/linker.md",
+        "NASK-crb001",
+        "Linker",
+        Some("[Readme](../../README.md)"),
+    );
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let error = doc::doc_rename_checked_with_hooks_for_test(
+        &vault,
+        "README.md",
+        Some("contributing"),
+        None,
+        &version,
+        doc::RenameHooks {
+            after_register_set: Some(&|_landed| {
+                Err(DocError::Config("simulated crash after set".to_string()))
+            }),
+            ..doc::RenameHooks::default()
+        },
+    )
+    .expect_err("the simulated crash aborts the rename");
+    let DocError::PartialMove(partial) = error else {
+        panic!("a failure after the set reports a partial move: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![
+            doc::MovePhase::InboundRewrites,
+            doc::MovePhase::Moved,
+            doc::MovePhase::RegisterSet
+        ]
+    );
+    assert!(partial.register_move);
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        declared_type_of(&vault, "contributing.md").as_deref(),
+        Some("raw"),
+        "both entries exist at the crash point"
+    );
+    let findings = nask_core::config::managed_path_findings(&vault);
+    assert_eq!(findings.len(), 1, "exactly one stale entry: {findings:?}");
+    assert_eq!(findings[0].key, "README.md");
+    assert_eq!(findings[0].declared_type, "raw");
+    assert_eq!(findings[0].rule, "MANAGED-STALE");
+    let landed = vault.root.join("contributing.md");
+    assert!(landed.is_file());
+    let read = doc::read_doc(&vault, &landed.display().to_string())
+        .expect("the file resolves at its new path");
+    assert_eq!(read.field_str("title"), None);
+    let notice = partial.notice();
+    assert!(notice.contains("both entries"), "{notice}");
+    assert!(notice.contains("old key is stale"), "{notice}");
+    assert!(notice.contains("doctor"), "{notice}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Strip control: remove-then-set performs the remove first, so a crash at
+/// the same seam leaves an unmanaged file and no register entry at all —
+/// the row (b) assertion (both entries exist) fails, proving the order is
+/// pinned rather than incidental.
+#[test]
+fn the_strip_control_remove_then_set_leaves_no_entry_and_fails_row_b() {
+    let vault = init_vault("registered-rename-strip-control");
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let error = doc::doc_rename_checked_with_hooks_for_test(
+        &vault,
+        "README.md",
+        Some("contributing"),
+        None,
+        &version,
+        doc::RenameHooks {
+            after_register_set: Some(&|_landed| {
+                Err(DocError::Config("strip control crash".to_string()))
+            }),
+            reverse_register_order: true,
+            ..doc::RenameHooks::default()
+        },
+    )
+    .expect_err("the strip-control crash aborts");
+    assert!(matches!(error, DocError::PartialMove(_)), "{error:?}");
+    let landed = vault.root.join("contributing.md");
+    assert!(landed.is_file(), "the moved file exists");
+    assert_eq!(declared_type_of(&vault, "README.md"), None);
+    assert_eq!(declared_type_of(&vault, "contributing.md"), None);
+    let findings = nask_core::config::managed_path_findings(&vault);
+    assert!(
+        findings.is_empty(),
+        "no entry at all — the unmanaged file the admissible order forbids: {findings:?}"
+    );
+    let row_b_both_entries = declared_type_of(&vault, "README.md").is_some()
+        && declared_type_of(&vault, "contributing.md").is_some();
+    assert!(
+        !row_b_both_entries,
+        "row (b) must fail under remove-then-set"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Lock order: the config lock is acquired last, after the directory, file
+/// and issue keys, holds across set then remove, blocks a concurrent config
+/// writer, and self-deadlocks nothing (the single-hold helper re-acquires no
+/// nested lock).
+#[test]
+fn the_register_rewrite_takes_the_config_lock_terminal_and_blocks_another_writer() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    let vault = init_vault("registered-rename-lock-order");
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let canonical_root = fs::canonicalize(&vault.root).unwrap();
+    let config_key = format!("path:{}", canonical_root.join(".nask/nask.yaml").display());
+    let source_key = format!("path:{}", canonical_root.join("README.md").display());
+    let dest_key = format!("path:{}", canonical_root.join("contributing.md").display());
+    let dir_key = format!("path:{}", canonical_root.display());
+    let writer_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let writer_result: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+    let handle_slot = Arc::clone(&writer_handle);
+    let result_slot = Arc::clone(&writer_result);
+    let root_for_hook = vault.root.clone();
+    let hook = move |_landed: &std::path::Path| -> Result<(), DocError> {
+        let hook_vault =
+            Vault::discover(&root_for_hook).map_err(|e| DocError::Config(e.to_string()))?;
+        for key in [&config_key, &source_key, &dest_key, &dir_key] {
+            assert!(
+                nask_core::edit_batch::key_is_held(&hook_vault, key)
+                    .map_err(|e| DocError::Config(e.to_string()))?,
+                "key {key} must be held at the register seam"
+            );
+        }
+        let writer_vault = hook_vault;
+        let (sender, receiver) = mpsc::channel();
+        let result_for_thread = Arc::clone(&result_slot);
+        let handle = thread::spawn(move || {
+            let outcome =
+                nask_core::config_edit::set_managed_path(&writer_vault, "other.md", "raw", &[]);
+            *result_for_thread.lock().unwrap() = Some(outcome.is_ok());
+            let _ = sender.send(());
+        });
+        let blocked = matches!(
+            receiver.recv_timeout(Duration::from_millis(150)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(
+            blocked,
+            "a config writer must block while the terminal config lock is held"
+        );
+        *handle_slot.lock().unwrap() = Some(handle);
+        Ok(())
+    };
+    doc::doc_rename_checked_with_hooks_for_test(
+        &vault,
+        "README.md",
+        Some("contributing"),
+        None,
+        &version,
+        doc::RenameHooks {
+            after_register_set: Some(&hook),
+            ..doc::RenameHooks::default()
+        },
+    )
+    .expect("the registered rename completes with no self-deadlock");
+    let handle = writer_handle
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the hook spawned the config writer");
+    handle.join().expect("writer thread");
+    assert_eq!(
+        *writer_result.lock().unwrap(),
+        Some(true),
+        "the blocked config writer completes after the transaction releases the lock"
+    );
+    assert_eq!(
+        declared_type_of(&vault, "contributing.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(declared_type_of(&vault, "README.md"), None);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A rename may not cross the content-root boundary in either direction:
+/// both refusals name the two routes and the three explicit remedies, and
+/// nothing is moved or written.
+#[test]
+fn rename_across_the_content_root_boundary_is_refused_naming_both_routes_and_remedies() {
+    let vault = init_vault("rename-boundary");
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nBody prose.\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let note = write_doc_at(
+        &vault,
+        "docs/knowledge/note.md",
+        "NASK-bnd001",
+        "Note",
+        None,
+    );
+    let config_before = config_text(&vault);
+
+    let readme_version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        "README.md",
+        None,
+        Some("docs/readme.md"),
+        &readme_version,
+    )
+    .expect_err("an inward boundary crossing is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("register"),
+        "names the source route: {message}"
+    );
+    assert!(
+        message.contains("frontmatter") || message.contains("docs tree"),
+        "names the destination route: {message}"
+    );
+    assert!(message.contains("doc unmanage"), "{message}");
+    assert!(message.contains("git mv"), "{message}");
+    assert!(message.contains("doc import"), "{message}");
+    assert!(!message.contains("NASK-"), "no tracker id: {message}");
+    assert!(!message.contains("A4"), "no band letter: {message}");
+    assert!(readme.is_file(), "the registered file stays put");
+    assert!(!vault.docs_dir().join("readme.md").exists());
+    assert_eq!(config_text(&vault), config_before);
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw")
+    );
+
+    let note_version = doc::read_doc(&vault, &note.display().to_string())
+        .unwrap()
+        .version();
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &note.display().to_string(),
+        None,
+        Some("note-out.md"),
+        &note_version,
+    )
+    .expect_err("an outward boundary crossing is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("frontmatter") || message.contains("docs tree"),
+        "{message}"
+    );
+    assert!(message.contains("register"), "{message}");
+    assert!(message.contains("doc unmanage"), "{message}");
+    assert!(message.contains("git mv"), "{message}");
+    assert!(message.contains("doc import"), "{message}");
+    assert!(note.is_file(), "the docs-tree file stays put");
+    assert!(!vault.root.join("note-out.md").exists());
+    assert_eq!(config_text(&vault), config_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// `doc rename --path` on a docs-tree document lands at the named path
+/// verbatim (P1): no type directory is imposed and no sub-path re-home
+/// happens; a no-op path is a no-op; the grammar refuses directories.
+#[test]
+fn a_docs_tree_rename_with_path_lands_verbatim_and_validates_its_destination() {
+    let vault = init_vault("rename-path-docs-tree");
+    let source = write_doc_at(&vault, "docs/knowledge/a.md", "NASK-rp0001", "A", None);
+    let version = doc::read_doc(&vault, &source.display().to_string())
+        .unwrap()
+        .version();
+
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        None,
+        Some("docs/other/"),
+        &version,
+    )
+    .expect_err("a directory destination is refused");
+    assert!(
+        error.to_string().contains("file") || error.to_string().contains(".md"),
+        "the refusal names the file requirement: {error}"
+    );
+    assert!(source.is_file());
+
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        None,
+        Some("../escape.md"),
+        &version,
+    )
+    .expect_err("the grammar refuses `..`");
+    assert!(error.to_string().contains(".."), "{error}");
+    assert!(source.is_file());
+
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        Some("renamed"),
+        Some("docs/other/renamed.md"),
+        &version,
+    )
+    .expect_err("both destinations are refused");
+    assert!(error.to_string().contains("not both"), "{error}");
+    assert!(source.is_file());
+
+    let error = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        None,
+        None,
+        &version,
+    )
+    .expect_err("a missing destination is refused");
+    assert!(error.to_string().contains("needs a destination"), "{error}");
+    assert!(source.is_file());
+
+    let noop = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        None,
+        Some("./docs/knowledge/a.md"),
+        &version,
+    )
+    .expect("a path resolving to the current path is a no-op");
+    assert_eq!(noop.path, source);
+    assert_eq!(noop.rewritten, Vec::<String>::new());
+
+    let landed = doc::doc_rename_checked_reporting_with_destination(
+        &vault,
+        &source.display().to_string(),
+        None,
+        Some("docs/other/deep/renamed.md"),
+        &version,
+    )
+    .expect("an explicit docs-tree destination lands verbatim");
+    assert_eq!(landed.path, vault.docs_dir().join("other/deep/renamed.md"));
+    assert!(landed.path.is_file());
+    assert!(!source.exists());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Registered destination refusals: case-only key move, declared key,
+/// existing leaf, gitignored leaf, storage, issues tree, and a symlinked
+/// component — each before any write, naming the rule.
+#[test]
+fn a_registered_rename_refuses_inadmissible_destinations_before_any_write() {
+    let vault = init_vault("registered-rename-dest-rules");
+    let readme = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&readme, before).unwrap();
+    fs::write(vault.root.join("occupied.md"), "# Occupied\n").unwrap();
+    fs::write(vault.root.join("Existing.md"), "# Existing\n").unwrap();
+    let has_git = git_available();
+    if has_git {
+        git_init(&vault.root);
+        fs::write(vault.root.join(".gitignore"), "ignored.md\n").unwrap();
+    }
+    fs::create_dir_all(vault.root.join("real-dir")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(vault.root.join("occupied.md"), vault.root.join("link.md")).unwrap();
+        symlink(vault.root.join("real-dir"), vault.root.join("linked-dir")).unwrap();
+    }
+    register_raw_keys(&vault, &["README.md", "other.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let config_before = config_text(&vault);
+
+    let mut cases = vec![
+        ("readme.md", "ASCII case"),
+        ("other.md", "already managed"),
+        ("occupied.md", "already exists"),
+        ("existing.md", "ASCII case"),
+        ("occupied.md/renamed.md", "ancestor"),
+        (".nask/renamed.md", "storage"),
+        ("issues/renamed.md", "issues tree"),
+    ];
+    if has_git {
+        cases.push(("ignored.md", "gitignored"));
+    }
+    #[cfg(unix)]
+    {
+        cases.push(("link.md", "symlink"));
+        cases.push(("linked-dir/renamed.md", "symlink"));
+    }
+    for (destination, needle) in cases {
+        let error = doc::doc_rename_checked_reporting_with_destination(
+            &vault,
+            "README.md",
+            None,
+            Some(destination),
+            &version,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(needle),
+            "{destination}: expected `{needle}` in {message}"
+        );
+        assert!(readme.is_file(), "{destination}: the source stays put");
+        assert_eq!(fs::read_to_string(&readme).unwrap(), before);
+        assert_eq!(
+            config_text(&vault),
+            config_before,
+            "{destination}: no config write"
+        );
+    }
     fs::remove_dir_all(&vault.root).ok();
 }
 
