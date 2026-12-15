@@ -172,7 +172,12 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
         .and_then(serde_yaml::Value::as_str);
     let is_issue = crate::target::normalize_verbatim(path)
         .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()));
+    let registered = matches!(
+        crate::target::register_membership(vault, path),
+        crate::target::RegisterMembership::Registered
+    );
     if !is_issue
+        && !registered
         && !is_doc_template(vault, path)
         && let Some(id) = frontmatter
             .and_then(|fm| fm.get(serde_yaml::Value::String("id".to_string())))
@@ -188,13 +193,18 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
         ));
     }
     let doc_type = if is_issue {
-        "issue"
+        "issue".to_string()
+    } else if registered {
+        crate::config::registered_declared_type(vault, path).unwrap_or_else(|| "raw".to_string())
     } else {
-        declared.unwrap_or("doc")
+        declared.unwrap_or("doc").to_string()
     };
+    if registered {
+        return None;
+    }
     let empty = serde_yaml::Mapping::new();
     let frontmatter = frontmatter.unwrap_or(&empty);
-    schema::validate_doc(schema, doc_type, frontmatter)
+    schema::validate_doc(schema, &doc_type, frontmatter)
         .err()
         .map(|error| format!("{}: {error}", path.display()))
 }
