@@ -138,6 +138,9 @@ pub enum DocError {
     /// operations.
     #[error("{0}")]
     RenameBoundary(String),
+    /// A `doc repair-links` input or precondition failed.
+    #[error("{0}")]
+    RepairLinks(String),
     /// An entry-creation path failed one of the boundary clauses. The
     /// `path` field carries it for structured consumers; the message states
     /// the clause, because every surface that shows the error already names
@@ -7913,6 +7916,337 @@ fn doc_rename_checked_inner_full(
         stale_forward_targets,
         warnings,
     })
+}
+
+/// One source file in a `doc repair-links` plan and the destinations its
+/// links are emitted to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairLinkRewrite {
+    /// The vault-relative source file that will be rewritten.
+    pub source: String,
+    /// The destinations emitted for the links that named the vanished path.
+    pub destinations: Vec<String>,
+}
+
+/// The plan/report of `doc repair-links`: the rewritten sources and
+/// destinations, the protected and archived files skipped, and whether the
+/// writes were applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairLinksReport {
+    /// The vanished path the user moved from, vault-root-relative.
+    pub moved_from: String,
+    /// The path the file now sits at, vault-root-relative.
+    pub moved_to: String,
+    /// Whether this was a dry run (plan only, no writes).
+    pub dry_run: bool,
+    /// Whether the plan's writes were applied.
+    pub applied: bool,
+    /// The rewritten sources and the destinations each link is emitted to.
+    pub rewritten: Vec<RepairLinkRewrite>,
+    /// Protected sources skipped because a managed History or Comments
+    /// span carries a reference the repair may not rewrite.
+    pub skipped: Vec<String>,
+    /// Archived records skipped: history is immutable.
+    pub archived: Vec<String>,
+    /// Whether any rewrite runs through the managed writer.
+    pub managed_write: bool,
+}
+
+/// Plan and apply `doc repair-links`: match links naming a vanished old
+/// path under the shared grammar and rewrite them to the moved destination
+/// through the shared inbound-link plan/apply cycle.
+///
+/// The vanished source is matched through a synthetic pre-move graph (a
+/// ghost node at `moved_from`), so the existing classification and
+/// rewriter run unchanged. The moved file itself is read from `moved_to`
+/// and handled as an ordinary inbound source against its current location;
+/// forward links are not re-anchored.
+///
+/// # Errors
+///
+/// [`DocError::EntryPath`] / [`DocError::RepairLinks`] for malformed or
+/// refused inputs, [`DocError::InboundIncomplete`] for a source that
+/// cannot be classified, and [`DocError::PartialMove`] for a write-phase
+/// failure that committed at least one file.
+pub fn repair_links_checked(
+    vault: &Vault,
+    moved_from: &str,
+    moved_to: &str,
+    dry_run: bool,
+) -> Result<RepairLinksReport, DocError> {
+    repair_links_checked_with_report(vault, moved_from, moved_to, dry_run, &|_| {})
+}
+
+/// [`repair_links_checked`] with a callback invoked with the plan before
+/// any write (and for a dry run), so the command can print the plan before
+/// applying.
+///
+/// # Errors
+///
+/// The errors of [`repair_links_checked`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear plan: validate, build the pre-move view, classify and rewrite, then apply"
+)]
+pub fn repair_links_checked_with_report(
+    vault: &Vault,
+    moved_from: &str,
+    moved_to: &str,
+    dry_run: bool,
+    on_plan: &dyn Fn(&RepairLinksReport),
+) -> Result<RepairLinksReport, DocError> {
+    let refuse = |message: String| DocError::RepairLinks(message);
+    let parse_one = |input: &str, role: &str| -> Result<PathBuf, DocError> {
+        match parse_create_destination(input) {
+            Ok(CreateDestination::File(path)) => Ok(path),
+            Ok(CreateDestination::Directory(_)) => Err(refuse(format!(
+                "repair-links {role} `{input}` names a directory: name one vault-root-relative \
+                 `.md` file"
+            ))),
+            Err(error) => Err(error),
+        }
+    };
+    let old_path_rel = parse_one(moved_from, "moved-from")?;
+    let new_path_rel = parse_one(moved_to, "moved-to")?;
+    let rel_string = |path: &Path| -> String {
+        path.components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let old_rel = rel_string(&old_path_rel);
+    let new_rel = rel_string(&new_path_rel);
+    if old_rel == new_rel {
+        return Err(refuse(format!(
+            "moved-from and moved-to name the same path `{old_rel}`: name the old and new \
+             paths of a moved file"
+        )));
+    }
+    let old_os = vault.root.join(&old_rel);
+    let new_os = vault.root.join(&new_rel);
+    let register = crate::target::RegisterSnapshot::load(vault);
+    let graph = crate::graph::build_vault_graph_with_register(vault, Some(&register))
+        .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
+    if old_os.exists() || graph.has_node(&old_rel) {
+        return Err(refuse(format!(
+            "moved-from `{old_rel}` still resolves to a live file or document: use `doc rename` \
+             or `doc category set` for a live document"
+        )));
+    }
+    if !new_os.is_file() {
+        return Err(refuse(format!(
+            "moved-to `{new_rel}` does not exist on disk: name the file the moved document \
+             now occupies"
+        )));
+    }
+    let moved_id = fs::read_to_string(&new_os)
+        .ok()
+        .and_then(|text| crate::graph::node_id(&text));
+    let pre_move = graph.pre_move_view(&old_rel, &new_rel, moved_id);
+    let reported = pre_move.inbound_files(&old_rel);
+    let mut rewritten: Vec<RepairLinkRewrite> = Vec::new();
+    let mut rewrites: InboundPlan = Vec::new();
+    let mut skipped = pre_move.protected_candidates(&old_rel);
+    let mut archived: Vec<String> = Vec::new();
+    let mut managed_write = false;
+    for source_rel in reported {
+        if pre_move.is_archived_path(&source_rel) {
+            archived.push(source_rel);
+            continue;
+        }
+        let source_os = vault
+            .root
+            .join(source_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !source_os.is_file() {
+            return Err(DocError::InboundIncomplete {
+                path: source_rel,
+                moved: old_rel,
+                class: InboundClass::Vanished,
+                problem: "is no longer a live file",
+            });
+        }
+        let resolved =
+            crate::target::resolve_with(vault, &source_os.display().to_string(), &register).ok();
+        let context = resolved.as_ref().map_or(
+            crate::target::ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
+            |target| inbound_rewrite_context_with(vault, &register, target),
+        );
+        let inbound = read_inbound_source(vault, &source_os, resolved.as_ref(), context)?;
+        let body_rewrite = rewrite_inbound_links(
+            &inbound.body,
+            &source_rel,
+            &source_rel,
+            &old_rel,
+            &new_rel,
+            &pre_move,
+            context,
+        );
+        if body_rewrite.protected > 0 {
+            skipped.push(source_rel.clone());
+        }
+        let class = if body_rewrite.relocated > 0 {
+            InboundClass::Planned
+        } else if body_rewrite.preserved > 0 {
+            InboundClass::Preserved
+        } else if body_rewrite.protected > 0 {
+            InboundClass::Protected
+        } else {
+            InboundClass::Unmatched
+        };
+        if class == InboundClass::Unmatched {
+            return Err(DocError::InboundIncomplete {
+                path: source_rel,
+                moved: old_rel,
+                class: InboundClass::Unmatched,
+                problem: "carries no reference to the moved document",
+            });
+        }
+        if class != InboundClass::Planned {
+            continue;
+        }
+        if matches!(
+            inbound.address,
+            InboundRewrite::Doc(_) | InboundRewrite::Issue(_)
+        ) {
+            managed_write = true;
+        }
+        let mut destinations: Vec<String> = body_rewrite
+            .emitted
+            .iter()
+            .map(emitted_report_text)
+            .collect();
+        destinations.sort();
+        destinations.dedup();
+        rewritten.push(RepairLinkRewrite {
+            source: source_rel.clone(),
+            destinations,
+        });
+        let text = match inbound.verbatim {
+            Some(mut parsed) => {
+                parsed.body = body_rewrite.text;
+                parsed.to_markdown()
+            }
+            None => body_rewrite.text,
+        };
+        rewrites.push((inbound.address, inbound.version, text, source_rel));
+    }
+    // The moved file itself, when it links its vanished old path, is an
+    // ordinary inbound source read from its current location.
+    if !rewritten.iter().any(|entry| entry.source == new_rel) {
+        let resolved =
+            crate::target::resolve_with(vault, &new_os.display().to_string(), &register).ok();
+        let context = resolved.as_ref().map_or(
+            crate::target::ProtectionContext::new(
+                crate::target::TargetKind::ImportedDoc,
+                crate::target::RegisterMembership::Unregistered,
+            ),
+            |target| inbound_rewrite_context_with(vault, &register, target),
+        );
+        let inbound = read_inbound_source(vault, &new_os, resolved.as_ref(), context)?;
+        let body_rewrite = rewrite_inbound_links(
+            &inbound.body,
+            &new_rel,
+            &new_rel,
+            &old_rel,
+            &new_rel,
+            &pre_move,
+            context,
+        );
+        if body_rewrite.protected > 0 {
+            skipped.push(new_rel.clone());
+        }
+        if body_rewrite.relocated > 0 {
+            if matches!(
+                inbound.address,
+                InboundRewrite::Doc(_) | InboundRewrite::Issue(_)
+            ) {
+                managed_write = true;
+            }
+            let mut destinations: Vec<String> = body_rewrite
+                .emitted
+                .iter()
+                .map(emitted_report_text)
+                .collect();
+            destinations.sort();
+            destinations.dedup();
+            rewritten.push(RepairLinkRewrite {
+                source: new_rel.clone(),
+                destinations,
+            });
+            let text = match inbound.verbatim {
+                Some(mut parsed) => {
+                    parsed.body = body_rewrite.text;
+                    parsed.to_markdown()
+                }
+                None => body_rewrite.text,
+            };
+            rewrites.push((inbound.address, inbound.version, text, new_rel.clone()));
+        }
+    }
+    rewritten.sort_by(|left, right| left.source.cmp(&right.source));
+    skipped.sort();
+    skipped.dedup();
+    archived.sort();
+    archived.dedup();
+    let mut report = RepairLinksReport {
+        moved_from: old_rel,
+        moved_to: new_rel,
+        dry_run,
+        applied: false,
+        rewritten,
+        skipped,
+        archived,
+        managed_write,
+    };
+    on_plan(&report);
+    if dry_run {
+        return Ok(report);
+    }
+    if !rewrites.is_empty() {
+        let planned = rewrites.len();
+        let paths = rewrites
+            .iter()
+            .filter_map(|(address, _, _, _)| address.path_target().map(Path::to_path_buf))
+            .collect::<Vec<_>>();
+        let _file_keys = crate::edit_batch::lock_path_keys_sorted(vault, &paths)?;
+        let _issue_keys = crate::edit_batch::lock_issue_keys_sorted(vault, &rewrites, &[])?;
+        match apply_inbound_rewrites_locked(
+            vault,
+            &rewrites,
+            Some(&register),
+            &report.moved_from,
+            &[],
+        ) {
+            Ok(()) => {}
+            Err(InboundBatchError::Preflight(cause)) => return Err(cause),
+            Err(InboundBatchError::Partial { written, cause }) => {
+                return Err(partial_move_error(
+                    vault,
+                    &old_os,
+                    &new_os,
+                    InboundProgress { written, planned },
+                    Vec::new(),
+                    cause,
+                ));
+            }
+        }
+    }
+    report.applied = true;
+    Ok(report)
+}
+
+/// The report text for one emitted destination.
+fn emitted_report_text(emitted: &Emitted) -> String {
+    match emitted {
+        Emitted::Markdown(uri) | Emitted::Reanchored { uri, .. } => uri.clone(),
+        Emitted::WikiPath(target) | Emitted::WikiStem(target) => format!("[[{target}]]"),
+    }
 }
 
 /// Convert an absolute path to the vault-relative, `/`-separated form

@@ -931,6 +931,11 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             &expect_version,
         ),
         DocCommands::Unmanage { path } => cmd_doc_unmanage(&path),
+        DocCommands::RepairLinks {
+            moved_from,
+            moved_to,
+            dry_run,
+        } => cmd_doc_repair_links(&moved_from, &moved_to, dry_run),
         DocCommands::Rename { params } => cmd_doc_rename(
             &params.id,
             params.new_stem.as_deref(),
@@ -2954,6 +2959,51 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
         report.key, report.declared_type
     );
     Ok(())
+}
+
+/// `doc repair-links`: repair inbound links naming a vanished path after a
+/// user-made move. Prints the plan before any write and honours `--dry-run`.
+fn cmd_doc_repair_links(moved_from: &str, moved_to: &str, dry_run: bool) -> anyhow::Result<()> {
+    let vault = vault_from_cwd()?;
+    let print_plan = |report: &doc::RepairLinksReport| {
+        println!("repair-links: {} -> {}", report.moved_from, report.moved_to);
+        for entry in &report.rewritten {
+            println!(
+                "  rewrite {} -> {}",
+                entry.source,
+                entry.destinations.join(", ")
+            );
+        }
+        for source in &report.skipped {
+            println!("  skip (protected) {source}");
+        }
+        for source in &report.archived {
+            println!("  skip (archived) {source}");
+        }
+        if report.rewritten.is_empty() {
+            println!("  no links to rewrite");
+        }
+        if dry_run {
+            println!("dry run: no files written");
+        }
+    };
+    match doc::repair_links_checked_with_report(&vault, moved_from, moved_to, dry_run, &print_plan)
+    {
+        Ok(report) => {
+            if !dry_run {
+                println!(
+                    "applied: {} source file(s) rewritten",
+                    report.rewritten.len()
+                );
+            }
+            Ok(())
+        }
+        Err(doc::DocError::PartialMove(partial)) => {
+            print_partial_move(&partial);
+            anyhow::bail!("{}", partial.notice());
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `doc rename`: move a doc to a new destination and update the inbound

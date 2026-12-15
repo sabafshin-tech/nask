@@ -1401,6 +1401,21 @@ pub enum DocCommands {
         #[arg(value_name = "PATH")]
         path: String,
     },
+    /// Repair inbound links that named a vanished path after a user-made
+    /// move: `<moved-from>` is the old vault-root-relative `.md` path and
+    /// `<moved-to>` the file's current path. Prints the plan before applying
+    /// and supports `--dry-run` (plan only, no files written).
+    RepairLinks {
+        /// The vanished old path, vault-root-relative and ending in `.md`
+        #[arg(long = "moved-from", value_name = "OLD")]
+        moved_from: String,
+        /// The path the file now occupies, vault-root-relative and ending in `.md`
+        #[arg(long = "moved-to", value_name = "NEW")]
+        moved_to: String,
+        /// Print the plan without writing any file
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Research-note category operations: get the category, or set it

@@ -8026,6 +8026,333 @@ fn the_register_rewrite_takes_the_config_lock_terminal_and_blocks_another_writer
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// Build a vault with an old document, inbound link forms, a protected
+/// managed span, a comments-only span and an archived record, then perform
+/// the user move the command repairs.
+#[allow(clippy::too_many_lines)]
+fn repair_links_fixture(
+    name: &str,
+) -> (
+    Vault,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let vault = init_vault(name);
+    write_doc_at(
+        &vault,
+        "docs/knowledge/other.md",
+        "NASK-oth001",
+        "Other",
+        None,
+    );
+    let old = write_doc_at(&vault, "docs/knowledge/old.md", "NASK-old001", "Old", None);
+    let old_text = fs::read_to_string(&old).unwrap();
+    fs::write(
+        &old,
+        format!("{old_text}\nSee [Self](../knowledge/old.md) and [Other](other.md).\n"),
+    )
+    .unwrap();
+    let linker = write_doc_at(
+        &vault,
+        "docs/notes/linker.md",
+        "NASK-lnk001",
+        "Linker",
+        None,
+    );
+    let linker_text = fs::read_to_string(&linker).unwrap();
+    fs::write(
+        &linker,
+        format!(
+            "{linker_text}\n- [Old](../knowledge/old.md)\n\
+             - [OldRoot](docs/knowledge/old.md)\n\
+             - [[docs/knowledge/old]]\n\
+             - [[old]]\n\
+             - [[NASK-old001]]\n"
+        ),
+    )
+    .unwrap();
+    let protected_doc = write_doc_at(
+        &vault,
+        "docs/knowledge/protected.md",
+        "NASK-prt002",
+        "Protected",
+        None,
+    );
+    let protected_text = fs::read_to_string(&protected_doc).unwrap();
+    fs::write(
+        &protected_doc,
+        format!(
+            "{protected_text}\n## History\n\n- 2026-01-01T00:00:00Z updated: see \
+             [Old](../knowledge/old.md)\n"
+        ),
+    )
+    .unwrap();
+    let comments_doc = write_doc_at(
+        &vault,
+        "docs/knowledge/comments.md",
+        "NASK-cmt002",
+        "Comments",
+        None,
+    );
+    let comments_text = fs::read_to_string(&comments_doc).unwrap();
+    fs::write(
+        &comments_doc,
+        format!("{comments_text}\n## Comments\n\nSee [OldC](../knowledge/old.md)\n"),
+    )
+    .unwrap();
+
+    fs::write(
+        vault.root.join("docs/notes/plain.md"),
+        "Plain notes see [Old](../knowledge/old.md) and [[docs/knowledge/old]].\n",
+    )
+    .unwrap();
+    let readme = vault.root.join("README.md");
+    fs::write(
+        &readme,
+        "# Readme\n\nRegistered body sees [Old](docs/knowledge/old.md) and \
+         [[docs/knowledge/old]].\n",
+    )
+    .unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+
+    let issue = nask_core::issue::create_issue(
+        &vault,
+        "Archived linker",
+        Some("See [Old](docs/knowledge/old.md)"),
+    )
+    .unwrap();
+    let issue_path = nask_core::issue::find_issue_path(&vault, &issue.id).unwrap();
+    let line = nask_core::archive::archive_line(&issue).unwrap();
+    let archive_dir = vault.issues_dir().join(".archive");
+    fs::create_dir_all(&archive_dir).unwrap();
+    fs::write(archive_dir.join("closed.jsonl"), format!("{line}\n")).unwrap();
+    fs::remove_file(&issue_path).unwrap();
+
+    let new = vault.root.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    (vault, old, new, linker)
+}
+
+/// `doc repair-links --dry-run` plans the vanished-source rewrites, reports
+/// the emitted destinations and writes nothing.
+#[test]
+fn repair_links_dry_run_prints_the_plan_and_writes_nothing() {
+    let (vault, _old, new, linker) = repair_links_fixture("repair-dry-run");
+    let before_new = fs::read_to_string(&new).unwrap();
+    let before_linker = fs::read_to_string(&linker).unwrap();
+    let report =
+        doc::repair_links_checked(&vault, "docs/knowledge/old.md", "docs/other/new.md", true)
+            .expect("the vanished-source plan is built");
+    assert!(report.dry_run);
+    assert!(!report.applied, "a dry run applies nothing");
+    assert_eq!(fs::read_to_string(&new).unwrap(), before_new);
+    assert_eq!(fs::read_to_string(&linker).unwrap(), before_linker);
+    assert!(
+        report
+            .rewritten
+            .iter()
+            .any(|entry| entry.source == "docs/notes/linker.md"),
+        "the linker is in the plan: {:?}",
+        report.rewritten
+    );
+    let linker_plan = report
+        .rewritten
+        .iter()
+        .find(|entry| entry.source == "docs/notes/linker.md")
+        .unwrap();
+    for destination in ["../other/new.md", "[[docs/other/new]]", "[[new]]"] {
+        assert!(
+            linker_plan
+                .destinations
+                .iter()
+                .any(|entry| entry.contains(destination)),
+            "the plan names destination {destination}: {:?}",
+            linker_plan.destinations
+        );
+    }
+    assert!(
+        !linker_plan
+            .destinations
+            .iter()
+            .any(|entry| entry.contains("NASK-old001")),
+        "id-form wikilinks emit no destination: {:?}",
+        linker_plan.destinations
+    );
+    for source in ["docs/notes/plain.md", "README.md"] {
+        assert!(
+            report.rewritten.iter().any(|entry| entry.source == source),
+            "the verbatim {source} source is in the plan: {:?}",
+            report.rewritten
+        );
+    }
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|source| source == "docs/knowledge/protected.md"),
+        "protected references are reported: {:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .archived
+            .iter()
+            .any(|source| source.contains("closed.jsonl#")),
+        "archived records are reported as skipped: {:?}",
+        report.archived
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Applying `doc repair-links` rewrites Markdown and wikilink path/stem
+/// forms, preserves id-form links and protected managed spans, rewrites
+/// the moved body's self-link against its current location without
+/// re-anchoring its forward links, skips archived records, and leaves the
+/// vault lint-clean.
+#[test]
+fn repair_links_applies_the_vanished_source_rewrites_and_preserves_the_exceptions() {
+    let (vault, _old, new, linker) = repair_links_fixture("repair-apply");
+    let protected = vault.docs_dir().join("knowledge/protected.md");
+    let protected_before = fs::read_to_string(&protected).unwrap();
+    let archive = vault.issues_dir().join(".archive/closed.jsonl");
+    let archive_before = fs::read_to_string(&archive).unwrap();
+
+    let report =
+        doc::repair_links_checked(&vault, "docs/knowledge/old.md", "docs/other/new.md", false)
+            .expect("the repair applies");
+    assert!(report.applied);
+    let linker_text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_text.contains("[Old](../other/new.md)"),
+        "canonical relative form rewritten: {linker_text}"
+    );
+    assert!(
+        linker_text.contains("[OldRoot](../other/new.md)"),
+        "vault-root form normalised to canonical relative: {linker_text}"
+    );
+    assert!(
+        linker_text.contains("[[docs/other/new]]"),
+        "wikilink path form rewritten: {linker_text}"
+    );
+    assert!(
+        linker_text.contains("[[new]]"),
+        "wikilink stem form rewritten: {linker_text}"
+    );
+    assert!(
+        linker_text.contains("[[NASK-old001]]"),
+        "id-form wikilink is durable and preserved: {linker_text}"
+    );
+    let moved_text = fs::read_to_string(&new).unwrap();
+    assert!(
+        moved_text.contains("[Self](./new.md)"),
+        "the moved body's self-link is rewritten against its current location: {moved_text}"
+    );
+    assert!(
+        moved_text.contains("[Other](other.md)"),
+        "forward links are not re-anchored by repair-links: {moved_text}"
+    );
+    let plain_text = fs::read_to_string(vault.root.join("docs/notes/plain.md")).unwrap();
+    assert!(
+        plain_text.contains("[Old](../other/new.md)") && plain_text.contains("[[docs/other/new]]"),
+        "the plain-Markdown source is rewritten verbatim: {plain_text}"
+    );
+    let readme_text = fs::read_to_string(vault.root.join("README.md")).unwrap();
+    assert!(
+        readme_text.starts_with("# Readme\n\nRegistered body sees [Old](./docs/other/new.md)")
+            && readme_text.contains("[[docs/other/new]]"),
+        "the registered source is rewritten verbatim: {readme_text}"
+    );
+    assert!(
+        !readme_text.contains("## History"),
+        "the registered source receives no managed sections: {readme_text}"
+    );
+    assert_eq!(
+        fs::read_to_string(&protected).unwrap(),
+        protected_before,
+        "a protected History link is never rewritten"
+    );
+    assert_eq!(
+        fs::read_to_string(&archive).unwrap(),
+        archive_before,
+        "an archived record is skipped"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling_links("docs/notes/linker.md").is_empty(),
+        "{:?}",
+        graph.dangling_links("docs/notes/linker.md")
+    );
+    let findings = lint_doc(&vault, &linker);
+    assert!(
+        link_findings(&findings).is_empty(),
+        "the rewritten linker lints clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Refusals: a live moved-from, a missing moved-to, an equal pair, and a
+/// malformed path all refuse before any write.
+#[test]
+fn repair_links_refuses_live_source_missing_destination_equal_pair_and_bad_grammar() {
+    let vault = init_vault("repair-refusals");
+    let live = write_doc_at(
+        &vault,
+        "docs/knowledge/live.md",
+        "NASK-live01",
+        "Live",
+        None,
+    );
+    let error = doc::repair_links_checked(
+        &vault,
+        "docs/knowledge/live.md",
+        "docs/knowledge/other.md",
+        true,
+    )
+    .expect_err("a live moved-from is refused");
+    let message = error.to_string();
+    assert!(message.contains("live"), "{message}");
+    assert!(
+        message.contains("doc rename") || message.contains("doc category set"),
+        "the refusal names the live-move commands: {message}"
+    );
+    assert!(live.is_file());
+
+    let existing = write_doc_at(
+        &vault,
+        "docs/knowledge/existing.md",
+        "NASK-exi001",
+        "Existing",
+        None,
+    );
+    let error = doc::repair_links_checked(&vault, "docs/knowledge/old.md", "missing/file.md", true)
+        .expect_err("a missing moved-to is refused");
+    assert!(error.to_string().contains("does not exist"), "{error}");
+
+    let error = doc::repair_links_checked(
+        &vault,
+        "docs/knowledge/old.md",
+        "./docs/knowledge/old.md",
+        true,
+    )
+    .expect_err("an equal pair is refused");
+    assert!(error.to_string().contains("same path"), "{error}");
+
+    for bad in [
+        "../escape.md",
+        "/absolute.md",
+        "docs/back\\slash.md",
+        "docs/dir/",
+    ] {
+        let error = doc::repair_links_checked(&vault, bad, "docs/knowledge/existing.md", true)
+            .expect_err("the grammar refuses the input");
+        assert!(!error.to_string().is_empty(), "{bad}: {error}");
+    }
+    assert!(existing.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A rename may not cross the content-root boundary in either direction:
 /// both refusals name the two routes and the three explicit remedies, and
 /// nothing is moved or written.

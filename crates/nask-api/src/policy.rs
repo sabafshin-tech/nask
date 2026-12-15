@@ -242,7 +242,7 @@ pub const MCP_POLICY: &[PolicyRow] = &[
 ];
 
 /// The CLI leaf policy matrix: every leaf of the clap tree (the `PARITY`
-/// cli paths plus every `CLI_ONLY` path — 111 rows, sorted by path).
+/// cli paths plus every `CLI_ONLY` path — 112 rows, sorted by path).
 ///
 /// Porcelain verbs route through the same core seam as their MCP pair;
 /// their class rows must agree with the pair's row (the guard checks
@@ -359,6 +359,9 @@ pub const CLI_POLICY: &[PolicyRow] = &[
     // The register record patch's removal half: one independent record in
     // the vault's own configuration, removed by literal key.
     row("doc/unmanage", PolicyClass::Exempt(Exemption::Register)),
+    // Repairing inbound links after a user-made move: token-free bulk with
+    // per-file CAS (the source tokens are the CAS; no single target token).
+    row("doc/repair-links", PolicyClass::Exempt(Exemption::Bulk)),
     row("init", PolicyClass::Exempt(Exemption::Create)),
     row("issue/archive", PolicyClass::Exempt(Exemption::Bulk)),
     row("issue/create", PolicyClass::Exempt(Exemption::Create)),

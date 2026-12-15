@@ -20886,6 +20886,75 @@ fn doc_rename_rewrites_a_registered_files_entry_and_refuses_a_boundary_crossing(
 }
 
 #[test]
+fn doc_repair_links_plans_dry_run_and_applies_a_manual_move() {
+    let dir = temp_dir("doc-repair-links-cli");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Old", "# Old\n\nbody\n");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n- [Old](../knowledge/old.md)\n- [[old]]\n",
+    );
+    let old = docs_file(&dir, "old");
+    let new = dir.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let linker = dir.join("docs/knowledge/linker.md");
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let (ok, dry_stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "repair-links",
+            "--moved-from",
+            "docs/knowledge/old.md",
+            "--moved-to",
+            "docs/other/new.md",
+            "--dry-run",
+        ],
+    );
+    assert!(ok, "dry run: {stderr}");
+    assert!(dry_stdout.contains("repair-links"), "{dry_stdout}");
+    assert!(dry_stdout.contains("linker.md"), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains("../other/new.md"),
+        "the plan names the emitted destination: {dry_stdout}"
+    );
+    assert!(dry_stdout.contains("dry run"), "{dry_stdout}");
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the dry run writes nothing"
+    );
+
+    let (ok, apply_stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "repair-links",
+            "--moved-from",
+            "docs/knowledge/old.md",
+            "--moved-to",
+            "docs/other/new.md",
+        ],
+    );
+    assert!(ok, "apply: {stderr}");
+    assert!(apply_stdout.contains("linker.md"), "{apply_stdout}");
+    assert!(
+        apply_stdout.contains("applied:"),
+        "the apply path reports the plan and result: {apply_stdout}"
+    );
+    let linker_after = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_after.contains("[Old](../other/new.md)") && linker_after.contains("[[new]]"),
+        "links are repaired: {linker_after}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_rename_prints_verification_report() {
     // The CLI rename outcome is a verification report — it
     // names every touched file and reports reparse/lint/link/version so
