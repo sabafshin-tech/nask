@@ -8612,6 +8612,10 @@ fn repair_links_reports_a_partial_rewrite_with_a_repair_specific_notice() {
         !notice.contains("the move did not complete"),
         "never the move-shaped notice: {notice}"
     );
+    assert!(
+        !notice.contains("  "),
+        "the notice carries no whitespace run: {notice}"
+    );
     let first = fs::read_to_string(vault.root.join("docs/notes/a-linker.md")).unwrap();
     assert!(
         first.contains("[Old](../other/new.md)") && first.contains("[[new]]"),
@@ -8622,6 +8626,107 @@ fn repair_links_reports_a_partial_rewrite_with_a_repair_specific_notice() {
         blocked_before,
         "the blocked source stays byte-identical"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Applying `doc repair-links` when no file links the vanished path is a
+/// plan-only no-op: `applied: false`, `rewritten` empty, and no file
+/// written or rewritten.
+#[test]
+fn repair_links_with_no_rewrites_reports_not_applied_and_writes_nothing() {
+    let vault = init_vault("repair-no-rewrites");
+    let old = write_doc_at(&vault, "docs/knowledge/old.md", "NASK-old001", "Old", None);
+    let new = vault.root.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let new_before = fs::read_to_string(&new).unwrap();
+
+    let report =
+        doc::repair_links_checked(&vault, "docs/knowledge/old.md", "docs/other/new.md", false)
+            .expect("a vanished source with no inbound links plans cleanly");
+    assert!(!report.applied, "an empty rewrite plan applies nothing");
+    assert_eq!(report.rewritten, Vec::new());
+    assert_eq!(
+        fs::read_to_string(&new).unwrap(),
+        new_before,
+        "the moved file is untouched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A remove-patch write failure after the set committed reports the
+/// completed `register_set` phase without `register_removed`, leaves both
+/// entries with the old key stale, and states the condition in the notice.
+#[cfg(unix)]
+#[test]
+fn a_failed_register_remove_patch_reports_register_set_and_leaves_both_entries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("registered-rename-remove-fail");
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    register_raw_keys(&vault, &["README.md"]);
+    let version = doc::read_doc(&vault, "README.md").unwrap().version();
+    let nask_dir = vault.root.join(".nask");
+    let root_for_hook = vault.root.clone();
+    // The set patch writes normally; the hook then makes the config
+    // directory read-only so the remove patch's write fails after set.
+    let hook = move |_landed: &std::path::Path| -> Result<(), DocError> {
+        let dir = root_for_hook.join(".nask");
+        let mut permissions = fs::metadata(&dir).map_err(DocError::Io)?.permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(&dir, permissions).map_err(DocError::Io)?;
+        Ok(())
+    };
+    let result = doc::doc_rename_checked_with_hooks_for_test(
+        &vault,
+        "README.md",
+        Some("contributing"),
+        None,
+        &version,
+        doc::RenameHooks {
+            after_register_set: Some(&hook),
+            ..doc::RenameHooks::default()
+        },
+    );
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    let error = result.expect_err("the remove patch fails after the set committed");
+    let DocError::PartialMove(partial) = error else {
+        panic!("a failed remove patch reports a partial move: {error:?}");
+    };
+    assert_eq!(
+        partial.completed,
+        vec![doc::MovePhase::Moved, doc::MovePhase::RegisterSet]
+    );
+    assert!(!partial.completed.contains(&doc::MovePhase::RegisterRemoved));
+    assert!(partial.register_move);
+    let landed = vault.root.join("contributing.md");
+    assert!(landed.is_file());
+    assert!(!readme.exists());
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        declared_type_of(&vault, "contributing.md").as_deref(),
+        Some("raw"),
+        "both entries exist after the failed remove"
+    );
+    let findings = nask_core::config::managed_path_findings(&vault);
+    assert_eq!(
+        findings.len(),
+        1,
+        "exactly the old key is stale: {findings:?}"
+    );
+    assert_eq!(findings[0].key, "README.md");
+    assert_eq!(findings[0].rule, "MANAGED-STALE");
+    let notice = partial.notice();
+    assert!(notice.contains("both entries"), "{notice}");
+    assert!(notice.contains("old key is stale"), "{notice}");
+    assert!(notice.contains("nask vault doctor"), "{notice}");
     fs::remove_dir_all(&vault.root).ok();
 }
 

@@ -7985,7 +7985,8 @@ impl RepairLinksPartial {
             None => "the moved document's version could not be read".to_string(),
         };
         format!(
-            "the repair did not complete: rewrote {} of {} inbound file(s); moved-to: {};              {retry}; the write failed with: {}",
+            "the repair did not complete: rewrote {} of {} inbound file(s); moved-to: {}; \
+             {retry}; the write failed with: {}",
             self.inbound.written,
             self.inbound.planned,
             self.moved_to,
@@ -8006,10 +8007,13 @@ impl RepairLinksPartial {
 ///
 /// # Errors
 ///
-/// [`DocError::EntryPath`] / [`DocError::RepairLinks`] for malformed or
-/// refused inputs, [`DocError::InboundIncomplete`] for a source that
-/// cannot be classified, and [`DocError::PartialMove`] for a write-phase
-/// failure that committed at least one file.
+/// [`DocError::EntryPath`] for a malformed destination,
+/// [`DocError::RepairLinks`] for a refused input or a plan that cannot
+/// prove its emitted destinations resolve to the moved document
+/// unambiguously (a colliding destination stem, a destination that does
+/// not resolve to the moved file, stale residue; nothing is written), and
+/// [`DocError::RepairLinksPartial`] for a write-phase failure that
+/// committed at least one rewrite.
 pub fn repair_links_checked(
     vault: &Vault,
     moved_from: &str,
@@ -8155,7 +8159,7 @@ pub fn repair_links_checked_with_report(
             }
         }
     }
-    report.applied = true;
+    report.applied = !rewrites.is_empty();
     Ok(report)
 }
 
