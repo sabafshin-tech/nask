@@ -499,7 +499,12 @@ fn a_doc_surface_serves_a_doc_shadowed_by_an_issue_id() {
     let issue_path = issue::issue_path_for(&vault, None, issue.status, &issue.id, &issue.slug);
     let version = doc::read_doc(&vault, &issue.id).unwrap().version();
     doc::doc_rename_checked(&vault, &issue.id, "shadowed-renamed", &version).unwrap();
-    assert!(vault.docs_dir().join("shadowed-renamed.md").is_file());
+    assert!(
+        vault
+            .docs_dir()
+            .join("knowledge/shadowed-renamed.md")
+            .is_file()
+    );
     assert!(issue_path.is_file(), "the issue must survive a doc rename");
 
     // A reference that names only an issue is still refused by name.
@@ -656,7 +661,7 @@ fn a_foreign_type_id_never_shadows_a_document_stem() {
     let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
     doc::doc_rename_checked(&vault, "alpha-note", "renamed", &version).unwrap();
     assert!(
-        vault.docs_dir().join("renamed.md").is_file(),
+        vault.docs_dir().join("knowledge/renamed.md").is_file(),
         "the real document is the rename target"
     );
     assert!(
@@ -708,7 +713,7 @@ fn a_slug_shaped_id_never_claims_a_document_address() {
     // A destructive doc operation on the stem acts on the real document.
     let version = doc::read_doc(&vault, "alpha-note").unwrap().version();
     doc::doc_rename_checked(&vault, "alpha-note", "renamed", &version).unwrap();
-    assert!(vault.docs_dir().join("renamed.md").is_file());
+    assert!(vault.docs_dir().join("knowledge/renamed.md").is_file());
     assert!(
         foreign.is_file(),
         "the planted file must never be the rename target"

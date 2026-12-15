@@ -3781,6 +3781,79 @@ fn rename_report_noop_when_path_unchanged() {
     fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
+#[test]
+fn rename_report_derives_both_sides_in_the_graphs_spelling() {
+    // The caller holds the document by its resolved write path while the move
+    // reports the walked address. A report that takes the `from` side as given
+    // compares two spellings of one document: the moved document stays in the
+    // touched set under a path the vault no longer holds, and a protected
+    // reference inside it is looked up at a file that does not exist. Both
+    // sides are un-resolved before anything is compared or emitted.
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("rename-report-symlinked");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    doc::create_doc_with(
+        &vault,
+        "doc",
+        "Alpha",
+        Some("# Alpha\n\nbody\n\n## Related\n\n- [[alpha]]\n"),
+        None::<&str>,
+    )
+    .unwrap();
+    let storage = vault.root.join("storage");
+    fs::rename(vault.docs_dir(), &storage).unwrap();
+    symlink(&storage, vault.docs_dir()).unwrap();
+    // The reader resolves the walk's spelling to the write path, which is what
+    // a transport passes the report.
+    let current = doc::read_doc(
+        &vault,
+        &vault
+            .docs_dir()
+            .join("knowledge/alpha.md")
+            .display()
+            .to_string(),
+    )
+    .unwrap();
+    let outcome =
+        doc::doc_rename_checked_reporting(&vault, "alpha", "alpha-two", &current.version())
+            .expect("the rename lands under a symlinked docs root");
+    assert!(
+        outcome
+            .rewritten
+            .iter()
+            .any(|path| path == "docs/knowledge/alpha.md"),
+        "the fixture puts the moved document in its own rewritten set: {:?}",
+        outcome.rewritten
+    );
+
+    let report = nask_core::graph::rename_report(
+        &vault,
+        &current.path,
+        &outcome.path,
+        nask_core::graph::RenameCoverage {
+            rewritten: &outcome.rewritten,
+            skipped: &outcome.skipped,
+            managed_write: outcome.managed_write,
+            register: Some(&outcome.register),
+            stale_forward_targets: &outcome.stale_forward_targets,
+        },
+        &current.doc.to_markdown(),
+    );
+    assert_eq!(
+        report.touched,
+        vec!["docs/knowledge/alpha-two.md".to_string()],
+        "the moved document is reported once, at its destination: {report:?}"
+    );
+    assert_eq!(
+        report.files_resolved, 0,
+        "a self-link is not an inbound file: {report:?}"
+    );
+    assert!(report.all_resolved, "{report:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn rename_report_counts_broken_inbound_links() {
     // An inbound file that does not resolve to the renamed doc is counted

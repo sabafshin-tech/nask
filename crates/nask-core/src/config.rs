@@ -2351,7 +2351,7 @@ fn placement_known_names(text: &str) -> Option<std::collections::BTreeSet<String
 /// a lint, validate, create or import run answers every type without
 /// touching the config again. Building a fresh table per operation keeps a
 /// written config from being read stale.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacementTable {
     docs_root: PathBuf,
     declared: std::collections::BTreeMap<String, Option<String>>,
@@ -2369,9 +2369,16 @@ impl PlacementTable {
     /// suppressed — the manifest loader already reports that error.
     #[must_use]
     pub fn load(vault: &Vault) -> Self {
-        let text = read_text_lossy(vault);
-        let known_names = placement_known_names(&text);
-        let declared = parse_mapping(&text)
+        Self::from_text(vault.docs_dir(), &read_text_lossy(vault))
+    }
+
+    /// The table for one vault, parsed from config text the caller has
+    /// already read — so a command that reads the config for the register
+    /// reads it once for both.
+    #[must_use]
+    pub fn from_text(docs_root: PathBuf, text: &str) -> Self {
+        let known_names = placement_known_names(text);
+        let declared = parse_mapping(text)
             .ok()
             .and_then(|mapping| mapping.get(Value::String("doc_types".to_string())).cloned())
             .and_then(|value| value.as_mapping().cloned())
@@ -2392,7 +2399,7 @@ impl PlacementTable {
                     .collect::<std::collections::BTreeMap<String, Option<String>>>()
             });
         Self {
-            docs_root: vault.docs_dir(),
+            docs_root,
             declared,
         }
     }

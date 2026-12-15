@@ -1357,18 +1357,20 @@ pub enum DocCommands {
         #[arg(long = "expect-version", value_name = "VERSION")]
         expect_version: Vec<String>,
     },
-    /// Rename a doc to a new stem (file name under `docs/`) and update
-    /// the inbound `wikilink/markdown_link` references the move can
-    /// relocate.
+    /// Rename a doc to a new stem, landing it in its type's directory,
+    /// and update the inbound `wikilink/markdown_link` references the move
+    /// can relocate.
     ///
     /// An id-spelled reference is left byte-identical. A reference inside
     /// a managed `## Comments` span is never rewritten: when the move
     /// would have invalidated it, it is left as written and the report
     /// names the file.
     ///
-    /// The new stem must be a safe filename stem: lowercase ASCII alnum
-    /// and hyphens only, no leading dot, no path separators. A new
-    /// stem equal to the current stem is a no-op (returns the
+    /// The document keeps the sub-path it occupies beneath its type's
+    /// directory, and a document outside that directory moves into it. The
+    /// new stem must be a safe filename stem: lowercase ASCII alnum and
+    /// hyphens only, no leading dot, no path separators. A destination
+    /// equal to the document's current path is a no-op (returns the
     /// unchanged path).
     ///
     /// The multi-file operation is not atomic: the inbound references are

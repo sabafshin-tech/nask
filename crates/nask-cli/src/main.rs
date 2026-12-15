@@ -2955,17 +2955,16 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `doc rename`: move a doc to a new file stem under `docs/` and update
-/// the inbound `wikilink/markdown_link` references the move can relocate
-/// (an id-spelled one is preserved; a managed `## Comments` span is never
-/// rewritten and the report names the file).
+/// `doc rename`: move a doc to a new file stem under its type's directory
+/// and update the inbound `wikilink/markdown_link` references the move can
+/// relocate (an id-spelled one is preserved; a managed `## Comments` span is
+/// never rewritten and the report names the file).
 ///
-/// Requires a `--expect_version` token for the target doc's current bytes
-/// The seam validates the token
-/// against the current doc before any rename or rewrite; per-file
-/// inbound-link rewrites are expect_version-checked independently so a stale
-/// inbound file blocks the rename (the doc stays at its original path
-/// with the inbound links unchanged). The new stem must be a safe slug
+/// Requires an `--expect-version` token for the target doc's current bytes.
+/// The seam validates the token against the current doc before any rename or
+/// rewrite; per-file inbound-link rewrites are version-checked independently
+/// so a stale inbound file blocks the rename (the doc stays at its original
+/// path with the inbound links unchanged). The new stem must be a safe slug
 /// (lowercase alnum + hyphens); an unsafe stem fails loudly.
 fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
@@ -2988,6 +2987,9 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     };
     let new_path = outcome.path;
     let new_version = outcome.version;
+    for warning in &outcome.warnings {
+        print_warning(warning);
+    }
     // The post-rename lint figure is the delta vs the pre-rename text
     // the caller just read — a rename does not touch the body of an
     // inbound file it only repoints. A report that cannot finish its own

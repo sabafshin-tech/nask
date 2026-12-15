@@ -6174,13 +6174,15 @@ mod repair_lock_tests {
         let body = read_issue(&vault, "NASK-a1b2c3")
             .expect("the migrated issue reads")
             .body;
-        let emitted =
-            crate::link_form::emit("issues/open/NASK-a1b2c3-first-probe.md", "docs/t2.md");
+        let emitted = crate::link_form::emit(
+            "issues/open/NASK-a1b2c3-first-probe.md",
+            "docs/knowledge/t2.md",
+        );
         assert!(
             body.contains(&emitted),
             "the body carries the rewritten destination {emitted:?}: {body}"
         );
-        assert!(docs.join("t2.md").is_file(), "the document moved");
+        assert!(docs.join("knowledge/t2.md").is_file(), "the document moved");
         fs::remove_dir_all(&vault.root).ok();
     }
 

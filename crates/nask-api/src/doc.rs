@@ -311,8 +311,8 @@ pub struct DocRenameResult {
     pub from: String,
     /// The doc's path after the rename (`from == to` for a no-op).
     pub to: String,
-    /// `false` when the rename is a no-op (the new stem equals the
-    /// current stem — the file stays at its original path).
+    /// `false` when the rename is a no-op: the destination equals the
+    /// document's current path, so the file stays where it is.
     pub changed: bool,
     /// Version token of the renamed doc at the new path (the version
     /// of the renamed file's current bytes; a rename that does not
@@ -323,4 +323,16 @@ pub struct DocRenameResult {
     /// the rename, so the agent always sees that the bookkeeping edit
     /// "compiled".
     pub verification: RenameReport,
+    /// Non-blocking warnings about the landed document, as bounded
+    /// structured warnings (the same shape the create/import results
+    /// carry). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<nask_core::warning::Warning>,
+    /// Total warnings before truncation; omitted when there are none.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
+    pub warnings_count: usize,
+    /// Whether [`Self::warnings`] was truncated to the cap; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
+    pub warnings_truncated: bool,
 }

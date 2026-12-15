@@ -1138,9 +1138,14 @@ pub struct DocRenameParams {
     // for the subject parameter; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,
-    /// The new file stem (sans `.md`); the doc moves to
-    /// `docs/<stem>.md`. Must be a safe slug (lowercase alnum +
-    /// hyphens, no leading dot, no path separators).
+    /// The new file stem (sans `.md`). The document keeps its place: it
+    /// lands in its type's directory, preserving the sub-path it already
+    /// occupies beneath that directory, and a document outside its type's
+    /// directory moves into it. An ADR's name is `ADR-NNNN-<stem>`: the
+    /// stem supplies the slug and the number is the document's own, or the
+    /// next free one when it claims none. Must be a safe slug (lowercase
+    /// alnum + hyphens, no leading dot, no path separators, no ADR number
+    /// prefix).
     #[arg(long)]
     pub new_stem: String,
     /// Expect-version token for the doc's current bytes (the rename

@@ -3217,7 +3217,7 @@ pub fn key_is_held(vault: &Vault, key: &str) -> std::io::Result<bool> {
 pub(crate) fn lock_target(vault: &Vault, target: &Target) -> std::io::Result<File> {
     let key = match target {
         Target::LiveIssue { id, .. } => issue_key(id),
-        _ => format!("path:{}", target.path().display()),
+        _ => path_key(target.path()),
     };
     lock_keyed(vault, &key)
 }
@@ -3246,17 +3246,37 @@ fn issue_key(id: &str) -> String {
     format!("issue:{id}")
 }
 
+/// The one rendering of a path-keyed lock: `path:<canonical>`, where the
+/// canonical form resolves the longest existing prefix and appends the
+/// components that do not exist yet literally (so an absent destination
+/// still renders). A path that does not resolve at all keeps its lexical
+/// form.
+///
+/// The three content-file key surfaces render here — [`lock_target`],
+/// [`lock_target_path`] and [`sorted_path_keys`] — so one file has one lock
+/// file whatever spelling the caller used. The walk spells a document as
+/// its docs root joined (`docs/<stem>.md`) while a derived destination is
+/// resolved; without one rendering those are two lock files for one file,
+/// and exclusion is silently lost. Identity is unaffected: graph node
+/// names, the plan's relative forms, emitted link destinations and the
+/// report keep the walked spelling — only the lock key is canonical.
+fn path_key(path: &Path) -> String {
+    let canonical = crate::doc::resolve_existing_prefix(path).unwrap_or_else(|| path.to_path_buf());
+    format!("path:{}", canonical.display())
+}
+
 pub(crate) fn lock_target_path(vault: &Vault, target_path: &Path) -> std::io::Result<File> {
-    lock_keyed(vault, &format!("path:{}", target_path.display()))
+    lock_keyed(vault, &path_key(target_path))
 }
 
 /// The path-keyed lock strings of `paths`, ascending and deduplicated —
 /// the one order in which a multi-file transaction may acquire file keys.
+///
+/// The order is over the rendered keys, the strings actually locked, so it
+/// stays total and deterministic: two spellings of one file collapse to one
+/// member before the sort rather than racing as two.
 fn sorted_path_keys(paths: &[PathBuf]) -> Vec<String> {
-    let mut keys = paths
-        .iter()
-        .map(|path| format!("path:{}", path.display()))
-        .collect::<Vec<_>>();
+    let mut keys = paths.iter().map(|path| path_key(path)).collect::<Vec<_>>();
     keys.sort();
     keys.dedup();
     keys

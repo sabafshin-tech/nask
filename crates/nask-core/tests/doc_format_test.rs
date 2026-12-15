@@ -336,7 +336,7 @@ fn doc_rename_with_no_inbound_links_succeeds() {
         &pre_version,
     )
     .expect("rename must succeed");
-    assert_eq!(new_path, vault.docs_dir().join("new-lonely.md"));
+    assert_eq!(new_path, vault.docs_dir().join("knowledge/new-lonely.md"));
     assert!(new_path.is_file(), "new path must hold the renamed doc");
     assert!(
         !original_path.is_file(),
@@ -388,7 +388,10 @@ fn doc_rename_rewrites_every_inbound_wikilink_atomically() {
     .expect("rename must succeed");
 
     // The anchor moved.
-    assert_eq!(new_path, vault.docs_dir().join("renamed-anchor.md"));
+    assert_eq!(
+        new_path,
+        vault.docs_dir().join("knowledge/renamed-anchor.md")
+    );
     assert!(new_path.is_file());
     assert!(!anchor.path.is_file());
 
@@ -424,7 +427,7 @@ fn doc_rename_rewrites_every_inbound_wikilink_atomically() {
     // The renamed file's own forward links (none in this test) are
     // untouched and dangling-list is empty.
     assert_eq!(
-        graph.dangling_links("docs/renamed-anchor.md"),
+        graph.dangling_links("docs/knowledge/renamed-anchor.md"),
         [] as [std::string::String; 0]
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -463,7 +466,10 @@ fn doc_rename_binds_to_exact_path_under_duplicate_stems() {
         &primary_pre_version,
     )
     .expect("rename must succeed on exact-path aliasing");
-    assert_eq!(new_path, vault.docs_dir().join("renamed-primary.md"));
+    assert_eq!(
+        new_path,
+        vault.docs_dir().join("knowledge/renamed-primary.md")
+    );
     assert!(new_path.is_file());
     // The sibling keeps its file path byte-identical.
     assert!(sibling_path.is_file(), "sibling must remain at its path");
@@ -548,7 +554,10 @@ A wikilink with an alias and whitespace: [[  anchor  |  display  ]].
     )
     .expect("rename must succeed despite whitespace in targets");
 
-    assert_eq!(new_path, vault.docs_dir().join("renamed-anchor.md"));
+    assert_eq!(
+        new_path,
+        vault.docs_dir().join("knowledge/renamed-anchor.md")
+    );
 
     let inbound_a_text = fs::read_to_string(&inbound_a.path).unwrap();
     // The byte layout around the target is preserved; only the target
@@ -616,15 +625,18 @@ link with title: [  hi  ](  anchor.md  \"a title\").
     )
     .expect("rename must succeed despite whitespace in labels/uris");
 
-    assert_eq!(new_path, vault.docs_dir().join("renamed-anchor.md"));
+    assert_eq!(
+        new_path,
+        vault.docs_dir().join("knowledge/renamed-anchor.md")
+    );
 
     let inbound_m_text = fs::read_to_string(&inbound_m.path).unwrap();
     assert!(
-        inbound_m_text.contains("[  hello  ](  ../renamed-anchor.md  )"),
+        inbound_m_text.contains("[  hello  ](  ./renamed-anchor.md  )"),
         "whitespace inside label and URI preserved, destination canonical: {inbound_m_text}"
     );
     assert!(
-        inbound_m_text.contains("[  hi  ](  ../renamed-anchor.md  \"a title\")"),
+        inbound_m_text.contains("[  hi  ](  ./renamed-anchor.md  \"a title\")"),
         "whitespace + title preserved, destination canonical: {inbound_m_text}"
     );
     // The old URI form `](anchor.md)` (with the closing paren) must
@@ -759,7 +771,7 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
     let plan = doc::plan_inbound_rewrites_for_test(
         &vault,
         "docs/knowledge/anchor.md",
-        "docs/renamed-anchor.md",
+        "docs/knowledge/renamed-anchor.md",
     )
     .expect("plan must build");
     assert_eq!(
@@ -819,7 +831,10 @@ fn doc_rename_aborts_when_inbound_file_is_externally_mutated() {
         anchor.path.display()
     );
     assert!(
-        !vault.docs_dir().join("renamed-anchor.md").is_file(),
+        !vault
+            .docs_dir()
+            .join("knowledge/renamed-anchor.md")
+            .is_file(),
         "new path must NOT exist on abort"
     );
     fs::remove_dir_all(&vault.root).ok();

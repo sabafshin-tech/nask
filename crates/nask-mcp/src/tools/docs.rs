@@ -599,8 +599,8 @@ impl NaskServer {
         Ok(Json(DocImportResult { files }))
     }
 
-    /// Rename a doc to a new stem under `docs/` and update the inbound
-    /// `wikilink/markdown_link` references the move can relocate.
+    /// Rename a doc to a new stem under its type's directory and update the
+    /// inbound `wikilink/markdown_link` references the move can relocate.
     #[tool(
         description = "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
         annotations(
@@ -647,6 +647,12 @@ impl NaskServer {
         };
         let new_path = outcome.path;
         let new_version = outcome.version;
+        let warnings = nask_core::warning::BoundedWarnings::new(outcome.warnings);
+        // The result reports one spelling for both sides: the document's
+        // address, not its resolved write path. The two differ under a
+        // symlinked docs root, and comparing across them reports a change
+        // for a no-op and two addresses for one file.
+        let from_path = doc::walked_spelling(&self.vault, &old_path);
         // The report is total: an enrichment that cannot finish degrades
         // through `verification_incomplete`, so a move that committed can
         // never come back as an unapplied envelope here.
@@ -665,11 +671,14 @@ impl NaskServer {
         );
         let result = DocRenameResult {
             id: doc_id,
-            from: old_path.display().to_string(),
+            from: from_path.display().to_string(),
             to: new_path.display().to_string(),
-            changed: old_path != new_path,
+            changed: from_path != new_path,
             version: new_version,
             verification,
+            warnings: warnings.warnings,
+            warnings_count: warnings.count,
+            warnings_truncated: warnings.truncated,
         };
         // The payload is plain data (strings, bools, counts), so a
         // serialization failure is infrastructure, not a domain outcome.
