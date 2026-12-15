@@ -931,9 +931,15 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             &expect_version,
         ),
         DocCommands::Unmanage { path } => cmd_doc_unmanage(&path),
+        DocCommands::RepairLinks {
+            moved_from,
+            moved_to,
+            dry_run,
+        } => cmd_doc_repair_links(&moved_from, &moved_to, dry_run),
         DocCommands::Rename { params } => cmd_doc_rename(
             &params.id,
-            &params.new_stem,
+            params.new_stem.as_deref(),
+            params.path.as_deref(),
             params.expect_version.as_deref().unwrap_or(""),
         ),
         DocCommands::Codeblock { command } => cmd_doc_codeblock(command),
@@ -2955,10 +2961,61 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `doc rename`: move a doc to a new file stem under its type's directory
-/// and update the inbound `wikilink/markdown_link` references the move can
-/// relocate (an id-spelled one is preserved; a managed `## Comments` span is
-/// never rewritten and the report names the file).
+/// `doc repair-links`: repair inbound links naming a vanished path after a
+/// user-made move. Prints the plan before any write and honours `--dry-run`.
+fn cmd_doc_repair_links(moved_from: &str, moved_to: &str, dry_run: bool) -> anyhow::Result<()> {
+    let vault = vault_from_cwd()?;
+    let print_plan = |report: &doc::RepairLinksReport| {
+        println!("repair-links: {} -> {}", report.moved_from, report.moved_to);
+        for entry in &report.rewritten {
+            println!(
+                "  rewrite {} -> {}",
+                entry.source,
+                entry.destinations.join(", ")
+            );
+        }
+        for source in &report.skipped {
+            println!("  skip (protected) {source}");
+        }
+        for source in &report.archived {
+            println!("  skip (archived) {source}");
+        }
+        if report.rewritten.is_empty() {
+            println!("  no links to rewrite");
+        }
+        if dry_run {
+            println!("dry run: no files written");
+        }
+    };
+    match doc::repair_links_checked_with_report(&vault, moved_from, moved_to, dry_run, &print_plan)
+    {
+        Ok(report) => {
+            if !dry_run {
+                println!(
+                    "applied: {} source file(s) rewritten",
+                    report.rewritten.len()
+                );
+            }
+            Ok(())
+        }
+        Err(doc::DocError::PartialMove(partial)) => {
+            print_partial_move(&partial);
+            anyhow::bail!("{}", partial.notice());
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `doc rename`: move a doc to a new destination and update the inbound
+/// `wikilink/markdown_link` references the move can relocate (an id-spelled
+/// one is preserved; a managed `## Comments` span is never rewritten and
+/// the report names the file).
+///
+/// Exactly one of `--new-stem` / `--path` is required. `--new-stem` lands a
+/// docs-tree document in its type's directory with its sub-path preserved,
+/// and a registered file in its current parent with its register key
+/// rewritten. `--path` names the destination file verbatim; it may not
+/// cross the content-root boundary between the register and the docs tree.
 ///
 /// Requires an `--expect-version` token for the target doc's current bytes.
 /// The seam validates the token against the current doc before any rename or
@@ -2966,7 +3023,12 @@ fn cmd_doc_unmanage(path: &str) -> anyhow::Result<()> {
 /// so a stale inbound file blocks the rename (the doc stays at its original
 /// path with the inbound links unchanged). The new stem must be a safe slug
 /// (lowercase alnum + hyphens); an unsafe stem fails loudly.
-fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Result<()> {
+fn cmd_doc_rename(
+    id: &str,
+    new_stem: Option<&str>,
+    path: Option<&str>,
+    expect_version: &str,
+) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     // The pre-rename bytes: the lint delta's baseline and the old path the
     // report compares against. The set of rewritten files comes from the
@@ -2975,7 +3037,15 @@ fn cmd_doc_rename(id: &str, new_stem: &str, expect_version: &str) -> anyhow::Res
     let doc = doc::read_doc(&vault, id)?;
     let old_path = doc.path;
     let pre_text = doc.doc.to_markdown();
-    let outcome = match doc::doc_rename_checked_reporting(&vault, id, new_stem, expect_version) {
+    let annotations = tool_annotations_for_cli();
+    let outcome = match doc::doc_rename_checked_reporting_with_destination_annotated(
+        &vault,
+        id,
+        new_stem,
+        path,
+        expect_version,
+        &annotations,
+    ) {
         Ok(outcome) => outcome,
         // A move that wrote before it failed is a partial effect: report
         // it as one, never as a rejection.

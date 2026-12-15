@@ -576,52 +576,56 @@ Doc operations (typed Markdown documents)
 Usage: nask doc <COMMAND>
 
 Commands:
-  create       Create a typed doc from a template
-  show         Show a doc (frontmatter + body)
-  read         Numbered read surface for the edit loop: 1-based lines in full-document coordinates
-               with a `version:` token binding a subsequent edit batch
-  list         List docs, optionally filtered by type
-  query        Search docs only (DSL query with field:value scoping, boolean operators, and
-               markdown-structure operators)
-  toc          Compute the auto `## Table of Contents` of a doc (from its level-2+ headings, GFM
-               anchors). Prints the rendered TOC block; `--json` prints the heading entries instead
-  line         Context-anchored line edits (insert, replace, remove) — anchor text (unique substring
-               of a line) or 1-based line number, never both blind: ambiguity and not-found are loud
-               errors
-  links        Show the wikilink graph around a doc: forward links, backlinks, orphan status, and
-               dangling links
-  delete       Soft-delete a doc (moves it to docs/.trash/)
-  edit         Edit a doc in $EDITOR; whitespace-separated arguments are supported, quoted arguments
-               are not; VS Code-family editors wait automatically and a content change refreshes the
-               auto fields on save
-  codeblock    Manage the doc's fenced code blocks (list, add, edit, remove)
-  details      Manage the doc's collapsible `<details>` blocks (list, add, edit, remove)
-  comment      Manage the doc's threaded `## Comments` section (append-only: add, list, show)
-  section      Heading-path anchored section operations (read, add, move, delete)
-  table        GFM table operations on the first table in a section (rows, insert-row,
-               insert-column)
-  item         List-item operations on a doc (add)
-  callout      Callout operations on a doc (add)
-  link         Markdown link operations on a doc (add, edit, remove, list)
-  wikilink     Wikilink operations on a doc (add, edit, remove, list)
-  related      `## Related` operations on a doc (add, remove, list). Tool-written entries are
-               validated: issue refs become `[[PREFIX-xxxx]]` wikilinks (live or closed-archived
-               resolve; deleted rejected), doc refs become `[label](path)` links in the canonical
-               source-relative form, and `http(s)://` urls are allowed
-  supersedes   Frontmatter `supersedes` / `superseded_by` operations on a doc (add, remove, list).
-               ID-based and validated: the target must resolve, self-links and cycles are rejected
-               (the error names the cycle path), and ADR chains stay monotonic
-  frontmatter  Frontmatter field operations (get, set, set-json, remove, list)
-  category     Research-note category operations: get, or set (which moves the file into
-               `docs/research/<category>/`)
-  import       Make foreign markdown files nask docs: adds the auto fields, preserves existing
-               frontmatter keys and the body byte-for-byte (no section backfill by default).
-               Explicit opt-in — `doctor --fix` never converts
-  rename       Rename a doc to a new stem, landing it in its type's directory, and update the
-               inbound `wikilink/markdown_link` references the move can relocate
-  unmanage     Stop managing a file in place: remove its register entry and leave the file exactly
-               as it is
-  help         Print this message or the help of the given subcommand(s)
+  create        Create a typed doc from a template
+  show          Show a doc (frontmatter + body)
+  read          Numbered read surface for the edit loop: 1-based lines in full-document coordinates
+                with a `version:` token binding a subsequent edit batch
+  list          List docs, optionally filtered by type
+  query         Search docs only (DSL query with field:value scoping, boolean operators, and
+                markdown-structure operators)
+  toc           Compute the auto `## Table of Contents` of a doc (from its level-2+ headings, GFM
+                anchors). Prints the rendered TOC block; `--json` prints the heading entries instead
+  line          Context-anchored line edits (insert, replace, remove) — anchor text (unique
+                substring of a line) or 1-based line number, never both blind: ambiguity and
+                not-found are loud errors
+  links         Show the wikilink graph around a doc: forward links, backlinks, orphan status, and
+                dangling links
+  delete        Soft-delete a doc (moves it to docs/.trash/)
+  edit          Edit a doc in $EDITOR; whitespace-separated arguments are supported, quoted
+                arguments are not; VS Code-family editors wait automatically and a content change
+                refreshes the auto fields on save
+  codeblock     Manage the doc's fenced code blocks (list, add, edit, remove)
+  details       Manage the doc's collapsible `<details>` blocks (list, add, edit, remove)
+  comment       Manage the doc's threaded `## Comments` section (append-only: add, list, show)
+  section       Heading-path anchored section operations (read, add, move, delete)
+  table         GFM table operations on the first table in a section (rows, insert-row,
+                insert-column)
+  item          List-item operations on a doc (add)
+  callout       Callout operations on a doc (add)
+  link          Markdown link operations on a doc (add, edit, remove, list)
+  wikilink      Wikilink operations on a doc (add, edit, remove, list)
+  related       `## Related` operations on a doc (add, remove, list). Tool-written entries are
+                validated: issue refs become `[[PREFIX-xxxx]]` wikilinks (live or closed-archived
+                resolve; deleted rejected), doc refs become `[label](path)` links in the canonical
+                source-relative form, and `http(s)://` urls are allowed
+  supersedes    Frontmatter `supersedes` / `superseded_by` operations on a doc (add, remove, list).
+                ID-based and validated: the target must resolve, self-links and cycles are rejected
+                (the error names the cycle path), and ADR chains stay monotonic
+  frontmatter   Frontmatter field operations (get, set, set-json, remove, list)
+  category      Research-note category operations: get, or set (which moves the file into
+                `docs/research/<category>/`)
+  import        Make foreign markdown files nask docs: adds the auto fields, preserves existing
+                frontmatter keys and the body byte-for-byte (no section backfill by default).
+                Explicit opt-in — `doctor --fix` never converts
+  rename        Rename a doc to a new destination and update the inbound `wikilink/markdown_link`
+                references the move can relocate
+  unmanage      Stop managing a file in place: remove its register entry and leave the file exactly
+                as it is
+  repair-links  Repair inbound links that named a vanished path after a user-made move:
+                `<moved-from>` is the old vault-root-relative `.md` path and `<moved-to>` the file's
+                current path. Prints the plan before applying and supports `--dry-run` (plan only,
+                no files written)
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -757,24 +761,28 @@ Options:
           Print version
 
 ===== nask doc rename =====
-Rename a doc to a new stem, landing it in its type's directory, and update the inbound
-`wikilink/markdown_link` references the move can relocate.
+Rename a doc to a new destination and update the inbound `wikilink/markdown_link` references the
+move can relocate.
+
+Exactly one of `--new-stem` / `--path` is required. `--new-stem` lands a docs-tree document in its
+type's directory with its sub-path preserved, and a registered file in its current parent with its
+register key rewritten. `--path` names the destination file verbatim (vault-root-relative, ending in
+`.md`); a rename may not cross the content-root boundary between the register and the docs tree.
 
 An id-spelled reference is left byte-identical. A reference inside a managed `## Comments` span is
 never rewritten: when the move would have invalidated it, it is left as written and the report names
 the file.
 
-The document keeps the sub-path it occupies beneath its type's directory, and a document outside
-that directory moves into it. The new stem must be a safe filename stem: lowercase ASCII alnum and
-hyphens only, no leading dot, no path separators. A destination equal to the document's current path
-is a no-op (returns the unchanged path).
+The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot,
+no path separators. A destination equal to the document's current path is a no-op (returns the
+unchanged path).
 
 The multi-file operation is not atomic: the inbound references are rewritten before the rename, and
 a failure between the two is reported as a partial move with the completed phases and the version
 token to retry with. A per-file stale token on any inbound file blocks the rename before the first
 write, so the doc stays at its original path with its inbound files unchanged.
 
-Usage: nask doc rename [OPTIONS] --new-stem <NEW_STEM> <ID>
+Usage: nask doc rename [OPTIONS] <--new-stem <NEW_STEM>|--path <PATH>> <ID>
 
 Arguments:
   <ID>
@@ -782,12 +790,19 @@ Arguments:
 
 Options:
       --new-stem <NEW_STEM>
-          The new file stem (sans `.md`). The document keeps its place: it lands in its type's
-          directory, preserving the sub-path it already occupies beneath that directory, and a
-          document outside its type's directory moves into it. An ADR's name is `ADR-NNNN-<stem>`:
-          the stem supplies the slug and the number is the document's own, or the next free one when
-          it claims none. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path
-          separators, no ADR number prefix)
+          The new file stem (sans `.md`), mutually exclusive with `path`. A docs-tree document keeps
+          its place: it lands in its type's directory, preserving the sub-path it already occupies
+          beneath that directory, and a document outside its type's directory moves into it. An
+          ADR's name is `ADR-NNNN-<stem>`: the stem supplies the slug and the number is the
+          document's own, or the next free one when it claims none. A registered file keeps its
+          current parent directory and its register key is rewritten to the new stem. Must be a safe
+          slug (lowercase alnum + hyphens, no leading dot, no path separators, no ADR number prefix)
+
+      --path <PATH>
+          Vault-root-relative `.md` path naming the destination file exactly, mutually exclusive
+          with `new_stem`. A docs-tree destination is used verbatim (no type directory is imposed);
+          a registered destination becomes the new register key. A rename may not cross the
+          content-root boundary between the register and the docs tree
 
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (the rename class is MANDATORY — the seam

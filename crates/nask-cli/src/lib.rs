@@ -1357,18 +1357,23 @@ pub enum DocCommands {
         #[arg(long = "expect-version", value_name = "VERSION")]
         expect_version: Vec<String>,
     },
-    /// Rename a doc to a new stem, landing it in its type's directory,
-    /// and update the inbound `wikilink/markdown_link` references the move
-    /// can relocate.
+    /// Rename a doc to a new destination and update the inbound
+    /// `wikilink/markdown_link` references the move can relocate.
+    ///
+    /// Exactly one of `--new-stem` / `--path` is required. `--new-stem`
+    /// lands a docs-tree document in its type's directory with its
+    /// sub-path preserved, and a registered file in its current parent
+    /// with its register key rewritten. `--path` names the destination
+    /// file verbatim (vault-root-relative, ending in `.md`); a rename may
+    /// not cross the content-root boundary between the register and the
+    /// docs tree.
     ///
     /// An id-spelled reference is left byte-identical. A reference inside
     /// a managed `## Comments` span is never rewritten: when the move
     /// would have invalidated it, it is left as written and the report
     /// names the file.
     ///
-    /// The document keeps the sub-path it occupies beneath its type's
-    /// directory, and a document outside that directory moves into it. The
-    /// new stem must be a safe filename stem: lowercase ASCII alnum and
+    /// The new stem must be a safe filename stem: lowercase ASCII alnum and
     /// hyphens only, no leading dot, no path separators. A destination
     /// equal to the document's current path is a no-op (returns the
     /// unchanged path).
@@ -1380,7 +1385,7 @@ pub enum DocCommands {
     /// inbound file blocks the rename before the first write, so the doc
     /// stays at its original path with its inbound files unchanged.
     Rename {
-        /// The op parameters (id, `new_stem`, version).
+        /// The op parameters (id, `new_stem` / `path`, version).
         #[command(flatten)]
         params: nask_core::params::DocRenameParams,
     },
@@ -1395,6 +1400,21 @@ pub enum DocCommands {
         /// The path of the managed file (vault-root-relative, as imported)
         #[arg(value_name = "PATH")]
         path: String,
+    },
+    /// Repair inbound links that named a vanished path after a user-made
+    /// move: `<moved-from>` is the old vault-root-relative `.md` path and
+    /// `<moved-to>` the file's current path. Prints the plan before applying
+    /// and supports `--dry-run` (plan only, no files written).
+    RepairLinks {
+        /// The vanished old path, vault-root-relative and ending in `.md`
+        #[arg(long = "moved-from", value_name = "OLD")]
+        moved_from: String,
+        /// The path the file now occupies, vault-root-relative and ending in `.md`
+        #[arg(long = "moved-to", value_name = "NEW")]
+        moved_to: String,
+        /// Print the plan without writing any file
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

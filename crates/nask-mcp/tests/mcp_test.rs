@@ -3175,6 +3175,239 @@ async fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() -> anyhow::Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn doc_rename_serves_path_and_registered_targets_over_mcp() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("rename-path-registered"), "TEST")?;
+    let readme = vault.root.join("README.md");
+    let body = "# Readme\n\nBody prose.\n";
+    fs::write(&readme, body)?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Anchor",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let anchor_version = mcp_doc_version(&client, "anchor.md").await;
+    let moved = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "anchor.md",
+                "path": "docs/custom/placed.md",
+                "expect_version": anchor_version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !moved.is_error.unwrap_or(false),
+        "rename --path must succeed: {}",
+        first_text(&moved)
+    );
+    let json = moved.structured_content.expect("structured content");
+    assert_eq!(json["changed"], json!(true));
+    assert!(
+        json["to"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("docs/custom/placed.md"),
+        "the explicit path is the destination: {json:?}"
+    );
+    assert!(vault.root.join("docs/custom/placed.md").is_file());
+    assert!(!doc_path(&vault.root, "anchor").is_file());
+
+    let linker = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Linker",
+                "body": "# Linker\n\n[Readme](../../README.md)\n",
+            }))),
+        )
+        .await?;
+    assert!(!linker.is_error.unwrap_or(false), "{}", first_text(&linker));
+    let readme_version = mcp_doc_version(&client, "./README.md").await;
+    let both = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "README.md",
+                "new_stem": "contributing",
+                "path": "CONTRIBUTING.md",
+                "expect_version": readme_version,
+            }))),
+        )
+        .await?;
+    assert!(
+        both.is_error.unwrap_or(false),
+        "both destinations are refused"
+    );
+    assert!(
+        first_text(&both).contains("not both"),
+        "the refusal states mutual exclusion: {}",
+        first_text(&both)
+    );
+
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "README.md",
+                "path": "CONTRIBUTING.md",
+                "expect_version": readme_version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !renamed.is_error.unwrap_or(false),
+        "registered rename: {}",
+        first_text(&renamed)
+    );
+    let json = renamed.structured_content.expect("structured content");
+    assert_eq!(json["changed"], json!(true));
+    assert_eq!(json["id"], json!(""), "a registered move carries no doc id");
+    let verification = &json["verification"];
+    assert_eq!(verification["reparse_ok"], json!(true));
+    assert_eq!(verification["files_unresolved"], json!(0));
+    assert_eq!(verification["all_resolved"], json!(true));
+    let linker_text = fs::read_to_string(doc_path(&vault.root, "linker"))?;
+    assert!(
+        linker_text.contains("[Readme](../../CONTRIBUTING.md)"),
+        "the inbound link is repaired: {linker_text}"
+    );
+    assert!(vault.root.join("CONTRIBUTING.md").is_file());
+    assert!(!vault.root.join("README.md").exists());
+    assert_eq!(
+        fs::read_to_string(vault.root.join("CONTRIBUTING.md"))?,
+        body
+    );
+    let config_after = fs::read_to_string(&config_path)?;
+    assert!(
+        config_after.contains("CONTRIBUTING.md: raw"),
+        "{config_after}"
+    );
+    assert!(!config_after.contains("README.md"), "{config_after}");
+
+    let boundary = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "CONTRIBUTING.md",
+                "path": "docs/knowledge/contributing.md",
+                "expect_version": mcp_doc_version(&client, "./CONTRIBUTING.md").await,
+            }))),
+        )
+        .await?;
+    assert!(
+        boundary.is_error.unwrap_or(false),
+        "a boundary crossing is refused"
+    );
+    let message = first_text(&boundary);
+    for wanted in [
+        "register",
+        "frontmatter",
+        "doc unmanage",
+        "git mv",
+        "doc import",
+    ] {
+        assert!(
+            message.contains(wanted),
+            "the refusal names `{wanted}`: {message}"
+        );
+    }
+    assert!(vault.root.join("CONTRIBUTING.md").is_file());
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doc_rename_registered_partial_move_reports_the_register_condition() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::init(&temp_vault("rename-registered-partial"), "TEST")?;
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nBody prose.\n")?;
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: raw\n"),
+    )?;
+    fs::create_dir_all(vault.root.join(".nask/locks"))?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let version = mcp_doc_version(&client, "./README.md").await;
+    let nask_dir = vault.root.join(".nask");
+    let mut permissions = fs::metadata(&nask_dir)?.permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&nask_dir, permissions)?;
+    let renamed = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "README.md",
+                "new_stem": "contributing",
+                "expect_version": version,
+            }))),
+        )
+        .await;
+    let mut permissions = fs::metadata(&nask_dir)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions)?;
+    let renamed = renamed?;
+
+    assert_eq!(
+        renamed.is_error,
+        Some(true),
+        "a partial move is surfaced as an error: {}",
+        first_text(&renamed)
+    );
+    let text = first_text(&renamed);
+    assert!(
+        text.contains("old key is stale"),
+        "the register condition is stated: {text}"
+    );
+    assert!(
+        text.contains("nask vault doctor"),
+        "the notice points at doctor: {text}"
+    );
+    let payload = renamed
+        .structured_content
+        .expect("the partial result carries its structured report");
+    assert_eq!(payload["committed"], json!(true));
+    assert_eq!(payload["complete"], json!(false));
+    assert_eq!(payload["completed"], json!(["moved"]));
+    assert!(
+        payload.get("applied").is_none(),
+        "a partial move never rides the applied:false envelope: {payload}"
+    );
+    assert!(
+        vault.root.join("contributing.md").is_file(),
+        "the file moved"
+    );
+    assert!(!readme.exists());
+    let config_after = fs::read_to_string(&config_path)?;
+    assert!(
+        config_after.contains("README.md: raw"),
+        "the old key stays declared: {config_after}"
+    );
+    assert!(
+        !config_after.contains("contributing.md"),
+        "the new key was never declared: {config_after}"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() -> anyhow::Result<()>
@@ -3223,6 +3456,29 @@ async fn doc_rename_reports_no_change_for_a_no_op_under_a_symlinked_docs_root() 
         json["verification"]["changed"],
         json!(false),
         "the report is of the same document at the same address: {json:?}"
+    );
+    assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
+    // The explicit destination route resolves against the vault root, so
+    // the symlinked docs component is refused there while the derived
+    // default served the same vault.
+    let path_version = mcp_doc_version(&client, "alpha.md").await;
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_rename").with_arguments(args(&json!({
+                "id": "alpha.md",
+                "path": "docs/moved/alpha.md",
+                "expect_version": path_version,
+            }))),
+        )
+        .await?;
+    assert!(
+        refused.is_error.unwrap_or(false),
+        "the explicit --path route refuses a symlinked docs component"
+    );
+    let message = first_text(&refused);
+    assert!(
+        message.contains("symlink") && message.contains("docs"),
+        "the refusal names the symlinked component: {message}"
     );
     assert_eq!(fs::read(&walked)?, before, "the document is byte-identical");
     teardown(server_handle, client).await;

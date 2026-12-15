@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH NASK-DOC-REPAIR-LINKS 1  "nask 0.0.0" "Nask Manual"
+.SH NAME
+nask\-doc\-repair\-links \- Repair inbound links that named a vanished path after a user\-made move: `<moved\-from>` is the old vault\-root\-relative `.md` path and `<moved\-to>` the file\*(Aqs current path. Prints the plan before applying and supports `\-\-dry\-run` (plan only, no files written)
+.SH SYNOPSIS
+\fBnask doc repair\-links\fR [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-moved\-from\fR> <\fB\-\-moved\-to\fR>
+.SH DESCRIPTION
+Repair inbound links that named a vanished path after a user\-made move: `<moved\-from>` is the old vault\-root\-relative `.md` path and `<moved\-to>` the file\*(Aqs current path. Prints the plan before applying and supports `\-\-dry\-run` (plan only, no files written)
+.SH OPTIONS
+.TP
+\fB\-\-moved\-from\fR \fI<OLD>\fR
+The vanished old path, vault\-root\-relative and ending in `.md`
+.TP
+\fB\-\-moved\-to\fR \fI<NEW>\fR
+The path the file now occupies, vault\-root\-relative and ending in `.md`
+.TP
+\fB\-\-dry\-run\fR
+Print the plan without writing any file
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH VERSION
+v0.0.0

@@ -305,7 +305,9 @@ pub struct DocImportResult {
 /// Result of `doc_rename`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocRenameResult {
-    /// The renamed doc's id (frontmatter `id`).
+    /// The renamed doc's id (frontmatter `id`); empty for a registered
+    /// file, whose identity is its register key and which carries no
+    /// frontmatter id.
     pub id: String,
     /// The doc's path before the rename.
     pub from: String,

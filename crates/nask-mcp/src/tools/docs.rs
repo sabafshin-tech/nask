@@ -599,10 +599,11 @@ impl NaskServer {
         Ok(Json(DocImportResult { files }))
     }
 
-    /// Rename a doc to a new stem under its type's directory and update the
-    /// inbound `wikilink/markdown_link` references the move can relocate.
+    /// Rename a doc to a new destination (`new_stem` or `path`, exactly one)
+    /// and update the inbound `wikilink/markdown_link` references the move
+    /// can relocate.
     #[tool(
-        description = "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        description = "Rename a doc's file stem (`new_stem`) or move it to an explicit vault-root-relative `.md` destination (`path`) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -627,14 +628,17 @@ impl NaskServer {
         let doc_id = doc.field_str("id").unwrap_or_default();
         let old_path = doc.path;
         let pre_text = doc.doc.to_markdown();
+        let annotations = crate::tool_annotations_from_router(&self.tool_router);
         // The rewritten set comes from the transaction itself: a second
         // graph snapshot would be a different view of the vault from the
         // one that did the writes.
-        let outcome = match doc::doc_rename_checked_reporting(
+        let outcome = match doc::doc_rename_checked_reporting_with_destination_annotated(
             &self.vault,
             &args.id,
-            &args.new_stem,
+            args.new_stem.as_deref(),
+            args.path.as_deref(),
             args.expect_version.as_deref().unwrap_or(""),
+            &annotations,
         ) {
             Ok(outcome) => outcome,
             // A move that wrote before it failed is a partial effect: the

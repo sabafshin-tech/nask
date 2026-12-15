@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Rename a doc's file stem and update the inbound references the move can relocate; an id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+  "description": "Rename a doc's file stem (`new_stem`) or move it to an explicit vault-root-relative `.md` destination (`path`) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
@@ -28,13 +28,24 @@
         "type": "string"
       },
       "new_stem": {
-        "description": "The new file stem (sans `.md`). The document keeps its place: it\nlands in its type's directory, preserving the sub-path it already\noccupies beneath that directory, and a document outside its type's\ndirectory moves into it. An ADR's name is `ADR-NNNN-<stem>`: the\nstem supplies the slug and the number is the document's own, or the\nnext free one when it claims none. Must be a safe slug (lowercase\nalnum + hyphens, no leading dot, no path separators, no ADR number\nprefix).",
-        "type": "string"
+        "default": null,
+        "description": "The new file stem (sans `.md`), mutually exclusive with `path`.\nA docs-tree document keeps its place: it lands in its type's\ndirectory, preserving the sub-path it already occupies beneath that\ndirectory, and a document outside its type's directory moves into\nit. An ADR's name is `ADR-NNNN-<stem>`: the stem supplies the slug\nand the number is the document's own, or the next free one when it\nclaims none. A registered file keeps its current parent directory\nand its register key is rewritten to the new stem. Must be a safe\nslug (lowercase alnum + hyphens, no leading dot, no path separators,\nno ADR number prefix).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "path": {
+        "default": null,
+        "description": "Vault-root-relative `.md` path naming the destination file exactly,\nmutually exclusive with `new_stem`. A docs-tree destination is used\nverbatim (no type directory is imposed); a registered destination\nbecomes the new register key. A rename may not cross the\ncontent-root boundary between the register and the docs tree.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
-      "id",
-      "new_stem"
+      "id"
     ],
     "type": "object"
   },

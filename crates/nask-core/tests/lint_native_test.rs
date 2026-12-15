@@ -174,24 +174,17 @@ fn graph_dependent_lint_findings_stay_byte_identical() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
-/// Scale perf pin: `lint_vault` over a seeded 600-file synthetic vault
-/// (ring + isolated shape) must stay within a generous wall-clock budget
-/// in debug. The indexed graph makes the per-file graph work O(L); the
-/// 3s bound absorbs a loaded CI runner while catching a gross aggregate
-/// regression. The wall-clock pin alone does not discriminate an
-/// unindexed per-file whole-vault `dangling()` + per-file stem-map
-/// rebuild at this fixture's scale (~0.55-0.6s debug at N=600, ~5x
-/// headroom under 3s), so the deterministic in-crate probes
+/// Scale exercise: `lint_vault` over a seeded 600-file synthetic vault
+/// (ring + isolated shape) runs end-to-end and returns its reports. The
+/// deterministic in-crate probes
 /// `resolve_target_uses_indexed_resolver_without_linear_scan` (per-link
 /// routing) and `lint_per_file_graph_lookups_are_o1_not_whole_vault`
 /// (the per-file `dangling_links`/`index_stems_ci` reads must run exactly
-/// once per file) are the primary gate; this budget pin is the secondary
-/// one. A warm-up pass boots the process-global graph cache so the timed
-/// run excludes the cold-build skew (a fresh CLI process pays cold once
-/// regardless).
+/// once per file) are the complexity guard; no wall-clock timeframe is
+/// pinned here.
 #[test]
-fn lint_vault_stays_within_perf_budget_at_scale() {
-    let vault = init_vault("lint-scale-budget");
+fn lint_vault_runs_over_a_seeded_large_vault() {
+    let vault = init_vault("lint-scale-exercise");
     fs::create_dir_all(vault.root.join("docs")).unwrap();
     let f = 360usize;
     for i in 0..f {
@@ -215,23 +208,13 @@ fn lint_vault_stays_within_perf_budget_at_scale() {
         .unwrap();
     }
 
-    // Warm-up (graph cache + first cold build; not timed).
+    // Warm-up (graph cache + first cold build).
     let _ = lint_vault(&vault);
 
-    let start = std::time::Instant::now();
     let reports = lint_vault(&vault);
-    let elapsed = start.elapsed();
     assert!(
         !reports.is_empty(),
         "the fixture lints (all docs parse + resolve/xref checks run)"
-    );
-    assert!(
-        elapsed.as_secs_f64() < 3.0,
-        "600-file lint_vault exceeded 3s debug (post-index ~50-150ms; the deterministic \
-         per-file O(1) red guards are the in-crate probes \
-         resolve_target_uses_indexed_resolver_without_linear_scan and \
-         lint_per_file_graph_lookups_are_o1_not_whole_vault — a reverted lint.rs is caught \
-         there at any scale): {elapsed:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

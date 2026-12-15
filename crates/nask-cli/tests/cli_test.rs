@@ -20741,6 +20741,401 @@ fn doc_rename_succeeds_and_rewrites_inbound_wikilinks() {
 }
 
 #[test]
+fn doc_rename_path_lands_a_docs_tree_doc_verbatim() {
+    let dir = temp_dir("doc-rename-cli-path");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Anchor", "# Anchor\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Source", "# Source\n\nlinks to [[anchor]]\n");
+    let anchor_version = cli_doc_version(&dir, "anchor.md");
+
+    let (ok, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "anchor.md",
+            "--path",
+            "docs/custom/placed.md",
+            "--expect-version",
+            &anchor_version,
+        ],
+    );
+    assert!(ok, "rename --path: {stderr}");
+    assert!(
+        stdout.contains("placed.md"),
+        "the report names the destination: {stdout}"
+    );
+    assert!(
+        dir.join("docs/custom/placed.md").is_file(),
+        "the explicit path lands verbatim"
+    );
+    assert!(!docs_file(&dir, "anchor").is_file(), "the old path is gone");
+    assert!(
+        !dir.join("docs/knowledge/placed.md").exists(),
+        "no silent re-home into the type directory"
+    );
+    let source = fs::read_to_string(dir.join("docs/knowledge/source.md")).unwrap();
+    assert!(
+        source.contains("[[placed]]"),
+        "the inbound stem link is rewritten: {source}"
+    );
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "docs/custom/placed.md",
+            "--new-stem",
+            "other",
+            "--path",
+            "docs/custom/other.md",
+            "--expect-version",
+            &cli_doc_version(&dir, "docs/custom/placed.md"),
+        ],
+    );
+    assert!(!ok, "both destination flags are refused");
+    assert!(
+        stderr.contains("not both") || stderr.contains("cannot be used with"),
+        "the refusal states mutual exclusion: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_rename_rewrites_a_registered_files_entry_and_refuses_a_boundary_crossing() {
+    let dir = temp_dir("doc-rename-cli-registered");
+    init_ok(&dir);
+    let body = "# Readme\n\nBody prose.\n";
+    fs::write(dir.join("README.md"), body).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n[Readme](../../README.md)\n",
+    );
+
+    let (ok, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "README.md",
+            "--new-stem",
+            "contributing",
+            "--expect-version",
+            &cli_doc_version(&dir, "./README.md"),
+        ],
+    );
+    assert!(ok, "registered rename: {stderr}");
+    assert!(stdout.contains("contributing.md"), "{stdout}");
+    assert!(
+        stdout.contains("reparse: ok"),
+        "the refreshed snapshot re-parses the registered move: {stdout}"
+    );
+    assert!(
+        stdout.contains("files: 1 resolved, 0 unresolved"),
+        "the backlink verification uses the refreshed register: {stdout}"
+    );
+    assert!(dir.join("contributing.md").is_file());
+    assert!(!dir.join("README.md").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("contributing.md")).unwrap(),
+        body
+    );
+    let linker = fs::read_to_string(docs_file(&dir, "linker")).unwrap();
+    assert!(
+        linker.contains("[Readme](../../contributing.md)"),
+        "the inbound link is repaired: {linker}"
+    );
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("contributing.md: raw"),
+        "the new key is declared: {config}"
+    );
+    assert!(
+        !config.contains("README.md"),
+        "the old key is removed: {config}"
+    );
+
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "contributing.md",
+            "--path",
+            "docs/knowledge/contributing.md",
+            "--expect-version",
+            &cli_doc_version(&dir, "./contributing.md"),
+        ],
+    );
+    assert!(!ok, "a register-to-docs-tree move is refused");
+    assert!(
+        stderr.contains("register") && stderr.contains("frontmatter"),
+        "both routes are named: {stderr}"
+    );
+    for remedy in ["doc unmanage", "git mv", "doc import"] {
+        assert!(stderr.contains(remedy), "remedy `{remedy}` named: {stderr}");
+    }
+    assert!(dir.join("contributing.md").is_file());
+    assert!(!dir.join("docs/knowledge/contributing.md").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_repair_links_plans_dry_run_and_applies_a_manual_move() {
+    let dir = temp_dir("doc-repair-links-cli");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Old", "# Old\n\nbody\n");
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Linker",
+        "# Linker\n\n- [Old](../knowledge/old.md)\n- [[old]]\n",
+    );
+    let old = docs_file(&dir, "old");
+    let new = dir.join("docs/other/new.md");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let linker = dir.join("docs/knowledge/linker.md");
+    let linker_before = fs::read_to_string(&linker).unwrap();
+
+    let (ok, dry_stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "repair-links",
+            "--moved-from",
+            "docs/knowledge/old.md",
+            "--moved-to",
+            "docs/other/new.md",
+            "--dry-run",
+        ],
+    );
+    assert!(ok, "dry run: {stderr}");
+    assert!(dry_stdout.contains("repair-links"), "{dry_stdout}");
+    assert!(dry_stdout.contains("linker.md"), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains("../other/new.md"),
+        "the plan names the emitted destination: {dry_stdout}"
+    );
+    assert!(dry_stdout.contains("dry run"), "{dry_stdout}");
+    assert_eq!(
+        fs::read_to_string(&linker).unwrap(),
+        linker_before,
+        "the dry run writes nothing"
+    );
+
+    let (ok, apply_stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "repair-links",
+            "--moved-from",
+            "docs/knowledge/old.md",
+            "--moved-to",
+            "docs/other/new.md",
+        ],
+    );
+    assert!(ok, "apply: {stderr}");
+    assert!(apply_stdout.contains("linker.md"), "{apply_stdout}");
+    assert!(
+        apply_stdout.contains("applied:"),
+        "the apply path reports the plan and result: {apply_stdout}"
+    );
+    let linker_after = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_after.contains("[Old](../other/new.md)") && linker_after.contains("[[new]]"),
+        "links are repaired: {linker_after}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_repair_links_refuses_invalid_inputs_before_any_write() {
+    let dir = temp_dir("doc-repair-links-cli-refusals");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Live", "# Live\n\nbody\n");
+    create_doc_with_body(&dir, "doc", "Other", "# Other\n\nbody\n");
+    let live = docs_file(&dir, "live");
+    let other = docs_file(&dir, "other");
+    let live_before = fs::read_to_string(&live).unwrap();
+    let other_before = fs::read_to_string(&other).unwrap();
+
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/live.md",
+                "--moved-to",
+                "docs/knowledge/other.md",
+            ],
+            "live",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/knowledge/missing.md",
+            ],
+            "does not exist",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "./docs/knowledge/old.md",
+            ],
+            "same path",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "../escape.md",
+                "--moved-to",
+                "docs/knowledge/other.md",
+            ],
+            "`..`",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "/absolute.md",
+            ],
+            "absolute",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/back\\slash.md",
+            ],
+            "backslash",
+        ),
+        (
+            &[
+                "doc",
+                "repair-links",
+                "--moved-from",
+                "docs/knowledge/old.md",
+                "--moved-to",
+                "docs/dir/",
+            ],
+            "names a directory",
+        ),
+    ];
+    for (args, needle) in cases {
+        let (ok, stdout, stderr) = run_in(&dir, args);
+        assert!(!ok, "{args:?} must fail: {stdout}\n{stderr}");
+        let message = format!("{stdout}\n{stderr}");
+        assert!(
+            message.contains(needle),
+            "{args:?} names `{needle}`: {message}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&live).unwrap(), live_before);
+    assert_eq!(fs::read_to_string(&other).unwrap(), other_before);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn doc_rename_registered_partial_move_reports_the_register_condition() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("doc-rename-cli-registered-partial");
+    init_ok(&dir);
+    let body = "# Readme\n\nBody prose.\n";
+    fs::write(dir.join("README.md"), body).unwrap();
+    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--raw"]);
+    assert!(ok, "import: {stderr}");
+    let version = cli_doc_version(&dir, "./README.md");
+    fs::create_dir_all(dir.join(".nask/locks")).unwrap();
+    let nask_dir = dir.join(".nask");
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "rename",
+            "README.md",
+            "--new-stem",
+            "contributing",
+            "--expect-version",
+            &version,
+        ])
+        .output()
+        .unwrap();
+
+    let mut permissions = fs::metadata(&nask_dir).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&nask_dir, permissions).unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("move: partial"),
+        "the partial state is named: {stdout}"
+    );
+    assert!(
+        stdout.contains("completed: moved"),
+        "the moved phase is carried: {stdout}"
+    );
+    assert!(
+        !stdout.contains("register_set"),
+        "a failed set records no register phase: {stdout}"
+    );
+    assert!(
+        stderr.contains("old key is stale"),
+        "the register condition is stated: {stderr}"
+    );
+    assert!(
+        stderr.contains("nask vault doctor"),
+        "the notice points at doctor: {stderr}"
+    );
+    assert!(dir.join("contributing.md").is_file(), "the file moved");
+    assert!(!dir.join("README.md").exists());
+    let config = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        config.contains("README.md: raw"),
+        "the old key stays declared: {config}"
+    );
+    assert!(
+        !config.contains("contributing.md"),
+        "the new key was never declared: {config}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn doc_rename_prints_verification_report() {
     // The CLI rename outcome is a verification report — it
     // names every touched file and reports reparse/lint/link/version so

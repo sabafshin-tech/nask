@@ -130,25 +130,44 @@ replies are `c1-r1`, `c1-r2`, .... The CLI keeps `nask doc comment` /
 same core seam; `update` is wire-only. The comments tool is the family's
 only door: `edit` carries no comment-write element ops.
 
-## Rename a file stem
+## Rename or move a document
 
-`doc_rename` moves a doc to a new file stem and updates every inbound
-wikilink and markdown link it can relocate. The document keeps its place:
-it lands in its type's directory, preserving the sub-path it already
-occupies beneath that directory, and a document outside its type's
-directory moves into it. A research-note that moves into its type's
-directory lands under the `category` its frontmatter names; with no
-`category` it lands at the directory root and the result carries a
-warning suggesting the field. An ADR's name is `ADR-NNNN-<stem>` — the stem
-supplies the slug and the number is the document's own, or the next free
-one when it claims none. The caller's version is validated before any
-change, and each inbound file is version-checked independently: a stale
-inbound-link file blocks the rename with no inbound file written, and the
-doc stays at its original path. The new stem must be a safe slug
-(lowercase alphanumerics and hyphens, no leading dot, no path separators,
-no ADR number prefix); a destination equal to the document's current path
-is a no-op (`changed: false`). Resolution is by exact path, so an
-unrelated sibling with the same stem is untouched.
+`doc_rename` moves a doc to a new destination and updates every inbound
+wikilink and markdown link it can relocate. Pass exactly one of
+`new_stem` / `--new-stem` or `path` / `--path`. With `new_stem` the
+document keeps its place: a docs-tree document lands in its type's
+directory, preserving the sub-path it already occupies beneath that
+directory, and a document outside its type's directory moves into it. A
+research-note that moves into its type's directory lands under the
+`category` its frontmatter names; with no `category` it lands at the
+directory root and the result carries a warning suggesting the field. An
+ADR's name is `ADR-NNNN-<stem>` — the stem supplies the slug and the
+number is the document's own, or the next free one when it claims none.
+A registered file with `new_stem` stays in its current parent and its
+register key is rewritten.
+
+With `path` the destination is the named vault-root-relative `.md` file,
+verbatim and never silently re-homed. A destination may not cross the
+content-root boundary: a registered file cannot be moved into the docs
+tree and a docs-tree document cannot be moved onto a register key. The
+refusal names both routes and the three remedies: `doc unmanage`, `git mv`,
+or `doc import`. A registered destination must satisfy the register entry
+rules: the leaf is absent, its ancestors are real directories, it is not a
+symlink, gitignored, in storage or the issues tree, has no case-variant
+leaf, its key is not declared, and the move is not case-only. For a
+registered file explicit `path` is the only way to move it to another
+directory; the same transaction replaces the register key. An explicit
+ADR path must carry the document's own `ADR-NNNN-` marker; a new marker
+becomes the claim and another document's marker is refused by name.
+
+The caller's version is validated before any change, and each inbound
+file is version-checked independently: a stale inbound-link file blocks
+the rename with no inbound file written, and the doc stays at its original
+path. The new stem must be a safe slug (lowercase alphanumerics and
+hyphens, no leading dot, no path separators, no ADR number prefix); a
+destination equal to the document's current path is a no-op
+(`changed: false`). Resolution is by exact path, so an unrelated sibling
+with the same stem is untouched.
 
 Every reference keeps the identity it already uses: a wikilink naming the
 document by its id is left byte-identical, one naming it by path is
@@ -168,14 +187,33 @@ resolve to a file after it stops the move before its first write.
 The multi-file operation is not atomic. It rewrites the inbound files and
 then moves the document, so an I/O failure or a crash between the two
 leaves the document at its previous path with its references already
-pointing at the new one; re-running the same rename completes it. A move
-that fails after its first write reports that state as a partial move —
-both paths, the phases that completed, and the version token to retry
-with — and never as a rejection that claims nothing was written. A
-reference inside a managed `## History` or `## Comments` span is never
-rewritten. If the move would have changed it — a rename, or a
-path-spelled reference in a category move — it is left as written and the
-report names the file. A reference the move leaves valid is not reported.
+pointing at the new one; re-running the same rename completes it. For a
+registered file the register rewrite follows the move and takes the config
+lock last: the new key is set first and the old key removed second, so a
+crash leaves a stale entry that `nask vault doctor` reports rather than a
+file with no entry. A move that fails after its first write reports that
+state as a partial move — both paths, the phases that completed
+(including `register_set` and `register_removed` at their commit points),
+and the version token to retry with — and never as a rejection that claims
+nothing was written. A reference inside a managed `## History` or
+`## Comments` span is never rewritten. If the move would have changed it —
+a rename, or a path-spelled reference in a category move — it is left as
+written and the report names the file. A reference the move leaves valid
+is not reported.
+
+## Repair links after a manual move
+
+If a file was moved outside nask (with `git mv` or a shell move), its old
+path is gone while inbound links still name it. `nask doc repair-links
+--moved-from <OLD> --moved-to <NEW>` plans and applies those repairs: it
+matches dead Markdown and wikilink references naming the vanished old path
+against the shared link grammar without requiring the old file to exist.
+It prints the plan before applying, writes nothing with `--dry-run`,
+preserves id-form wikilinks, never re-anchors forward links, skips
+archived records and leaves protected `## History`/`## Comments` spans as
+written. The verb is CLI-only (there is no MCP tool) and runs without an
+expect-version token; each rewritten source is CAS-checked against its own
+current bytes before the write.
 
 ## Delete and restore
 

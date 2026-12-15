@@ -942,12 +942,82 @@ impl Graph {
             }
         }
         nodes.sort_by(|left, right| left.path.cmp(&right.path));
+        let mut registered = self.registered.clone();
+        if let Some(position) = registered.iter().position(|key| key == from_rel) {
+            registered[position] = to_rel.to_string();
+            registered.sort();
+            registered.dedup();
+        }
         assemble(
             nodes,
             self.archived.clone(),
             self.docs_root.clone(),
             self.issue_root.clone(),
-            self.registered.clone(),
+            registered,
+        )
+    }
+
+    /// A synthetic pre-move view for repairing links after a user move: a
+    /// ghost node sits at `old_rel` carrying the moved file's id when its
+    /// frontmatter parses, and `old_rel` joins the content roots so dead
+    /// links naming it classify under the shared grammar.
+    ///
+    /// The ghost carries no outgoing edges: the moved file is read from its
+    /// current location by the repair planner, never from the ghost's old
+    /// coordinates. A live node that currently sits at `new_rel` is removed
+    /// (the pre-move view did not have it there) and its path is replaced by
+    /// the ghost.
+    #[must_use]
+    pub(crate) fn pre_move_view(
+        &self,
+        old_rel: &str,
+        new_rel: &str,
+        ghost_id: Option<String>,
+    ) -> Self {
+        let mut nodes = self.nodes.clone();
+        nodes.retain(|node| node.path != old_rel);
+        let moved = nodes
+            .iter()
+            .position(|node| node.path == new_rel)
+            .map(|position| nodes.remove(position));
+        let mut ghost = moved.unwrap_or(GraphNode {
+            path: old_rel.to_string(),
+            id: None,
+            title: None,
+            doc_type: None,
+            links: Vec::new(),
+            markdown_links: Vec::new(),
+            masked_links: Vec::new(),
+            masked_markdown_links: Vec::new(),
+            related_issues: Vec::new(),
+            supersedes: Vec::new(),
+            blocked_by: Vec::new(),
+            blocks: Vec::new(),
+            status: None,
+        });
+        ghost.path = old_rel.to_string();
+        if ghost_id.is_some() {
+            ghost.id = ghost_id;
+        }
+        ghost.links.clear();
+        ghost.markdown_links.clear();
+        ghost.masked_links.clear();
+        ghost.masked_markdown_links.clear();
+        nodes.push(ghost);
+        nodes.sort_by(|left, right| left.path.cmp(&right.path));
+        let mut registered = self.registered.clone();
+        registered.retain(|key| key != new_rel);
+        if !registered.iter().any(|key| key == old_rel) {
+            registered.push(old_rel.to_string());
+            registered.sort();
+            registered.dedup();
+        }
+        assemble(
+            nodes,
+            self.archived.clone(),
+            self.docs_root.clone(),
+            self.issue_root.clone(),
+            registered,
         )
     }
 }
@@ -1950,8 +2020,10 @@ pub struct RenameCoverage<'a> {
     /// The register view the move's transaction answered from, when the
     /// caller carried it out. The protected account confirms its candidates
     /// against this snapshot instead of reading `nask.yaml` again, so one
-    /// command reads the register exactly once. `None` — a caller reporting
-    /// on a move it did not run — makes the account load its own.
+    /// command reads the register exactly once (a registered-file rename
+    /// refreshes the snapshot once after its register rewrite and reports
+    /// the post-rewrite view). `None` — a caller reporting on a move it did
+    /// not run — makes the account load its own.
     pub register: Option<&'a crate::target::RegisterSnapshot>,
     /// The forward destinations the move could not re-confirm after the
     /// commit: `<vault-relative target>: <reason>` entries, from the

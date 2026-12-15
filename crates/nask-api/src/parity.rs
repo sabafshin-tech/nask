@@ -122,6 +122,10 @@ pub const CLI_ONLY: &[&[&str]] = &[
     // vault's own configuration: it takes no document position in the
     // graph, so it has no wire face while the per-action surface lasts.
     &["doc", "unmanage"],
+    // Repairing inbound links after a user-made move is an explicit,
+    // token-free bulk rewrite with per-file CAS — the same class as the
+    // other CLI-only host-side repair and formatting leaves.
+    &["doc", "repair-links"],
     // External-editor editing is an interactive terminal operation.
     &["doc", "edit"],
     /* The diagnose parent `vault doctor` is NOT a parity leaf: it is a
