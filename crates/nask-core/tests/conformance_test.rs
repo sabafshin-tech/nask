@@ -1018,3 +1018,67 @@ fn strip_template_prose_resolves_templated_sections() {
     let unresolved = "---\nid: X\n---\n# T\n\n## What T is\n\n<what>\n\n## Summary\n\n<summary>\n";
     assert!(strip_template_prose(&schema, "readme", unresolved, template).is_none());
 }
+
+#[test]
+fn templated_section_keeps_literal_markdown_from_inline_code_and_escapes() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let config = ConformanceConfig::default();
+    let doc_sections = DocSectionsConfig::default();
+
+    // Inline-code title: the parsed heading title is already plain text
+    // (`What Using __init__ method is`); comparing it must not re-parse
+    // `__init__` as emphasis.
+    let title = "Using `__init__` method";
+    let body = "---\ntitle: \"Using `__init__` method\"\n---\n\n# Using `__init__` method\n\n## What Using `__init__` method is\n\ncontent\n\n## Summary\n\ncontent\n";
+    let findings = check(
+        &schema,
+        &config,
+        &doc_sections,
+        "readme",
+        &title_fm(title),
+        body,
+    );
+    assert!(
+        sections_of(&findings).is_empty(),
+        "inline-code title must match its heading: {findings:?}"
+    );
+
+    // Escaped literal Markdown in the title matches the heading whose
+    // plain title keeps the literal asterisks.
+    let title = "\\*Acme\\*";
+    let body = "# \\*Acme\\*\n\n## What \\*Acme\\* is\n\ncontent\n\n## Summary\n\ncontent\n";
+    let findings = check(
+        &schema,
+        &config,
+        &doc_sections,
+        "readme",
+        &title_fm(title),
+        body,
+    );
+    assert!(
+        sections_of(&findings).is_empty(),
+        "escaped-markup title must match its heading: {findings:?}"
+    );
+}
+
+#[test]
+fn templated_backfill_with_inline_code_title_is_idempotent() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let template = "# {{ title }}\n\n## What {{ title }} is\n\n<what>\n\n## Summary\n\n<summary>\n";
+    let doc = "---\ntitle: \"Using `__init__` method\"\n---\n# Using `__init__` method\n\n## Summary\n\nfilled\n";
+    assert!(backfill_candidate(&schema, "readme", doc));
+    let first = backfill_missing_sections(&schema, "readme", doc, template)
+        .expect("first pass inserts the templated heading");
+    assert!(
+        first.contains("## What Using `__init__` method is"),
+        "{first}"
+    );
+    assert!(
+        !backfill_candidate(&schema, "readme", &first),
+        "first pass satisfies the declaration"
+    );
+    assert!(
+        backfill_missing_sections(&schema, "readme", &first, template).is_none(),
+        "second pass inserts nothing"
+    );
+}

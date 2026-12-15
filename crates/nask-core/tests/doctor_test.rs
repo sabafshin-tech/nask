@@ -4808,3 +4808,45 @@ fn doctor_backfills_resolvable_templated_section_with_concrete_heading() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+#[test]
+fn doctor_backfill_with_inline_code_title_is_idempotent() {
+    let vault = init_vault("templated-inline-code");
+    write_templated_probe_config(&vault);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let doc_path = vault.docs_dir().join("probe.md");
+    let body = "---\nid: NASK-prb003\ntype: probe\ntitle: \"Using `__init__` method\"\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Using `__init__` method\n\nBody.\n";
+    fs::write(&doc_path, body).unwrap();
+
+    let areas = [DoctorArea::Sections];
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    let once = fs::read_to_string(&doc_path).unwrap();
+    assert!(
+        once.contains("## What Using `__init__` method is"),
+        "{once}"
+    );
+    assert!(
+        matches!(
+            check_event(&fixed, "conformance").kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the inline-code heading satisfies the declaration: {:?}",
+        check_event(&fixed, "conformance")
+    );
+
+    // A second fix run changes nothing.
+    let second = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&doc_path).unwrap(),
+        once,
+        "second fix writes nothing"
+    );
+    assert!(
+        !all_repair_rows(&second)
+            .iter()
+            .any(|row| row.starts_with("conformance: backfilled")),
+        "no duplicate heading inserted: {:?}",
+        all_repair_rows(&second)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

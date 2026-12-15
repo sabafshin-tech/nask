@@ -74,7 +74,7 @@ use regex::RegexBuilder;
 use serde_yaml::{Mapping, Value};
 
 use crate::lint::Severity;
-use crate::parse::{Heading, flat_headings, normalize_heading_text};
+use crate::parse::{Heading, collapse_whitespace, flat_headings, normalize_heading_text};
 use crate::schema::{
     DocSchema, SectionKind, SectionResolutionError, SectionSpec, TitleContext, resolve_section_name,
 };
@@ -395,9 +395,12 @@ fn unresolved_declarations(
 
 /// Whether a heading matches an already-resolved section declaration: the
 /// declared level must match, and either the spec's `pattern` matches the
-/// heading title (case-insensitive) or the normalised titles are equal
-/// case-insensitively. Normalisation trims, collapses internal whitespace
-/// and newlines, and strips inline Markdown on both sides.
+/// heading title (case-insensitive) or the titles are equal
+/// case-insensitively. The rendered declaration is Markdown source, so it
+/// is trimmed, whitespace-collapsed, and inline-Markdown-stripped; the
+/// parsed heading title is already plain text, so only its whitespace is
+/// collapsed (re-parsing it would corrupt literal Markdown from inline
+/// code spans or escapes).
 fn section_matches_resolved(section: &SectionSpec, resolved: &str, heading: &Heading) -> bool {
     if usize::from(heading.level) != usize::from(section.level) {
         return false;
@@ -408,8 +411,7 @@ fn section_matches_resolved(section: &SectionSpec, resolved: &str, heading: &Hea
             .build()
             .is_ok_and(|re| re.is_match(&heading.title))
     } else {
-        normalize_heading_text(&heading.title)
-            .eq_ignore_ascii_case(&normalize_heading_text(resolved))
+        collapse_whitespace(&heading.title).eq_ignore_ascii_case(&normalize_heading_text(resolved))
     }
 }
 

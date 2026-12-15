@@ -1215,10 +1215,12 @@ pub fn inline_plain_text(text: &str) -> String {
     out
 }
 
-/// Normalise heading text for comparison: trim, collapse internal
-/// whitespace and newlines to a single space, and strip inline Markdown
-/// through [`inline_plain_text`]. Applied to both the rendered declaration
-/// and the parsed heading before case-insensitive equality.
+/// Normalise rendered heading source for comparison: trim, collapse
+/// internal whitespace and newlines to a single space, and strip inline
+/// Markdown through [`inline_plain_text`]. This expects Markdown source (a
+/// declaration or a heading line); a [`Heading`] title is already plain
+/// text, so collapse its whitespace with [`collapse_whitespace`] instead of
+/// re-parsing it as Markdown.
 #[must_use]
 pub fn normalize_heading_text(text: &str) -> String {
     inline_plain_text(&collapse_whitespace(text))
