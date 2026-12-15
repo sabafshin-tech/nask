@@ -68,12 +68,16 @@
 //!   whose content is template-verbatim get their placeholder prose
 //!   removed, headings kept, user content untouched.
 
+use std::collections::BTreeSet;
+
 use regex::RegexBuilder;
 use serde_yaml::{Mapping, Value};
 
 use crate::lint::Severity;
-use crate::parse::{Heading, flat_headings};
-use crate::schema::{DocSchema, SectionKind, SectionSpec};
+use crate::parse::{Heading, collapse_whitespace, flat_headings, normalize_heading_text};
+use crate::schema::{
+    DocSchema, SectionKind, SectionResolutionError, SectionSpec, TitleContext, resolve_section_name,
+};
 
 /// Per-rule conformance severity, from the nask.yaml `conformance:`
 /// block.
@@ -335,15 +339,69 @@ pub struct ConformanceFinding {
     pub message: String,
 }
 
-/// Whether a heading matches a section spec: the declared level must
-/// match, and either the spec's `pattern` matches the heading title
-/// (case-insensitive) or the titles are equal case-insensitively.
-///
-/// A pattern is authoritative when present, for every section kind — it
-/// lets one spec match templated headings (`## [Unreleased]`, `Option
-/// N:` blocks) without depending on how inline markup in the heading
-/// parses elsewhere in the document.
-fn section_matches(section: &SectionSpec, heading: &Heading) -> bool {
+/// One templated declaration that could not resolve against a document's
+/// title context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedSection {
+    /// The declared section name (the template source).
+    pub declaration: String,
+    /// The declared heading level.
+    pub level: u8,
+    /// Why the declaration could not resolve.
+    pub reason: SectionResolutionError,
+}
+
+impl UnresolvedSection {
+    /// The finding/report sentence naming the declaration and the reason.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "section \"{}\" cannot be resolved: {}",
+            self.declaration, self.reason
+        )
+    }
+}
+
+/// Resolve every declared section of a manifest against a title context,
+/// preserving declaration order.
+fn resolve_declarations<'a>(
+    spec: &'a crate::schema::DocType,
+    title: TitleContext<'_>,
+) -> Vec<(&'a SectionSpec, Result<String, SectionResolutionError>)> {
+    spec.sections
+        .iter()
+        .map(|section| (section, resolve_section_name(section, title)))
+        .collect()
+}
+
+/// The templated declarations of a manifest that cannot resolve against
+/// the context, in declaration order.
+fn unresolved_declarations(
+    spec: &crate::schema::DocType,
+    title: TitleContext<'_>,
+) -> Vec<UnresolvedSection> {
+    spec.sections
+        .iter()
+        .filter_map(|section| match resolve_section_name(section, title) {
+            Ok(_) => None,
+            Err(reason) => Some(UnresolvedSection {
+                declaration: section.name.clone(),
+                level: section.level,
+                reason,
+            }),
+        })
+        .collect()
+}
+
+/// Whether a heading matches an already-resolved section declaration: the
+/// declared level must match, and either the spec's `pattern` matches the
+/// heading title (case-insensitive) or the titles are equal
+/// case-insensitively. The rendered declaration is Markdown source, so it
+/// is trimmed, whitespace-collapsed, and inline-Markdown-stripped; the
+/// parsed heading title is already plain text, so only its whitespace is
+/// collapsed (re-parsing it would corrupt literal Markdown from inline
+/// code spans or escapes).
+fn section_matches_resolved(section: &SectionSpec, resolved: &str, heading: &Heading) -> bool {
     if usize::from(heading.level) != usize::from(section.level) {
         return false;
     }
@@ -353,7 +411,26 @@ fn section_matches(section: &SectionSpec, heading: &Heading) -> bool {
             .build()
             .is_ok_and(|re| re.is_match(&heading.title))
     } else {
-        heading.title.eq_ignore_ascii_case(&section.name)
+        collapse_whitespace(&heading.title).eq_ignore_ascii_case(&normalize_heading_text(resolved))
+    }
+}
+
+/// Whether a heading matches a section spec under a title context: the
+/// declaration resolves first (a static name renders to itself; a
+/// templated name interpolates `title`), then matches the heading.
+fn section_matches(section: &SectionSpec, heading: &Heading, title: TitleContext<'_>) -> bool {
+    resolve_section_name(section, title)
+        .is_ok_and(|resolved| section_matches_resolved(section, &resolved, heading))
+}
+
+/// The section name as a finding label: static declarations keep their
+/// exact declared name; templated declarations name both the declaration
+/// and the concrete rendered heading.
+fn section_label(section: &SectionSpec, resolved: &str) -> String {
+    if section.is_templated() {
+        format!("`{}` (renders to `{}`)", section.name, resolved)
+    } else {
+        format!("`{}`", section.name)
     }
 }
 
@@ -482,12 +559,37 @@ pub fn check_spec(
             + 1
     };
 
-    // SECTIONS: required/optional/repeatable + strict extras.
-    for section in &spec.sections {
+    // SECTIONS: resolve each declaration against the document's title
+    // context, then check required/optional/repeatable + strict extras.
+    let title = TitleContext::from_frontmatter(frontmatter);
+    let resolved_sections = resolve_declarations(spec, title);
+    let mut unresolved_levels: BTreeSet<usize> = BTreeSet::new();
+    for (section, resolution) in &resolved_sections {
+        let section = *section;
+        let resolved = match resolution {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                unresolved_levels.insert(usize::from(section.level));
+                if let Some(severity) = config.sections.as_lint_severity() {
+                    findings.push(ConformanceFinding {
+                        rule: "SECTIONS",
+                        severity,
+                        line: 0,
+                        message: format!(
+                            "section \"{}\" cannot be resolved: {}",
+                            section.name,
+                            error.reason()
+                        ),
+                    });
+                }
+                continue;
+            }
+        };
         let matches: Vec<&Heading> = headings
             .iter()
-            .filter(|heading| section_matches(section, heading))
+            .filter(|heading| section_matches_resolved(section, resolved, heading))
             .collect();
+        let label = section_label(section, resolved);
         match section.kind {
             SectionKind::Required => {
                 if matches.is_empty() {
@@ -496,7 +598,7 @@ pub fn check_spec(
                             rule: "SECTIONS",
                             severity,
                             line: 0,
-                            message: format!("missing required section: `{}`", section.name),
+                            message: format!("missing required section: {label}"),
                         });
                     }
                 } else if let Some(severity) = config.empty_section.as_lint_severity()
@@ -506,7 +608,7 @@ pub fn check_spec(
                         rule: "SECTIONS",
                         severity,
                         line: line_of(matches[0].start),
-                        message: format!("required section `{}` is empty", section.name),
+                        message: format!("required section {label} is empty"),
                     });
                 }
             }
@@ -522,8 +624,7 @@ pub fn check_spec(
                             severity,
                             line: 0,
                             message: format!(
-                                "repeatable section `{}` needs at least {min} occurrence(s), found {count}",
-                                section.name
+                                "repeatable section {label} needs at least {min} occurrence(s), found {count}"
                             ),
                         });
                     }
@@ -535,8 +636,7 @@ pub fn check_spec(
                         severity,
                         line: 0,
                         message: format!(
-                            "repeatable section `{}` allows at most {max} occurrence(s), found {count}",
-                            section.name
+                            "repeatable section {label} allows at most {max} occurrence(s), found {count}"
                         ),
                     });
                 }
@@ -554,9 +654,10 @@ pub fn check_spec(
     if config.strict
         && let Some(severity) = config.sections.as_lint_severity()
     {
-        let declared_levels: Vec<usize> =
-            spec.sections.iter().map(|s| usize::from(s.level)).collect();
-        let declared: Vec<&SectionSpec> = spec.sections.iter().collect();
+        let declared_levels: Vec<usize> = resolved_sections
+            .iter()
+            .map(|(section, _)| usize::from(section.level))
+            .collect();
         let managed = |heading: &Heading| {
             heading.level == 2
                 && match heading.title.to_ascii_lowercase().as_str() {
@@ -576,15 +677,23 @@ pub fn check_spec(
                 }
         };
         for heading in &headings {
-            if !declared_levels.contains(&usize::from(heading.level)) {
+            let level = usize::from(heading.level);
+            if !declared_levels.contains(&level) {
+                continue;
+            }
+            // An unresolved templated declaration suppresses extras at its
+            // level: the resolution finding is the single finding for the
+            // cause, never a noise wall of extra-section findings.
+            if unresolved_levels.contains(&level) {
                 continue;
             }
             if managed(heading) {
                 continue;
             }
-            let covered = declared.iter().any(|section| {
-                usize::from(heading.level) == usize::from(section.level)
-                    && section_matches(section, heading)
+            let covered = resolved_sections.iter().any(|(section, resolution)| {
+                resolution
+                    .as_ref()
+                    .is_ok_and(|resolved| section_matches_resolved(section, resolved, heading))
             });
             if !covered {
                 findings.push(ConformanceFinding {
@@ -697,9 +806,31 @@ pub(crate) const fn scalar_kind(value: &Value) -> &'static str {
     }
 }
 
+/// The templated declarations of `doc_type` that cannot resolve against
+/// `doc`'s frontmatter title, in declaration order. Empty when the type
+/// has no manifest, the document does not parse, or every declaration
+/// resolves.
+#[must_use]
+pub fn unresolved_sections(
+    schema: &DocSchema,
+    doc_type: &str,
+    doc: &str,
+) -> Vec<UnresolvedSection> {
+    let Some(spec) = schema.doc_types.get(doc_type) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = crate::parse::Document::parse(doc) else {
+        return Vec::new();
+    };
+    let empty = Mapping::new();
+    let title = TitleContext::from_frontmatter(parsed.frontmatter.as_ref().unwrap_or(&empty));
+    unresolved_declarations(spec, title)
+}
+
 /// Whether `doc` is missing at least one required section declared in the
-/// manifest (the `--fix` backfill trigger). `None` when the type has no
-/// manifest or the doc does not parse.
+/// manifest (the `--fix` backfill trigger). `false` when the type has no
+/// manifest, the doc does not parse, or any templated declaration cannot
+/// resolve against the document's frontmatter title.
 #[must_use]
 pub fn backfill_candidate(schema: &DocSchema, doc_type: &str, doc: &str) -> bool {
     let Some(spec) = schema.doc_types.get(doc_type) else {
@@ -715,90 +846,190 @@ pub fn backfill_candidate(schema: &DocSchema, doc_type: &str, doc: &str) -> bool
     let Ok(parsed) = crate::parse::Document::parse(doc) else {
         return false;
     };
+    let empty = Mapping::new();
+    let title = TitleContext::from_frontmatter(parsed.frontmatter.as_ref().unwrap_or(&empty));
+    let mut resolved = Vec::with_capacity(spec.sections.len());
+    for section in &spec.sections {
+        let Ok(name) = resolve_section_name(section, title) else {
+            return false;
+        };
+        resolved.push((section, name));
+    }
     let headings = flat_headings(&parsed.body);
-    spec.sections.iter().any(|s| {
-        s.kind == SectionKind::Required
-            && !headings.iter().any(|heading| section_matches(s, heading))
+    resolved.iter().any(|(section, name)| {
+        section.kind == SectionKind::Required
+            && !headings
+                .iter()
+                .any(|heading| section_matches_resolved(section, name, heading))
     })
 }
 
 /// The manifest's required sections that `text` does not carry, as their
 /// declared names in declaration order. `text` is document text: a
-/// frontmatter block is tolerated and ignored.
+/// frontmatter block is tolerated and ignored for the body match, and
+/// its `title` is the resolution source. An unresolved templated
+/// declaration is listed by its declaration name.
 ///
 /// This is the create preflight's question — "can this body satisfy the
 /// manifest?" — over the SAME heading matcher the SECTIONS rule uses, so
 /// the refusal and the lint finding cannot disagree.
 #[must_use]
 pub fn missing_required_sections(spec: &crate::schema::DocType, text: &str) -> Vec<String> {
-    let body = crate::parse::Document::parse(text)
-        .map_or_else(|_| text.to_string(), |document| document.body);
+    let parsed = crate::parse::Document::parse(text).ok();
+    let empty = Mapping::new();
+    let frontmatter = parsed
+        .as_ref()
+        .and_then(|document| document.frontmatter.as_ref());
+    let title = TitleContext::from_frontmatter(frontmatter.unwrap_or(&empty));
+    let body = parsed
+        .as_ref()
+        .map_or_else(|| text.to_string(), |document| document.body.clone());
     let headings = flat_headings(&body);
     spec.sections
         .iter()
         .filter(|section| section.kind == SectionKind::Required)
         .filter(|section| {
+            if resolve_section_name(section, title).is_err() {
+                return true;
+            }
             !headings
                 .iter()
-                .any(|heading| section_matches(section, heading))
+                .any(|heading| section_matches(section, heading, title))
         })
         .map(|section| section.name.clone())
         .collect()
 }
 
-/// Backfill the missing *required* sections of `doc` from the type's
-/// template skeleton: every required section declared in the manifest
-/// that the doc body lacks is inserted in template order before
-/// `## Related` (or `## History`, or the end). Returns `None` when
-/// nothing is missing.
+/// The result of skeleton-backfilling a document's missing required
+/// sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillOutcome {
+    /// The rewritten document text when at least one heading was inserted.
+    pub text: Option<String>,
+    /// Templated declarations that could not resolve against the
+    /// document's title; when non-empty, backfill writes nothing.
+    pub unresolved: Vec<UnresolvedSection>,
+    /// Required static declarations whose heading the template skeleton
+    /// does not carry (templated declarations render from the declaration
+    /// itself).
+    pub skipped: Vec<String>,
+}
+
+/// Backfill the missing required sections with a report of what refused
+/// or could not be inserted.
 ///
-/// Skeleton-only (the no-template-prose default): the inserted block is
-/// the section HEADING (rendered with the doc's frontmatter values), not
-/// the template's placeholder prose — imported/backfilled docs get
-/// structure without boilerplate. Blank-type creates render the full
-/// template, unchanged.
+/// A templated declaration that cannot resolve refuses the whole backfill
+/// (`text` is `None`, `unresolved` states why); a resolvable templated
+/// required section is inserted as its concrete single-line heading in
+/// declaration order. Static sections retain the template-heading
+/// extraction (skeleton-only: the heading line alone, never the
+/// template's placeholder prose).
 #[must_use]
-pub fn backfill_missing_sections(
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered backfill narrative: resolve declarations, project template headings, splice before the managed tail"
+)]
+pub fn backfill_missing_sections_report(
     schema: &DocSchema,
     doc_type: &str,
     doc: &str,
     template: &str,
-) -> Option<String> {
-    let spec = schema.doc_types.get(doc_type)?;
-    let required: Vec<&SectionSpec> = spec
+) -> BackfillOutcome {
+    let empty_outcome = || BackfillOutcome {
+        text: None,
+        unresolved: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let Some(spec) = schema.doc_types.get(doc_type) else {
+        return empty_outcome();
+    };
+    let has_required = spec
         .sections
         .iter()
-        .filter(|s| s.kind == SectionKind::Required)
-        .collect();
-    if required.is_empty() {
-        return None;
+        .any(|section| section.kind == SectionKind::Required);
+    if !has_required {
+        return empty_outcome();
     }
-    let parsed = crate::parse::Document::parse(doc).ok()?;
+    let Ok(parsed) = crate::parse::Document::parse(doc) else {
+        return empty_outcome();
+    };
     let body = &parsed.body;
     // Heading offsets are body-relative; the full doc has the frontmatter
     // block before the body.
     let body_offset = doc.len() - body.len();
     let headings = flat_headings(body);
-    let missing: Vec<&&SectionSpec> = required
+    let empty = Mapping::new();
+    let title = TitleContext::from_frontmatter(parsed.frontmatter.as_ref().unwrap_or(&empty));
+    let unresolved = unresolved_declarations(spec, title);
+    if !unresolved.is_empty() {
+        return BackfillOutcome {
+            text: None,
+            unresolved,
+            skipped: Vec::new(),
+        };
+    }
+    let mut resolved = Vec::with_capacity(spec.sections.len());
+    for section in &spec.sections {
+        match resolve_section_name(section, title) {
+            Ok(name) => resolved.push((section, name)),
+            Err(reason) => {
+                return BackfillOutcome {
+                    text: None,
+                    unresolved: vec![UnresolvedSection {
+                        declaration: section.name.clone(),
+                        level: section.level,
+                        reason,
+                    }],
+                    skipped: Vec::new(),
+                };
+            }
+        }
+    }
+    let missing: Vec<(&SectionSpec, &String)> = resolved
         .iter()
-        .filter(|s| !headings.iter().any(|h| section_matches(s, h)))
+        .filter(|(section, name)| {
+            section.kind == SectionKind::Required
+                && !headings
+                    .iter()
+                    .any(|heading| section_matches_resolved(section, name, heading))
+        })
+        .map(|(section, name)| (*section, name))
         .collect();
     if missing.is_empty() {
-        return None;
+        return empty_outcome();
     }
 
-    // Extract each missing section's heading from the rendered template.
+    // Extract each missing static section's heading from the rendered
+    // template; templated declarations render their concrete heading from
+    // the declaration itself.
     let ctx = parsed.frontmatter.clone().unwrap_or_default();
-    let rendered = crate::template::render(template, &ctx).ok()?;
+    let Ok(rendered) = crate::template::render(template, &ctx) else {
+        return empty_outcome();
+    };
     let (_, template_body) = match crate::template::split_frontmatter(&rendered) {
         Ok(Some((_, body))) => ("", body),
         Ok(None) => ("", rendered.as_str()),
-        Err(_) => return None,
+        Err(_) => return empty_outcome(),
     };
     let template_headings = flat_headings(template_body);
     let mut sections = Vec::new();
-    for spec in missing {
-        let Some(heading) = template_headings.iter().find(|h| section_matches(spec, h)) else {
+    let mut skipped = Vec::new();
+    for (section, resolved_name) in missing {
+        if section.is_templated() {
+            // Skeleton-only: the concrete single-line heading, rendered from
+            // the same title context as the declaration comparison.
+            sections.push(format!(
+                "{} {}",
+                "#".repeat(usize::from(section.level)),
+                resolved_name
+            ));
+            continue;
+        }
+        let Some(heading) = template_headings
+            .iter()
+            .find(|heading| section_matches_resolved(section, resolved_name, heading))
+        else {
+            skipped.push(section.name.clone());
             continue;
         };
         // Skeleton-only: the heading line alone. The template's section
@@ -814,7 +1045,11 @@ pub fn backfill_missing_sections(
         );
     }
     if sections.is_empty() {
-        return None;
+        return BackfillOutcome {
+            text: None,
+            unresolved: Vec::new(),
+            skipped,
+        };
     }
     let insertion = sections.join("\n\n");
 
@@ -827,21 +1062,48 @@ pub fn backfill_missing_sections(
         .iter()
         .find(|h| h.level >= 2 && h.title.eq_ignore_ascii_case("History"));
     let anchor = related.or(history);
-    let Some(anchor) = anchor else {
+    let text = if let Some(anchor) = anchor {
+        let insert_at = body_offset + anchor.start;
+        let mut out = String::with_capacity(doc.len() + insertion.len() + 8);
+        out.push_str(doc[..insert_at].trim_end());
+        out.push_str("\n\n");
+        out.push_str(&insertion);
+        out.push_str("\n\n");
+        out.push_str(&doc[insert_at..]);
+        out
+    } else {
         let mut out = doc.trim_end().to_string();
         out.push_str("\n\n");
         out.push_str(&insertion);
         out.push('\n');
-        return Some(out);
+        out
     };
-    let insert_at = body_offset + anchor.start;
-    let mut out = String::with_capacity(doc.len() + insertion.len() + 8);
-    out.push_str(doc[..insert_at].trim_end());
-    out.push_str("\n\n");
-    out.push_str(&insertion);
-    out.push_str("\n\n");
-    out.push_str(&doc[insert_at..]);
-    Some(out)
+    BackfillOutcome {
+        text: Some(text),
+        unresolved: Vec::new(),
+        skipped,
+    }
+}
+
+/// Backfill the missing *required* sections of `doc` from the type's
+/// template skeleton: every required section declared in the manifest
+/// that the doc body lacks is inserted in template order before
+/// `## Related` (or `## History`, or the end). Returns `None` when
+/// nothing is missing or a templated declaration cannot resolve.
+///
+/// Skeleton-only (the no-template-prose default): the inserted block is
+/// the section HEADING (rendered with the doc's frontmatter values), not
+/// the template's placeholder prose — imported/backfilled docs get
+/// structure without boilerplate. Blank-type creates render the full
+/// template, unchanged.
+#[must_use]
+pub fn backfill_missing_sections(
+    schema: &DocSchema,
+    doc_type: &str,
+    doc: &str,
+    template: &str,
+) -> Option<String> {
+    backfill_missing_sections_report(schema, doc_type, doc, template).text
 }
 
 /// The result of stripping template-verbatim prose from a document
@@ -872,7 +1134,8 @@ fn heading_content_start(body: &str, heading: &Heading) -> usize {
 /// section whose content begins with the rendered template section
 /// VERBATIM, remove that template span (heading kept, user content
 /// untouched). Returns `None` when the doc carries no template-verbatim
-/// residue.
+/// residue or when any templated declaration cannot resolve against the
+/// document title.
 ///
 /// This is the cleanup half of the no-template-prose policy: the
 /// a mass backfill injected full template sections
@@ -888,6 +1151,10 @@ fn heading_content_start(body: &str, heading: &Heading) -> usize {
 /// context the backfill used), so a changed title/date fails the match
 /// and the content stays.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered strip pass: match document and template sections, compute spans, apply in reverse"
+)]
 pub fn strip_template_prose(
     schema: &DocSchema,
     doc_type: &str,
@@ -900,6 +1167,15 @@ pub fn strip_template_prose(
     let headings = flat_headings(&body);
     if headings.is_empty() {
         return None;
+    }
+    let empty = Mapping::new();
+    let title = TitleContext::from_frontmatter(parsed.frontmatter.as_ref().unwrap_or(&empty));
+    if !unresolved_declarations(spec, title).is_empty() {
+        return None;
+    }
+    let mut resolved = Vec::with_capacity(spec.sections.len());
+    for section in &spec.sections {
+        resolved.push((section, resolve_section_name(section, title).ok()?));
     }
     let ctx = parsed.frontmatter.unwrap_or_default();
     let rendered = crate::template::render(template, &ctx).ok()?;
@@ -926,16 +1202,14 @@ pub fn strip_template_prose(
         {
             continue;
         }
-        let Some(section) = spec
-            .sections
-            .iter()
-            .find(|section| section_matches(section, heading))
-        else {
+        let Some((section, resolved_name)) = resolved.iter().find(|(section, resolved_name)| {
+            section_matches_resolved(section, resolved_name, heading)
+        }) else {
             continue;
         };
         let Some(template_heading) = template_headings
             .iter()
-            .find(|candidate| section_matches(section, candidate))
+            .find(|candidate| section_matches_resolved(section, resolved_name, candidate))
         else {
             continue;
         };

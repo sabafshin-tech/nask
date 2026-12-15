@@ -1614,16 +1614,31 @@ fn sections_check(
                 Ok(true) => backfilled += 1,
                 Ok(false) => {
                     // The missing section exists in the manifest but not
-                    // in the template skeleton (or the backfill produced
-                    // no change): there is nothing to insert. Report it
-                    // instead of silently dropping the finding — the doc
-                    // is still non-conformant.
-                    findings.push((
-                        path.clone(),
-                        "SECTIONS".to_string(),
-                        "could not backfill missing sections (template skeleton lacks them)"
-                            .to_string(),
-                    ));
+                    // in the template skeleton (or a templated declaration
+                    // could not resolve): there is nothing to insert.
+                    // Report it instead of silently dropping the finding —
+                    // the doc is still non-conformant.
+                    let unresolved_reason = fs::read_to_string(path).ok().and_then(|text| {
+                        let parsed = Document::parse(&text).ok()?;
+                        let empty = Mapping::new();
+                        let frontmatter = parsed.frontmatter.as_ref().unwrap_or(&empty);
+                        let doc_type = frontmatter
+                            .get(Value::String("type".to_string()))
+                            .and_then(Value::as_str)?;
+                        backfill_report_for_text(vault, doc_type, &text)
+                            .ok()?
+                            .unresolved
+                            .first()
+                            .map(conformance::UnresolvedSection::message)
+                    });
+                    let message = unresolved_reason.map_or_else(
+                        || {
+                            "could not backfill missing sections (template skeleton lacks them)"
+                                .to_string()
+                        },
+                        |reason| format!("could not backfill missing sections: {reason}"),
+                    );
+                    findings.push((path.clone(), "SECTIONS".to_string(), message));
                     backfill_failures.push(path.clone());
                 }
                 Err(error) => {
@@ -1758,6 +1773,12 @@ fn skeleton_preview(
     let Ok(source) = template::resolve_template(vault, doc_type) else {
         return Ok(None);
     };
+    // An unresolved templated declaration means the repair cannot safely
+    // normalize anything: the conformance check reports the reason, and
+    // the document is left byte-identical.
+    if !conformance::unresolved_sections(&schema, doc_type, &text).is_empty() {
+        return Ok(None);
+    }
     let mut current = text.clone();
     let mut stripped = Vec::new();
     let mut lines_removed = 0usize;
@@ -1823,6 +1844,12 @@ pub fn normalize_doc_skeleton(
     let Ok(source) = template::resolve_template(vault, doc_type) else {
         return Ok(None);
     };
+    // An unresolved templated declaration means the repair cannot safely
+    // normalize anything: the conformance check reports the reason, and
+    // the document is left byte-identical.
+    if !conformance::unresolved_sections(&schema, doc_type, &text).is_empty() {
+        return Ok(None);
+    }
     let mut current = text.clone();
     let mut stripped = Vec::new();
     let mut lines_removed = 0usize;
@@ -1863,11 +1890,25 @@ pub fn normalize_doc_skeleton(
     }))
 }
 
+/// The pure backfill projection for one document text: the shared
+/// report the fix, the dry run, and the `fixable` verdict all read.
+fn backfill_report_for_text(
+    vault: &Vault,
+    doc_type: &str,
+    text: &str,
+) -> Result<conformance::BackfillOutcome, DoctorError> {
+    let schema = doc::load_schema(vault)?;
+    let source = template::resolve_template(vault, doc_type)?;
+    Ok(conformance::backfill_missing_sections_report(
+        &schema, doc_type, text, &source,
+    ))
+}
+
 /// Backfill the missing required sections of the doc at `path` from its
 /// type's template skeleton, written through the canonical write path
 /// (auto fields + auto History entry recomputed). Returns `Ok(true)`
 /// when sections were inserted, `Ok(false)` when there was nothing to
-/// backfill.
+/// backfill (including an unresolved templated declaration).
 ///
 /// # Errors
 ///
@@ -1882,11 +1923,8 @@ pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorE
         .get(Value::String("type".to_string()))
         .and_then(Value::as_str)
         .ok_or(DoctorError::MissingType)?;
-    let schema = doc::load_schema(vault)?;
-    let source = template::resolve_template(vault, doc_type)?;
-    let Some(backfilled) =
-        conformance::backfill_missing_sections(&schema, doc_type, &text, &source)
-    else {
+    let report = backfill_report_for_text(vault, doc_type, &text)?;
+    let Some(backfilled) = report.text else {
         return Ok(false);
     };
     if backfilled == text {
@@ -1902,10 +1940,10 @@ pub fn backfill_doc_sections(vault: &Vault, path: &Path) -> Result<bool, DoctorE
 /// Whether the sections backfill would change `path`'s text: the pure
 /// projection the fix's write runs ([`conformance::backfill_missing_sections`]
 /// over the same template skeleton), so a dry run records the repair only
-/// when it will happen. A required section the skeleton does not carry is
-/// reported by the fix, never inserted; a read, parse, schema or template
-/// failure projects as "no write" — the projection never promises a repair
-/// it cannot establish.
+/// when it will happen. A required section the skeleton does not carry or
+/// an unresolved templated declaration is reported by the fix, never
+/// written; a read, parse, schema or template failure projects as "no
+/// write" — the projection never promises a repair it cannot establish.
 fn backfill_would_write(vault: &Vault, path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
@@ -1921,13 +1959,9 @@ fn backfill_would_write(vault: &Vault, path: &Path) -> bool {
     else {
         return false;
     };
-    let Ok(schema) = doc::load_schema(vault) else {
-        return false;
-    };
-    let Ok(source) = template::resolve_template(vault, doc_type) else {
-        return false;
-    };
-    conformance::backfill_missing_sections(&schema, doc_type, &text, &source)
+    backfill_report_for_text(vault, doc_type, &text)
+        .ok()
+        .and_then(|report| report.text)
         .is_some_and(|next| next != text)
 }
 

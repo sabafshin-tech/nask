@@ -896,3 +896,102 @@ fn doc_types_override_drives_conformance_sections() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Templated section names (T1)
+// ---------------------------------------------------------------------------
+
+const TEMPLATED_MANIFEST: &str = r#"
+doc_types:
+  probe:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "What {{ title }} is"
+        kind: required
+"#;
+
+#[test]
+fn templated_section_name_rejects_unknown_variable_naming_legal_set() {
+    let err = SchemaConfig::load_from_config(
+        "doc_types:\n  probe:\n    fields:\n      title:\n        kind: mandatory\n    sections:\n      - name: \"What {{ id }} is\"\n        kind: required\n",
+    )
+    .expect_err("unknown template variable must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("doc_types.probe"), "{msg}");
+    assert!(msg.contains("id"), "{msg}");
+    assert!(
+        msg.contains("{title}") || msg.contains("title"),
+        "must name the legal set: {msg}"
+    );
+}
+
+#[test]
+fn templated_section_name_rejects_malformed_template() {
+    let err = SchemaConfig::load_from_config(
+        "doc_types:\n  probe:\n    fields: {}\n    sections:\n      - name: \"What {{ title is\"\n        kind: required\n",
+    )
+    .expect_err("malformed template must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("doc_types.probe"), "{msg}");
+    assert!(
+        msg.contains("template") || msg.contains("parse"),
+        "must name the template problem: {msg}"
+    );
+}
+
+#[test]
+fn templated_section_name_rejects_pattern_conflict() {
+    let err = SchemaConfig::load_from_config(
+        "doc_types:\n  probe:\n    fields: {}\n    sections:\n      - name: \"What {{ title }} is\"\n        pattern: \"^What .*\"\n        kind: required\n",
+    )
+    .expect_err("templated name + pattern must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("doc_types.probe"), "{msg}");
+    assert!(msg.contains("pattern"), "{msg}");
+}
+
+#[test]
+fn static_section_name_rejects_empty_or_whitespace() {
+    for name in ["", "   ", "\t\n"] {
+        let yaml = format!(
+            "doc_types:\n  probe:\n    fields: {{}}\n    sections:\n      - name: \"{name}\"\n        kind: required\n"
+        );
+        let err = SchemaConfig::load_from_config(&yaml).expect_err("empty static name refused");
+        let msg = err.to_string();
+        assert!(msg.contains("doc_types.probe"), "{msg}");
+        assert!(
+            msg.contains("empty") || msg.contains("whitespace"),
+            "must explain the empty name: {msg}"
+        );
+    }
+}
+
+#[test]
+fn parse_schema_validates_manifest_names_too() {
+    // Built-in parity: parse_schema must run the same manifest validation
+    // as the override loader (a bad name cannot hide in an embedded schema).
+    let err = parse_schema(
+        "doc_types:\n  probe:\n    fields: {}\n    sections:\n      - name: \"What {{ id }} is\"\n        kind: required\n",
+    )
+    .expect_err("parse_schema must validate section names");
+    assert!(err.to_string().contains("id"), "{err}");
+    let schema = parse_schema(TEMPLATED_MANIFEST).expect("valid templated manifest parses");
+    assert_eq!(
+        schema.doc_types["probe"].sections[0].name,
+        "What {{ title }} is"
+    );
+}
+
+#[test]
+fn templated_section_name_round_trips_through_schema_yaml() {
+    let schema = parse_schema(TEMPLATED_MANIFEST).unwrap();
+    let yaml = serde_yaml::to_string(&schema).unwrap();
+    let reparsed = parse_schema(&yaml).unwrap();
+    assert_eq!(schema, reparsed);
+    assert_eq!(
+        reparsed.doc_types["probe"].sections[0].name,
+        "What {{ title }} is"
+    );
+}

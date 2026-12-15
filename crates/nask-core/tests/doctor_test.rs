@@ -4655,3 +4655,198 @@ fn slugs_doctor_diagnose_fixable_is_the_projection_verdict() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Templated section names (T1): unresolved is not fixable and says why
+// ---------------------------------------------------------------------------
+
+fn write_templated_probe_config(vault: &Vault) {
+    write_doc_sections_config(
+        vault,
+        "doc_types:\n  probe:\n    fields:\n      title:\n        kind: optional\n    sections:\n      - name: \"What {{ title }} is\"\n        kind: required",
+    );
+    let template = vault
+        .root
+        .join(".nask")
+        .join("templates")
+        .join("docs")
+        .join("probe")
+        .join("probe.md");
+    fs::create_dir_all(template.parent().unwrap()).unwrap();
+    fs::write(
+        &template,
+        "---\ntitle: \"{{ title }}\"\ntype: probe\n---\n\n# {{ title }}\n\n## What {{ title }} is\n\n<what>\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn doctor_unresolved_templated_section_is_not_fixable_and_states_reason() {
+    let vault = init_vault("templated-unresolved");
+    write_templated_probe_config(&vault);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let doc_path = vault.docs_dir().join("probe.md");
+    let body = "---\nid: NASK-prb001\ntype: probe\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Untitled\n\n## Random\n\ncontent\n";
+    fs::write(&doc_path, body).unwrap();
+
+    let areas = [DoctorArea::Sections];
+    let diagnose = doctor_run(&vault, &area_options(&areas, false, false)).unwrap();
+    let sections = check_event(&diagnose, "conformance");
+    assert!(
+        matches!(
+            sections.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "unresolved declaration is not fixable: {sections:?}"
+    );
+    assert!(
+        sections
+            .lines
+            .iter()
+            .any(|row| row.contains("cannot be resolved") && row.contains("no title")),
+        "states the resolution reason: {:?}",
+        sections.lines
+    );
+    assert!(
+        !sections
+            .lines
+            .iter()
+            .any(|row| row.contains("template skeleton lacks them")),
+        "reports the resolution reason instead: {:?}",
+        sections.lines
+    );
+
+    // Dry run plans no backfill and agrees on fixable=false.
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        !all_repair_rows(&planned)
+            .iter()
+            .any(|row| row.starts_with("conformance: would backfill")),
+        "no backfill repair planned: {:?}",
+        all_repair_rows(&planned)
+    );
+    assert!(
+        matches!(
+            check_event(&planned, "conformance").kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "dry run agrees on fixable=false"
+    );
+
+    // Fix writes nothing and still states the reason.
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&doc_path).unwrap(),
+        body,
+        "the fix writes nothing"
+    );
+    let sections = check_event(&fixed, "conformance");
+    assert!(
+        sections
+            .lines
+            .iter()
+            .any(|row| row.contains("cannot be resolved") && row.contains("no title")),
+        "fix states the reason: {:?}",
+        sections.lines
+    );
+    assert!(
+        !sections
+            .lines
+            .iter()
+            .any(|row| row.contains("template skeleton lacks them")),
+        "never misreports as a skeleton gap: {:?}",
+        sections.lines
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_backfills_resolvable_templated_section_with_concrete_heading() {
+    let vault = init_vault("templated-backfill");
+    write_templated_probe_config(&vault);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let doc_path = vault.docs_dir().join("probe.md");
+    let body = "---\nid: NASK-prb002\ntype: probe\ntitle: Acme\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Acme\n\nBody.\n";
+    fs::write(&doc_path, body).unwrap();
+
+    let areas = [DoctorArea::Sections];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(
+        all_repair_rows(&planned)
+            .iter()
+            .any(|row| row.starts_with("conformance: would backfill")),
+        "dry run plans the backfill: {:?}",
+        all_repair_rows(&planned)
+    );
+    assert!(
+        matches!(
+            check_event(&planned, "conformance").kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "resolvable templated missing section is fixable"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    let text = fs::read_to_string(&doc_path).unwrap();
+    assert!(text.contains("## What Acme is"), "{text}");
+    assert!(
+        matches!(
+            check_event(&fixed, "conformance").kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the backfilled doc is conformant: {:?}",
+        check_event(&fixed, "conformance")
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_backfill_with_inline_code_title_is_idempotent() {
+    let vault = init_vault("templated-inline-code");
+    write_templated_probe_config(&vault);
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let doc_path = vault.docs_dir().join("probe.md");
+    let body = "---\nid: NASK-prb003\ntype: probe\ntitle: \"Using `__init__` method\"\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Using `__init__` method\n\nBody.\n";
+    fs::write(&doc_path, body).unwrap();
+
+    let areas = [DoctorArea::Sections];
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    let once = fs::read_to_string(&doc_path).unwrap();
+    assert!(
+        once.contains("## What Using `__init__` method is"),
+        "{once}"
+    );
+    assert!(
+        matches!(
+            check_event(&fixed, "conformance").kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "the inline-code heading satisfies the declaration: {:?}",
+        check_event(&fixed, "conformance")
+    );
+
+    // A second fix run changes nothing.
+    let second = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&doc_path).unwrap(),
+        once,
+        "second fix writes nothing"
+    );
+    assert!(
+        !all_repair_rows(&second)
+            .iter()
+            .any(|row| row.starts_with("conformance: backfilled")),
+        "no duplicate heading inserted: {:?}",
+        all_repair_rows(&second)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
