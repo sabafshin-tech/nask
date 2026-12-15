@@ -3982,3 +3982,32 @@ fn related_add_treats_an_authored_history_as_content_for_an_unowned_span() {
         "the docs-tree context keeps the canonical tail order: {managed}"
     );
 }
+
+#[test]
+fn templated_declaration_is_not_an_address_but_concrete_heading_is() {
+    let body = "# Acme\n\n## What Acme is\n\nx\n";
+    let out = section_add(
+        body,
+        &["What Acme is"],
+        "### Details\nd\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect("the concrete heading addresses the section");
+    assert!(out.contains("### Details"), "{out}");
+
+    let err = section_add(
+        body,
+        &["What {{ title }} is"],
+        "### Details\nd\n",
+        SectionPosition::After,
+        SpanOwnership::Managed,
+    )
+    .expect_err("the declaration is not an address");
+    assert!(matches!(err, ParseError::SectionNotFound { .. }));
+    let message = err.to_string();
+    assert!(
+        message.contains("addressable sections: Acme, What Acme is"),
+        "the error enumerates the concrete headings: {message}"
+    );
+}

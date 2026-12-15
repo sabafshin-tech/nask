@@ -746,3 +746,275 @@ fn field_type_enum_round_trips() {
     assert_eq!(doc.fields["score"].field_type, Some(FieldType::Int));
     assert_eq!(doc.sections.len(), 5);
 }
+
+// ---------------------------------------------------------------------------
+// Templated section names (T1)
+// ---------------------------------------------------------------------------
+
+const TEMPLATED_SCHEMA: &str = r#"
+doc_types:
+  readme:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "What {{ title }} is"
+        kind: required
+      - name: "Summary"
+        kind: required
+"#;
+
+fn title_fm(title: &str) -> Mapping {
+    fm(&[("title", Value::String(title.to_string()))])
+}
+
+fn sections_of(
+    findings: &[nask_core::conformance::ConformanceFinding],
+) -> Vec<&nask_core::conformance::ConformanceFinding> {
+    findings.iter().filter(|f| f.rule == "SECTIONS").collect()
+}
+
+#[test]
+fn templated_section_matches_case_markdown_and_newline_titles() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let config = ConformanceConfig::default();
+    let doc_sections = DocSectionsConfig::default();
+    let cases = [
+        ("Acme", "## What Acme is"),
+        ("ACME", "## what acme IS"),
+        ("**Acme**", "## What Acme is"),
+        ("Acme\nCorp", "## What Acme Corp is"),
+    ];
+    for (title, heading) in cases {
+        let text = format!("# {title}\n\n{heading}\n\ncontent\n\n## Summary\n\ncontent\n");
+        let findings = check(
+            &schema,
+            &config,
+            &doc_sections,
+            "readme",
+            &title_fm(title),
+            &text,
+        );
+        assert!(
+            sections_of(&findings).is_empty(),
+            "title {title:?} should match heading {heading:?}: {findings:?}"
+        );
+    }
+
+    // A miss names both the declaration and the rendered heading.
+    let text = "# Acme\n\n## What Other is\n\ncontent\n\n## Summary\n\ncontent\n";
+    let findings = check(
+        &schema,
+        &config,
+        &doc_sections,
+        "readme",
+        &title_fm("Acme"),
+        text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "{findings:?}");
+    assert!(
+        sections[0].message.starts_with("missing required section:"),
+        "{sections:?}"
+    );
+    assert!(
+        sections[0].message.contains("What {{ title }} is"),
+        "names the declaration: {sections:?}"
+    );
+    assert!(
+        sections[0].message.contains("What Acme is"),
+        "names the rendered heading: {sections:?}"
+    );
+}
+
+#[test]
+fn unresolved_templated_section_yields_one_resolution_finding() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let doc_sections = DocSectionsConfig::default();
+    let text = "# T\n\n## Summary\n\ncontent\n";
+
+    // Missing title.
+    let findings = check(
+        &schema,
+        &ConformanceConfig::default(),
+        &doc_sections,
+        "readme",
+        &Mapping::new(),
+        text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "exactly one finding: {findings:?}");
+    assert_eq!(sections[0].severity, Severity::Error);
+    assert_eq!(
+        sections[0].message,
+        "section \"What {{ title }} is\" cannot be resolved: the document has no title"
+    );
+    assert!(!sections[0].message.contains("missing required section"));
+
+    // Empty/whitespace title.
+    let findings = check(
+        &schema,
+        &ConformanceConfig::default(),
+        &doc_sections,
+        "readme",
+        &title_fm("   "),
+        text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "{findings:?}");
+    assert_eq!(
+        sections[0].message,
+        "section \"What {{ title }} is\" cannot be resolved: the document title is empty"
+    );
+
+    // Rendered heading empty while the title is present.
+    let empty_schema = parse_schema(
+        r#"
+doc_types:
+  readme:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "{% if false %}What {{ title }} is{% endif %}"
+        kind: required
+      - name: "Summary"
+        kind: required
+"#,
+    )
+    .unwrap();
+    let findings = check(
+        &empty_schema,
+        &ConformanceConfig::default(),
+        &doc_sections,
+        "readme",
+        &title_fm("Acme"),
+        text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "{findings:?}");
+    assert!(
+        sections[0]
+            .message
+            .ends_with("cannot be resolved: the rendered heading is empty"),
+        "{sections:?}"
+    );
+
+    // Configured severity applies to the resolution finding.
+    let warn = ConformanceConfig {
+        sections: RuleSeverity::Warn,
+        ..Default::default()
+    };
+    let findings = check(
+        &schema,
+        &warn,
+        &doc_sections,
+        "readme",
+        &Mapping::new(),
+        text,
+    );
+    assert_eq!(sections_of(&findings)[0].severity, Severity::Warning);
+    let silent = ConformanceConfig {
+        sections: RuleSeverity::Silent,
+        ..Default::default()
+    };
+    let findings = check(
+        &schema,
+        &silent,
+        &doc_sections,
+        "readme",
+        &Mapping::new(),
+        text,
+    );
+    assert!(sections_of(&findings).is_empty(), "{findings:?}");
+}
+
+#[test]
+fn strict_coverage_suppresses_extra_findings_at_unresolved_level() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let strict = ConformanceConfig {
+        strict: true,
+        ..Default::default()
+    };
+    let doc_sections = DocSectionsConfig::default();
+
+    // Resolved: the templated heading covers its level; an extra is flagged.
+    let text = "# Acme\n\n## What Acme is\n\nx\n\n## Summary\n\ny\n\n## Extra\n\nz\n";
+    let findings = check(
+        &schema,
+        &strict,
+        &doc_sections,
+        "readme",
+        &title_fm("Acme"),
+        text,
+    );
+    let extra: Vec<_> = sections_of(&findings)
+        .into_iter()
+        .filter(|f| f.message.contains("extra section"))
+        .collect();
+    assert_eq!(extra.len(), 1, "{findings:?}");
+    assert!(extra[0].message.contains("Extra"), "{findings:?}");
+
+    // Unresolved at level 2: no extra-section wall, one resolution finding.
+    let text = "# T\n\n## Summary\n\nx\n\n## Random\n\ny\n";
+    let findings = check(
+        &schema,
+        &strict,
+        &doc_sections,
+        "readme",
+        &Mapping::new(),
+        text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "{findings:?}");
+    assert!(sections[0].message.contains("cannot be resolved"));
+}
+
+#[test]
+fn templated_backfill_writes_concrete_single_line_heading_in_order() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let template = "# {{ title }}\n\n## What {{ title }} is\n\n<what>\n\n## Summary\n\n<summary>\n";
+    let doc = "---\ntitle: \"Acme\nCorp\"\n---\n# Acme Corp\n\n## Summary\n\nfilled\n";
+    assert!(backfill_candidate(&schema, "readme", doc));
+    let backfilled = backfill_missing_sections(&schema, "readme", doc, template)
+        .expect("templated required section backfilled");
+    assert!(backfilled.contains("## What Acme Corp is"), "{backfilled}");
+    assert!(
+        !backfilled.contains("## What Acme\nCorp is"),
+        "heading must be single-line: {backfilled}"
+    );
+    assert!(
+        !backfilled.contains("<what>"),
+        "template prose must not be copied: {backfilled}"
+    );
+    // Idempotent afterwards.
+    assert!(!backfill_candidate(&schema, "readme", &backfilled));
+    assert!(backfill_missing_sections(&schema, "readme", &backfilled, template).is_none());
+
+    // Unresolved templated declaration: never a backfill candidate.
+    let unresolved = "---\nid: X\n---\n# T\n\n## Summary\n\nfilled\n";
+    assert!(!backfill_candidate(&schema, "readme", unresolved));
+    assert!(backfill_missing_sections(&schema, "readme", unresolved, template).is_none());
+}
+
+#[test]
+fn strip_template_prose_resolves_templated_sections() {
+    let schema = parse_schema(TEMPLATED_SCHEMA).unwrap();
+    let template = "# {{ title }}\n\n## What {{ title }} is\n\n<what>\n\n## Summary\n\n<summary>\n";
+    let doc = "---\ntitle: Acme\n---\n# Acme\n\n## What Acme is\n\n<what>\n\nUser content.\n\n## Summary\n\n<summary>\n";
+    let strip = strip_template_prose(&schema, "readme", doc, template).expect("residue found");
+    assert!(
+        !strip.text.contains("<what>"),
+        "templated section prose stripped: {}",
+        strip.text
+    );
+    assert!(strip.text.contains("User content."), "{}", strip.text);
+    assert!(
+        strip.sections.contains(&"What Acme is".to_string()),
+        "{strip:?}"
+    );
+
+    // Missing title: the templated declaration cannot resolve, nothing stripped.
+    let unresolved = "---\nid: X\n---\n# T\n\n## What T is\n\n<what>\n\n## Summary\n\n<summary>\n";
+    assert!(strip_template_prose(&schema, "readme", unresolved, template).is_none());
+}

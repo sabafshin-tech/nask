@@ -681,3 +681,34 @@ fn resource_caching_class_carries_the_ttl_decision_table() {
         "private"
     );
 }
+
+#[test]
+fn schema_resource_serves_templated_declaration_unresolved_and_round_trips() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-schema-templated-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndoc_types:\n  probe:\n    fields:\n      title:\n        kind: mandatory\n    sections:\n      - name: \"What {{ title }} is\"\n        kind: required\n",
+    )
+    .unwrap();
+    let (schema_yaml, caching) =
+        resources::read_resource_uri(&vault, "nask://schema").expect("schema resource");
+    assert!(schema_yaml.contains("What {{ title }} is"), "{schema_yaml}");
+    assert_eq!(caching, resources::ResourceCaching::VaultDerived);
+    let parsed: nask_core::schema::DocSchema = serde_yaml::from_str(&schema_yaml).unwrap();
+    assert_eq!(
+        parsed.doc_types["probe"].sections[0].name, "What {{ title }} is",
+        "schema surfaces show the unresolved declaration"
+    );
+
+    // Template resources still render with the empty context.
+    let (readme, readme_caching) =
+        resources::read_resource_uri(&vault, "nask://template/readme").expect("template/readme");
+    assert!(!readme.is_empty(), "readme template renders");
+    assert_eq!(readme_caching, resources::ResourceCaching::VaultDerived);
+    let _ = fs::remove_dir_all(&dir);
+}

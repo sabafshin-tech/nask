@@ -11,7 +11,7 @@ user-written schema file is read.
 | Semantics | `doc_types.<type>` REPLACES the built-in manifest for that type wholesale — fields AND sections. There is no deep merge. |
 | New types | A type name the built-ins do not declare REGISTERS A NEW DOC TYPE. Creating a doc of that type then requires a matching template at `.nask/templates/docs/<type>/<type>.md`; `--body-file` on `doc create` is the escape hatch. |
 | Auto fields | `id`, `created`, `updated` stay implicit and reserved on every type. Declaring them matches the injection; declaring any other field `kind: auto` is rejected. |
-| Malformed manifest | Loud config error naming the type: unknown `kind`, unknown manifest key, heading `level` outside 1–6, `min` > `max`, or an uncompilable `pattern`. |
+| Malformed manifest | Loud config error naming the type: unknown `kind`, unknown manifest key, heading `level` outside 1–6, `min` > `max`, an uncompilable `pattern`, a section-name template that does not parse or uses a variable outside `{title}`, a `pattern` beside a templated `name`, or a static `name` that is empty or whitespace-only. |
 | `issue` | Not overridable — the tracker owns issue shape. |
 
 ## The entry shape
@@ -27,14 +27,24 @@ doc_types:
       - name: "Summary"
         level: 2               # 1-6 (optional)
         kind: required         # required | optional | repeatable
-        pattern: "^Summary$"   # optional regex
+        pattern: "^Summary$"   # optional regex, any section kind
         min: 1                 # optional
         max: 1                 # optional
+      - name: "What {{ title }} is"  # minijinja template; only `title` is legal
+        kind: required
 ```
 
 A shallow replacement means the declared type loses every built-in
 field/section you do not restate. Run `nask vault validate` after an override:
 SECTIONS findings show exactly what the new manifest expects.
+
+A section `name` may be a minijinja template whose only legal variable is
+`title`; a name without template syntax renders to itself byte for byte.
+`pattern` is never interpolated and cannot sit beside a templated name.
+The declaration resolves per document from the frontmatter `title` (a
+docs-tree document); unresolved templated declarations are reported as a
+`SECTIONS` finding at the configured `sections` severity, never resolved
+from a display-title fallback.
 
 A `dir` may be declared beside `fields` and `sections`, but it does not
 shape the manifest: it is a placement key, and the entry needs a shape to
@@ -71,9 +81,11 @@ placement.
 
 A manifest whose `title` is `optional` (or absent) makes a doc valid
 without a frontmatter title. Read-side titles fall back in order:
-frontmatter `title` → first body H1 → file stem. `doc create --title`
-stays mandatory; the title-less path is for hand-written docs
-(`doc import`).
+frontmatter `title` → first body H1 → file stem. That fallback is for
+presentation only: a templated section declaration resolves from the
+frontmatter `title` alone, so a title-less document reports an unresolved
+declaration. `doc create --title` stays mandatory; the title-less path is
+for hand-written docs (`doc import`).
 
 ## Editor support
 

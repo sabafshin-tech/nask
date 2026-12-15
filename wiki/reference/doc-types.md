@@ -20,11 +20,51 @@ Each doc type declares:
   it).
 - **Sections** — the body skeleton: `name`, `level`, and
   `kind` (`required` | `optional` | `repeatable`), with an optional
-  `pattern` for repeatable blocks. `min`/`max` bound repeatables.
+  `pattern` for any section kind (a regex authoritative over `name` when
+  set). `min`/`max` bound repeatables.
 - **Auto fields** — `id`, `created`, and `updated` are injected and
   maintained by the tool on every declared type; they are reserved and
   never declared in the manifest. `title` is mandatory for the built-in
   types (override-able to `optional` for hand-written docs).
+
+### Templated section names
+
+A section `name` is a minijinja template interpolated per document at
+the conformance boundary. Exactly one variable is legal: `title` — any
+other variable is refused at load, naming `{title}` as the legal set.
+A name with no template syntax renders to itself byte for byte, so one
+schema carries both static and templated names with no flag or version.
+`pattern` is never interpolated, and declaring a `pattern` beside a
+templated `name` is refused at load: a section has one matching
+mechanism.
+
+The resolution source is the document's own title: the frontmatter
+`title` field for a docs-tree document. A templated declaration is
+trimmed, whitespace and newlines are collapsed to a single line, and
+both the rendered declaration and the parsed heading are normalised
+(trimmed, whitespace collapsed, inline Markdown stripped) before a
+case-insensitive comparison. `title: "**acme**"` renders
+`What **acme** is` and matches a heading parsed as `What acme is`; a
+title containing a newline still yields a single-line heading.
+
+An unresolved templated declaration — the document has no title, the
+title is empty, the render is empty, or the template fails — is one
+`SECTIONS` finding at the configured `sections` severity, naming the
+declaration and the reason (for example `section "What {{ title }} is"
+cannot be resolved: the document has no title`). It is never a fallback
+to the literal declaration, and the declaration is not additionally
+reported as a missing section. Under `strict`, extra-section findings at
+that declaration's level are suppressed while resolved levels keep
+normal strict checking. `doctor fix` and skeleton backfill skip an
+unresolved document and state the reason; a resolvable templated
+required section backfills its concrete single-line heading in
+declaration order.
+
+Document surfaces show the concrete heading: the section map and edit
+addresses use the document's parsed headings, so a caller writes
+`What acme is`, never the declaration. Schema surfaces — `nask://schema`,
+`nask config schema`, and this reference — show the declaration
+unresolved.
 
 A type may declare NO sections (the shape-free caliber): the SECTIONS
 rule then has nothing to check and `vault doctor fix` has nothing to
@@ -120,7 +160,10 @@ overrides applied — shallow replacement by identity:
 
 Malformed manifests error loudly at config load, naming the type and
 the problem (unknown `kind` or manifest key, heading level outside
-1-6, `min` > `max`, an uncompilable `pattern`).
+1-6, `min` > `max`, an uncompilable `pattern`, a section-name template
+that does not parse or uses a variable outside `{title}`, a `pattern`
+beside a templated name, or a static name that is empty or
+whitespace-only). The built-in manifest is validated by the same rules.
 
 ## Where the manifest is enforced
 
@@ -134,14 +177,18 @@ itself.
 
 `doc import` preserves the body byte-for-byte by default;
 `--skeleton-only` backfills the missing required sections as bare
-HEADINGS — never the template's placeholder prose. `nask vault doctor fix`
+HEADINGS — never the template's placeholder prose. A templated section
+backfills its concrete single-line heading rendered from the
+document's frontmatter title; an unresolved templated declaration skips
+the backfill and leaves the document unchanged. `nask vault doctor fix`
 backfills the same skeleton-only shape, and `nask vault doctor fix
 --skeleton-only` additionally normalizes existing sections to
 skeleton-only: template-verbatim placeholder content is stripped
 (heading kept, any user content below it untouched), while the managed
 sections (`## Related`, `## History`, `## Comments`) are never touched.
-Blank-type creates (`doc create`) still render the full template,
-unchanged.
+An unresolved templated declaration is not fixable: the fix writes
+nothing and reports the resolution reason. Blank-type creates
+(`doc create`) still render the full template, unchanged.
 
 ## See also
 

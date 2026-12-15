@@ -1192,6 +1192,38 @@ pub fn headings(body: &str) -> Vec<Heading> {
     build_heading_tree(flat, full_len)
 }
 
+/// Collapse internal whitespace and newlines to single spaces and trim
+/// the ends. The single-line form used when rendering a heading for
+/// backfill or a finding.
+#[must_use]
+pub fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The plain text of an inline Markdown fragment, extracted through the
+/// same `Text`/`Code` event pass [`headings`] applies to a heading title:
+/// emphasis and link markup are stripped, inline code keeps its text.
+#[must_use]
+pub fn inline_plain_text(text: &str) -> String {
+    let mut out = String::new();
+    for event in Parser::new(text) {
+        match event {
+            Event::Text(text) | Event::Code(text) => out.push_str(&text),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Normalise heading text for comparison: trim, collapse internal
+/// whitespace and newlines to a single space, and strip inline Markdown
+/// through [`inline_plain_text`]. Applied to both the rendered declaration
+/// and the parsed heading before case-insensitive equality.
+#[must_use]
+pub fn normalize_heading_text(text: &str) -> String {
+    inline_plain_text(&collapse_whitespace(text))
+}
+
 /// All headings of a body in document order (the tree from [`headings`]
 /// flattened), with the same section ranges.
 #[must_use]

@@ -3530,3 +3530,22 @@ fn read_face_identities(
     })
     .collect()
 }
+
+#[test]
+fn map_view_lists_concrete_templated_heading_never_the_declaration() {
+    let vault = temp_vault("templated-map");
+    write_doc(
+        &vault,
+        "docs/readme.md",
+        "---\nid: NASK-rrrr01\ntype: doc\ntitle: Acme\ncreated: 2026-08-20T10:00:00Z\nupdated: 2026-08-20T10:00:00Z\n---\n\n# Acme\n\n## What Acme is\n\ncontent\n",
+    );
+    let map = full_map(&vault, "readme");
+    let paths: Vec<_> = map.iter().map(|entry| entry.path.join("/")).collect();
+    assert_eq!(paths, vec!["Acme", "Acme/What Acme is"]);
+    assert!(
+        map.iter()
+            .all(|entry| !entry.path.iter().any(|segment| segment.contains("{{"))),
+        "document surfaces never show the declaration: {map:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

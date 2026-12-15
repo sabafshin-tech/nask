@@ -18,7 +18,13 @@ fill → validate → fix findings → re-validate clean.
 ## Finding classes
 
 - **SECTIONS** — a required section is missing (or, under `strict`, an
-  undeclared heading appears at a declared level).
+  undeclared heading appears at a declared level). A templated section
+  declaration that cannot resolve against the document's frontmatter
+  `title` (no title, an empty title, an empty render) produces exactly
+  one SECTIONS finding at the configured `sections` severity naming the
+  declaration and the reason, never an additional missing-section
+  finding; strict extra-section findings at that declaration's level are
+  suppressed.
 - **FRONTMATTER** — a frontmatter value has the wrong type, or the raw
   YAML has duplicate keys (`frontmatter_duplicate`).
 - **Schema** — the document fails the type's schema check.
@@ -61,9 +67,11 @@ value is a loud error, never a silent fallback.
 `nask vault doctor` reports; `nask vault doctor fix` repairs the
 catalogued areas — section backfill, workflow pinning, slug and layout
 normalisation, template and archive hygiene, index rebuild — and never
-touches content it cannot repair safely. Two findings stay report-only
-by design: `COLLISION` (two managed files differing only by case) and
-`READONLY` (a managed file without write bits) name the manual repair.
+touches content it cannot repair safely. A document with an unresolved
+templated section declaration is not fixable: the fix writes nothing and
+reports the resolution reason. Two findings stay report-only by design:
+`COLLISION` (two managed files differing only by case) and `READONLY` (a
+managed file without write bits) name the manual repair.
 
 ## Formatting
 

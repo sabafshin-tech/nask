@@ -626,8 +626,14 @@ pub fn split_frontmatter(source: &str) -> Result<Option<(&str, &str)>, TemplateE
 /// [`TemplateError::Render`] when the template source is invalid or the
 /// context cannot be serialized.
 pub fn render(source: &str, ctx: &Mapping) -> Result<String, TemplateError> {
-    let environment = Environment::new();
+    let environment = environment();
     Ok(environment.render_str(source, Serde(ctx))?)
+}
+
+/// The minijinja environment shared by template-body rendering and
+/// section-name template parsing.
+pub(crate) fn environment() -> Environment<'static> {
+    Environment::new()
 }
 
 /// Render an issue-template source for an issue body: a leading

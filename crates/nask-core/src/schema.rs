@@ -162,7 +162,10 @@ pub enum SectionKind {
 #[serde(deny_unknown_fields)]
 pub struct SectionSpec {
     /// The heading text (case-insensitive match), or the display name
-    /// for pattern-matched repeatable blocks.
+    /// for pattern-matched blocks. A minijinja template interpolated per
+    /// document with the single legal variable `title`; a name with no
+    /// template syntax renders to itself byte for byte. Declaring a
+    /// `pattern` beside a templated name is refused at load.
     pub name: String,
     /// The heading level (default 2).
     #[serde(default = "SectionSpec::default_level")]
@@ -188,6 +191,131 @@ impl SectionSpec {
     const fn default_level() -> u8 {
         2
     }
+
+    /// Whether the declared `name` contains minijinja template syntax.
+    #[must_use]
+    pub fn is_templated(&self) -> bool {
+        section_name_has_template_syntax(&self.name)
+    }
+}
+
+/// The variables a section-name template may reference. The allow-list is
+/// exactly `title`; adding a variable is a recorded decision.
+pub const SECTION_TEMPLATE_VARIABLES: &[&str] = &["title"];
+
+/// Whether a section name contains minijinja template syntax (`{{`, `{%`,
+/// or `{#`). A name without template syntax renders to itself byte for
+/// byte.
+#[must_use]
+pub fn section_name_has_template_syntax(name: &str) -> bool {
+    name.contains("{{") || name.contains("{%") || name.contains("{#")
+}
+
+/// The document-title context a section-name template resolves against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleContext<'a> {
+    /// The document has no title (absent or non-string frontmatter field).
+    Missing,
+    /// The document carries a title, but it is empty or whitespace-only.
+    Empty,
+    /// The document title, trimmed of surrounding whitespace.
+    Present(&'a str),
+}
+
+impl<'a> TitleContext<'a> {
+    /// Build the context from a document's frontmatter `title` field.
+    #[must_use]
+    pub fn from_frontmatter(frontmatter: &'a Mapping) -> Self {
+        let value = frontmatter
+            .get(Value::String("title".to_string()))
+            .and_then(Value::as_str);
+        Self::from_title(value)
+    }
+
+    /// Build the context from an optional explicit title.
+    #[must_use]
+    pub fn from_title(title: Option<&'a str>) -> Self {
+        match title {
+            None => Self::Missing,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::Present(trimmed)
+                }
+            }
+        }
+    }
+}
+
+/// Why a templated section declaration could not be resolved against its
+/// document title context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SectionResolutionError {
+    /// The document has no title (absent or non-string frontmatter field).
+    MissingTitle,
+    /// The document's title is present but empty or whitespace-only.
+    EmptyTitle,
+    /// The declaration rendered empty or whitespace-only.
+    EmptyRender,
+    /// The section-name template failed to render.
+    Template(String),
+}
+
+impl SectionResolutionError {
+    /// The reason phrase used in findings and doctor reports.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self {
+            Self::MissingTitle => "the document has no title".to_string(),
+            Self::EmptyTitle => "the document title is empty".to_string(),
+            Self::EmptyRender => "the rendered heading is empty".to_string(),
+            Self::Template(message) => format!("the section-name template failed: {message}"),
+        }
+    }
+}
+
+impl std::fmt::Display for SectionResolutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason())
+    }
+}
+
+/// Resolve a section declaration against a title context: a static name
+/// renders to itself byte-for-byte; a templated name renders through the
+/// same minijinja environment as template bodies, with the title trimmed
+/// before interpolation, and is collapsed to a single line. Returns the
+/// named failure when the title source is missing or the render is empty.
+///
+/// # Errors
+///
+/// [`SectionResolutionError`] when a templated declaration cannot be
+/// resolved.
+pub fn resolve_section_name(
+    section: &SectionSpec,
+    title: TitleContext<'_>,
+) -> Result<String, SectionResolutionError> {
+    if !section.is_templated() {
+        return Ok(section.name.clone());
+    }
+    let title = match title {
+        TitleContext::Missing => return Err(SectionResolutionError::MissingTitle),
+        TitleContext::Empty => return Err(SectionResolutionError::EmptyTitle),
+        TitleContext::Present(title) => title,
+    };
+    let mut ctx = Mapping::new();
+    ctx.insert(
+        Value::String("title".to_string()),
+        Value::String(title.to_string()),
+    );
+    let rendered = crate::template::render(&section.name, &ctx)
+        .map_err(|error| SectionResolutionError::Template(error.to_string()))?;
+    let rendered = crate::parse::collapse_whitespace(&rendered);
+    if rendered.is_empty() {
+        return Err(SectionResolutionError::EmptyRender);
+    }
+    Ok(rendered)
 }
 
 /// A doc type: a named set of fields plus the body-skeleton manifest.
@@ -326,6 +454,11 @@ fn issue_spec() -> DocType {
 /// shape.
 pub fn parse_schema(yaml: &str) -> Result<DocSchema, SchemaError> {
     let mut schema: DocSchema = serde_yaml::from_str(yaml)?;
+    // The same manifest validation as the override loader: an embedded
+    // manifest cannot carry an illegal templated name silently either.
+    for (name, doc_type) in &schema.doc_types {
+        validate_manifest(name, doc_type)?;
+    }
     // Auto fields are implicit and reserved on every doc type.
     for doc_type in schema.doc_types.values_mut() {
         inject_auto_fields(doc_type);
@@ -576,13 +709,15 @@ fn validate_priority_declaration(spec: &FieldSpec) -> Result<(), SchemaError> {
     Ok(())
 }
 
-/// Semantic validation of an override manifest beyond the shape serde
-/// enforces: heading levels must be 1-6 (a heading level outside the
-/// markdown range can never match), `min` must not exceed `max`, and a
-/// `pattern` must compile as the case-insensitive regex the SECTIONS
-/// rule builds (a pattern that silently never matches would be a
-/// useless manifest). Every error names the offending type, section,
-/// and value.
+/// Semantic validation of a manifest beyond the shape serde enforces:
+/// heading levels must be 1-6 (a heading level outside the markdown
+/// range can never match), `min` must not exceed `max`, a templated
+/// section name must parse and reference only the `{title}` allow-list,
+/// a `pattern` beside a templated name is refused, a static name must
+/// not be empty, and a `pattern` must compile as the case-insensitive
+/// regex the SECTIONS rule builds (a pattern that silently never matches
+/// would be a useless manifest). Every error names the offending type,
+/// section, and value.
 fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> {
     // `kind: auto` on a user-declared doc field is the same silent
     // no-op trap `issue_fields:` closed:
@@ -614,6 +749,7 @@ fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> 
                 section.name
             )));
         }
+        validate_section_name(name, index, section)?;
         if let Some(pattern) = &section.pattern {
             RegexBuilder::new(pattern)
                 .case_insensitive(true)
@@ -626,6 +762,56 @@ fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> 
                     ))
                 })?;
         }
+    }
+    Ok(())
+}
+
+/// Validate one section's declared `name`: a templated name must parse
+/// as a minijinja template, reference only [`SECTION_TEMPLATE_VARIABLES`],
+/// and not be paired with a `pattern`; a static name must not be empty or
+/// whitespace-only.
+fn validate_section_name(
+    name: &str,
+    index: usize,
+    section: &SectionSpec,
+) -> Result<(), SchemaError> {
+    if section.is_templated() {
+        if section.pattern.is_some() {
+            return Err(SchemaError::Config(format!(
+                "doc_types.{name}: section {index} (`{}`) declares both a templated name and a \
+                 pattern — a section has one matching mechanism",
+                section.name
+            )));
+        }
+        let environment = crate::template::environment();
+        let template = environment.template_from_str(&section.name).map_err(|error| {
+            SchemaError::Config(format!(
+                "doc_types.{name}: section {index} (`{}`) name template does not parse: {error}",
+                section.name
+            ))
+        })?;
+        let mut variables: Vec<String> = template.undeclared_variables(false).into_iter().collect();
+        variables.sort();
+        let illegal: Vec<String> = variables
+            .into_iter()
+            .filter(|variable| !SECTION_TEMPLATE_VARIABLES.contains(&variable.as_str()))
+            .collect();
+        if !illegal.is_empty() {
+            let listed = illegal
+                .iter()
+                .map(|variable| format!("`{variable}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(SchemaError::Config(format!(
+                "doc_types.{name}: section {index} (`{}`) uses disallowed template variable(s) \
+                 {listed} — legal variables: {{title}}",
+                section.name
+            )));
+        }
+    } else if section.name.trim().is_empty() {
+        return Err(SchemaError::Config(format!(
+            "doc_types.{name}: section {index} name is empty or whitespace-only"
+        )));
     }
     Ok(())
 }

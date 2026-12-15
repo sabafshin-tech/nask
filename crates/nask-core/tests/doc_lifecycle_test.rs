@@ -14567,3 +14567,98 @@ fn the_import_holds_the_transaction_keys_across_the_landing() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Templated section names (T1): create/import skeleton backfill
+// ---------------------------------------------------------------------------
+
+/// Write the `probe` override and its paired template (one templated
+/// required section rendered from the document title).
+fn write_templated_probe(vault: &Vault) {
+    write_nask_yaml(
+        vault,
+        "doc_types:\n  probe:\n    fields:\n      title:\n        kind: mandatory\n    sections:\n      - name: \"What {{ title }} is\"\n        kind: required\n",
+    );
+    let template = vault.root.join(".nask/templates/docs/probe/probe.md");
+    fs::create_dir_all(template.parent().unwrap()).unwrap();
+    fs::write(
+        &template,
+        "---\ntitle: \"{{ title }}\"\ntype: probe\n---\n\n# {{ title }}\n\n## What {{ title }} is\n\n<what>\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn doc_create_with_templated_section_renders_and_lints_clean() {
+    let vault = init_vault("templated-create");
+    write_templated_probe(&vault);
+    let created = doc::create_doc(&vault, "probe", "Acme", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    assert!(text.contains("## What Acme is"), "{text}");
+    let findings = lint_doc(&vault, &created.path);
+    assert!(
+        sections_findings(&findings).is_empty(),
+        "created doc must lint clean: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_skeleton_only_backfills_templated_section_from_frontmatter_title() {
+    let vault = init_vault("templated-import");
+    write_templated_probe(&vault);
+    let path = vault.docs_dir().join("typed-probe.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    fs::write(
+        &path,
+        "---\ntype: probe\ntitle: Acme\n---\n\n# Acme\n\nBody.\n",
+    )
+    .unwrap();
+    let outcome = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: true,
+            raw: false,
+        },
+    )
+    .unwrap();
+    let doc::ImportOutcome::Converted { sections_added, .. } = &outcome else {
+        panic!("must convert: {outcome:?}");
+    };
+    let text = imported_text(&vault, &path);
+    assert!(text.contains("## What Acme is"), "{text}");
+    assert!(
+        sections_added.iter().any(|name| name == "What Acme is"),
+        "report lists the concrete heading: {sections_added:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn import_skeleton_only_does_not_use_display_title_for_templated_sections() {
+    let vault = init_vault("templated-import-no-title");
+    write_templated_probe(&vault);
+    let path = vault.docs_dir().join("no-title-probe.md");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    // No frontmatter title; the body H1 and file stem are display titles,
+    // not the resolution source for a docs-tree doc.
+    fs::write(&path, "---\ntype: probe\n---\n\n# Acme\n\nBody.\n").unwrap();
+    let _ = doc::import_doc_opts(
+        &vault,
+        &path,
+        doc::ImportOptions {
+            dry_run: false,
+            skeleton_only: true,
+            raw: false,
+        },
+    )
+    .unwrap();
+    let text = imported_text(&vault, &path);
+    assert!(
+        !text.contains("## What Acme is") && !text.contains("## What no-title-probe is"),
+        "no display-title fallback for templated sections: {text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
