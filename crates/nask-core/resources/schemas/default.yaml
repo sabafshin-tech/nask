@@ -433,26 +433,21 @@ doc_types:
       title:
         kind: mandatory
     sections:
+      - name: "What {{ title }} is"
+        kind: required
+      - name: "Highlights"
+        kind: required
       - name: "Quick start"
         kind: required
-      - name: "What this contains"
+      - name: "Documentation"
         kind: required
-      - name: "Features"
+      - name: "Feedback and participation"
         kind: required
-      - name: "Usage"
+      - name: "Status"
         kind: required
-      - name: "Configuration"
+      - name: "Licence"
         kind: required
-      - name: "Key concepts"
-        kind: optional
-      - name: "Contributing"
-        kind: required
-      - name: "License"
-        kind: required
-      - name: "Project status"
-        kind: optional
-      - name: "Related"
-        kind: required
+        pattern: '^Licen[cs]e$'
   research-brief:
     fields:
       title:

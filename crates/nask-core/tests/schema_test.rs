@@ -13,7 +13,9 @@
 
 use std::fs;
 
-use nask_core::schema::{FieldKind, SchemaError, builtin_schema, parse_schema, validate_doc};
+use nask_core::schema::{
+    FieldKind, SchemaError, SectionKind, builtin_schema, parse_schema, validate_doc,
+};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let dir =
@@ -321,6 +323,134 @@ fn builtin_schema_validates_docs() {
     let mut fm = serde_yaml::Mapping::new();
     fm.insert("title".into(), "Test Doc".into());
     validate_doc(&schema, "doc", &fm).expect("doc type should validate");
+}
+
+#[test]
+fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
+    let schema = builtin_schema();
+    let readme = &schema.doc_types["readme"];
+    let names: Vec<&str> = readme.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "What {{ title }} is",
+            "Highlights",
+            "Quick start",
+            "Documentation",
+            "Feedback and participation",
+            "Status",
+            "Licence",
+        ]
+    );
+    for section in &readme.sections {
+        assert_eq!(section.level, 2, "{}", section.name);
+        assert_eq!(section.kind, SectionKind::Required, "{}", section.name);
+    }
+    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
+    assert!(
+        readme.sections[..6]
+            .iter()
+            .all(|section| section.pattern.is_none()),
+        "only Licence carries a pattern"
+    );
+    let fields: Vec<&str> = readme.fields.keys().map(String::as_str).collect();
+    assert_eq!(fields, vec!["created", "id", "title", "updated"]);
+    assert_eq!(readme.fields["title"].kind, FieldKind::Mandatory);
+}
+
+#[test]
+fn builtin_readme_variants_keep_their_declared_sections() {
+    let schema = builtin_schema();
+    let expected: &[(&str, &[&str])] = &[
+        (
+            "readme-internal",
+            &[
+                "Quick Start",
+                "Prerequisites",
+                "Installation",
+                "Usage / Core features",
+                "Architecture",
+                "Docs",
+                "Common operations",
+                "On-call",
+                "Known gotchas",
+                "Related",
+            ],
+        ),
+        (
+            "readme-library",
+            &[
+                "Install",
+                "Quick start",
+                "Features",
+                "API",
+                "Configuration",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+        (
+            "readme-cli",
+            &[
+                "Installation",
+                "Quick start",
+                "Commands",
+                "Flags & options",
+                "Configuration",
+                "Examples",
+                "Shell completion",
+                "Exit codes",
+                "Supported platforms",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+        (
+            "readme-service",
+            &[
+                "Quick Start",
+                "Endpoints",
+                "Authentication",
+                "Rate limits",
+                "Errors",
+                "Deployment",
+                "Operations",
+                "On-call",
+                "Related",
+            ],
+        ),
+        (
+            "readme-monorepo",
+            &[
+                "Layout",
+                "Workspace",
+                "Common commands",
+                "Adding a package",
+                "Dependency rules",
+                "Package index",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+    ];
+    for (name, sections) in expected {
+        let variant = &schema.doc_types[*name];
+        let names: Vec<&str> = variant.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names, *sections,
+            "variant {name} manifest must stay untouched"
+        );
+        assert!(
+            variant
+                .sections
+                .iter()
+                .all(|section| section.pattern.is_none()),
+            "variant {name} keeps its literal section names"
+        );
+    }
 }
 
 #[test]
