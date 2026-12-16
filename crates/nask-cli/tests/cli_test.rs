@@ -12743,6 +12743,133 @@ fn vault_info_reports_root_and_counts() {
     fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn vault_info_validate_lint_and_overview_agree_on_registered_doc_counts() {
+    let dir = temp_dir("managed-counts-parity");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Counted",
+        "# Counted\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [[README]]\n",
+    );
+    fs::write(
+        dir.join("README.md"),
+        "# Readme\n\nSee [[missing-target]].\n",
+    )
+    .unwrap();
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n  GONE.md: raw\n");
+    fs::write(&config_path, config).unwrap();
+
+    // vault info: the document total includes the resolvable register entry;
+    // the stale entry adds no managed count.
+    let info = nask()
+        .current_dir(&dir)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert!(
+        info.status.success(),
+        "vault info: {}",
+        String::from_utf8_lossy(&info.stderr)
+    );
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("docs: 2"), "doc total: {text}");
+    assert!(
+        text.contains("managed_doc_count: 1"),
+        "managed breakdown: {text}"
+    );
+    assert!(text.contains("issues: 0"), "issue count: {text}");
+
+    // vault overview: the same total, broken out by source.
+    let overview = nask()
+        .current_dir(&dir)
+        .args(["vault", "overview"])
+        .output()
+        .unwrap();
+    assert!(
+        overview.status.success(),
+        "vault overview: {}",
+        String::from_utf8_lossy(&overview.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&overview.stdout);
+    assert!(stdout.contains("docs: 2"), "overview total: {stdout}");
+    assert!(stdout.contains("raw: 1"), "declared type row: {stdout}");
+    assert!(
+        stdout.contains("by source: frontmatter 1, register 1"),
+        "source breakdown: {stdout}"
+    );
+
+    // Whole-vault validate and lint include the registered file at full
+    // severity and report the stale entry; a scoped run stays scoped.
+    for command in ["validate", "lint"] {
+        let whole = nask()
+            .current_dir(&dir)
+            .args(["vault", command])
+            .output()
+            .unwrap();
+        assert_eq!(
+            whole.status.code(),
+            Some(1),
+            "whole-vault {command}: {}{}",
+            String::from_utf8_lossy(&whole.stdout),
+            String::from_utf8_lossy(&whole.stderr)
+        );
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&whole.stdout),
+            String::from_utf8_lossy(&whole.stderr)
+        );
+        assert!(
+            all.contains("README.md") && all.contains("WIKILINK"),
+            "{all}"
+        );
+        assert!(
+            all.contains("MANAGED-STALE") && all.contains("GONE.md"),
+            "{all}"
+        );
+        if command == "validate" {
+            assert!(
+                all.contains("2 notes checked"),
+                "both targets checked: {all}"
+            );
+        }
+
+        let scoped = nask()
+            .current_dir(&dir)
+            .args(["vault", command, "README.md"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            scoped.status.code(),
+            Some(1),
+            "scoped {command}: {}{}",
+            String::from_utf8_lossy(&scoped.stdout),
+            String::from_utf8_lossy(&scoped.stderr)
+        );
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&scoped.stdout),
+            String::from_utf8_lossy(&scoped.stderr)
+        );
+        assert!(
+            all.contains("README.md") && all.contains("WIKILINK"),
+            "{all}"
+        );
+        assert!(!all.contains("MANAGED-STALE"), "scoped stays scoped: {all}");
+        assert!(
+            !all.contains("SCHEMA") && !all.contains("SECTIONS"),
+            "{all}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
 // ---------------------------------------------------------------------------
 // schema (nask.yaml editor schema, CLI-only)
 // ---------------------------------------------------------------------------

@@ -202,26 +202,39 @@ type is refused, naming both remedies: declare `raw`, or keep the
 document in the docs tree. Re-importing the same path as `raw` is a
 no-op (`already_managed`).
 
-An in-place file is a document like any other afterwards: `read`,
-`list`, body edits, and validating or linting it by explicit path serve
-it — `nask vault validate README.md` checks `README.md`. The whole-vault
-`validate` and `lint` runs cover the docs tree and the issues tree, and
-never a registered path: they walk those two trees and no other. A
-`search` does not reach the file at all — the index covers the docs and
-issues trees, so neither a text query nor a `path:` filter can name it.
-An explicit `validate` or `lint` path is the one way to ask the tooling
-about the file.
+An in-place file is a document like any other afterwards. `read`, `list`,
+body edits, and graph and index views serve it; its register entry carries
+the declared `raw` type, and the bare name, `.md` spelling, and path
+spelling resolve to the same target. Whole-vault `validate` and `lint`
+cover the docs tree, the issues tree, and every resolvable registered
+file, and report a stale register entry whose file is missing as a
+finding; a scoped call stays scoped to the paths it names. `vault info`
+counts a resolvable registered file in its document total and reports the
+register share as `managed_doc_count`. `vault overview` includes the file
+in its document total and type counts and breaks the total out by source —
+`frontmatter` for docs-tree documents and `register` for registered files;
+unimported plain Markdown under the docs tree stays a separate count. A
+stale entry is reported as a finding and never counted as a document.
 
 The writes that would give it nask metadata are refused, because the
 register entry is its identity: frontmatter edits, delete and restore,
-comment writes and category moves. A rename is served: the file moves and
-the register key is rewritten in one transaction — the new key is set with
-the same declared type, then the old key removed, under one config lock.
-An interrupted rewrite leaves a stale key that `nask vault doctor`
-reports. A rename may not cross the content-root boundary: a registered
-file's destination must stay on the register route, and a docs-tree
-file's destination on the frontmatter route. Its `## History`,
-`## Comments` and `## Related` headings are ordinary authored prose.
+comment writes and category moves. A registered file has no comment
+thread of its own: the comment read operations return an empty thread, and
+comment writes are refused, so a handwritten `## Comments` heading is
+ordinary authored prose, as are `## History` and `## Related`. A rename is
+served: the file moves and the register key is rewritten in one
+transaction — the new key is set with the same declared type, then the old
+key removed, under one config lock. An interrupted rewrite leaves a stale
+key that `nask vault doctor` reports. A rename may not cross the
+content-root boundary: a registered file's destination must stay on the
+register route, and a docs-tree file's destination on the frontmatter
+route. There is no `doc group set` command to relocate a registered
+file. A registered file's displayed title prefers a `title` key in
+whatever frontmatter the file already carries, then its first heading,
+then the stem; a stale frontmatter `title` therefore wins over the
+register entry stem. Whole-vault formatting walks the docs and issues
+trees only, so formatting a registered file requires naming its path
+explicitly.
 
 An entry whose file name (without `.md`) matches a docs-tree document
 at any depth, another register entry, an issue id, or a docs-tree

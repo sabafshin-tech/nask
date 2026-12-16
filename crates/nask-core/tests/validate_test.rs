@@ -452,3 +452,178 @@ fn a_stale_registered_entry_is_reported_by_a_whole_vault_validate() {
         scoped.findings
     );
 }
+
+/// A whole-vault validate includes a resolvable registered raw file at the
+/// same severity as any doc: markdown and native findings fire, SCHEMA and
+/// SECTIONS are skipped, and an explicit path is accepted.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario covers whole-vault inclusion, full-severity findings, scoped exclusion and the stale-entry boundary across one fixture"
+)]
+fn a_whole_vault_validate_includes_a_registered_raw_file_at_full_severity() {
+    let vault = init_vault("registered-whole-vault");
+    std::fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    std::fs::write(vault.docs_dir().join("knowledge/good.md"), GOOD_DOC).unwrap();
+    std::fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\nTrailing space \n\nSee [[missing-target]].\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    let whole = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: false,
+        },
+    )
+    .expect("whole-vault run");
+    assert_eq!(
+        whole.validated, 2,
+        "the docs-tree doc and the registered file are both checked"
+    );
+    assert!(whole.violations.is_empty(), "{:?}", whole.violations);
+    let report = whole
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("the registered file has a report");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "WIKILINK"
+                && finding.severity == nask_core::lint::Severity::Error),
+        "the native finding keeps its normal severity: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule.starts_with("MD0")),
+        "a markdown rule finding fires at normal severity: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SCHEMA" && finding.rule != "SECTIONS"),
+        "a registered raw file reports no SCHEMA/SECTIONS findings: {:?}",
+        report.findings
+    );
+
+    // A scoped run keeps to the docs-tree target it was given.
+    let scoped = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[vault.docs_dir().join("knowledge/good.md")],
+            findings_only: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(scoped.validated, 1);
+    assert!(
+        scoped
+            .findings
+            .iter()
+            .all(|report| report.path != "README.md"),
+        "a scoped run stays scoped: {:?}",
+        scoped.findings
+    );
+
+    // The explicit-path spellings are accepted and stay scoped.
+    for spelling in ["README.md", "./README.md"] {
+        let paths = [PathBuf::from(spelling)];
+        let run = validate_run(
+            &vault,
+            &ValidateOptions {
+                paths: &paths,
+                findings_only: false,
+            },
+        )
+        .unwrap_or_else(|error| panic!("explicit path {spelling:?}: {error}"));
+        assert_eq!(run.validated, 1, "{spelling:?}");
+        let report = run
+            .findings
+            .iter()
+            .find(|report| report.path.ends_with("README.md"))
+            .unwrap_or_else(|| panic!("report for {spelling:?}: {:?}", run.findings));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "WIKILINK"),
+            "{spelling:?}: {:?}",
+            report.findings
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "SCHEMA" && finding.rule != "SECTIONS"),
+            "{spelling:?}: {:?}",
+            report.findings
+        );
+    }
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A register finding on a resolvable file joins the file's lint report
+/// instead of producing a second report for the same path.
+#[test]
+fn a_register_finding_on_a_linted_file_merges_into_one_report() {
+    let vault = init_vault("registered-merge");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    std::fs::write(vault.docs_dir().join("good.md"), GOOD_DOC).unwrap();
+    std::fs::write(
+        vault.root.join("README.md"),
+        "---\ntitle: Stale\n---\n\n# Readme\n\nBody.\n",
+    )
+    .unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    let run = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .unwrap();
+    let reports: Vec<_> = run
+        .findings
+        .iter()
+        .filter(|report| report.path == "README.md")
+        .collect();
+    assert_eq!(
+        reports.len(),
+        1,
+        "one report per path: {:?}",
+        run.findings.iter().map(|r| &r.path).collect::<Vec<_>>()
+    );
+    assert!(
+        reports[0]
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "MANAGED-FRONTMATTER"),
+        "{:?}",
+        reports[0].findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}

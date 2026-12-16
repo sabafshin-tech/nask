@@ -1083,6 +1083,63 @@ pub fn default_schema_yaml() -> String {
     crate::resources::DEFAULT_SCHEMA_YAML.to_string()
 }
 
+/// The vault-level counts the `vault info` surfaces report.
+///
+/// The document total is the docs-tree Markdown count plus every
+/// resolvable entry declared in the `managed_paths:` register; a stale
+/// register entry names no file and is a finding, never a counted
+/// document. "Managed" here means declared in `managed_paths:`, not every
+/// document the vault knows about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultCounts {
+    /// Markdown files under the docs tree (import state ignored).
+    pub docs_tree: usize,
+    /// Markdown files under the issues tree.
+    pub issues_tree: usize,
+    /// Resolvable entries in the `managed_paths:` register.
+    pub managed_entries: usize,
+}
+
+impl VaultCounts {
+    /// Total documents: docs-tree Markdown plus resolvable `managed_paths:`
+    /// register entries.
+    #[must_use]
+    pub const fn doc_count(&self) -> usize {
+        self.docs_tree + self.managed_entries
+    }
+
+    /// Resolvable `managed_paths:` register entries included in
+    /// [`Self::doc_count`] — the managed breakdown.
+    #[must_use]
+    pub const fn managed_doc_count(&self) -> usize {
+        self.managed_entries
+    }
+
+    /// Markdown files under the issues tree.
+    #[must_use]
+    pub const fn issue_count(&self) -> usize {
+        self.issues_tree
+    }
+}
+
+/// Count the vault's documents and issues for the `vault info` surfaces.
+///
+/// One projection feeds both faces: the docs-tree and issues-tree
+/// Markdown walks plus the shared resolvable-register enumeration, so
+/// the totals cannot drift between transports. A stale register entry is
+/// excluded and stays a finding.
+///
+/// # Errors
+///
+/// [`crate::index::IndexError`] when a content-tree walk fails.
+pub fn vault_counts(vault: &Vault) -> Result<VaultCounts, crate::index::IndexError> {
+    Ok(VaultCounts {
+        docs_tree: crate::index::markdown_files(vault, &vault.docs_dir())?.len(),
+        issues_tree: crate::index::markdown_files(vault, &vault.issues_dir())?.len(),
+        managed_entries: crate::target::resolvable_register_keys(vault).len(),
+    })
+}
+
 /// A portability hazard doctor reports: a case-colliding
 /// stem (two managed files differing only by case) or a read-only
 /// mutation target. Each maps to one doctor report line, either

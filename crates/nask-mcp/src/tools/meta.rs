@@ -31,13 +31,12 @@
 use nask_api::{DoctorResult, FmtResult, ReindexResult, ValidateResult, VaultInfoResult};
 use nask_core::{
     doctor::{DoctorArea, DoctorOptions},
-    fmt, index,
+    fmt,
     validate::{ValidateOptions, validate_run},
-    vault::Vault,
 };
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::NaskServer;
 
@@ -84,10 +83,14 @@ impl NaskServer {
                 })?,
             );
             let freshness = nask_core::reindex::freshness(&vault);
+            let counts = nask_core::vault::vault_counts(&vault).map_err(|error| {
+                crate::tools::ToolError::rejection(format!("vault info: {error}"))
+            })?;
             Ok::<_, crate::tools::ToolError>(VaultInfoResult {
                 root: vault.root.display().to_string(),
-                doc_count: count_markdown(&vault, &vault.docs_dir()),
-                issue_count: count_markdown(&vault, &vault.issues_dir()),
+                doc_count: counts.doc_count(),
+                managed_doc_count: counts.managed_doc_count(),
+                issue_count: counts.issue_count(),
                 blocks_mode: match blocks_mode {
                     nask_core::lint_block::BlockParserMode::Strict => "strict".to_string(),
                     nask_core::lint_block::BlockParserMode::Heuristic => "heuristic".to_string(),
@@ -342,9 +345,4 @@ struct VaultFmtArgs {
     /// globs.
     #[serde(default)]
     no_exclude: Option<bool>,
-}
-
-/// Count `.md` files under `dir`; a missing directory counts as zero.
-fn count_markdown(vault: &Vault, dir: &Path) -> usize {
-    index::markdown_files(vault, dir).map_or(0, |files| files.len())
 }
