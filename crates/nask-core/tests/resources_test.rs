@@ -712,3 +712,67 @@ fn schema_resource_serves_templated_declaration_unresolved_and_round_trips() {
     assert_eq!(readme_caching, resources::ResourceCaching::VaultDerived);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn readme_resource_serves_the_seven_section_template_and_schema() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-readme-resource-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+
+    let (template_text, template_caching) =
+        resources::read_resource_uri(&vault, "nask://template/readme").expect("template/readme");
+    assert_eq!(template_caching, resources::ResourceCaching::VaultDerived);
+    assert!(
+        template_text.starts_with("---\n") && template_text.contains("\n# "),
+        "readme resource carries frontmatter and an H1 title: {template_text}"
+    );
+    for heading in [
+        "## What ",
+        "## Highlights",
+        "## Quick start",
+        "## Documentation",
+        "## Feedback and participation",
+        "## Status",
+        "## Licence",
+    ] {
+        assert!(
+            template_text.contains(heading),
+            "readme resource missing {heading:?}: {template_text}"
+        );
+    }
+    for old in ["## What this contains", "## Project status", "## Related"] {
+        assert!(
+            !template_text.contains(old),
+            "readme resource still carries {old:?}: {template_text}"
+        );
+    }
+
+    let (schema_yaml, schema_caching) =
+        resources::read_resource_uri(&vault, "nask://schema").expect("schema");
+    assert_eq!(schema_caching, resources::ResourceCaching::VaultDerived);
+    assert!(
+        schema_yaml.contains("What {{ title }} is"),
+        "schema surface shows the unresolved declaration: {schema_yaml}"
+    );
+    assert!(schema_yaml.contains("Licence"), "{schema_yaml}");
+    let parsed: nask_core::schema::DocSchema = serde_yaml::from_str(&schema_yaml).unwrap();
+    let readme = &parsed.doc_types["readme"];
+    let names: Vec<&str> = readme.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "What {{ title }} is",
+            "Highlights",
+            "Quick start",
+            "Documentation",
+            "Feedback and participation",
+            "Status",
+            "Licence",
+        ]
+    );
+    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
+    let _ = fs::remove_dir_all(&dir);
+}

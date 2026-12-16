@@ -4850,3 +4850,40 @@ fn doctor_backfill_with_inline_code_title_is_idempotent() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+#[test]
+fn doctor_pairs_readme_template_and_reports_strict_clean() {
+    let vault = init_vault("readme-paired");
+    write_doc_sections_config(&vault, "conformance:\n  strict: true");
+    doc::create_doc(&vault, "readme", "acme", None).unwrap();
+
+    let areas = [DoctorArea::Templates, DoctorArea::Sections];
+    let run = doctor_run(&vault, &area_options(&areas, false, false)).unwrap();
+
+    let templates = check_event(&run, "templates");
+    assert!(
+        matches!(
+            templates.kind,
+            DoctorEventKind::Check {
+                healthy: true,
+                fixable: false
+            }
+        ),
+        "readme manifest and template pair cleanly: {templates:?}"
+    );
+    assert!(
+        !templates
+            .lines
+            .iter()
+            .any(|row| row.contains("[TEMPLATE]") || row.contains("readme")),
+        "no template pairing finding for readme: {:?}",
+        templates.lines
+    );
+
+    let sections = check_event(&run, "conformance");
+    assert!(
+        matches!(sections.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "a strict readme doc created from the template is conformant: {sections:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

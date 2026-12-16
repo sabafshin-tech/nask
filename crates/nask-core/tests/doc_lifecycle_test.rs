@@ -14662,3 +14662,98 @@ fn import_skeleton_only_does_not_use_display_title_for_templated_sections() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Readme default skeleton (T2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn readme_create_renders_the_seven_section_skeleton_and_validates_clean() {
+    let vault = init_vault("readme-default");
+    write_nask_yaml(&vault, "conformance:\n  strict: true\n");
+
+    for title in ["acme", "nask"] {
+        let created = doc::create_doc(&vault, "readme", title, None).unwrap();
+        let text = fs::read_to_string(&created.path).unwrap();
+        let document = parse::Document::parse(&text).unwrap();
+        let headings: Vec<(u8, String)> = parse::flat_headings(&document.body)
+            .into_iter()
+            .map(|heading| (heading.level, heading.title))
+            .collect();
+        assert_eq!(
+            headings.first(),
+            Some(&(1, title.to_string())),
+            "H1 renders the title: {text}"
+        );
+        let h2s: Vec<String> = headings
+            .iter()
+            .filter(|(level, _)| *level == 2)
+            .map(|(_, heading)| heading.clone())
+            .collect();
+        let declared: Vec<String> = h2s
+            .iter()
+            .filter(|heading| *heading != "History" && *heading != "Comments")
+            .cloned()
+            .collect();
+        assert_eq!(
+            declared,
+            vec![
+                format!("What {title} is"),
+                "Highlights".to_string(),
+                "Quick start".to_string(),
+                "Documentation".to_string(),
+                "Feedback and participation".to_string(),
+                "Status".to_string(),
+                "Licence".to_string(),
+            ],
+            "created readme headings: {text}"
+        );
+
+        let findings = lint_doc(&vault, &created.path);
+        assert!(
+            sections_findings(&findings).is_empty(),
+            "strict readme lint must have no SECTIONS findings: {findings:?}"
+        );
+        let run = nask_core::validate::validate_run(
+            &vault,
+            &nask_core::validate::ValidateOptions {
+                paths: std::slice::from_ref(&created.path),
+                findings_only: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            run.violations.is_empty(),
+            "schema validation must pass: {:?}",
+            run.violations
+        );
+        assert!(
+            run.findings
+                .iter()
+                .all(nask_core::lint::FileReport::is_clean),
+            "validate run must be clean: {:?}",
+            run.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn readme_validate_accepts_the_en_us_license_spelling() {
+    let vault = init_vault("readme-license");
+    write_nask_yaml(&vault, "conformance:\n  strict: true\n");
+    let created = doc::create_doc(&vault, "readme", "acme", None).unwrap();
+    let text = fs::read_to_string(&created.path).unwrap();
+    let replaced = text.replacen("## Licence", "## License", 1);
+    assert!(
+        replaced.contains("## License"),
+        "the created doc carries a Licence heading: {text}"
+    );
+    fs::write(&created.path, &replaced).unwrap();
+    let findings = lint_doc(&vault, &created.path);
+    assert!(
+        sections_findings(&findings).is_empty(),
+        "the en-US License spelling must satisfy the Licence declaration: {findings:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

@@ -16,65 +16,41 @@ tags:
   - <domain-tag>
 ---
 
-## {{ title }}
+# {{ title }}
 
-<One paragraph: what this project does, not what it is, and why it exists. The reader decides in 30 seconds whether this project is relevant to them.>
+<One paragraph: what this project does, who it is for, and why it exists. The reader decides in 30 seconds whether this project is relevant to them.>
 
 > The YAML frontmatter above drives search indexing and Foam graph display. GitHub renders it as a metadata table at the top of the rendered document; GitLab strips it. Remove it if you do not need it.
 
+## What {{ title }} is
+
+<Vault model in plain words: the kind of knowledge this project keeps, how its documents relate, and who benefits.>
+
+## Highlights
+
+- <Checkable capability: what it does and why it matters>
+- <Checkable capability: what it does and why it matters>
+
 ## Quick start
 
-<Fastest path for the primary reader: a copy-paste command.>
+<Fastest path for the primary reader: a copy-paste command that works on a fresh machine.>
 
 ```bash
 <install or run command>
 ```
 
-## What this contains
+## Documentation
 
-| Path | Purpose |
-| --- | --- |
-| `<path>` | <why it matters> |
-| `<path>` | <why it matters> |
+<Where the depth lives: link the guides, reference pages, or docs directory that cover the rest.>
 
-## Features
+## Feedback and participation
 
-- <Feature 1: what it does and why it matters>
-- <Feature 2: what it does and why it matters>
+<Where bug reports, ideas, and questions go (issues, discussions, or a mailing list). Security reports go through the private channel named in SECURITY.md, never a public issue.>
 
-## Usage
+## Status
 
-<Most common usage pattern, with a code example and expected output.>
+<Release posture and compatibility promise: what is stable, what may change, and where releases are announced.>
 
-```<language>
-<code>
-```
+## Licence
 
-<Expected output or behavior.>
-
-## Configuration
-
-| Option | Default | Description |
-| --- | --- | --- |
-| `<name>` | `<default>` | <what it controls> |
-
-## Key concepts
-
-<Only the concepts needed to use or change this area. Keep to 3-5 items max.>
-
-## Contributing
-
-<!-- See [CONTRIBUTING.md](CONTRIBUTING.md). Open an issue first for major changes. -->
-
-## License
-
-<License name (SPDX identifier) and link to LICENSE file.>
-
-## Project status
-
-<Active, maintenance-only, or archived, with the date of the last significant activity.>
-
-## Related
-
-<!-- - Related docs: [<related doc>](./<doc-slug>.md) -->
-<!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->
+<Licence name (SPDX identifier) and links to the LICENSE file.>

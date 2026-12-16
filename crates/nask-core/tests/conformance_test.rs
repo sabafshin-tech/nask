@@ -32,7 +32,7 @@ use nask_core::conformance::{
 };
 use nask_core::doc_sections::DocSectionsConfig;
 use nask_core::lint::Severity;
-use nask_core::schema::{FieldKind, FieldType, parse_schema};
+use nask_core::schema::{FieldKind, FieldType, SectionKind, parse_schema};
 use serde_yaml::{Mapping, Value};
 
 const MANIFEST_SCHEMA: &str = r#"
@@ -488,23 +488,26 @@ fn config_parses_from_nask_yaml_text() {
 #[test]
 fn builtin_templates_contain_every_required_section() {
     // Manifest ↔ template agreement walk: every required section declared
-    // in the default schema must exist in the matching built-in template,
-    // so a doc created from a template can never fail its own conformance
-    // check (for example, the changelog template must carry the
-    // `## Related` section the manifest requires).
+    // in the default schema must exist in the matching built-in template
+    // rendered with a sample title, so a doc created from a template can
+    // never fail its own conformance check (for example, the changelog
+    // template must carry the `## Related` section the manifest requires).
     let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
     let config = ConformanceConfig::default();
+    let sample_title = "Sample Project";
+    let ctx = nask_core::template::ctx_for(sample_title, "NASK-0000", "2026-01-01T00:00:00Z");
     for (name, source) in nask_core::template::BUILTIN_TEMPLATES {
         let Some(_) = schema.doc_types.get(*name) else {
             continue; // registry aliases (e.g. `meeting`) share a template.
         };
+        let rendered = nask_core::template::render(source, &ctx).expect("template renders");
         let findings = check(
             &schema,
             &config,
             &DocSectionsConfig::default(),
             name,
-            &Mapping::new(),
-            source,
+            &title_fm(sample_title),
+            &rendered,
         );
         let missing: Vec<_> = findings
             .iter()
@@ -515,6 +518,51 @@ fn builtin_templates_contain_every_required_section() {
             "template `{name}` is missing required sections its own manifest declares: {missing:?}"
         );
     }
+}
+
+#[test]
+fn builtin_templates_match_manifest_declarations_with_title_context() {
+    // Gate the whole built-in family through the same conformance matcher
+    // with a sample title context: every required declaration, templated or
+    // static, resolves and matches a heading of the rendered template, and
+    // no declaration is left unresolved.
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let config = ConformanceConfig::default();
+    let sample_title = "Sample Project";
+    let ctx = nask_core::template::ctx_for(sample_title, "NASK-0000", "2026-01-01T00:00:00Z");
+    let mut checked = 0usize;
+    for (name, source) in nask_core::template::BUILTIN_TEMPLATES {
+        let Some(_) = schema.doc_types.get(*name) else {
+            continue;
+        };
+        checked += 1;
+        let rendered = nask_core::template::render(source, &ctx).expect("template renders");
+        let findings = check(
+            &schema,
+            &config,
+            &DocSectionsConfig::default(),
+            name,
+            &title_fm(sample_title),
+            &rendered,
+        );
+        let unresolved: Vec<_> = findings
+            .iter()
+            .filter(|f| f.message.contains("cannot be resolved"))
+            .collect();
+        assert!(
+            unresolved.is_empty(),
+            "template `{name}` leaves manifest declarations unresolved: {unresolved:?}"
+        );
+        let missing: Vec<_> = findings
+            .iter()
+            .filter(|f| f.message.contains("missing required section"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "template `{name}` does not match its manifest declarations: {missing:?}"
+        );
+    }
+    assert!(checked > 0, "no built-in template was checked");
 }
 
 #[test]
@@ -1081,4 +1129,321 @@ fn templated_backfill_with_inline_code_title_is_idempotent() {
         backfill_missing_sections(&schema, "readme", &first, template).is_none(),
         "second pass inserts nothing"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Readme default skeleton (T2)
+// ---------------------------------------------------------------------------
+
+const README_DECLARED_SECTIONS: &[&str] = &[
+    "What {{ title }} is",
+    "Highlights",
+    "Quick start",
+    "Documentation",
+    "Feedback and participation",
+    "Status",
+    "Licence",
+];
+
+fn readme_body(title: &str, licence_heading: &str) -> String {
+    format!(
+        "# {title}\n\n\
+         ## What {title} is\n\nabout\n\n\
+         ## Highlights\n\n- one\n\n\
+         ## Quick start\n\nrun\n\n\
+         ## Documentation\n\ndocs\n\n\
+         ## Feedback and participation\n\nfeedback\n\n\
+         ## Status\n\nactive\n\n\
+         ## {licence_heading}\n\nlicence\n"
+    )
+}
+
+#[test]
+fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let readme = &schema.doc_types["readme"];
+    let names: Vec<&str> = readme.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, README_DECLARED_SECTIONS);
+    for section in &readme.sections {
+        assert_eq!(section.level, 2, "{}", section.name);
+        assert_eq!(section.kind, SectionKind::Required, "{}", section.name);
+    }
+    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
+    for section in &readme.sections[..6] {
+        assert_eq!(section.pattern, None, "{}", section.name);
+    }
+    assert!(
+        !names.contains(&"Related"),
+        "Related stays undeclared but managed"
+    );
+}
+
+#[test]
+fn readme_template_renders_h1_and_seven_sections_in_order() {
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let config = ConformanceConfig::default();
+    let (_, source) = nask_core::template::BUILTIN_TEMPLATES
+        .iter()
+        .find(|(name, _)| *name == "readme")
+        .expect("readme template");
+    for title in ["acme", "nask"] {
+        let ctx = nask_core::template::ctx_for(title, "NASK-0000", "2026-01-01T00:00:00Z");
+        let rendered = nask_core::template::render(source, &ctx).expect("template renders");
+        let document = nask_core::parse::Document::parse(&rendered).expect("rendered doc parses");
+        let headings: Vec<(u8, String)> = nask_core::parse::flat_headings(&document.body)
+            .into_iter()
+            .map(|heading| (heading.level, heading.title))
+            .collect();
+        assert_eq!(
+            headings.first(),
+            Some(&(1, title.to_string())),
+            "H1 renders the title: {rendered}"
+        );
+        let h2s: Vec<String> = headings
+            .iter()
+            .filter(|(level, _)| *level == 2)
+            .map(|(_, title)| title.clone())
+            .collect();
+        let expected = vec![
+            format!("What {title} is"),
+            "Highlights".to_string(),
+            "Quick start".to_string(),
+            "Documentation".to_string(),
+            "Feedback and participation".to_string(),
+            "Status".to_string(),
+            "Licence".to_string(),
+        ];
+        assert_eq!(h2s, expected, "rendered readme headings: {rendered}");
+        for old in [
+            "What this contains",
+            "Features",
+            "Usage",
+            "Configuration",
+            "Key concepts",
+            "Contributing",
+            "License",
+            "Project status",
+            "Related",
+        ] {
+            assert!(
+                !h2s.iter().any(|heading| heading == old),
+                "old readme section {old:?} must be gone: {h2s:?}"
+            );
+        }
+        let findings = check(
+            &schema,
+            &config,
+            &DocSectionsConfig::default(),
+            "readme",
+            &title_fm(title),
+            &rendered,
+        );
+        assert!(
+            sections_of(&findings).is_empty(),
+            "rendered readme template must be conformant for {title}: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn readme_template_is_strict_clean_for_sample_titles() {
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let strict = ConformanceConfig {
+        strict: true,
+        ..Default::default()
+    };
+    let (_, source) = nask_core::template::BUILTIN_TEMPLATES
+        .iter()
+        .find(|(name, _)| *name == "readme")
+        .expect("readme template");
+    for title in ["acme", "nask"] {
+        let ctx = nask_core::template::ctx_for(title, "NASK-0000", "2026-01-01T00:00:00Z");
+        let rendered = nask_core::template::render(source, &ctx).expect("template renders");
+        let findings = check(
+            &schema,
+            &strict,
+            &DocSectionsConfig::default(),
+            "readme",
+            &title_fm(title),
+            &rendered,
+        );
+        assert!(
+            sections_of(&findings).is_empty(),
+            "strict readme render for {title} must be clean: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn readme_licence_pattern_accepts_both_spellings_and_rejects_other_headings() {
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let config = ConformanceConfig::default();
+    let doc_sections = DocSectionsConfig::default();
+    for heading in ["Licence", "License", "licence", "LICENSE"] {
+        let text = readme_body("acme", heading);
+        let findings = check(
+            &schema,
+            &config,
+            &doc_sections,
+            "readme",
+            &title_fm("acme"),
+            &text,
+        );
+        assert!(
+            sections_of(&findings).is_empty(),
+            "{heading} must satisfy the licence declaration: {findings:?}"
+        );
+    }
+    for heading in ["Licensed", "Licence notice", "Licenses"] {
+        let text = readme_body("acme", heading);
+        let findings = check(
+            &schema,
+            &config,
+            &doc_sections,
+            "readme",
+            &title_fm("acme"),
+            &text,
+        );
+        let sections = sections_of(&findings);
+        assert_eq!(
+            sections.len(),
+            1,
+            "{heading} must produce one finding: {findings:?}"
+        );
+        assert!(
+            sections[0].message.contains("missing required section")
+                && sections[0].message.contains("Licence"),
+            "{sections:?}"
+        );
+    }
+}
+
+#[test]
+fn readme_missing_title_yields_one_resolution_finding() {
+    let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
+    let text = readme_body("acme", "Licence");
+    let findings = check(
+        &schema,
+        &ConformanceConfig::default(),
+        &DocSectionsConfig::default(),
+        "readme",
+        &Mapping::new(),
+        &text,
+    );
+    let sections = sections_of(&findings);
+    assert_eq!(sections.len(), 1, "exactly one finding: {findings:?}");
+    assert_eq!(
+        sections[0].message,
+        "section \"What {{ title }} is\" cannot be resolved: the document has no title"
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the five variant heading inventories are one acceptance table; splitting would separate each template from its expected headings"
+)]
+#[test]
+fn readme_variant_templates_keep_their_headings_unchanged() {
+    let sample_title = "Acme";
+    let ctx = nask_core::template::ctx_for(sample_title, "NASK-0000", "2026-01-01T00:00:00Z");
+    let expected: &[(&str, &[&str])] = &[
+        (
+            "readme-internal",
+            &[
+                "Quick Start",
+                "Prerequisites",
+                "Installation",
+                "Usage / Core features",
+                "Architecture",
+                "Docs",
+                "Common operations",
+                "On-call",
+                "Known gotchas",
+                "Related",
+            ],
+        ),
+        (
+            "readme-library",
+            &[
+                "Install",
+                "Quick start",
+                "Features",
+                "API",
+                "Configuration",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+        (
+            "readme-cli",
+            &[
+                "Installation",
+                "Quick start",
+                "Commands",
+                "Flags & options",
+                "Configuration",
+                "Examples",
+                "Shell completion",
+                "Exit codes",
+                "Supported platforms",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+        (
+            "readme-service",
+            &[
+                "Quick Start",
+                "Endpoints",
+                "Authentication",
+                "Rate limits",
+                "Errors",
+                "Deployment",
+                "Operations",
+                "On-call",
+                "Related",
+            ],
+        ),
+        (
+            "readme-monorepo",
+            &[
+                "Layout",
+                "Workspace",
+                "Common commands",
+                "Adding a package",
+                "Dependency rules",
+                "Package index",
+                "Contributing",
+                "License",
+                "Related",
+            ],
+        ),
+    ];
+    for (name, headings) in expected {
+        let (_, source) = nask_core::template::BUILTIN_TEMPLATES
+            .iter()
+            .find(|(template_name, _)| template_name == name)
+            .unwrap_or_else(|| panic!("missing variant template {name}"));
+        let rendered = nask_core::template::render(source, &ctx).expect("template renders");
+        let document = nask_core::parse::Document::parse(&rendered).expect("doc parses");
+        let h2s: Vec<String> = nask_core::parse::flat_headings(&document.body)
+            .into_iter()
+            .filter(|heading| heading.level == 2)
+            .map(|heading| heading.title)
+            .collect();
+        assert_eq!(
+            h2s,
+            headings
+                .iter()
+                .map(|heading| (*heading).to_string())
+                .collect::<Vec<_>>(),
+            "variant template {name} must stay unchanged"
+        );
+        assert!(
+            rendered.contains("# Acme"),
+            "variant template {name} keeps its H1 title"
+        );
+    }
 }
