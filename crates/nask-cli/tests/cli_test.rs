@@ -32013,3 +32013,390 @@ fn declared_placement_is_visible_and_steers_create() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// The `managed` doctor area on the CLI: the register is repaired through
+// `nask.yaml` only, the area is selectable with `--only managed`, and the
+// composed full run agrees between `--dry-run` and `fix`.
+// ---------------------------------------------------------------------------
+
+fn cli_git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn cli_git_init(dir: &std::path::Path) {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn cli_append_managed_paths(dir: &std::path::Path, keys: &[&str]) {
+    let config_path = dir.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n");
+    for key in keys {
+        config.push_str("  ");
+        config.push_str(key);
+        config.push_str(": raw\n");
+    }
+    fs::write(&config_path, config).unwrap();
+}
+
+#[test]
+fn vault_doctor_managed_only_repairs_the_register() {
+    let dir = temp_dir("doctor-managed-only");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    cli_append_managed_paths(&dir, &["GONE.md"]);
+    let before_config = fs::read_to_string(&config_path).unwrap();
+
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--dry-run",
+            "--only",
+            "managed",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "the managed plan is healthy: {}{}",
+        String::from_utf8_lossy(&dry.stdout),
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
+    assert_eq!(parsed["healthy"], true, "{parsed}");
+    assert!(
+        parsed["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["id"] == "managed" && check["status"] == "ok"),
+        "the managed check is reported: {parsed}"
+    );
+    assert!(
+        parsed["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "managed"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("managed: would remove GONE.md ("))),
+        "the dry run plans the removal: {parsed}"
+    );
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        before_config,
+        "the dry run writes no config"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "managed"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(0),
+        "the managed fix is healthy: {}{}",
+        String::from_utf8_lossy(&fixed.stdout),
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&fixed.stdout);
+    assert!(
+        stdout.contains("managed: removed GONE.md (stale entry)"),
+        "the removal is reported by path: {stdout}"
+    );
+    assert!(stdout.contains("managed: ok"), "{stdout}");
+    let after = fs::read_to_string(&config_path).unwrap();
+    assert!(!after.contains("managed_paths"), "{after}");
+    assert!(
+        !after.contains("status_fsm"),
+        "only the managed area ran; the workflow area did not pin: {after}"
+    );
+
+    let guarded = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "docs", "--only", "managed"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        guarded.status.code(),
+        Some(2),
+        "paths plus a vault-level area is an error: {}{}",
+        String::from_utf8_lossy(&guarded.stdout),
+        String::from_utf8_lossy(&guarded.stderr)
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&guarded.stdout),
+        String::from_utf8_lossy(&guarded.stderr)
+    );
+    assert!(
+        all.contains("vault-level") && all.contains("managed"),
+        "{all}"
+    );
+}
+
+#[test]
+fn vault_doctor_refuses_a_content_root_overlap_register_at_discovery() {
+    let dir = temp_dir("doctor-managed-overlap");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    cli_append_managed_paths(&dir, &["docs/inside.md"]);
+    let before = fs::read_to_string(&config_path).unwrap();
+
+    for args in [
+        vec!["vault", "doctor"],
+        vec!["vault", "doctor", "fix", "--dry-run"],
+        vec!["vault", "doctor", "fix"],
+    ] {
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: a content-root overlap is fatal: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("docs/inside.md") && stderr.contains("docs"),
+            "{args:?}: the fatal names both the entry and the root: {stderr}"
+        );
+        assert!(
+            stderr.contains("content root"),
+            "{args:?}: the fatal names the class: {stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            before,
+            "{args:?}: no register write is attempted"
+        );
+    }
+}
+
+/// Build a settled composed fixture through the CLI: init, a baseline full
+/// fix, then a planted register defect and an issue defect, then a fresh
+/// index over the defected tree.
+fn cli_build_composed_fixture(dir: &std::path::Path, refusal: bool) {
+    init_ok(dir);
+    let baseline = nask()
+        .current_dir(dir)
+        .args(["vault", "doctor", "fix"])
+        .output()
+        .unwrap();
+    assert!(
+        baseline.status.success(),
+        "baseline settle: {}{}",
+        String::from_utf8_lossy(&baseline.stdout),
+        String::from_utf8_lossy(&baseline.stderr)
+    );
+    if refusal {
+        fs::write(
+            dir.join("GUIDE.md"),
+            "---\ntype: \"raw\"\ntitle: \"Guide\"\n---\n\n# Guide\n",
+        )
+        .unwrap();
+        cli_append_managed_paths(dir, &["GUIDE.md"]);
+    } else {
+        cli_git_init(dir);
+        fs::write(dir.join(".gitignore"), "README.md\n").unwrap();
+        fs::write(dir.join("README.md"), "# Registered body\n").unwrap();
+        cli_append_managed_paths(dir, &["README.md"]);
+    }
+    let id = "NASK-a7c1p1";
+    write_issue_fixture(dir, "open", id, id, "closed", "Composed probe");
+    let rebuild = nask()
+        .current_dir(dir)
+        .args(["vault", "index", "rebuild"])
+        .output()
+        .unwrap();
+    assert!(
+        rebuild.status.success(),
+        "index rebuild: {}",
+        String::from_utf8_lossy(&rebuild.stderr)
+    );
+}
+
+#[test]
+fn vault_doctor_fix_dry_run_and_fix_agree_on_the_composed_managed_defect() {
+    if !cli_git_available() {
+        return;
+    }
+    let dry_dir = temp_dir("doctor-managed-composed-dry");
+    cli_build_composed_fixture(&dry_dir, false);
+    let before_dry = tree_snapshot(&dry_dir);
+
+    let dry = nask()
+        .current_dir(&dry_dir)
+        .args(["vault", "doctor", "fix", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "the all-fixable dry run converges: {}{}",
+        String::from_utf8_lossy(&dry.stdout),
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert_eq!(
+        tree_snapshot(&dry_dir),
+        before_dry,
+        "a dry run writes zero bytes anywhere in the vault"
+    );
+    let planned: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("dry-run JSON emits");
+    assert_eq!(planned["healthy"], true, "{planned}");
+    assert!(
+        planned["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["id"] == "index"
+                && check["status"] == "finding"
+                && check["fixable"] == true
+                && check["detail"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("would rebuild after the planned repairs")),
+        "the index projection is the composed-tree row: {planned}"
+    );
+    assert!(
+        planned["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "managed"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("managed: would remove README.md ("))),
+        "the managed removal is planned: {planned}"
+    );
+
+    let fix_dir = temp_dir("doctor-managed-composed-fix");
+    cli_build_composed_fixture(&fix_dir, false);
+
+    let fixed = nask()
+        .current_dir(&fix_dir)
+        .args(["vault", "doctor", "fix", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(0),
+        "the fix converges: {}{}",
+        String::from_utf8_lossy(&fixed.stdout),
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let actual: serde_json::Value = serde_json::from_slice(&fixed.stdout).expect("fix JSON emits");
+    assert_eq!(actual["healthy"], true, "{actual}");
+    assert!(
+        actual["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "managed"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("managed: removed README.md ("))),
+        "the fix reports the removal by path: {actual}"
+    );
+    assert!(
+        actual["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "index"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("index: built"))),
+        "the fix rebuilds the index: {actual}"
+    );
+    let config = fs::read_to_string(fix_dir.join(".nask/nask.yaml")).unwrap();
+    assert!(!config.contains("managed_paths"), "{config}");
+
+    // Refusal fixture: a report-only register finding keeps both modes at
+    // exit 1 with the same residual row.
+    let refusal_dry_dir = temp_dir("doctor-managed-refusal-dry");
+    cli_build_composed_fixture(&refusal_dry_dir, true);
+    let dry_refusal = nask()
+        .current_dir(&refusal_dry_dir)
+        .args(["vault", "doctor", "fix", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dry_refusal.status.code(),
+        Some(1),
+        "the refusal projection exits 1: {}{}",
+        String::from_utf8_lossy(&dry_refusal.stdout),
+        String::from_utf8_lossy(&dry_refusal.stderr)
+    );
+    let refusal_fix_dir = temp_dir("doctor-managed-refusal-fix");
+    cli_build_composed_fixture(&refusal_fix_dir, true);
+    let fixed_refusal = nask()
+        .current_dir(&refusal_fix_dir)
+        .args(["vault", "doctor", "fix", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed_refusal.status.code(),
+        Some(1),
+        "the refusal fix exits 1: {}{}",
+        String::from_utf8_lossy(&fixed_refusal.stdout),
+        String::from_utf8_lossy(&fixed_refusal.stderr)
+    );
+    let planned_refusal: serde_json::Value =
+        serde_json::from_slice(&dry_refusal.stdout).expect("dry refusal JSON emits");
+    let actual_refusal: serde_json::Value =
+        serde_json::from_slice(&fixed_refusal.stdout).expect("fix refusal JSON emits");
+    assert_eq!(planned_refusal["healthy"], false, "{planned_refusal}");
+    assert_eq!(actual_refusal["healthy"], false, "{actual_refusal}");
+    let managed_check = |json: &serde_json::Value| -> serde_json::Value {
+        json["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "managed")
+            .unwrap_or_else(|| panic!("the managed check is reported: {json}"))
+            .clone()
+    };
+    let planned_managed = managed_check(&planned_refusal);
+    let actual_managed = managed_check(&actual_refusal);
+    assert_eq!(planned_managed["status"], "finding", "{planned_managed}");
+    assert_eq!(planned_managed["fixable"], false, "{planned_managed}");
+    assert_eq!(actual_managed["status"], "finding", "{actual_managed}");
+    assert_eq!(actual_managed["fixable"], false, "{actual_managed}");
+    assert_eq!(
+        planned_managed["detail"], actual_managed["detail"],
+        "the report-only refusal row is identical across modes"
+    );
+    assert!(
+        planned_managed["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("MANAGED-FRONTMATTER"),
+        "{planned_managed}"
+    );
+}

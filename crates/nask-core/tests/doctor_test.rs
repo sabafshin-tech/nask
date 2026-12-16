@@ -2664,8 +2664,8 @@ fn the_id_repair_writes_through_the_atomic_seam() {
 // (a deleted entry is a finding, never a load error).
 // ---------------------------------------------------------------------------
 
-/// The rows of the `managed-paths` check.
-fn managed_paths_rows(vault: &Vault) -> Vec<String> {
+/// The rows of the `managed` check.
+fn managed_rows(vault: &Vault) -> Vec<String> {
     let options = DoctorOptions {
         paths: &[],
         only: &[],
@@ -2677,9 +2677,9 @@ fn managed_paths_rows(vault: &Vault) -> Vec<String> {
     let run = doctor_run(vault, &options).unwrap();
     run.events
         .iter()
-        .find(|event| event.id == "managed-paths")
+        .find(|event| event.id == "managed")
         .map_or_else(
-            || panic!("the managed-paths check must run in the full catalogue"),
+            || panic!("the managed check must run in the full catalogue"),
             |event| event.lines.clone(),
         )
 }
@@ -2691,7 +2691,7 @@ fn doctor_reports_a_stale_registered_entry_by_path() {
     config.push_str("managed_paths:\n  README.md: raw\n");
     fs::write(vault.root.join(".nask/nask.yaml"), config).unwrap();
 
-    let rows = managed_paths_rows(&vault);
+    let rows = managed_rows(&vault);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("MANAGED-STALE"), "{rows:?}");
     assert!(rows[0].contains("README.md"), "{rows:?}");
@@ -2706,8 +2706,1257 @@ fn doctor_is_clean_for_a_registered_file_that_resolves() {
     fs::write(vault.root.join(".nask/nask.yaml"), config).unwrap();
     fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
 
-    let rows = managed_paths_rows(&vault);
-    assert_eq!(rows, vec!["managed paths: ok".to_string()], "{rows:?}");
+    let rows = managed_rows(&vault);
+    assert_eq!(rows, vec!["managed: ok".to_string()], "{rows:?}");
+}
+
+#[test]
+fn doctor_catalogue_places_managed_before_index() {
+    let areas = DoctorArea::ALL;
+    assert_eq!(areas.len(), 9, "{areas:?}");
+    let managed = areas
+        .iter()
+        .position(|area| *area == DoctorArea::Managed)
+        .expect("managed is a catalogue area");
+    let index = areas
+        .iter()
+        .position(|area| *area == DoctorArea::Index)
+        .expect("index is a catalogue area");
+    assert_eq!(managed + 1, index, "{areas:?}");
+    assert_eq!(
+        index,
+        areas.len() - 1,
+        "index stays the last area: {areas:?}"
+    );
+    assert_eq!(DoctorArea::Managed.wire_name(), "managed");
+    assert!(DoctorArea::Managed.is_vault_level());
+    assert_eq!(DoctorArea::from_wire("managed"), Some(DoctorArea::Managed));
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end managed scenario: diagnose, dry run, fix, second run"
+)]
+#[test]
+fn doctor_managed_fix_removes_a_stale_entry_and_reports_the_removal() {
+    let vault = init_vault("managed-stale-fix");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{config}# Keep this comment.\nauthor: kept\nmanaged_paths:\n  README.md: raw\n  GONE.md: raw\n"
+        ),
+    )
+    .unwrap();
+    fs::write(vault.root.join("NOTES.md"), "# Unrelated note\n").unwrap();
+    let before_tree = tree_snapshot(&vault.root);
+    let before_files = vault_tree_without_nask(&vault.root);
+    let before_config = fs::read_to_string(&config_path).unwrap();
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let diagnosed = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            diagnosed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "the stale entries are a fixable finding: {diagnosed:?}"
+    );
+    assert_eq!(diagnosed.lines.len(), 2, "{:?}", diagnosed.lines);
+    assert!(
+        diagnosed
+            .lines
+            .iter()
+            .all(|row| row.contains("MANAGED-STALE")
+                && row.contains("nask doc import <new-path> --type raw")),
+        "every row names the moved-file remedy: {:?}",
+        diagnosed.lines
+    );
+    assert!(
+        diagnosed.lines.iter().any(|row| row.contains("README.md"))
+            && diagnosed.lines.iter().any(|row| row.contains("GONE.md")),
+        "the rows name both paths: {:?}",
+        diagnosed.lines
+    );
+
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, true)).unwrap();
+    assert!(
+        planned.healthy,
+        "the plan projects healthy: {:?}",
+        planned.events
+    );
+    let planned_rows = repair_rows(&planned, DoctorArea::Managed);
+    assert_eq!(planned_rows.len(), 2, "{planned_rows:?}");
+    for key in ["README.md", "GONE.md"] {
+        assert!(
+            planned_rows
+                .iter()
+                .any(|row| row.starts_with(&format!("managed: would remove {key} ("))),
+            "the dry run plans the removal by path: {planned_rows:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        before_config,
+        "a dry run writes no config"
+    );
+    assert_eq!(
+        tree_snapshot(&vault.root),
+        before_tree,
+        "a dry run leaves the document tree unchanged"
+    );
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "a dry run leaves every other file unchanged"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(fixed.healthy, "the fix converges: {:?}", fixed.events);
+    let fixed_rows = repair_rows(&fixed, DoctorArea::Managed);
+    assert_eq!(fixed_rows.len(), 2, "{fixed_rows:?}");
+    for key in ["README.md", "GONE.md"] {
+        assert!(
+            fixed_rows
+                .iter()
+                .any(|row| row.starts_with(&format!("managed: removed {key} ("))),
+            "the fix reports the removal by path: {fixed_rows:?}"
+        );
+    }
+    assert_eq!(
+        check_event(&fixed, "managed").lines,
+        vec!["managed: ok".to_string()]
+    );
+    let after_config = fs::read_to_string(&config_path).unwrap();
+    assert!(!after_config.contains("managed_paths"), "{after_config}");
+    assert!(
+        after_config.contains("# Keep this comment."),
+        "{after_config}"
+    );
+    assert!(after_config.contains("author: kept"), "{after_config}");
+    assert_eq!(
+        tree_snapshot(&vault.root),
+        before_tree,
+        "the managed repair never writes a document file"
+    );
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "the managed repair touches only .nask/nask.yaml: every other file is byte-identical"
+    );
+
+    let second = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(second.healthy);
+    assert!(
+        repair_rows(&second, DoctorArea::Managed).is_empty(),
+        "a second fix run repairs nothing: {:?}",
+        second.events
+    );
+}
+
+/// Append a `managed_paths:` block declaring each key as `raw`.
+fn append_managed_paths(vault: &Vault, keys: &[&str]) {
+    let path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n");
+    for key in keys {
+        config.push_str("  ");
+        config.push_str(key);
+        config.push_str(": raw\n");
+    }
+    fs::write(path, config).unwrap();
+}
+
+/// Append raw config text to the vault config.
+fn append_config(vault: &Vault, text: &str) {
+    let path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(text);
+    fs::write(path, config).unwrap();
+}
+
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn git_init(root: &std::path::Path) {
+    let status = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init must succeed");
+}
+
+fn git_commit_all(root: &std::path::Path, message: &str) {
+    let add = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["add", "-A"])
+        .status()
+        .expect("git add");
+    assert!(add.success(), "git add must succeed");
+    let commit = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Doctor Test",
+            "-c",
+            "user.email=doctor@example.com",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ])
+        .status()
+        .expect("git commit");
+    assert!(commit.success(), "git commit must succeed");
+}
+
+#[test]
+fn doctor_managed_moved_file_finding_names_the_remedy_and_fix_removes_the_entry() {
+    let vault = init_vault("managed-moved");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    append_managed_paths(&vault, &["README.md"]);
+    let moved_path = vault.root.join("GUIDE.md");
+    let moved_before = b"# Guide\n\nMoved prose.\n";
+    fs::write(&moved_path, moved_before).unwrap();
+    let before_files = vault_tree_without_nask(&vault.root);
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let check = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 1, "{:?}", check.lines);
+    let row = &check.lines[0];
+    assert!(
+        row.contains("MANAGED-STALE") && row.contains("README.md") && row.contains("raw"),
+        "{row}"
+    );
+    assert!(
+        row.contains("nask doc import <new-path> --type raw"),
+        "the row names the moved-file remedy: {row}"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert!(
+        !vault.root.join("README.md").exists(),
+        "nothing recreates the stale path"
+    );
+    assert_eq!(
+        fs::read(&moved_path).unwrap(),
+        moved_before.to_vec(),
+        "the moved file is byte-identical"
+    );
+    let config = fs::read_to_string(&config_path).unwrap();
+    assert!(!config.contains("managed_paths"), "{config}");
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "the moved file and every other repository file stay byte-identical"
+    );
+}
+
+#[test]
+fn doctor_managed_fix_removes_a_gitignored_entry_and_leaves_the_file() {
+    let vault = init_vault("managed-gitignored");
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "README.md\n").unwrap();
+    let file_before = b"# Ignored file\n";
+    fs::write(vault.root.join("README.md"), file_before).unwrap();
+    append_managed_paths(&vault, &["README.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before_files = vault_tree_without_nask(&vault.root);
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let check = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 1, "{:?}", check.lines);
+    let row = &check.lines[0];
+    assert!(
+        row.contains("MANAGED-GITIGNORED")
+            && row.contains("README.md")
+            && row.contains("gitignore"),
+        "the row names the path and the reason: {row}"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let rows = repair_rows(&fixed, DoctorArea::Managed);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].starts_with("managed: removed README.md ("),
+        "the removal is reported by path: {rows:?}"
+    );
+    assert_eq!(
+        fs::read(vault.root.join("README.md")).unwrap(),
+        file_before.to_vec(),
+        "the gitignored file is untouched"
+    );
+    let config = fs::read_to_string(&config_path).unwrap();
+    assert!(!config.contains("managed_paths"), "{config}");
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "the gitignored file and the ignore rule stay byte-identical"
+    );
+
+    let second = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(second.healthy);
+    assert!(
+        repair_rows(&second, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+}
+
+#[test]
+fn doctor_managed_reports_a_frontmatter_carrying_file_as_report_only() {
+    let vault = init_vault("managed-frontmatter");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    append_managed_paths(&vault, &["README.md"]);
+    let file_text = "---\ntype: \"raw\"\ntitle: \"Readme\"\n---\n\n# Readme\n";
+    let file_path = vault.root.join("README.md");
+    fs::write(&file_path, file_text).unwrap();
+    let before_config = fs::read_to_string(&config_path).unwrap();
+    let before_files = vault_tree_without_nask(&vault.root);
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let check = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 1, "{:?}", check.lines);
+    assert!(
+        check.lines[0].contains("MANAGED-FRONTMATTER")
+            && check.lines[0].contains("README.md")
+            && check.lines[0].contains("byte 0"),
+        "{:?}",
+        check.lines
+    );
+    let baseline_rows = check.lines.clone();
+
+    let planned = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, true)).unwrap();
+    assert!(
+        !planned.healthy,
+        "the report-only finding stays: {:?}",
+        planned.events
+    );
+    assert!(
+        repair_rows(&planned, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    let planned_check = check_event(&planned, "managed");
+    assert!(
+        matches!(
+            planned_check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{planned_check:?}"
+    );
+    assert_eq!(planned_check.lines, baseline_rows);
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), file_text);
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(
+        !fixed.healthy,
+        "the report-only finding stays: {:?}",
+        fixed.events
+    );
+    assert!(
+        repair_rows(&fixed, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    let fixed_check = check_event(&fixed, "managed");
+    assert!(
+        matches!(
+            fixed_check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{fixed_check:?}"
+    );
+    assert_eq!(fixed_check.lines, baseline_rows);
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), file_text);
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "a report-only finding leaves every file byte-identical"
+    );
+
+    // A fenced example containing `---` is body content, not frontmatter.
+    let vault = init_vault("managed-frontmatter-fenced");
+    append_managed_paths(&vault, &["README.md"]);
+    fs::write(
+        vault.root.join("README.md"),
+        "# Readme\n\n```yaml\n---\ntype: raw\n---\n```\n",
+    )
+    .unwrap();
+    let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    assert!(run.healthy, "{:?}", run.events);
+    assert_eq!(
+        check_event(&run, "managed").lines,
+        vec!["managed: ok".to_string()]
+    );
+}
+
+#[test]
+fn doctor_managed_reports_path_type_conflicts_and_symlinks_report_only() {
+    // A key naming a directory.
+    let vault = init_vault("managed-directory");
+    fs::create_dir_all(vault.root.join("guides.md")).unwrap();
+    append_managed_paths(&vault, &["guides.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before_config = fs::read_to_string(&config_path).unwrap();
+    let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(!run.healthy);
+    let check = check_event(&run, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{check:?}"
+    );
+    assert!(
+        check.lines[0].contains("MANAGED-DIRECTORY") && check.lines[0].contains("guides.md"),
+        "{:?}",
+        check.lines
+    );
+    assert!(
+        repair_rows(&run, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+    assert!(vault.root.join("guides.md").is_dir());
+
+    // An ancestor that is a file, not a directory.
+    let vault = init_vault("managed-ancestor");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    append_managed_paths(&vault, &["README.md/nested.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before_config = fs::read_to_string(&config_path).unwrap();
+    let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(!run.healthy);
+    let check = check_event(&run, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{check:?}"
+    );
+    assert!(
+        check.lines[0].contains("MANAGED-ANCESTOR") && check.lines[0].contains("README.md"),
+        "{:?}",
+        check.lines
+    );
+    assert!(
+        repair_rows(&run, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("README.md")).unwrap(),
+        "# Readme\n"
+    );
+
+    #[cfg(unix)]
+    {
+        let vault = init_vault("managed-symlink");
+        fs::write(vault.root.join("real.md"), "# Real\n").unwrap();
+        std::os::unix::fs::symlink(vault.root.join("real.md"), vault.root.join("README.md"))
+            .unwrap();
+        append_managed_paths(&vault, &["README.md"]);
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let before_config = fs::read_to_string(&config_path).unwrap();
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+        assert!(!run.healthy);
+        let check = check_event(&run, "managed");
+        assert!(
+            matches!(
+                check.kind,
+                DoctorEventKind::Check {
+                    healthy: false,
+                    fixable: false
+                }
+            ),
+            "{check:?}"
+        );
+        assert!(
+            check.lines[0].contains("MANAGED-SYMLINK"),
+            "{:?}",
+            check.lines
+        );
+        assert!(
+            repair_rows(&run, DoctorArea::Managed).is_empty(),
+            "no managed repair is planned or applied"
+        );
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+        assert_eq!(
+            fs::read_to_string(vault.root.join("real.md")).unwrap(),
+            "# Real\n"
+        );
+        assert!(fs::symlink_metadata(vault.root.join("README.md")).is_ok());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_managed_reports_an_uninspectable_path_as_report_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = init_vault("managed-inspect");
+    let locked = vault.root.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    append_managed_paths(&vault, &["locked/README.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before_config = fs::read_to_string(&config_path).unwrap();
+    let inspectable = fs::symlink_metadata(locked.join("README.md")).is_ok();
+    let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if inspectable {
+        return;
+    }
+    let run = run.unwrap();
+    assert!(!run.healthy);
+    let check = check_event(&run, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{check:?}"
+    );
+    assert!(
+        check.lines[0].contains("MANAGED-INSPECT") && check.lines[0].contains("locked/README.md"),
+        "{:?}",
+        check.lines
+    );
+    assert!(
+        repair_rows(&run, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before_config);
+}
+
+#[test]
+fn doctor_managed_variant_only_case_is_stale_and_report_only() {
+    let vault = init_vault("managed-case-variant");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    append_managed_paths(&vault, &["readme.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before_config = fs::read_to_string(&config_path).unwrap();
+    let before_files = vault_tree_without_nask(&vault.root);
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let check = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 1, "{:?}", check.lines);
+    let row = &check.lines[0];
+    assert!(row.contains("MANAGED-CASE"), "{row}");
+    assert!(
+        row.contains("readme.md") && row.contains("README.md"),
+        "{row}"
+    );
+    assert!(row.contains("raw"), "{row}");
+    assert!(row.contains("stale"), "{row}");
+    assert!(row.contains("not rewritten"), "{row}");
+    assert!(row.contains("variant") && row.contains("offered"), "{row}");
+
+    for (label, plan) in [("dry run", true), ("fix", false)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, plan)).unwrap();
+        assert!(!run.healthy, "{label}: the report-only finding stays");
+        assert!(
+            repair_rows(&run, DoctorArea::Managed).is_empty(),
+            "{label}: no managed repair is planned or applied"
+        );
+        let checked = check_event(&run, "managed");
+        assert!(
+            matches!(
+                checked.kind,
+                DoctorEventKind::Check {
+                    healthy: false,
+                    fixable: false
+                }
+            ),
+            "{label}: {checked:?}"
+        );
+        assert_eq!(checked.lines, check.lines, "{label}");
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            before_config,
+            "{label}: the key is untouched byte-for-byte"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(vault.root.join("README.md")).unwrap(),
+        "# Readme\n"
+    );
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "the variant-only entry leaves every file byte-identical"
+    );
+}
+
+#[test]
+fn doctor_full_fix_reads_nask_yaml_after_an_earlier_area_writes_it() {
+    let vault = init_vault("managed-reread");
+    append_managed_paths(&vault, &["README.md"]);
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let before = fs::read_to_string(&config_path).unwrap();
+    assert!(
+        !before.contains("status_fsm:"),
+        "the fixture starts with the keyless workflow default"
+    );
+
+    let run = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(run.healthy, "{:?}", run.events);
+    let workflow_rows = repair_rows(&run, DoctorArea::Workflow);
+    assert!(
+        workflow_rows
+            .iter()
+            .any(|row| row.contains("pinned explicit status config")),
+        "the workflow area wrote nask.yaml first: {workflow_rows:?}"
+    );
+    let managed_rows = repair_rows(&run, DoctorArea::Managed);
+    assert!(
+        managed_rows
+            .iter()
+            .any(|row| row.starts_with("managed: removed README.md (")),
+        "the managed area read the rewritten nask.yaml and still repaired: {managed_rows:?}"
+    );
+    let after = fs::read_to_string(&config_path).unwrap();
+    assert!(
+        after.contains("status_fsm:"),
+        "the earlier pin landed: {after}"
+    );
+    assert!(
+        !after.contains("managed_paths"),
+        "the stale entry was removed: {after}"
+    );
+    assert_eq!(
+        check_event(&run, "managed").lines,
+        vec!["managed: ok".to_string()]
+    );
+}
+
+#[test]
+fn doctor_managed_handles_a_git_rm_stale_entry() {
+    let vault = init_vault("managed-git-rm");
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    append_managed_paths(&vault, &["README.md"]);
+    git_commit_all(&vault.root, "seed");
+    let removed = std::process::Command::new("git")
+        .current_dir(&vault.root)
+        .args(["rm", "-q", "README.md"])
+        .status()
+        .expect("git rm");
+    assert!(removed.success(), "git rm must succeed");
+    assert!(!vault.root.join("README.md").exists());
+
+    // The vault still opens and reports the stale entry by path.
+    let vault = Vault::discover(&vault.root).unwrap();
+    let before_files = vault_tree_without_nask(&vault.root);
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Managed], false, false)).unwrap();
+    let check = check_event(&diagnose, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "{check:?}"
+    );
+    assert!(
+        check
+            .lines
+            .iter()
+            .any(|row| row.contains("MANAGED-STALE") && row.contains("README.md")),
+        "{:?}",
+        check.lines
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let config = fs::read_to_string(vault.root.join(".nask/nask.yaml")).unwrap();
+    assert!(!config.contains("managed_paths"), "{config}");
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "removing the stale entry writes no repository file"
+    );
+    let second = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(second.healthy);
+}
+
+#[test]
+fn doctor_managed_index_rebuild_interaction_with_auto_off() {
+    use nask_core::index::{self, Index, rebuild_pending};
+    use nask_core::reindex::{self, IndexFreshness};
+
+    let vault = init_vault("managed-index-auto-off");
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "README.md\n").unwrap();
+    fs::write(vault.root.join("README.md"), "# Registered body\n").unwrap();
+    append_config(
+        &vault,
+        "status_fsm: false\nindex:\n  auto: false\nmanaged_paths:\n  README.md: raw\n",
+    );
+    index::build(&vault).unwrap();
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
+    let before_count = Index::open(&vault)
+        .unwrap()
+        .map_or(0, |open| open.doc_count());
+    assert_eq!(before_count, 1, "the registered file is indexed");
+
+    let managed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    assert!(managed.healthy, "{:?}", managed.events);
+    assert_eq!(
+        reindex::freshness(&vault),
+        IndexFreshness::Stale,
+        "removing a resolvable register entry moves the fingerprint"
+    );
+    assert!(
+        !rebuild_pending(&vault, false).unwrap(),
+        "with index.auto: false a query path leaves the stale index alone"
+    );
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Stale);
+
+    // The diagnose face reports the stale index through the shared hint.
+    let diagnose = doctor_run(&vault, &area_options(&[], false, false)).unwrap();
+    let index_check = check_event(&diagnose, "index");
+    assert!(
+        matches!(
+            index_check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: true
+            }
+        ),
+        "{index_check:?}"
+    );
+    assert!(
+        index_check
+            .lines
+            .iter()
+            .any(|row| row.contains("index: stale (run `nask vault index rebuild` to rebuild)")),
+        "{:?}",
+        index_check.lines
+    );
+
+    // A full fix run rebuilds and ends Fresh; the removed registered doc is
+    // gone from the index.
+    let fixed = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
+    let after_count = Index::open(&vault)
+        .unwrap()
+        .map_or(0, |open| open.doc_count());
+    assert_eq!(
+        after_count,
+        before_count - 1,
+        "the rebuilt index no longer holds the removed registered document"
+    );
+}
+
+#[test]
+fn doctor_full_fix_with_auto_off_rebuilds_after_managed_removal_in_the_same_run() {
+    use nask_core::index::{self, Index};
+    use nask_core::reindex::{self, IndexFreshness};
+
+    let vault = init_vault("managed-full-auto-off");
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "README.md\n").unwrap();
+    fs::write(vault.root.join("README.md"), "# Registered body\n").unwrap();
+    append_config(
+        &vault,
+        "status_fsm: false\nindex:\n  auto: false\nmanaged_paths:\n  README.md: raw\n",
+    );
+    let settled = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(settled.healthy, "{:?}", settled.events);
+    // Re-arm a fingerprint-moving register defect on the settled tree.
+    fs::write(vault.root.join("README.md"), "# Registered body\n").unwrap();
+    append_managed_paths(&vault, &["README.md"]);
+    index::build(&vault).unwrap();
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
+    let before_count = Index::open(&vault)
+        .unwrap()
+        .map_or(0, |open| open.doc_count());
+
+    let fixed = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
+    assert!(
+        repair_rows(&fixed, DoctorArea::Managed)
+            .iter()
+            .any(|row| row.starts_with("managed: removed README.md (")),
+        "{:?}",
+        repair_rows(&fixed, DoctorArea::Managed)
+    );
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index)
+            .iter()
+            .any(|row| row.starts_with("index: built")),
+        "{:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+    let managed_pos = fixed
+        .events
+        .iter()
+        .position(|event| {
+            event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+        })
+        .expect("a managed repair ran");
+    let index_pos = fixed
+        .events
+        .iter()
+        .position(|event| event.area == Some(DoctorArea::Index))
+        .expect("the index area ran");
+    assert!(
+        managed_pos < index_pos,
+        "managed repairs run before the index check"
+    );
+    let after_count = Index::open(&vault)
+        .unwrap()
+        .map_or(0, |open| open.doc_count());
+    assert_eq!(after_count, before_count - 1);
+}
+
+/// Every regular file under the vault root except nask's own storage
+/// (`.nask/`) and git metadata: relative path plus bytes. A managed repair
+/// may rewrite only `.nask/nask.yaml`, so this snapshot stays byte-identical
+/// across a fix run — no other file is written, removed or added.
+fn vault_tree_without_nask(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if dir == root && (name == ".nask" || name == ".git") {
+                continue;
+            }
+            let file_type = entry.file_type().unwrap();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            if file_type.is_dir() {
+                walk(root, &path, out);
+            } else if file_type.is_file() {
+                out.push((relative, fs::read(&path).unwrap()));
+            } else if file_type.is_symlink() {
+                out.push((format!("{relative} -> symlink"), Vec::new()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// The managed repair action rows normalised to `(key, reason)` text: the
+/// dry run's `would remove` and the fix's `removed` name the same key and
+/// reason.
+fn managed_remove_rows(run: &nask_core::doctor::DoctorRun) -> Vec<String> {
+    repair_rows(run, DoctorArea::Managed)
+        .into_iter()
+        .filter_map(|row| {
+            row.strip_prefix("managed: would remove ")
+                .or_else(|| row.strip_prefix("managed: removed "))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// Normalise absolute `(source, destination)` pairs to vault-relative paths
+/// so two identically built fixtures compare by plan, not by temp root.
+fn relative_pairs(root: &std::path::Path, pairs: &[(String, String)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(from, to)| {
+            let relative = |path: &str| {
+                std::path::Path::new(path)
+                    .strip_prefix(root)
+                    .map_or_else(|_| path.to_string(), |rest| rest.display().to_string())
+            };
+            (relative(from), relative(to))
+        })
+        .collect()
+}
+
+/// Build a settled composed fixture: baseline full fix, then plant a
+/// gitignored register defect and an issue defect, then build the index so it
+/// is Fresh on the defected on-disk tree.
+fn build_composed_fixture(vault: &Vault, slide_slug: bool) {
+    if git_available() {
+        git_init(&vault.root);
+    }
+    let baseline = doctor_run(vault, &full_options(true, false)).unwrap();
+    assert!(baseline.healthy, "baseline settle: {:?}", baseline.events);
+
+    fs::write(vault.root.join(".gitignore"), "README.md\n").unwrap();
+    fs::write(vault.root.join("README.md"), "# Registered body\n").unwrap();
+    append_managed_paths(vault, &["README.md"]);
+
+    let id = "NASK-a7c0m1";
+    let open = vault.issues_dir().join("open");
+    let closed = vault.issues_dir().join("closed");
+    fs::create_dir_all(&open).unwrap();
+    fs::create_dir_all(&closed).unwrap();
+    let stem = if slide_slug {
+        id.to_string()
+    } else {
+        format!("{id}-composed-probe")
+    };
+    write_titled_issue(&open, &stem, id, IssueStatus::Closed, "Composed probe");
+
+    nask_core::index::build(vault).unwrap();
+    assert_eq!(
+        nask_core::reindex::freshness(vault),
+        nask_core::reindex::IndexFreshness::Fresh,
+        "the composed fixture starts with a fresh on-disk index"
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one composed-run scenario checks the plan, the refusals and the index projection"
+)]
+#[test]
+fn doctor_composed_full_run_dry_run_matches_fix_and_projects_the_index() {
+    use nask_core::index::Index;
+
+    if !git_available() {
+        return;
+    }
+    for (label, slide_slug) in [("layout-defect", false), ("slugs-defect", true)] {
+        let planned_vault = init_vault(&format!("managed-composed-plan-{label}"));
+        build_composed_fixture(&planned_vault, slide_slug);
+        let config_path = planned_vault.root.join(".nask/nask.yaml");
+        let config_before = fs::read_to_string(&config_path).unwrap();
+        let tree_before = tree_snapshot(&planned_vault.root);
+        let count_before = Index::open(&planned_vault)
+            .unwrap()
+            .map_or(0, |open| open.doc_count());
+
+        let planned = doctor_run(&planned_vault, &full_options(true, true)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            config_before,
+            "{label}: the dry run writes no config"
+        );
+        assert_eq!(
+            tree_snapshot(&planned_vault.root),
+            tree_before,
+            "{label}: the dry run writes no document"
+        );
+        assert!(
+            planned.healthy,
+            "{label}: the composed projection converges: {:?}",
+            planned.events
+        );
+        let planned_index = check_event(&planned, "index");
+        assert!(
+            matches!(
+                planned_index.kind,
+                DoctorEventKind::Check {
+                    healthy: false,
+                    fixable: true
+                }
+            ),
+            "{label}: the dry run declines the freshness claim: {planned_index:?}"
+        );
+        assert!(
+            planned_index
+                .lines
+                .iter()
+                .any(|row| row.contains("would rebuild after the planned repairs")),
+            "{label}: {:?}",
+            planned_index.lines
+        );
+        assert!(
+            planned_index
+                .lines
+                .iter()
+                .all(|row| !row.contains("index: built") && !row.contains("index: ok")),
+            "{label}: no freshness claim against the composed tree: {:?}",
+            planned_index.lines
+        );
+
+        let fixed_vault = init_vault(&format!("managed-composed-fix-{label}"));
+        build_composed_fixture(&fixed_vault, slide_slug);
+        let fixed = doctor_run(&fixed_vault, &full_options(true, false)).unwrap();
+        assert!(
+            fixed.healthy,
+            "{label}: the fix converges: {:?}",
+            fixed.events
+        );
+        assert!(
+            !managed_remove_rows(&planned).is_empty(),
+            "{label}: the managed plan is non-empty"
+        );
+        assert_eq!(
+            managed_remove_rows(&planned),
+            managed_remove_rows(&fixed),
+            "{label}: the managed removal plan equals the fix's"
+        );
+        assert_eq!(
+            relative_pairs(&planned_vault.root, &layout_move_pairs(&planned)),
+            relative_pairs(&fixed_vault.root, &layout_move_pairs(&fixed)),
+            "{label}: the layout plan equals the fix's"
+        );
+        assert_eq!(
+            relative_pairs(&planned_vault.root, &slug_move_pairs(&planned)),
+            relative_pairs(&fixed_vault.root, &slug_move_pairs(&fixed)),
+            "{label}: the slugs plan equals the fix's"
+        );
+        assert!(
+            repair_rows(&fixed, DoctorArea::Index)
+                .iter()
+                .any(|row| row.starts_with("index: built")),
+            "{label}: the fix rebuilds the index: {:?}",
+            repair_rows(&fixed, DoctorArea::Index)
+        );
+        assert_eq!(
+            nask_core::reindex::freshness(&fixed_vault),
+            nask_core::reindex::IndexFreshness::Fresh,
+            "{label}: the fixed index ends fresh"
+        );
+        let managed_pos = fixed
+            .events
+            .iter()
+            .position(|event| {
+                event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+            })
+            .unwrap_or_else(|| panic!("{label}: a managed repair ran: {:?}", fixed.events));
+        let index_pos = fixed
+            .events
+            .iter()
+            .position(|event| event.area == Some(DoctorArea::Index))
+            .unwrap_or_else(|| panic!("{label}: the index area ran: {:?}", fixed.events));
+        assert!(
+            managed_pos < index_pos,
+            "{label}: managed repairs precede the index check"
+        );
+        let count_after = Index::open(&fixed_vault)
+            .unwrap()
+            .map_or(0, |open| open.doc_count());
+        assert_eq!(
+            count_after,
+            count_before - 1,
+            "{label}: the post-fix index reflects the repaired register"
+        );
+        let config = fs::read_to_string(fixed_vault.root.join(".nask/nask.yaml")).unwrap();
+        assert!(
+            !config.contains("managed_paths"),
+            "{label}: the register entry was removed: {config}"
+        );
+    }
+}
+
+#[test]
+fn doctor_composed_full_run_report_only_refusal_equals_between_dry_run_and_fix() {
+    let planned_vault = init_vault("managed-composed-refusal-plan");
+    let fixed_vault = init_vault("managed-composed-refusal-fix");
+    for vault in [&planned_vault, &fixed_vault] {
+        let baseline = doctor_run(vault, &full_options(true, false)).unwrap();
+        assert!(baseline.healthy, "baseline settle: {:?}", baseline.events);
+        // A report-only register finding (frontmatter at byte 0).
+        fs::write(
+            vault.root.join("GUIDE.md"),
+            "---\ntype: \"raw\"\ntitle: \"Guide\"\n---\n\n# Guide\n",
+        )
+        .unwrap();
+        append_managed_paths(vault, &["GUIDE.md"]);
+        let id = "NASK-a7c0r1";
+        let open = vault.issues_dir().join("open");
+        let closed = vault.issues_dir().join("closed");
+        fs::create_dir_all(&open).unwrap();
+        fs::create_dir_all(&closed).unwrap();
+        write_titled_issue(
+            &open,
+            &format!("{id}-probe"),
+            id,
+            IssueStatus::Closed,
+            "Probe",
+        );
+        nask_core::index::build(vault).unwrap();
+    }
+
+    let planned = doctor_run(&planned_vault, &full_options(true, true)).unwrap();
+    let fixed = doctor_run(&fixed_vault, &full_options(true, false)).unwrap();
+    assert!(!planned.healthy, "{:?}", planned.events);
+    assert!(!fixed.healthy, "{:?}", fixed.events);
+    let planned_managed = check_event(&planned, "managed");
+    let fixed_managed = check_event(&fixed, "managed");
+    assert!(
+        matches!(
+            planned_managed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{planned_managed:?}"
+    );
+    assert!(
+        matches!(
+            fixed_managed.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "{fixed_managed:?}"
+    );
+    assert_eq!(
+        planned_managed.lines, fixed_managed.lines,
+        "the report-only refusal row is byte-identical across modes"
+    );
+    assert!(
+        repair_rows(&planned, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    assert!(
+        repair_rows(&fixed, DoctorArea::Managed).is_empty(),
+        "no managed repair is planned or applied"
+    );
+    assert_eq!(
+        relative_pairs(&planned_vault.root, &layout_move_pairs(&planned)),
+        relative_pairs(&fixed_vault.root, &layout_move_pairs(&fixed)),
+        "the fixable plan still agrees"
+    );
+    // The refusal also keeps the index projection in step: the layout move
+    // still forces a planned rebuild on both sides.
+    assert!(
+        check_event(&planned, "index")
+            .lines
+            .iter()
+            .any(|row| row.contains("would rebuild after the planned repairs")),
+        "{:?}",
+        planned.events
+    );
+}
+
+#[test]
+fn doctor_stale_entry_only_removal_keeps_the_fresh_index_claim() {
+    use nask_core::reindex::{self, IndexFreshness};
+
+    let vault = init_vault("managed-stale-index-control");
+    let baseline = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(baseline.healthy, "{:?}", baseline.events);
+    append_managed_paths(&vault, &["GONE.md"]);
+    nask_core::index::build(&vault).unwrap();
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
+
+    let areas = [DoctorArea::Managed, DoctorArea::Index];
+    let planned = doctor_run(&vault, &area_options(&areas, true, true)).unwrap();
+    assert!(planned.healthy, "{:?}", planned.events);
+    let planned_index = check_event(&planned, "index");
+    assert!(
+        matches!(
+            planned_index.kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "a stale-entry removal cannot move the fingerprint: {planned_index:?}"
+    );
+    assert_eq!(planned_index.lines, vec!["index: built".to_string()]);
+
+    let fixed = doctor_run(&vault, &area_options(&areas, true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert!(
+        repair_rows(&fixed, DoctorArea::Index).is_empty(),
+        "the fix does not rebuild: {:?}",
+        repair_rows(&fixed, DoctorArea::Index)
+    );
+    assert_eq!(
+        check_event(&fixed, "index").lines,
+        vec!["index: ok (fresh)".to_string()]
+    );
+    assert_eq!(reindex::freshness(&vault), IndexFreshness::Fresh);
 }
 
 /// `doctor fix` never writes a register entry — not to backfill sections,
@@ -2722,6 +3971,10 @@ fn doctor_fix_leaves_a_registered_file_untouched() {
     ));
     let _ = fs::remove_dir_all(&dir);
     let vault = Vault::init(&dir, "NASK").unwrap();
+    // Settle the derived scaffolding first so the snapshot below isolates
+    // the registered repair's write scope.
+    let settled = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(settled.healthy, "baseline settle: {:?}", settled.events);
     let path = vault.root.join("README.md");
     let before = "# Readme\n\n## Context\n\nAn authored layout with no nask sections.\n";
     fs::write(&path, before).unwrap();
@@ -2732,6 +3985,7 @@ fn doctor_fix_leaves_a_registered_file_untouched() {
         format!("{config}managed_paths:\n  README.md: raw\n"),
     )
     .unwrap();
+    let before_files = vault_tree_without_nask(&vault.root);
 
     let options = DoctorOptions {
         paths: &[],
@@ -2749,7 +4003,7 @@ fn doctor_fix_leaves_a_registered_file_untouched() {
     );
     // The register entry is live: the report carries its check.
     assert!(
-        run.events.iter().any(|event| event.id == "managed-paths"),
+        run.events.iter().any(|event| event.id == "managed"),
         "the managed-path check runs"
     );
 
@@ -2768,6 +4022,11 @@ fn doctor_fix_leaves_a_registered_file_untouched() {
         fs::read_to_string(&path).unwrap(),
         before,
         "the explicit doc scope leaves the registered file untouched"
+    );
+    assert_eq!(
+        vault_tree_without_nask(&vault.root),
+        before_files,
+        "the repair runs write no repository file"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

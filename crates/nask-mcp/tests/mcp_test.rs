@@ -23611,3 +23611,154 @@ async fn doc_create_path_reports_a_docs_tree_collision_on_the_wire() -> anyhow::
     fs::remove_dir_all(&root).ok();
     Ok(())
 }
+
+/// `doctor_fix` managed dry-run-vs-fix parity: a fixable stale entry plans
+/// its removal and applies it against the same register; a report-only
+/// frontmatter conflict leaves an identical residual row in both modes.
+#[tokio::test]
+async fn doctor_fix_managed_dry_run_and_fix_agree() -> anyhow::Result<()> {
+    let root = temp_vault("doctor-fix-managed");
+    let vault = Vault::init(&root, "TEST")?;
+    let config_path = root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  GONE.md: raw\n");
+    fs::write(&config_path, &config)?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let dry = client
+        .call_tool(
+            CallToolRequestParams::new("doctor_fix")
+                .with_arguments(args(&json!({"dry_run": true, "only": ["managed"]}))),
+        )
+        .await?;
+    assert!(!dry.is_error.unwrap_or(false), "{}", first_text(&dry));
+    let dry = dry.structured_content.expect("dry doctor_fix result");
+    assert_eq!(dry["healthy"], true, "{dry}");
+    assert!(
+        dry["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "managed"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("managed: would remove GONE.md ("))),
+        "the dry run plans the removal: {dry}"
+    );
+    assert_eq!(
+        fs::read_to_string(&config_path)?,
+        config,
+        "the dry run writes no config"
+    );
+
+    let fixed = client
+        .call_tool(
+            CallToolRequestParams::new("doctor_fix")
+                .with_arguments(args(&json!({"only": ["managed"]}))),
+        )
+        .await?;
+    assert!(!fixed.is_error.unwrap_or(false), "{}", first_text(&fixed));
+    let fixed = fixed.structured_content.expect("doctor_fix result");
+    assert_eq!(fixed["healthy"], true, "{fixed}");
+    assert!(
+        fixed["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .any(|repair| repair["area"] == "managed"
+                && repair["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("managed: removed GONE.md ("))),
+        "the fix removes the entry and reports it: {fixed}"
+    );
+    let after = fs::read_to_string(&config_path)?;
+    assert!(!after.contains("managed_paths"), "{after}");
+
+    // Report-only frontmatter conflict: both modes stay unhealthy with the
+    // same residual row and no managed repair.
+    let guide = "---\ntype: \"raw\"\ntitle: \"Guide\"\n---\n\n# Guide\n";
+    fs::write(root.join("GUIDE.md"), guide)?;
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  GUIDE.md: raw\n");
+    fs::write(&config_path, &config)?;
+    let refusal_dry = client
+        .call_tool(
+            CallToolRequestParams::new("doctor_fix")
+                .with_arguments(args(&json!({"dry_run": true, "only": ["managed"]}))),
+        )
+        .await?;
+    assert!(
+        !refusal_dry.is_error.unwrap_or(false),
+        "{}",
+        first_text(&refusal_dry)
+    );
+    let refusal_dry = refusal_dry.structured_content.expect("dry refusal result");
+    assert_eq!(refusal_dry["healthy"], false, "{refusal_dry}");
+    assert!(
+        refusal_dry["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .all(|repair| repair["area"] != "managed"),
+        "no managed repair is planned for a report-only finding: {refusal_dry}"
+    );
+    let refusal_fix = client
+        .call_tool(
+            CallToolRequestParams::new("doctor_fix")
+                .with_arguments(args(&json!({"only": ["managed"]}))),
+        )
+        .await?;
+    assert!(
+        !refusal_fix.is_error.unwrap_or(false),
+        "{}",
+        first_text(&refusal_fix)
+    );
+    let refusal_fix = refusal_fix.structured_content.expect("fix refusal result");
+    assert_eq!(refusal_fix["healthy"], false, "{refusal_fix}");
+    assert!(
+        refusal_fix["repairs"]
+            .as_array()
+            .expect("repairs")
+            .iter()
+            .all(|repair| repair["area"] != "managed"),
+        "no managed repair runs for a report-only finding: {refusal_fix}"
+    );
+    let check_detail = |report: &serde_json::Value| -> serde_json::Value {
+        report["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "managed")
+            .unwrap_or_else(|| panic!("the managed check is reported: {report}"))
+            .clone()
+    };
+    let planned_managed = check_detail(&refusal_dry);
+    let fixed_managed = check_detail(&refusal_fix);
+    assert_eq!(planned_managed["status"], "finding", "{planned_managed}");
+    assert_eq!(planned_managed["fixable"], false, "{planned_managed}");
+    assert_eq!(fixed_managed["status"], "finding", "{fixed_managed}");
+    assert_eq!(fixed_managed["fixable"], false, "{fixed_managed}");
+    assert_eq!(
+        planned_managed["detail"], fixed_managed["detail"],
+        "the residual row is identical across modes"
+    );
+    assert!(
+        planned_managed["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("MANAGED-FRONTMATTER"),
+        "{planned_managed}"
+    );
+    assert_eq!(fs::read_to_string(&config_path)?, config);
+    assert_eq!(fs::read_to_string(root.join("GUIDE.md"))?, guide);
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    Ok(())
+}

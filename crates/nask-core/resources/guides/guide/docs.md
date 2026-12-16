@@ -246,6 +246,20 @@ for the docs-tree document, the id for an issue, and the document's own
 path for a frontmatter id. `nask doc unmanage <path>` removes the entry
 and leaves the file as it is.
 
+`nask vault doctor` reports the register against the tree in its
+`managed` area and repairs it by rewriting `.nask/nask.yaml` only — a
+doctor repair never changes a registered file's bytes. A stale entry (the
+file was deleted or moved) and a gitignored path lose their entry on
+`nask vault doctor fix`, reported by path; a moved file is re-imported
+with `nask doc import <new-path> --type raw`. A key whose spelling differs
+from the on-disk name only by ASCII case is rewritten to the on-disk
+spelling when the key's exact path exists, and is reported without a
+rewrite when only a case variant exists — the entry is stale then. A
+registered file carrying its own frontmatter block at byte 0, a directory
+or non-directory ancestor at the key, and a symlinked component are
+report-only findings. A registered path inside a content root is a fatal
+configuration error and the vault does not open.
+
 ## See also
 
 - [Overview: the vault, docs, and issues](nask://guide/overview) — where docs sit.

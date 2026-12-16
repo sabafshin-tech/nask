@@ -294,6 +294,82 @@ pub fn remove_managed_path(
     apply_register_patch(vault, &RegisterPatch::Remove, key, annotations)
 }
 
+/// Rewrite one register key to another through a single validated candidate.
+///
+/// Unlike [`rewrite_managed_path`], whose set-then-remove pair validates the
+/// intermediate candidate (a case-only rekey would declare both case twins
+/// and fail as a case-only-pair fatal), the final candidate is composed in
+/// memory with the literal-key patcher (`unset` the old key, `set` the new
+/// key), validated once, and written once atomically under the config lock.
+/// Keys never travel through the dotted-path splitter.
+///
+/// No caller version token is required — the patch cannot clobber a record
+/// it did not address, and a concurrent writer serialises on the lock rather
+/// than being overwritten.
+///
+/// # Errors
+///
+/// [`config::ConfigError::ValidationFailed`] when the final candidate fails
+/// a loader, [`config::ConfigError::Patch`] when the lossless patcher cannot
+/// express the edit, [`config::ConfigError::InvalidValue`] for a non-scalar
+/// value, and [`config::ConfigError::Io`] on lock or write failure.
+pub fn rekey_managed_path(
+    vault: &Vault,
+    old_key: &str,
+    new_key: &str,
+    declared_type: &str,
+    annotations: &[ToolAnnotation],
+) -> Result<ConfigWriteResult, config::ConfigError> {
+    let config_path = config::config_path(vault);
+    let _lock = edit_batch::lock_target_path(vault, &config_path)?;
+    let text = config::read_text(vault)?;
+    let current = config::version_token(&text);
+    let old_segments = ["managed_paths", old_key];
+    let old = config::value_at_rendered(&text, &old_segments);
+    if old_key == new_key {
+        return Ok(ConfigWriteResult {
+            key: new_key.to_string(),
+            op: ConfigOp::Set.as_str().to_string(),
+            changed: false,
+            dry_run: false,
+            old,
+            new: Some(declared_type.to_string()),
+            version: current,
+            path: config_path.display().to_string(),
+        });
+    }
+    let after_unset = patch_unset(&text, &old_segments)?;
+    let new_segments = ["managed_paths", new_key];
+    let (candidate, _) = patch_set(&after_unset, &new_segments, declared_type)?;
+    if candidate == text {
+        return Ok(ConfigWriteResult {
+            key: new_key.to_string(),
+            op: ConfigOp::Set.as_str().to_string(),
+            changed: false,
+            dry_run: false,
+            old,
+            new: Some(declared_type.to_string()),
+            version: current,
+            path: config_path.display().to_string(),
+        });
+    }
+    let findings = config::validate_text(vault, &candidate, annotations);
+    if !findings.is_empty() {
+        return Err(config::ConfigError::ValidationFailed { findings });
+    }
+    edit_batch::write_atomic(&config_path, &candidate)?;
+    Ok(ConfigWriteResult {
+        key: new_key.to_string(),
+        op: ConfigOp::Set.as_str().to_string(),
+        changed: true,
+        dry_run: false,
+        old,
+        new: Some(declared_type.to_string()),
+        version: config::version_token(&candidate),
+        path: config_path.display().to_string(),
+    })
+}
+
 /// How far the paired register rewrite got when it stopped.
 ///
 /// `set_applied` is the observed commit point of the new-key patch: `false`

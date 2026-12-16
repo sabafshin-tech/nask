@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Repair vault health: doctor checks plus the selected repairs (workflow pin, tool names, layout, slugs, sections, templates, archive, index). Details: nask://guide/validation.",
+  "description": "Repair vault health: doctor checks plus the selected repairs (workflow pin, tool names, layout, slugs, sections, templates, archive, managed, index). Details: nask://guide/validation.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
@@ -24,7 +24,7 @@
       },
       "only": {
         "default": null,
-        "description": "Restrict the run to these repair areas (`workflow`, `gating`,\n`layout`, `slugs`, `sections`, `templates`, `archive`, `index`).\nOmitted = every area.",
+        "description": "Restrict the run to these repair areas (`workflow`, `gating`,\n`layout`, `slugs`, `sections`, `templates`, `archive`, `managed`,\n`index`). Omitted = every area.",
         "items": {
           "type": "string"
         },
