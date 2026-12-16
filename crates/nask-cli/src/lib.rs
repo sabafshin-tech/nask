@@ -708,7 +708,7 @@ pub enum VaultDoctorCommands {
     },
 }
 
-/// The `doctor fix --only` repair-area choices (eight areas, 1:1
+/// The `doctor fix --only` repair-area choices (nine areas, 1:1
 /// with the repair catalogue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum DoctorAreaChoice {
@@ -728,6 +728,10 @@ pub enum DoctorAreaChoice {
     Templates,
     /// Compact dirty or structurally broken closed archives.
     Archive,
+    /// Repair the in-place register: remove stale or gitignored entries
+    /// and rekey same-file case mismatches, touching `.nask/nask.yaml`
+    /// only.
+    Managed,
     /// Rebuild the derived full-text index.
     Index,
 }
@@ -744,6 +748,7 @@ impl DoctorAreaChoice {
             Self::Sections => nask_core::doctor::DoctorArea::Sections,
             Self::Templates => nask_core::doctor::DoctorArea::Templates,
             Self::Archive => nask_core::doctor::DoctorArea::Archive,
+            Self::Managed => nask_core::doctor::DoctorArea::Managed,
             Self::Index => nask_core::doctor::DoctorArea::Index,
         }
     }

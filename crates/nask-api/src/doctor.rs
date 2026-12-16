@@ -16,8 +16,8 @@ use nask_core::doctor::{DoctorEventKind, DoctorRun};
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DoctorCheckDto {
     /// Stable check identifier (`workflow`, `gating`, `layout`,
-    /// `conformance`, `templates`, `archive`, `index`, or a cross-cutting
-    /// check id such as `parse` / `schema-docs`).
+    /// `conformance`, `templates`, `archive`, `managed`, `index`, or a
+    /// cross-cutting check id such as `parse` / `schema-docs`).
     pub id: String,
     /// `ok` when the check found nothing, `finding` otherwise.
     pub status: String,
@@ -32,8 +32,8 @@ pub struct DoctorCheckDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DoctorRepairDto {
     /// The repair area (`workflow`, `gating`, `layout`, `slugs`,
-    /// `sections`, `templates`, `archive`, `index`) or `hygiene` for the
-    /// cross-cutting ignore-file reconciliations.
+    /// `sections`, `templates`, `archive`, `managed`, `index`) or
+    /// `hygiene` for the cross-cutting ignore-file reconciliations.
     pub area: String,
     /// The human action line.
     pub action: String,

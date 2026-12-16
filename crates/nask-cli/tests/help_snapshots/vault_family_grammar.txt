@@ -611,6 +611,8 @@ Options:
             `--skeleton-only`)
           - templates: Move legacy flat templates into the split layout
           - archive:   Compact dirty or structurally broken closed archives
+          - managed:   Repair the in-place register: remove stale or gitignored entries and rekey
+            same-file case mismatches, touching `.nask/nask.yaml` only
           - index:     Rebuild the derived full-text index
 
       --dry-run

@@ -1840,6 +1840,21 @@ impl ManagedPaths {
     }
 }
 
+/// The automatic repair a register finding carries, when one exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedPathRepair {
+    /// Remove the register entry; the file is never touched or recreated.
+    RemoveEntry,
+    /// Rewrite the register key to its on-disk spelling.
+    Rekey {
+        /// The full on-disk spelling of the key, all differing
+        /// components substituted.
+        on_disk_key: String,
+    },
+    /// Report-only: no automatic repair exists.
+    None,
+}
+
 /// One register-versus-tree finding: the filesystem half of the load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedPathFinding {
@@ -1853,6 +1868,9 @@ pub struct ManagedPathFinding {
     pub warn: bool,
     /// What is wrong, and the remedy where one exists.
     pub message: String,
+    /// The automatic repair the finding carries, or [`ManagedPathRepair::None`]
+    /// when it is report-only.
+    pub repair: ManagedPathRepair,
 }
 
 impl fmt::Display for ManagedPathFinding {
@@ -2662,11 +2680,18 @@ pub fn managed_path_findings(vault: &Vault) -> Vec<ManagedPathFinding> {
 }
 
 /// The filesystem-state findings for one declared entry.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the register-versus-tree walk is one flat pass over the key's components"
+)]
 fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFinding> {
     let mut findings = Vec::new();
     let components: Vec<&str> = entry.key.split('/').collect();
     let mut current = vault.root.clone();
     let mut relative = String::new();
+    let mut on_disk_components: Vec<String> = Vec::new();
+    let mut case_diff = false;
+    let mut variant_only = false;
     for (index, component) in components.iter().enumerate() {
         let last = index + 1 == components.len();
         if !relative.is_empty() {
@@ -2674,60 +2699,38 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
         }
         relative.push_str(component);
         let exact = current.join(component);
-        match fs::symlink_metadata(&exact) {
+        // Resolve the component: the exact spelling, or — when the exact
+        // spelling is absent — the case variant the directory lists.
+        let (used, candidate, metadata, is_variant) = match fs::symlink_metadata(&exact) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    findings.push(entry.finding(
-                        "MANAGED-SYMLINK",
-                        false,
-                        format!(
-                            "the path has a symlinked component `{relative}` (resolving to `{}`); \
-                             a registered file and every directory between it and the vault root \
-                             must be real, or one file would hold two keys through a linked parent",
-                            fs::canonicalize(&exact).map_or_else(
-                                |_| exact.display().to_string(),
-                                |path| path.display().to_string()
-                            )
-                        ),
-                    ));
-                    return findings;
-                }
-                if last && metadata.is_dir() {
-                    findings.push(entry.finding(
-                        "MANAGED-DIRECTORY",
-                        false,
-                        "the key's last component is a directory, not a Markdown file".to_string(),
-                    ));
-                    return findings;
-                }
-                if !last && !exact.is_dir() {
-                    findings.push(entry.finding(
-                        "MANAGED-ANCESTOR",
-                        false,
-                        format!("the key's ancestor `{relative}` is not a directory"),
-                    ));
-                    return findings;
-                }
                 if let Some(actual) = case_spelling(&current, component) {
-                    findings.push(entry.case_finding(&relative, &actual, false));
+                    case_diff = true;
+                    let candidate = current.join(&actual);
+                    (actual, candidate, metadata, false)
+                } else {
+                    ((*component).to_string(), exact, metadata, false)
                 }
-                current = exact;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(actual) = case_spelling(&current, component) {
-                    findings.push(entry.case_finding(&relative, &actual, true));
+                let Some(actual) = case_spelling(&current, component) else {
+                    findings.push(entry.stale_finding());
                     return findings;
-                }
-                findings.push(entry.finding(
-                    "MANAGED-STALE",
-                    false,
-                    format!(
-                        "registered document is missing (declared type `{}`); restore the file at \
-                         this path or remove the entry",
-                        entry.declared_type
-                    ),
-                ));
-                return findings;
+                };
+                let candidate = current.join(&actual);
+                let metadata = match fs::symlink_metadata(&candidate) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        findings.push(entry.finding(
+                            "MANAGED-INSPECT",
+                            false,
+                            format!("cannot inspect the registered path: {error}"),
+                        ));
+                        return findings;
+                    }
+                };
+                case_diff = true;
+                variant_only = true;
+                (actual, candidate, metadata, true)
             }
             Err(error) => {
                 findings.push(entry.finding(
@@ -2737,6 +2740,59 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
                 ));
                 return findings;
             }
+        };
+        if metadata.file_type().is_symlink() {
+            findings.push(entry.finding(
+                "MANAGED-SYMLINK",
+                false,
+                format!(
+                    "the path has a symlinked component `{relative}` (resolving to `{}`); \
+                     a registered file and every directory between it and the vault root \
+                     must be real, or one file would hold two keys through a linked parent",
+                    fs::canonicalize(&candidate).map_or_else(
+                        |_| candidate.display().to_string(),
+                        |path| path.display().to_string()
+                    )
+                ),
+            ));
+            return findings;
+        }
+        if last && metadata.is_dir() {
+            let message = if is_variant {
+                format!(
+                    "the key's last component is a directory on disk (`{used}`), not a \
+                     Markdown file"
+                )
+            } else {
+                "the key's last component is a directory, not a Markdown file".to_string()
+            };
+            findings.push(entry.finding("MANAGED-DIRECTORY", false, message));
+            return findings;
+        }
+        if !last && !metadata.is_dir() {
+            findings.push(entry.finding(
+                "MANAGED-ANCESTOR",
+                false,
+                format!("the key's ancestor `{relative}` is not a directory"),
+            ));
+            return findings;
+        }
+        if is_variant && last && !metadata.is_file() {
+            findings.push(entry.finding(
+                "MANAGED-INSPECT",
+                false,
+                format!("the case-variant last component `{used}` is not a regular Markdown file"),
+            ));
+            return findings;
+        }
+        on_disk_components.push(used);
+        current = candidate;
+    }
+    if case_diff {
+        let on_disk_key = on_disk_components.join("/");
+        findings.push(entry.case_finding(&on_disk_key, variant_only));
+        if variant_only {
+            return findings;
         }
     }
     if frontmatter_at_byte_zero(&current) {
@@ -2752,27 +2808,56 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
         );
     }
     if let Some(reason) = gitignored_reason(vault, &entry.key) {
-        findings.push(entry.finding(
+        findings.push(entry.finding_with(
             "MANAGED-GITIGNORED",
             true,
             format!(
                 "the path is gitignored ({reason}); the register is committed and the file is \
                  not — track the file or remove the entry"
             ),
+            ManagedPathRepair::RemoveEntry,
         ));
     }
     findings
 }
 
 impl ManagedPathEntry {
-    /// One finding for this entry.
+    /// The stale-entry finding: the declared path is missing, with the
+    /// restore-or-remove guidance and the moved-file remedy.
+    fn stale_finding(&self) -> ManagedPathFinding {
+        self.finding_with(
+            "MANAGED-STALE",
+            false,
+            format!(
+                "registered document is missing (declared type `{0}`); restore the file at this \
+                 path or remove the entry — if the file was moved, run `nask doc import \
+                 <new-path> --type {0}` at its new path",
+                self.declared_type
+            ),
+            ManagedPathRepair::RemoveEntry,
+        )
+    }
+
+    /// One report-only finding for this entry.
     fn finding(&self, rule: &'static str, warn: bool, message: String) -> ManagedPathFinding {
+        self.finding_with(rule, warn, message, ManagedPathRepair::None)
+    }
+
+    /// One finding for this entry carrying its automatic repair.
+    fn finding_with(
+        &self,
+        rule: &'static str,
+        warn: bool,
+        message: String,
+        repair: ManagedPathRepair,
+    ) -> ManagedPathFinding {
         ManagedPathFinding {
             key: self.key.clone(),
             declared_type: self.declared_type.clone(),
             rule,
             warn,
             message,
+            repair,
         }
     }
 
@@ -2780,22 +2865,42 @@ impl ManagedPathEntry {
     /// state (the key's exact path does not exist and only a case variant
     /// does); the other state is the case-insensitive one, where the key
     /// and the on-disk spelling name one file.
-    fn case_finding(&self, relative: &str, actual: &str, stale: bool) -> ManagedPathFinding {
-        let consequence = if stale {
-            "the two names are different files here, so the entry is stale and the variant is \
-             offered"
+    fn case_finding(&self, on_disk_key: &str, stale: bool) -> ManagedPathFinding {
+        let (message, repair) = if stale {
+            (
+                format!(
+                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
+                     key (declared type `{}`); the two names are different files here, so the \
+                     entry is stale — the key is not rewritten, and the variant is offered",
+                    self.declared_type
+                ),
+                ManagedPathRepair::None,
+            )
+        } else if is_register_key(on_disk_key) {
+            (
+                format!(
+                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
+                     key (declared type `{}`); the names are one file here, so the spelling is \
+                     repairable and `doctor fix` rewrites the key",
+                    self.declared_type
+                ),
+                ManagedPathRepair::Rekey {
+                    on_disk_key: on_disk_key.to_string(),
+                },
+            )
         } else {
-            "the names are one file here, so the spelling is repairable"
+            (
+                format!(
+                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
+                     key (declared type `{}`); the names are one file here, but the on-disk \
+                     spelling is not a valid register key (a register key must end in `.md`), \
+                     so the key is not rewritten and the spelling is reported only",
+                    self.declared_type
+                ),
+                ManagedPathRepair::None,
+            )
         };
-        self.finding(
-            "MANAGED-CASE",
-            true,
-            format!(
-                "the on-disk spelling `{actual}` of `{relative}` differs only by ASCII case \
-                 (declared type `{}`); the load never rewrites a key: {consequence}",
-                self.declared_type
-            ),
-        )
+        self.finding_with("MANAGED-CASE", true, message, repair)
     }
 }
 
@@ -3448,8 +3553,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        ManagedPathsCheck, PlacementTable, doc_type_dir, managed_path_findings,
-        managed_paths_check, managed_paths_register,
+        ManagedPathEntry, ManagedPathRepair, ManagedPathsCheck, PlacementTable, doc_type_dir,
+        managed_path_findings, managed_paths_check, managed_paths_register,
     };
     use crate::vault::Vault;
 
@@ -4075,5 +4180,228 @@ mod tests {
         let findings = managed_path_findings(&vault);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].rule, "MANAGED-STALE");
+    }
+
+    #[test]
+    fn a_stale_finding_names_the_moved_remedy_and_repairs_by_removal() {
+        let vault = scratch_vault("stale-remedy");
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-STALE");
+        assert_eq!(finding.repair, ManagedPathRepair::RemoveEntry);
+        let rendered = finding.to_string();
+        assert!(rendered.contains("README.md"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(
+            rendered.contains("nask doc import <new-path> --type raw"),
+            "the moved-file remedy uses the shipped command spelling: {rendered}"
+        );
+        assert!(!rendered.contains("--type <type>"), "{rendered}");
+        assert!(rendered.contains("remove the entry"), "{rendered}");
+        for forbidden in ["band", "NASK-", "ADR-", "A7"] {
+            assert!(
+                !rendered.contains(forbidden),
+                "internal vocabulary {forbidden:?} in a user-facing finding: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gitignored_finding_repairs_by_removal() {
+        let vault = scratch_vault("gitignored-repair");
+        if !git_available() {
+            return;
+        }
+        git_init(vault.root.as_path());
+        write(vault.root.as_path(), ".gitignore", "README.md\n");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-GITIGNORED");
+        assert!(finding.warn);
+        assert_eq!(finding.repair, ManagedPathRepair::RemoveEntry);
+    }
+
+    #[test]
+    fn the_case_finding_maps_both_states_to_their_repair() {
+        let entry = ManagedPathEntry {
+            key: "readme.md".to_string(),
+            declared_type: "raw".to_string(),
+        };
+        let same = entry.case_finding("README.md", false);
+        assert_eq!(same.rule, "MANAGED-CASE");
+        assert!(same.warn);
+        assert_eq!(
+            same.repair,
+            ManagedPathRepair::Rekey {
+                on_disk_key: "README.md".to_string()
+            }
+        );
+        let rendered = same.to_string();
+        assert!(rendered.contains("readme.md"), "{rendered}");
+        assert!(rendered.contains("README.md"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(rendered.contains("one file"), "{rendered}");
+        assert!(rendered.contains("doctor fix"), "{rendered}");
+
+        let variant = entry.case_finding("README.md", true);
+        assert_eq!(variant.rule, "MANAGED-CASE");
+        assert!(variant.warn);
+        assert_eq!(variant.repair, ManagedPathRepair::None);
+        let rendered = variant.to_string();
+        assert!(rendered.contains("README.md"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(rendered.contains("stale"), "{rendered}");
+        assert!(rendered.contains("not rewritten"), "{rendered}");
+        assert!(
+            rendered.contains("variant") || rendered.contains("offered"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn a_multi_component_case_variant_builds_the_full_on_disk_key() {
+        let vault = scratch_vault("case-multi");
+        write(vault.root.as_path(), "Guides/Notes/README.md", "# Readme\n");
+        let yaml = block(&[("guides/notes/readme.md", "raw")]);
+        let checked = check(&vault, &yaml);
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-CASE");
+        assert!(finding.warn);
+        assert_eq!(finding.repair, ManagedPathRepair::None);
+        let rendered = finding.to_string();
+        assert!(
+            rendered.contains("Guides/Notes/README.md"),
+            "the finding names the full on-disk variant key: {rendered}"
+        );
+        assert!(rendered.contains("stale"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+    }
+
+    #[test]
+    fn a_same_file_case_spelling_that_is_not_a_register_key_is_report_only() {
+        let entry = ManagedPathEntry {
+            key: "readme.md".to_string(),
+            declared_type: "raw".to_string(),
+        };
+        let finding = entry.case_finding("README.MD", false);
+        assert_eq!(finding.rule, "MANAGED-CASE");
+        assert!(finding.warn);
+        assert_eq!(
+            finding.repair,
+            ManagedPathRepair::None,
+            "a rekey to a spelling the key-shape fatal rejects is report-only"
+        );
+        let rendered = finding.to_string();
+        assert!(rendered.contains("README.MD"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(rendered.contains(".md"), "{rendered}");
+        assert!(
+            rendered.contains("not rewritten") || rendered.contains("cannot"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn a_case_variant_directory_is_reported_as_a_directory() {
+        let vault = scratch_vault("case-variant-directory");
+        fs::create_dir_all(vault.root.join("README.md")).unwrap();
+        let checked = check(&vault, &block(&[("readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-DIRECTORY");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[test]
+    fn a_case_variant_file_ancestor_is_reported_as_an_ancestor() {
+        let vault = scratch_vault("case-variant-ancestor");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("readme.md/nested.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-ANCESTOR");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_variant_symlink_is_reported_as_a_symlink() {
+        let vault = scratch_vault("case-variant-symlink");
+        write(vault.root.as_path(), "real.md", "# Real\n");
+        std::os::unix::fs::symlink(vault.root.join("real.md"), vault.root.join("README.md"))
+            .unwrap();
+        let checked = check(&vault, &block(&[("readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_variant_ancestor_symlink_is_reported_as_a_symlink() {
+        let vault = scratch_vault("case-variant-ancestor-symlink");
+        write(vault.root.as_path(), "real/readme.md", "# Readme\n");
+        std::os::unix::fs::symlink(vault.root.join("real"), vault.root.join("Guides")).unwrap();
+        let checked = check(&vault, &block(&[("guides/readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[test]
+    fn a_case_variant_prefix_with_a_missing_leaf_is_stale() {
+        let vault = scratch_vault("case-variant-missing-leaf");
+        fs::create_dir_all(vault.root.join("Guides")).unwrap();
+        let yaml = block(&[("guides/README.md", "raw")]);
+        let checked = check(&vault, &yaml);
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-STALE");
+        assert_eq!(finding.repair, ManagedPathRepair::RemoveEntry);
+        let rendered = finding.to_string();
+        assert!(rendered.contains("guides/README.md"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(
+            !rendered.contains("Guides/README.md"),
+            "a variant path that does not exist is not offered: {rendered}"
+        );
+    }
+
+    #[test]
+    fn report_only_findings_carry_no_repair() {
+        let vault = scratch_vault("report-only-repair");
+        write(
+            vault.root.as_path(),
+            "README.md",
+            "---\ntype: \"raw\"\ntitle: \"Readme\"\n---\n\n# Readme\n",
+        );
+        let checked = check(&vault, &block(&[("README.md", "raw")]));
+        let frontmatter = checked
+            .findings
+            .iter()
+            .find(|finding| finding.rule == "MANAGED-FRONTMATTER")
+            .expect("the frontmatter finding fires");
+        assert_eq!(frontmatter.repair, ManagedPathRepair::None);
+
+        let vault = scratch_vault("report-only-dir-repair");
+        fs::create_dir_all(vault.root.join("guides.md")).unwrap();
+        let checked = check(&vault, &block(&[("guides.md", "raw")]));
+        assert_eq!(checked.findings[0].rule, "MANAGED-DIRECTORY");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+
+        let vault = scratch_vault("report-only-ancestor-repair");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md/nested.md", "raw")]));
+        assert_eq!(checked.findings[0].rule, "MANAGED-ANCESTOR");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
     }
 }

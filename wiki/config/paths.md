@@ -45,16 +45,26 @@ managed_paths:
 | --- | --- |
 | Key shape | Vault-root-relative, `/`-separated, and ending in `.md` exactly. No `./` prefix, no `..`, and no absolute form: a key that is not already relative to the vault root is a config error, not a path to normalise. |
 | Declared type | `raw` only in this release. An in-place file carries no frontmatter and no generated sections, so any other declared type is a config error naming the key: declare `raw`, or keep the document in the docs tree. |
-| Missing or moved file | A finding, not a load error. The vault opens, and whole-vault `nask vault validate` and `nask vault lint` report the entry by path (a scoped run stays scoped), as does `nask vault doctor`, so the repair surface stays available. The entry is never counted as a document. |
+| Missing or moved file | A finding, not a load error. The vault opens, and whole-vault `nask vault validate` and `nask vault lint` report the entry by path (a scoped run stays scoped), as does `nask vault doctor`, so the repair surface stays available. `nask vault doctor fix` removes the entry and reports the removal by path; nothing recreates the file. The entry is never counted as a document. For a moved file the finding names the declared type and the remedy, `nask doc import <new-path> --type raw` at its new path. |
+| Gitignored path | A `warn` finding naming the path and the reason (the register is committed, the file is not), never fatal: a local ignore change does not brick the vault. `nask vault doctor fix` removes the entry and leaves the file untouched. |
+| Case mismatch | A `warn` finding when the key's on-disk spelling differs only by ASCII case. Where the key's exact path exists, the names are one file and `nask vault doctor fix` rewrites the key to the full on-disk spelling; where the exact path does not exist and only a case variant does, the entry is stale, the key is not rewritten, and the finding offers the variant. |
+| Frontmatter block | A registered file carrying its own frontmatter block at byte 0 has two identities: a report-only finding, and `nask vault doctor fix` leaves both the entry and the file byte-identical. A fenced example containing `---` is body content and is not reported. |
+| Path type | A key naming a directory, an ancestor that is not a directory, a symlinked component, or a path that cannot be inspected is a report-only finding naming the path. |
 | Set-ability | File-only (`config set managed_paths` refuses): the register is a mapping, hand-edited in `nask.yaml`. |
 | Duplicate keys | A config error, never last-wins: a path appears at most once, and two keys that differ only by ASCII case are rejected on every platform. |
-| Content-root overlap | A config error: a registered path inside `paths.docs` or `paths.issues` would give one file two identities. |
+| Content-root overlap | A config error: a registered path inside `paths.docs` or `paths.issues` would give one file two identities. The vault does not open, so the repair is a config decision: remove the entry or move the file out. |
 
 A register that fails a key-shape, duplicate, case, content-root or
 declared-type check stops the vault from loading: `nask config check` and every
 vault command report the offending key. The filesystem-state checks report
 findings on a vault that opens, so a deleted file never blocks the vault from
 opening.
+
+The `managed` doctor area carries these findings and repairs the register by
+editing `.nask/nask.yaml` only — it never writes a registered file.
+`nask vault doctor fix --only managed` runs the register repair alone; the
+area sits before `index` in the catalogue, so a full fix run observes a
+register write and rebuilds the index when the write moved its fingerprint.
 
 ## Multi-board (`projects:`)
 

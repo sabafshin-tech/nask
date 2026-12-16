@@ -69,12 +69,31 @@ value is a loud error, never a silent fallback.
 
 `nask vault doctor` reports; `nask vault doctor fix` repairs the
 catalogued areas — section backfill, workflow pinning, slug and layout
-normalisation, template and archive hygiene, index rebuild — and never
-touches content it cannot repair safely. A document with an unresolved
-templated section declaration is not fixable: the fix writes nothing and
-reports the resolution reason. Two findings stay report-only by design:
-`COLLISION` (two managed files differing only by case) and `READONLY` (a
-managed file without write bits) name the manual repair.
+normalisation, template and archive hygiene, register repair, index
+rebuild — and never touches content it cannot repair safely. A document
+with an unresolved templated section declaration is not fixable: the fix
+writes nothing and reports the resolution reason. `COLLISION` (two managed
+files differing only by case) and `READONLY` (a managed file without write
+bits) stay report-only by design and name the manual repair.
+
+The `managed` area vets the `managed_paths:` register against the tree
+and repairs it by editing `.nask/nask.yaml` only — it never writes,
+moves, or recreates a registered file. A stale entry (a deleted or moved
+file) and a gitignored path lose their entry on `nask vault doctor fix`,
+reported by path; a stale entry's finding names the declared type and the
+remedy for a moved file, `nask doc import <new-path> --type raw`. A key
+whose on-disk spelling differs only by ASCII case is rewritten to that
+spelling where the key's exact path exists; where the exact path does not
+exist and only a case variant does, the entry is stale, the key is not
+rewritten, and the finding offers the variant. A registered file carrying
+its own frontmatter block at byte 0, a key whose last component is a
+directory or whose ancestor is not a directory, a symlinked component,
+and a path that cannot be inspected stay report-only findings; a
+registered path inside a content root is a fatal configuration error and
+the vault does not open. `nask vault doctor fix --only managed` runs the
+register area alone. Because a register repair can move the index
+fingerprint, `managed` runs before `index`, and a fix run rebuilds the
+index in the same pass when a repair changed a resolvable entry.
 
 ## Formatting
 

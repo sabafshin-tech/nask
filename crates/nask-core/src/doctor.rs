@@ -10,10 +10,13 @@
 //! drift between transports.
 //!
 //! Repair areas are `workflow`, `gating`, `layout`, `slugs`,
-//! `sections`, `templates`, `archive`, `index`. A run either covers every
-//! area (the default) or exactly the selected ones (`--only`), and paths
-//! scope the run to the document-level `sections` area (combining
-//! paths with a vault-level area is a loud error).
+//! `sections`, `templates`, `archive`, `managed`, `index`. A run either
+//! covers every area (the default) or exactly the selected ones (`--only`),
+//! and paths scope the run to the document-level `sections` area (combining
+//! paths with a vault-level area is a loud error). `managed` sits before
+//! `index`: its register repairs can move the derived index's fingerprint,
+//! and `index` stays the run's last repair so it observes every earlier
+//! area's landed change.
 //!
 //! Exit contract (R5): a fix run is healthy again only when no findings
 //! remain; a dry run reports the projection (findings that would
@@ -25,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde_yaml::{Mapping, Value};
 
+use crate::config::{ManagedPathFinding, ManagedPathRepair};
 use crate::conformance::{self, RuleSeverity};
 use crate::doc;
 use crate::hierarchy;
@@ -60,13 +64,16 @@ pub enum DoctorArea {
     Templates,
     /// Compact dirty or structurally broken closed archives.
     Archive,
+    /// Repair the in-place register: remove stale or gitignored entries and
+    /// rekey same-file case mismatches, touching `.nask/nask.yaml` only.
+    Managed,
     /// Rebuild the derived full-text index.
     Index,
 }
 
 impl DoctorArea {
     /// Every area, in catalogue order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Workflow,
         Self::Gating,
         Self::Layout,
@@ -74,6 +81,7 @@ impl DoctorArea {
         Self::Sections,
         Self::Templates,
         Self::Archive,
+        Self::Managed,
         Self::Index,
     ];
 
@@ -88,6 +96,7 @@ impl DoctorArea {
             Self::Sections => "sections",
             Self::Templates => "templates",
             Self::Archive => "archive",
+            Self::Managed => "managed",
             Self::Index => "index",
         }
     }
@@ -619,25 +628,6 @@ fn doctor_run_with_hooks(
             rows,
             false,
         );
-        // The in-place register: a declared path that no longer resolves,
-        // a symlinked component, a gitignored path, a case-mismatched
-        // spelling, a directory or a file carrying a frontmatter block.
-        // Report-only here: the register repairs land with their own
-        // doctor work.
-        let managed = crate::config::managed_path_findings(vault);
-        let managed_rows: Vec<String> = managed
-            .iter()
-            .map(|finding| format!("[{}] {finding}", finding.rule))
-            .collect();
-        let healthy = managed_rows.is_empty();
-        b.push_check(
-            "managed-paths",
-            None,
-            healthy,
-            "managed paths: ok".to_string(),
-            managed_rows,
-            false,
-        );
     }
 
     // ── Sections (conformance) ──────────────────────────────────────────
@@ -674,6 +664,11 @@ fn doctor_run_with_hooks(
         hygiene_check(vault, &mut b)?;
     }
 
+    // ── Managed register ────────────────────────────────────────────────
+    if selected(DoctorArea::Managed) {
+        managed_check(vault, &mut b);
+    }
+
     // ── Index ───────────────────────────────────────────────────────────
     if selected(DoctorArea::Index) {
         index_check(vault, &mut b)?;
@@ -682,16 +677,169 @@ fn doctor_run_with_hooks(
     Ok(b.finish())
 }
 
+/// The register-versus-tree check and register repairs (area `managed`).
+///
+/// The area reports every [`ManagedPathFinding`] and repairs only by editing
+/// `.nask/nask.yaml`: a stale or gitignored entry is removed, a same-file
+/// case mismatch is rekeyed to the on-disk spelling, and report-only
+/// findings stay residual. The register is re-read when the area runs, so an
+/// earlier area's `nask.yaml` write is observed.
+fn managed_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
+    let findings = crate::config::managed_path_findings(vault);
+    managed_check_with(vault, b, &findings);
+}
+
+/// [`managed_check`] over an explicit finding set: the seam the same-file
+/// case repair is tested through, because a case-sensitive filesystem cannot
+/// produce that state naturally.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the managed repair planner and its residual reporting are one flat pass over the findings"
+)]
+fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[ManagedPathFinding]) {
+    let row = |finding: &ManagedPathFinding| format!("[{}] {finding}", finding.rule);
+    if !b.fix() {
+        let rows: Vec<String> = findings.iter().map(&row).collect();
+        let healthy = rows.is_empty();
+        let fixable = findings
+            .iter()
+            .all(|finding| !matches!(finding.repair, ManagedPathRepair::None));
+        b.push_check(
+            "managed",
+            Some(DoctorArea::Managed),
+            healthy,
+            "managed: ok".to_string(),
+            rows,
+            fixable,
+        );
+        return;
+    }
+    let mut residual = Vec::new();
+    let mut residual_has_none = false;
+    // The register key of an entry after its own earlier repair: a
+    // same-file case rekey changes the key, so the entry's later findings
+    // (a gitignored warning, say) target the new spelling.
+    let mut rekeyed: Vec<(String, String)> = Vec::new();
+    for finding in findings {
+        match &finding.repair {
+            ManagedPathRepair::RemoveEntry => {
+                let reason = managed_removal_reason(finding.rule);
+                let key = effective_managed_key(&finding.key, &rekeyed);
+                // A removal moves the index fingerprint only when the key
+                // is resolvable before the removal; a stale key was never
+                // in the snapshot.
+                let index_source = crate::config::key_is_resolvable(vault, &key);
+                if b.dry_run() {
+                    let line = format!("managed: would remove {key} ({reason})");
+                    if index_source {
+                        b.push_repair(Some(DoctorArea::Managed), line);
+                    } else {
+                        b.push_unindexed_repair(Some(DoctorArea::Managed), line);
+                    }
+                } else {
+                    match crate::config_edit::remove_managed_path(vault, &key, b.annotations()) {
+                        Ok(result) if result.changed => {
+                            let line = format!("managed: removed {key} ({reason})");
+                            if index_source {
+                                b.push_repair(Some(DoctorArea::Managed), line);
+                            } else {
+                                b.push_unindexed_repair(Some(DoctorArea::Managed), line);
+                            }
+                        }
+                        Ok(_) => residual.push(format!(
+                            "{} (removal made no change: `{key}` is not declared in the register)",
+                            row(finding)
+                        )),
+                        Err(error) => {
+                            residual.push(format!("{} (repair failed: {error})", row(finding)));
+                        }
+                    }
+                }
+            }
+            ManagedPathRepair::Rekey { on_disk_key } => {
+                if b.dry_run() {
+                    b.push_repair(
+                        Some(DoctorArea::Managed),
+                        format!(
+                            "managed: would rewrite key {} -> {on_disk_key} (declared type {})",
+                            finding.key, finding.declared_type
+                        ),
+                    );
+                    rekeyed.push((finding.key.clone(), on_disk_key.clone()));
+                } else {
+                    match crate::config_edit::rekey_managed_path(
+                        vault,
+                        &finding.key,
+                        on_disk_key,
+                        &finding.declared_type,
+                        b.annotations(),
+                    ) {
+                        Ok(result) if result.changed => {
+                            b.push_repair(
+                                Some(DoctorArea::Managed),
+                                format!(
+                                    "managed: rewrote key {} -> {on_disk_key} (declared type {})",
+                                    finding.key, finding.declared_type
+                                ),
+                            );
+                            rekeyed.push((finding.key.clone(), on_disk_key.clone()));
+                        }
+                        Ok(_) => residual.push(format!(
+                            "{} (rekey made no change: the register already reads that way)",
+                            row(finding)
+                        )),
+                        Err(error) => {
+                            residual.push(format!("{} (repair failed: {error})", row(finding)));
+                        }
+                    }
+                }
+            }
+            ManagedPathRepair::None => {
+                residual_has_none = true;
+                residual.push(row(finding));
+            }
+        }
+    }
+    let healthy = residual.is_empty();
+    let fixable = !residual_has_none;
+    b.push_check(
+        "managed",
+        Some(DoctorArea::Managed),
+        healthy,
+        "managed: ok".to_string(),
+        residual,
+        fixable,
+    );
+}
+
+/// The register key an entry is addressed by after its own earlier repair.
+fn effective_managed_key(key: &str, rekeyed: &[(String, String)]) -> String {
+    rekeyed
+        .iter()
+        .rev()
+        .find(|(old, _)| old == key)
+        .map_or_else(|| key.to_string(), |(_, new)| new.clone())
+}
+
+/// The human reason a managed removal row carries.
+fn managed_removal_reason(rule: &str) -> &'static str {
+    match rule {
+        "MANAGED-STALE" => "stale entry",
+        "MANAGED-GITIGNORED" => "gitignored path",
+        _ => "register finding",
+    }
+}
+
 /// The accumulator that turns check/repair outcomes into ordered events.
 struct ReportBuilder<'a> {
     options: &'a DoctorOptions<'a>,
     full: bool,
     events: Vec<DoctorEvent>,
     healthy: bool,
-    /// Whether a recorded repair writes a file the derived index
-    /// fingerprints. The index check is the last area, so at that point this
-    /// is the run's own answer to "will the repairs move the index's
-    /// staleness inputs?" — the plan, not one area's projection.
+    /// Whether a recorded repair writes a file or register entry the
+    /// derived index fingerprints. The index check is the last area, so at
+    /// that point this is the run's own answer to "will the repairs move
+    /// the index's staleness inputs?" — the plan, not one area's projection.
     index_source_writes: bool,
 }
 
@@ -755,16 +903,19 @@ impl<'a> ReportBuilder<'a> {
 
     /// Record a repair action (or its dry-run plan) whose write lands on a
     /// source the derived index fingerprints: a file under a content root,
-    /// a closed-archive log, or a registered file.
+    /// a closed-archive log, or a register repair that moves the
+    /// registered-file fingerprint (removing a resolvable entry or rekeying
+    /// a key).
     fn push_repair(&mut self, area: Option<DoctorArea>, line: String) {
         self.index_source_writes = true;
         self.push_repair_event(area, line);
     }
 
-    /// Record a repair action (or its dry-run plan) confined to files the
-    /// derived index does not fingerprint — `nask.yaml` and the template
-    /// tree. Such a write cannot move the index's staleness inputs, so the
-    /// dry run keeps the real freshness reading for it.
+    /// Record a repair action (or its dry-run plan) confined to writes the
+    /// derived index does not fingerprint: `nask.yaml` edits that cannot
+    /// move the registered-file fingerprint (a stale-entry removal), the
+    /// template tree. Such a write cannot move the index's staleness
+    /// inputs, so the dry run keeps the real freshness reading for it.
     fn push_unindexed_repair(&mut self, area: Option<DoctorArea>, line: String) {
         self.push_repair_event(area, line);
     }
@@ -3009,8 +3160,9 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
 /// fingerprint of the on-disk sources, and no read-only projection can
 /// compute the fingerprint the post-repair tree will carry. The predicate
 /// reads the run's own plan, never one area's projection, so archive
-/// compaction, sections backfill, layout scaffolding and a projected move are
-/// all treated the same way. The honest row names the rebuild the fix will
+/// compaction, sections backfill, layout scaffolding, a projected move and a
+/// register repair that moves the registered-file fingerprint are all
+/// treated the same way. The honest row names the rebuild the fix will
 /// perform.
 fn index_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorError> {
     if !b.fix() {
@@ -3535,4 +3687,323 @@ fn refuse_registered_repair(vault: &Vault, path: &Path) -> Result<(), DoctorErro
 /// scope derive from the same rule every other surface uses.
 fn doctor_doc_paths(vault: &Vault) -> Result<Vec<PathBuf>, DoctorError> {
     Ok(index::markdown_files(vault, &vault.docs_dir())?)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+
+    use std::fs;
+
+    use super::*;
+
+    fn scratch_vault(name: &str) -> Vault {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-doctor-unit-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Vault::init(&dir, "TEST").unwrap()
+    }
+
+    fn same_file_case_finding() -> ManagedPathFinding {
+        ManagedPathFinding {
+            key: "readme.md".to_string(),
+            declared_type: "raw".to_string(),
+            rule: "MANAGED-CASE",
+            warn: true,
+            message: "the names are one file here".to_string(),
+            repair: ManagedPathRepair::Rekey {
+                on_disk_key: "README.md".to_string(),
+            },
+        }
+    }
+
+    fn run_managed_and_index(
+        vault: &Vault,
+        dry_run: bool,
+        findings: &[ManagedPathFinding],
+    ) -> DoctorRun {
+        let options = DoctorOptions {
+            paths: &[],
+            only: &[DoctorArea::Managed, DoctorArea::Index],
+            fix: true,
+            dry_run,
+            skeleton_only: false,
+            annotations: &[],
+        };
+        let mut b = ReportBuilder::new(&options, false);
+        managed_check_with(vault, &mut b, findings);
+        index_check(vault, &mut b).unwrap();
+        b.finish()
+    }
+
+    fn run_managed_area(
+        vault: &Vault,
+        dry_run: bool,
+        findings: &[ManagedPathFinding],
+    ) -> DoctorRun {
+        let options = DoctorOptions {
+            paths: &[],
+            only: &[DoctorArea::Managed],
+            fix: true,
+            dry_run,
+            skeleton_only: false,
+            annotations: &[],
+        };
+        let mut b = ReportBuilder::new(&options, false);
+        managed_check_with(vault, &mut b, findings);
+        b.finish()
+    }
+
+    fn managed_repair_lines(run: &DoctorRun) -> Vec<String> {
+        run.events
+            .iter()
+            .filter(|event| {
+                event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+            })
+            .flat_map(|event| event.lines.clone())
+            .collect()
+    }
+
+    fn gitignored_finding_for(key: &str) -> ManagedPathFinding {
+        ManagedPathFinding {
+            key: key.to_string(),
+            declared_type: "raw".to_string(),
+            rule: "MANAGED-GITIGNORED",
+            warn: true,
+            message: "the path is gitignored (an ignore rule)".to_string(),
+            repair: ManagedPathRepair::RemoveEntry,
+        }
+    }
+
+    #[test]
+    fn a_same_file_case_rekey_then_gitignored_removal_reaches_the_removed_entry() {
+        let vault = scratch_vault("case-rekey-gitignored");
+        fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        config.push_str("managed_paths:\n  readme.md: raw\n");
+        fs::write(&config_path, config).unwrap();
+        let before_file = fs::read(vault.root.join("README.md")).unwrap();
+        let before_config = fs::read_to_string(&config_path).unwrap();
+        let findings = [
+            same_file_case_finding(),
+            gitignored_finding_for("readme.md"),
+        ];
+
+        let planned = run_managed_area(&vault, true, &findings);
+        assert!(planned.healthy, "{:?}", planned.events);
+        assert_eq!(
+            managed_repair_lines(&planned),
+            vec![
+                "managed: would rewrite key readme.md -> README.md (declared type raw)".to_string(),
+                "managed: would remove README.md (gitignored path)".to_string(),
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            before_config,
+            "a dry run writes no config"
+        );
+
+        let fixed = run_managed_area(&vault, false, &findings);
+        assert!(fixed.healthy, "{:?}", fixed.events);
+        assert_eq!(
+            planned.healthy, fixed.healthy,
+            "dry-run and fix agree on the combined repair"
+        );
+        assert_eq!(
+            managed_repair_lines(&fixed),
+            vec![
+                "managed: rewrote key readme.md -> README.md (declared type raw)".to_string(),
+                "managed: removed README.md (gitignored path)".to_string(),
+            ]
+        );
+        let after = fs::read_to_string(&config_path).unwrap();
+        let register = crate::config::managed_paths_register(&after);
+        assert!(
+            register.is_empty(),
+            "the entry is gone after the rekey and removal: {after}"
+        );
+        assert_eq!(
+            fs::read(vault.root.join("README.md")).unwrap(),
+            before_file,
+            "the registered file stays byte-identical"
+        );
+    }
+
+    #[test]
+    fn a_removal_that_makes_no_change_is_reported_as_a_residual() {
+        let vault = scratch_vault("removal-no-change");
+        let findings = [ManagedPathFinding {
+            key: "ghost.md".to_string(),
+            declared_type: "raw".to_string(),
+            rule: "MANAGED-STALE",
+            warn: false,
+            message: "registered document is missing".to_string(),
+            repair: ManagedPathRepair::RemoveEntry,
+        }];
+        let fixed = run_managed_area(&vault, false, &findings);
+        assert!(!fixed.healthy, "{:?}", fixed.events);
+        assert!(
+            managed_repair_lines(&fixed).is_empty(),
+            "no applied repair row is reported when the register did not change: {:?}",
+            fixed.events
+        );
+        let check = fixed
+            .events
+            .iter()
+            .find(|event| {
+                event.id == "managed" && matches!(event.kind, DoctorEventKind::Check { .. })
+            })
+            .expect("the managed check is reported");
+        assert!(
+            check
+                .lines
+                .iter()
+                .any(|row| row.contains("MANAGED-STALE") && row.contains("no change")),
+            "the residual row states that nothing changed: {:?}",
+            check.lines
+        );
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one injected same-file case scenario: plan, apply, verify and re-diagnose"
+    )]
+    #[test]
+    fn the_same_file_case_repair_rekeys_through_the_injected_finding() {
+        let vault = scratch_vault("case-rekey");
+        fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        config.push_str("managed_paths:\n  readme.md: raw\n");
+        fs::write(&config_path, config).unwrap();
+        crate::index::build(&vault).unwrap();
+        assert_eq!(reindex::freshness(&vault), reindex::IndexFreshness::Fresh);
+        let before_config = fs::read_to_string(&config_path).unwrap();
+        let before_file = fs::read(vault.root.join("README.md")).unwrap();
+
+        let planned = run_managed_and_index(&vault, true, &[same_file_case_finding()]);
+        assert!(planned.healthy, "{:?}", planned.events);
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            before_config,
+            "a dry run writes no config"
+        );
+        assert_eq!(
+            fs::read(vault.root.join("README.md")).unwrap(),
+            before_file,
+            "the registered file is untouched"
+        );
+        let managed_repair = planned
+            .events
+            .iter()
+            .find(|event| {
+                event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+            })
+            .expect("the dry run plans the rekey");
+        assert_eq!(
+            managed_repair.lines,
+            vec![
+                "managed: would rewrite key readme.md -> README.md (declared type raw)".to_string()
+            ]
+        );
+        let index_check = planned
+            .events
+            .iter()
+            .find(|event| event.id == "index")
+            .expect("the index check runs");
+        assert!(
+            matches!(
+                index_check.kind,
+                DoctorEventKind::Check {
+                    healthy: false,
+                    fixable: true
+                }
+            ),
+            "a rekey moves the registered-file fingerprint: {index_check:?}"
+        );
+        assert!(
+            index_check
+                .lines
+                .iter()
+                .any(|row| row.contains("would rebuild after the planned repairs")),
+            "{:?}",
+            index_check.lines
+        );
+
+        let fixed = run_managed_and_index(&vault, false, &[same_file_case_finding()]);
+        assert!(fixed.healthy, "{:?}", fixed.events);
+        assert_eq!(planned.healthy, fixed.healthy);
+        let managed_repair = fixed
+            .events
+            .iter()
+            .find(|event| {
+                event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+            })
+            .expect("the fix reports the rekey");
+        assert_eq!(
+            managed_repair.lines,
+            vec!["managed: rewrote key readme.md -> README.md (declared type raw)".to_string()]
+        );
+        let after_config = fs::read_to_string(&config_path).unwrap();
+        let register = crate::config::managed_paths_register(&after_config);
+        assert!(
+            register.get("README.md").is_some(),
+            "the key is rewritten to the on-disk spelling: {after_config}"
+        );
+        assert!(register.get("readme.md").is_none(), "{after_config}");
+        assert_eq!(
+            fs::read(vault.root.join("README.md")).unwrap(),
+            before_file,
+            "the registered file stays byte-identical"
+        );
+        assert!(
+            fixed.events.iter().any(|event| {
+                event.area == Some(DoctorArea::Index)
+                    && event.kind == DoctorEventKind::Repair
+                    && event
+                        .lines
+                        .iter()
+                        .any(|row| row.starts_with("index: built"))
+            }),
+            "the fix rebuilds the index the dry run named: {:?}",
+            fixed.events
+        );
+        assert_eq!(reindex::freshness(&vault), reindex::IndexFreshness::Fresh);
+
+        // A second production diagnose sees a clean register.
+        let options = DoctorOptions {
+            paths: &[],
+            only: &[],
+            fix: false,
+            dry_run: false,
+            skeleton_only: false,
+            annotations: &[],
+        };
+        let diagnose = doctor_run(&vault, &options).unwrap();
+        let managed = diagnose
+            .events
+            .iter()
+            .find(|event| event.id == "managed")
+            .expect("the managed check runs");
+        assert_eq!(managed.lines, vec!["managed: ok".to_string()]);
+        assert!(matches!(
+            managed.kind,
+            DoctorEventKind::Check { healthy: true, .. }
+        ));
+    }
 }

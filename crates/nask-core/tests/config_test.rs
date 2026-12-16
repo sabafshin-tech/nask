@@ -1632,6 +1632,157 @@ fn a_register_patch_the_loader_would_reject_writes_nothing() {
     fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+fn rekey_managed_path_rewrites_a_case_only_key_in_one_candidate() {
+    let root = temp_vault("managed-rekey-case");
+    fs::write(root.join("README.md"), "# Readme\n").unwrap();
+    append_config(
+        &root,
+        "# Register policy survives the rekey.\nmanaged_paths:\n  FIRST.md: raw\n  readme.md: raw\n  LAST.md: raw\n",
+    );
+    append_config(
+        &root,
+        "# Trailing comment for the index block.\nindex:\n  auto: true\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let before_file = fs::read(root.join("README.md")).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    // The paired set-then-remove validates an intermediate candidate that
+    // declares both case twins, so it refuses before writing anything.
+    let stopped = nask_core::config_edit::rewrite_managed_path(
+        &vault,
+        "readme.md",
+        "README.md",
+        "raw",
+        &annotations(),
+    );
+    assert!(stopped.is_err(), "the intermediate candidate is fatal");
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        before,
+        "the refused paired rewrite writes nothing"
+    );
+
+    let result = nask_core::config_edit::rekey_managed_path(
+        &vault,
+        "readme.md",
+        "README.md",
+        "raw",
+        &annotations(),
+    )
+    .unwrap();
+    assert!(result.changed, "the key was rewritten");
+    assert_eq!(result.key, "README.md");
+    assert_eq!(result.old.as_deref(), Some("raw"));
+    assert_eq!(result.new.as_deref(), Some("raw"));
+
+    let after = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    for comment in [
+        "# Register policy survives the rekey.",
+        "# Trailing comment for the index block.",
+    ] {
+        assert!(after.contains(comment), "the comment survives: {comment}");
+    }
+    assert!(
+        after.contains("index:\n  auto: true"),
+        "unrelated keys survive: {after}"
+    );
+    assert!(after.contains("README.md: raw"), "{after}");
+    assert!(!after.contains("readme.md: raw"), "{after}");
+    let register = config::managed_paths_register(&after);
+    let keys: Vec<&str> = register.keys().collect();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(keys.contains(&"README.md") && keys.contains(&"FIRST.md") && keys.contains(&"LAST.md"));
+    let first = keys.iter().position(|key| *key == "FIRST.md").unwrap();
+    let last = keys.iter().position(|key| *key == "LAST.md").unwrap();
+    assert!(first < last, "unrelated key order survives: {keys:?}");
+    assert_eq!(register.get("README.md").unwrap().declared_type, "raw");
+    assert_eq!(
+        fs::read(root.join("README.md")).unwrap(),
+        before_file,
+        "the registered file is untouched"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn rekey_managed_path_writes_through_the_atomic_seam() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = temp_vault("managed-rekey-atomic");
+    fs::write(root.join("README.md"), "# Readme\n").unwrap();
+    append_config(&root, "managed_paths:\n  readme.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+    let config_path = root.join(".nask/nask.yaml");
+    let before_ino = fs::metadata(&config_path).unwrap().ino();
+
+    nask_core::config_edit::rekey_managed_path(
+        &vault,
+        "readme.md",
+        "README.md",
+        "raw",
+        &annotations(),
+    )
+    .unwrap();
+
+    let after_ino = fs::metadata(&config_path).unwrap().ino();
+    assert_ne!(
+        before_ino, after_ino,
+        "the rekey must replace the config (temp + rename), not truncate it in place"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rekey_managed_path_is_a_no_op_for_the_same_key() {
+    let root = temp_vault("managed-rekey-noop");
+    fs::write(root.join("README.md"), "# Readme\n").unwrap();
+    append_config(&root, "managed_paths:\n  README.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    let result = nask_core::config_edit::rekey_managed_path(
+        &vault,
+        "README.md",
+        "README.md",
+        "raw",
+        &annotations(),
+    )
+    .unwrap();
+    assert!(!result.changed, "the same key is a byte-stable no-op");
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        before
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rekey_managed_path_writes_nothing_when_the_candidate_is_rejected() {
+    let root = temp_vault("managed-rekey-rejected");
+    fs::write(root.join("README.md"), "# Readme\n").unwrap();
+    append_config(&root, "managed_paths:\n  readme.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    let refused = nask_core::config_edit::rekey_managed_path(
+        &vault,
+        "readme.md",
+        "docs/inside.md",
+        "raw",
+        &annotations(),
+    );
+    assert!(refused.is_err(), "the final candidate is rejected");
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        before,
+        "a rejected rekey writes nothing"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Declared placement: `doc_types.<name>.dir`
 // ---------------------------------------------------------------------------

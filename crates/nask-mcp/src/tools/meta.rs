@@ -184,7 +184,7 @@ impl NaskServer {
     /// Repair vault health: the same checks + repairs `nask vault doctor
     /// fix` runs, returned as the shared structured result.
     #[tool(
-        description = "Repair vault health: doctor checks plus the selected repairs (workflow pin, tool names, layout, slugs, sections, templates, archive, index). Details: nask://guide/validation.",
+        description = "Repair vault health: doctor checks plus the selected repairs (workflow pin, tool names, layout, slugs, sections, templates, archive, managed, index). Details: nask://guide/validation.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -311,8 +311,8 @@ struct DoctorFixArgs {
     #[serde(default)]
     paths: Option<Vec<String>>,
     /// Restrict the run to these repair areas (`workflow`, `gating`,
-    /// `layout`, `slugs`, `sections`, `templates`, `archive`, `index`).
-    /// Omitted = every area.
+    /// `layout`, `slugs`, `sections`, `templates`, `archive`, `managed`,
+    /// `index`). Omitted = every area.
     #[serde(default)]
     only: Option<Vec<String>>,
     /// Plan the repairs and report without writing anything.
