@@ -102,7 +102,8 @@ Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blo
 
   [PATH]...
           Files to lint (a docs-tree, issues-tree or registered path, relative to the vault root).
-          Default: every doc and issue
+          Default: every doc, issue and resolvable `managed_paths:` register file, with stale
+          register entries reported as findings
 
 nask vault validate:
 Validate the vault against the schema and lint it
@@ -125,7 +126,8 @@ Validate the vault against the schema and lint it
 
   [PATH]...
           Files to validate and lint (a docs-tree, issues-tree or registered path, relative to the
-          vault root; a directory recurses). Default: every doc and issue
+          vault root; a directory recurses). Default: every doc, issue and resolvable
+          `managed_paths:` register file, with stale register entries reported as findings
 
 nask vault doctor:
 Diagnose vault health, or repair it with the `fix` subcommand
@@ -400,6 +402,10 @@ consistency, `<details>` blocks).
 
 Exit codes: 0 = clean, 1 = findings, 2 = error.
 
+The default scope is every doc, issue and resolvable `managed_paths:` register file; stale register
+entries are reported as findings, and a scoped call stays scoped to the paths it names. Registered
+raw files skip SCHEMA and SECTIONS findings.
+
 Doc conformance checks each doc against its type's manifest (`sections:` + `field_type` from the
 built-in schema — the schema is compiled into the binary, never read from disk): a missing required
 section is an error by default, an empty required section a warning, and unknown extra sections are
@@ -441,7 +447,8 @@ Usage: nask vault lint [OPTIONS] [PATH]...
 Arguments:
   [PATH]...
           Files to lint (a docs-tree, issues-tree or registered path, relative to the vault root).
-          Default: every doc and issue
+          Default: every doc, issue and resolvable `managed_paths:` register file, with stale
+          register entries reported as findings
 
 Options:
       --json
@@ -508,10 +515,13 @@ Options:
 ===== nask vault validate =====
 Validate the vault against the schema and lint it
 
-Schema validation checks every doc and issue against its type's manifest (required fields and field
-types); the lint pass reports per-file markdown rules (rumdl `MD0xx`), embedded-block validation,
-and the nask-native checks (frontmatter schema, doc conformance, wikilinks, issue layout,
-supersedes/related-issues consistency, `<details>` blocks) — the same data `nask vault lint` prints.
+The default scope is every doc, issue and resolvable `managed_paths:` register file; stale register
+entries are reported as findings, and a scoped call stays scoped to the paths it names. Schema
+validation checks every doc and issue against its type's manifest (required fields and field types);
+registered raw files skip SCHEMA and SECTIONS findings. The lint pass reports per-file markdown
+rules (rumdl `MD0xx`), embedded-block validation, and the nask-native checks (frontmatter schema,
+doc conformance, wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks)
+— the same data `nask vault lint` prints.
 
 The gate is the aggregate of both channels: 0 = no violations and no findings, 1 = at least one
 violation or finding, 2 = error. Findings are stated in the human output when they exist.
@@ -529,7 +539,8 @@ Usage: nask vault validate [OPTIONS] [PATH]...
 Arguments:
   [PATH]...
           Files to validate and lint (a docs-tree, issues-tree or registered path, relative to the
-          vault root; a directory recurses). Default: every doc and issue
+          vault root; a directory recurses). Default: every doc, issue and resolvable
+          `managed_paths:` register file, with stale register entries reported as findings
 
 Options:
       --json

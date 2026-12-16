@@ -520,6 +520,11 @@ pub enum VaultCommands {
     ///
     /// Exit codes: 0 = clean, 1 = findings, 2 = error.
     ///
+    /// The default scope is every doc, issue and resolvable
+    /// `managed_paths:` register file; stale register entries are reported
+    /// as findings, and a scoped call stays scoped to the paths it names.
+    /// Registered raw files skip SCHEMA and SECTIONS findings.
+    ///
     /// Doc conformance checks each doc against its type's manifest
     /// (`sections:` + `field_type` from the built-in schema — the schema
     /// is compiled into the binary, never read from disk): a missing
@@ -573,7 +578,9 @@ pub enum VaultCommands {
     /// options and `respect-gitignore` are not honored in v1.
     Lint {
         /// Files to lint (a docs-tree, issues-tree or registered path,
-        /// relative to the vault root). Default: every doc and issue.
+        /// relative to the vault root). Default: every doc, issue and
+        /// resolvable `managed_paths:` register file, with stale register
+        /// entries reported as findings.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (per-file reports; field names match the MCP
@@ -583,8 +590,12 @@ pub enum VaultCommands {
     },
     /// Validate the vault against the schema and lint it
     ///
+    /// The default scope is every doc, issue and resolvable
+    /// `managed_paths:` register file; stale register entries are reported
+    /// as findings, and a scoped call stays scoped to the paths it names.
     /// Schema validation checks every doc and issue against its type's
-    /// manifest (required fields and field types); the lint pass reports
+    /// manifest (required fields and field types); registered raw files
+    /// skip SCHEMA and SECTIONS findings. The lint pass reports
     /// per-file markdown rules (rumdl `MD0xx`), embedded-block validation,
     /// and the nask-native checks (frontmatter schema, doc conformance,
     /// wikilinks, issue layout, supersedes/related-issues consistency,
@@ -608,7 +619,9 @@ pub enum VaultCommands {
     Validate {
         /// Files to validate and lint (a docs-tree, issues-tree or
         /// registered path, relative to the vault root; a directory
-        /// recurses). Default: every doc and issue.
+        /// recurses). Default: every doc, issue and resolvable
+        /// `managed_paths:` register file, with stale register entries
+        /// reported as findings.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Emit typed JSON (the same envelope as the MCP `validate` tool)

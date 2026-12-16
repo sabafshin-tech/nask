@@ -574,6 +574,28 @@ fn registered_doc_surface_audit_walks_every_surface_and_spelling() {
             run.findings
         );
     }
+    // A bare stem is a name, not an explicit path: the validate and lint
+    // path leg rejects it as not-found without turning the call into a
+    // whole-vault run.
+    let bare_paths = [PathBuf::from("README")];
+    let error =
+        lint::resolve_targets(vault, &bare_paths).expect_err("a bare stem is not an explicit path");
+    assert!(
+        matches!(error, lint::LintError::PathNotFound { .. }),
+        "{error:?}"
+    );
+    let error = validate_run(
+        vault,
+        &ValidateOptions {
+            paths: &bare_paths,
+            findings_only: false,
+        },
+    )
+    .expect_err("a bare stem is not an explicit validate path");
+    assert!(
+        matches!(error, lint::LintError::PathNotFound { .. }),
+        "{error:?}"
+    );
 
     // The whole-vault target union: docs tree, issues tree and resolvable
     // register paths, sorted and deduplicated; stale and plain excluded.
@@ -623,5 +645,24 @@ fn registered_doc_surface_audit_walks_every_surface_and_spelling() {
             .all(|row| row.path != vault.root.join("NOTES.md"))
     );
 
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn overview_by_source_emits_both_keys_at_zero_counts() {
+    let vault = temp_vault("zero-sources");
+    let overview = graph::vault_overview(&vault).expect("overview builds");
+    assert_eq!(overview.docs.total, 0, "{overview:?}");
+    assert_eq!(overview.docs.by_source.frontmatter, 0, "{overview:?}");
+    assert_eq!(overview.docs.by_source.register, 0, "{overview:?}");
+    let payload = serde_json::to_value(&overview).expect("overview serializes");
+    let sources = &payload["docs"]["by_source"];
+    assert_eq!(sources["frontmatter"], 0, "{payload}");
+    assert_eq!(sources["register"], 0, "{payload}");
+    assert_eq!(
+        sources.as_object().map(serde_json::Map::len),
+        Some(2),
+        "both source keys are present at zero: {payload}"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }

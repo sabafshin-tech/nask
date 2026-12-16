@@ -10,6 +10,8 @@ Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blo
 .PP
 Exit codes: 0 = clean, 1 = findings, 2 = error.
 .PP
+The default scope is every doc, issue and resolvable `managed_paths:` register file; stale register entries are reported as findings, and a scoped call stays scoped to the paths it names. Registered raw files skip SCHEMA and SECTIONS findings.
+.PP
 Doc conformance checks each doc against its type\*(Aqs manifest (`sections:` + `field_type` from the built\-in schema — the schema is compiled into the binary, never read from disk): a missing required section is an error by default, an empty required section a warning, and unknown extra sections are allowed — all configurable under `conformance:` in `.nask/nask.yaml` (`sections`, `frontmatter`, `frontmatter_duplicate`, `frontmatter_style`, `empty_section`, `relissue`, `reltarget`, `supersede_cycle`, `supersede_orphan`, `supersede_self`, `supersede_symmetry`, `supersede_adr`, `blocked_cycle`, `blocked_orphan`, `blocked_self`, `details_summary` severities: error | warn | silent; `strict: true` flags extra sections). Frontmatter YAML\-syntax findings (duplicate keys, YAML\-1.1 ambiguous bare scalars, non\-string keys) ride the same FRONTMATTER rule with their own severities.
 .PP
 The supersedes rules flag hand\-edited `supersedes` / `superseded_by` / `related_issues` frontmatter: cycles (with the path), ids that resolve to nothing (deleted issues get a distinct message), self\-links, asymmetric `supersedes/superseded_by` pairs (warn by default), and non\-monotonic ADR chains. Tool\-written state is consistent by construction and lints clean.
@@ -31,6 +33,6 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 Print version
 .TP
 [\fIPATH\fR]
-Files to lint (a docs\-tree, issues\-tree or registered path, relative to the vault root). Default: every doc and issue
+Files to lint (a docs\-tree, issues\-tree or registered path, relative to the vault root). Default: every doc, issue and resolvable `managed_paths:` register file, with stale register entries reported as findings
 .SH VERSION
 v0.0.0

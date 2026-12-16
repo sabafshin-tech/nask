@@ -183,7 +183,8 @@ Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blo
 
   [PATH]...
           Files to lint (a docs-tree, issues-tree or registered path, relative to the vault root).
-          Default: every doc and issue
+          Default: every doc, issue and resolvable `managed_paths:` register file, with stale
+          register entries reported as findings
 
 nask vault validate:
 Validate the vault against the schema and lint it
@@ -206,7 +207,8 @@ Validate the vault against the schema and lint it
 
   [PATH]...
           Files to validate and lint (a docs-tree, issues-tree or registered path, relative to the
-          vault root; a directory recurses). Default: every doc and issue
+          vault root; a directory recurses). Default: every doc, issue and resolvable
+          `managed_paths:` register file, with stale register entries reported as findings
 
 nask vault doctor:
 Diagnose vault health, or repair it with the `fix` subcommand
