@@ -2698,73 +2698,39 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
             relative.push('/');
         }
         relative.push_str(component);
-        if variant_only {
-            let exact = current.join(component);
-            if fs::symlink_metadata(&exact).is_ok() {
-                on_disk_components.push((*component).to_string());
-                current = exact;
-            } else if let Some(actual) = case_spelling(&current, component) {
-                on_disk_components.push(actual.clone());
-                current = current.join(actual);
-            } else {
-                findings.push(entry.stale_finding());
-                return findings;
-            }
-            continue;
-        }
         let exact = current.join(component);
-        match fs::symlink_metadata(&exact) {
+        // Resolve the component: the exact spelling, or — when the exact
+        // spelling is absent — the case variant the directory lists.
+        let (used, candidate, metadata, is_variant) = match fs::symlink_metadata(&exact) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    findings.push(entry.finding(
-                        "MANAGED-SYMLINK",
-                        false,
-                        format!(
-                            "the path has a symlinked component `{relative}` (resolving to `{}`); \
-                             a registered file and every directory between it and the vault root \
-                             must be real, or one file would hold two keys through a linked parent",
-                            fs::canonicalize(&exact).map_or_else(
-                                |_| exact.display().to_string(),
-                                |path| path.display().to_string()
-                            )
-                        ),
-                    ));
-                    return findings;
-                }
-                if last && metadata.is_dir() {
-                    findings.push(entry.finding(
-                        "MANAGED-DIRECTORY",
-                        false,
-                        "the key's last component is a directory, not a Markdown file".to_string(),
-                    ));
-                    return findings;
-                }
-                if !last && !exact.is_dir() {
-                    findings.push(entry.finding(
-                        "MANAGED-ANCESTOR",
-                        false,
-                        format!("the key's ancestor `{relative}` is not a directory"),
-                    ));
-                    return findings;
-                }
                 if let Some(actual) = case_spelling(&current, component) {
                     case_diff = true;
-                    on_disk_components.push(actual);
+                    let candidate = current.join(&actual);
+                    (actual, candidate, metadata, false)
                 } else {
-                    on_disk_components.push((*component).to_string());
+                    ((*component).to_string(), exact, metadata, false)
                 }
-                current = exact;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(actual) = case_spelling(&current, component) {
-                    variant_only = true;
-                    case_diff = true;
-                    on_disk_components.push(actual.clone());
-                    current = current.join(actual);
-                    continue;
-                }
-                findings.push(entry.stale_finding());
-                return findings;
+                let Some(actual) = case_spelling(&current, component) else {
+                    findings.push(entry.stale_finding());
+                    return findings;
+                };
+                let candidate = current.join(&actual);
+                let metadata = match fs::symlink_metadata(&candidate) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        findings.push(entry.finding(
+                            "MANAGED-INSPECT",
+                            false,
+                            format!("cannot inspect the registered path: {error}"),
+                        ));
+                        return findings;
+                    }
+                };
+                case_diff = true;
+                variant_only = true;
+                (actual, candidate, metadata, true)
             }
             Err(error) => {
                 findings.push(entry.finding(
@@ -2774,7 +2740,53 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
                 ));
                 return findings;
             }
+        };
+        if metadata.file_type().is_symlink() {
+            findings.push(entry.finding(
+                "MANAGED-SYMLINK",
+                false,
+                format!(
+                    "the path has a symlinked component `{relative}` (resolving to `{}`); \
+                     a registered file and every directory between it and the vault root \
+                     must be real, or one file would hold two keys through a linked parent",
+                    fs::canonicalize(&candidate).map_or_else(
+                        |_| candidate.display().to_string(),
+                        |path| path.display().to_string()
+                    )
+                ),
+            ));
+            return findings;
         }
+        if last && metadata.is_dir() {
+            let message = if is_variant {
+                format!(
+                    "the key's last component is a directory on disk (`{used}`), not a \
+                     Markdown file"
+                )
+            } else {
+                "the key's last component is a directory, not a Markdown file".to_string()
+            };
+            findings.push(entry.finding("MANAGED-DIRECTORY", false, message));
+            return findings;
+        }
+        if !last && !metadata.is_dir() {
+            findings.push(entry.finding(
+                "MANAGED-ANCESTOR",
+                false,
+                format!("the key's ancestor `{relative}` is not a directory"),
+            ));
+            return findings;
+        }
+        if is_variant && last && !metadata.is_file() {
+            findings.push(entry.finding(
+                "MANAGED-INSPECT",
+                false,
+                format!("the case-variant last component `{used}` is not a regular Markdown file"),
+            ));
+            return findings;
+        }
+        on_disk_components.push(used);
+        current = candidate;
     }
     if case_diff {
         let on_disk_key = on_disk_components.join("/");
@@ -2864,7 +2876,7 @@ impl ManagedPathEntry {
                 ),
                 ManagedPathRepair::None,
             )
-        } else {
+        } else if is_register_key(on_disk_key) {
             (
                 format!(
                     "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
@@ -2875,6 +2887,17 @@ impl ManagedPathEntry {
                 ManagedPathRepair::Rekey {
                     on_disk_key: on_disk_key.to_string(),
                 },
+            )
+        } else {
+            (
+                format!(
+                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
+                     key (declared type `{}`); the names are one file here, but the on-disk \
+                     spelling is not a valid register key (a register key must end in `.md`), \
+                     so the key is not rewritten and the spelling is reported only",
+                    self.declared_type
+                ),
+                ManagedPathRepair::None,
             )
         };
         self.finding_with("MANAGED-CASE", true, message, repair)
@@ -4258,6 +4281,79 @@ mod tests {
         );
         assert!(rendered.contains("stale"), "{rendered}");
         assert!(rendered.contains("raw"), "{rendered}");
+    }
+
+    #[test]
+    fn a_same_file_case_spelling_that_is_not_a_register_key_is_report_only() {
+        let entry = ManagedPathEntry {
+            key: "readme.md".to_string(),
+            declared_type: "raw".to_string(),
+        };
+        let finding = entry.case_finding("README.MD", false);
+        assert_eq!(finding.rule, "MANAGED-CASE");
+        assert!(finding.warn);
+        assert_eq!(
+            finding.repair,
+            ManagedPathRepair::None,
+            "a rekey to a spelling the key-shape fatal rejects is report-only"
+        );
+        let rendered = finding.to_string();
+        assert!(rendered.contains("README.MD"), "{rendered}");
+        assert!(rendered.contains("raw"), "{rendered}");
+        assert!(rendered.contains(".md"), "{rendered}");
+        assert!(
+            rendered.contains("not rewritten") || rendered.contains("cannot"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn a_case_variant_directory_is_reported_as_a_directory() {
+        let vault = scratch_vault("case-variant-directory");
+        fs::create_dir_all(vault.root.join("README.md")).unwrap();
+        let checked = check(&vault, &block(&[("readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-DIRECTORY");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[test]
+    fn a_case_variant_file_ancestor_is_reported_as_an_ancestor() {
+        let vault = scratch_vault("case-variant-ancestor");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("readme.md/nested.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-ANCESTOR");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_variant_symlink_is_reported_as_a_symlink() {
+        let vault = scratch_vault("case-variant-symlink");
+        write(vault.root.as_path(), "real.md", "# Real\n");
+        std::os::unix::fs::symlink(vault.root.join("real.md"), vault.root.join("README.md"))
+            .unwrap();
+        let checked = check(&vault, &block(&[("readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_variant_ancestor_symlink_is_reported_as_a_symlink() {
+        let vault = scratch_vault("case-variant-ancestor-symlink");
+        write(vault.root.as_path(), "real/readme.md", "# Readme\n");
+        std::os::unix::fs::symlink(vault.root.join("real"), vault.root.join("Guides")).unwrap();
+        let checked = check(&vault, &block(&[("guides/readme.md", "raw")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
+        assert_eq!(checked.findings[0].repair, ManagedPathRepair::None);
     }
 
     #[test]

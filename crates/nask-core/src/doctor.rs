@@ -692,6 +692,10 @@ fn managed_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
 /// [`managed_check`] over an explicit finding set: the seam the same-file
 /// case repair is tested through, because a case-sensitive filesystem cannot
 /// produce that state naturally.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the managed repair planner and its residual reporting are one flat pass over the findings"
+)]
 fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[ManagedPathFinding]) {
     let row = |finding: &ManagedPathFinding| format!("[{}] {finding}", finding.rule);
     if !b.fix() {
@@ -712,35 +716,40 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
     }
     let mut residual = Vec::new();
     let mut residual_has_none = false;
+    // The register key of an entry after its own earlier repair: a
+    // same-file case rekey changes the key, so the entry's later findings
+    // (a gitignored warning, say) target the new spelling.
+    let mut rekeyed: Vec<(String, String)> = Vec::new();
     for finding in findings {
         match &finding.repair {
             ManagedPathRepair::RemoveEntry => {
                 let reason = managed_removal_reason(finding.rule);
+                let key = effective_managed_key(&finding.key, &rekeyed);
                 // A removal moves the index fingerprint only when the key
                 // is resolvable before the removal; a stale key was never
                 // in the snapshot.
-                let index_source = crate::config::key_is_resolvable(vault, &finding.key);
+                let index_source = crate::config::key_is_resolvable(vault, &key);
                 if b.dry_run() {
-                    let line = format!("managed: would remove {} ({reason})", finding.key);
+                    let line = format!("managed: would remove {key} ({reason})");
                     if index_source {
                         b.push_repair(Some(DoctorArea::Managed), line);
                     } else {
                         b.push_unindexed_repair(Some(DoctorArea::Managed), line);
                     }
                 } else {
-                    match crate::config_edit::remove_managed_path(
-                        vault,
-                        &finding.key,
-                        b.annotations(),
-                    ) {
-                        Ok(_) => {
-                            let line = format!("managed: removed {} ({reason})", finding.key);
+                    match crate::config_edit::remove_managed_path(vault, &key, b.annotations()) {
+                        Ok(result) if result.changed => {
+                            let line = format!("managed: removed {key} ({reason})");
                             if index_source {
                                 b.push_repair(Some(DoctorArea::Managed), line);
                             } else {
                                 b.push_unindexed_repair(Some(DoctorArea::Managed), line);
                             }
                         }
+                        Ok(_) => residual.push(format!(
+                            "{} (removal made no change: `{key}` is not declared in the register)",
+                            row(finding)
+                        )),
                         Err(error) => {
                             residual.push(format!("{} (repair failed: {error})", row(finding)));
                         }
@@ -756,6 +765,7 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                             finding.key, finding.declared_type
                         ),
                     );
+                    rekeyed.push((finding.key.clone(), on_disk_key.clone()));
                 } else {
                     match crate::config_edit::rekey_managed_path(
                         vault,
@@ -764,7 +774,7 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                         &finding.declared_type,
                         b.annotations(),
                     ) {
-                        Ok(_) => {
+                        Ok(result) if result.changed => {
                             b.push_repair(
                                 Some(DoctorArea::Managed),
                                 format!(
@@ -772,7 +782,12 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                                     finding.key, finding.declared_type
                                 ),
                             );
+                            rekeyed.push((finding.key.clone(), on_disk_key.clone()));
                         }
+                        Ok(_) => residual.push(format!(
+                            "{} (rekey made no change: the register already reads that way)",
+                            row(finding)
+                        )),
                         Err(error) => {
                             residual.push(format!("{} (repair failed: {error})", row(finding)));
                         }
@@ -795,6 +810,15 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
         residual,
         fixable,
     );
+}
+
+/// The register key an entry is addressed by after its own earlier repair.
+fn effective_managed_key(key: &str, rekeyed: &[(String, String)]) -> String {
+    rekeyed
+        .iter()
+        .rev()
+        .find(|(old, _)| old == key)
+        .map_or_else(|| key.to_string(), |(_, new)| new.clone())
 }
 
 /// The human reason a managed removal row carries.
@@ -3717,6 +3741,139 @@ mod tests {
         managed_check_with(vault, &mut b, findings);
         index_check(vault, &mut b).unwrap();
         b.finish()
+    }
+
+    fn run_managed_area(
+        vault: &Vault,
+        dry_run: bool,
+        findings: &[ManagedPathFinding],
+    ) -> DoctorRun {
+        let options = DoctorOptions {
+            paths: &[],
+            only: &[DoctorArea::Managed],
+            fix: true,
+            dry_run,
+            skeleton_only: false,
+            annotations: &[],
+        };
+        let mut b = ReportBuilder::new(&options, false);
+        managed_check_with(vault, &mut b, findings);
+        b.finish()
+    }
+
+    fn managed_repair_lines(run: &DoctorRun) -> Vec<String> {
+        run.events
+            .iter()
+            .filter(|event| {
+                event.area == Some(DoctorArea::Managed) && event.kind == DoctorEventKind::Repair
+            })
+            .flat_map(|event| event.lines.clone())
+            .collect()
+    }
+
+    fn gitignored_finding_for(key: &str) -> ManagedPathFinding {
+        ManagedPathFinding {
+            key: key.to_string(),
+            declared_type: "raw".to_string(),
+            rule: "MANAGED-GITIGNORED",
+            warn: true,
+            message: "the path is gitignored (an ignore rule)".to_string(),
+            repair: ManagedPathRepair::RemoveEntry,
+        }
+    }
+
+    #[test]
+    fn a_same_file_case_rekey_then_gitignored_removal_reaches_the_removed_entry() {
+        let vault = scratch_vault("case-rekey-gitignored");
+        fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        config.push_str("managed_paths:\n  readme.md: raw\n");
+        fs::write(&config_path, config).unwrap();
+        let before_file = fs::read(vault.root.join("README.md")).unwrap();
+        let before_config = fs::read_to_string(&config_path).unwrap();
+        let findings = [
+            same_file_case_finding(),
+            gitignored_finding_for("readme.md"),
+        ];
+
+        let planned = run_managed_area(&vault, true, &findings);
+        assert!(planned.healthy, "{:?}", planned.events);
+        assert_eq!(
+            managed_repair_lines(&planned),
+            vec![
+                "managed: would rewrite key readme.md -> README.md (declared type raw)".to_string(),
+                "managed: would remove README.md (gitignored path)".to_string(),
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            before_config,
+            "a dry run writes no config"
+        );
+
+        let fixed = run_managed_area(&vault, false, &findings);
+        assert!(fixed.healthy, "{:?}", fixed.events);
+        assert_eq!(
+            planned.healthy, fixed.healthy,
+            "dry-run and fix agree on the combined repair"
+        );
+        assert_eq!(
+            managed_repair_lines(&fixed),
+            vec![
+                "managed: rewrote key readme.md -> README.md (declared type raw)".to_string(),
+                "managed: removed README.md (gitignored path)".to_string(),
+            ]
+        );
+        let after = fs::read_to_string(&config_path).unwrap();
+        let register = crate::config::managed_paths_register(&after);
+        assert!(
+            register.is_empty(),
+            "the entry is gone after the rekey and removal: {after}"
+        );
+        assert_eq!(
+            fs::read(vault.root.join("README.md")).unwrap(),
+            before_file,
+            "the registered file stays byte-identical"
+        );
+    }
+
+    #[test]
+    fn a_removal_that_makes_no_change_is_reported_as_a_residual() {
+        let vault = scratch_vault("removal-no-change");
+        let findings = [ManagedPathFinding {
+            key: "ghost.md".to_string(),
+            declared_type: "raw".to_string(),
+            rule: "MANAGED-STALE",
+            warn: false,
+            message: "registered document is missing".to_string(),
+            repair: ManagedPathRepair::RemoveEntry,
+        }];
+        let fixed = run_managed_area(&vault, false, &findings);
+        assert!(!fixed.healthy, "{:?}", fixed.events);
+        assert!(
+            managed_repair_lines(&fixed).is_empty(),
+            "no applied repair row is reported when the register did not change: {:?}",
+            fixed.events
+        );
+        let check = fixed
+            .events
+            .iter()
+            .find(|event| {
+                event.id == "managed" && matches!(event.kind, DoctorEventKind::Check { .. })
+            })
+            .expect("the managed check is reported");
+        assert!(
+            check
+                .lines
+                .iter()
+                .any(|row| row.contains("MANAGED-STALE") && row.contains("no change")),
+            "the residual row states that nothing changed: {:?}",
+            check.lines
+        );
     }
 
     #[expect(
