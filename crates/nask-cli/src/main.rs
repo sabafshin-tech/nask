@@ -1158,6 +1158,10 @@ fn render_overview(overview: &nask_core::graph::VaultOverview) {
     for (doc_type, count) in &overview.docs.by_type {
         println!("  {doc_type}: {count}");
     }
+    println!(
+        "  by source: frontmatter {}, register {}",
+        overview.docs.by_source.frontmatter, overview.docs.by_source.register
+    );
     if overview.docs.unimported > 0 {
         println!("  (unimported: {})", overview.docs.unimported);
     }
@@ -1961,15 +1965,11 @@ fn cmd_vault_info() -> anyhow::Result<()> {
     let freshness = reindex::freshness(&vault);
     let index_stale = freshness != reindex::IndexFreshness::Fresh;
     let index_hint = reindex::reindex_hint(freshness).map(str::to_string);
+    let counts = nask_core::vault::vault_counts(&vault)?;
     println!("root: {}", vault.root.display());
-    println!(
-        "docs: {}",
-        index::markdown_files(&vault, &vault.docs_dir())?.len()
-    );
-    println!(
-        "issues: {}",
-        index::markdown_files(&vault, &vault.issues_dir())?.len()
-    );
+    println!("docs: {}", counts.doc_count());
+    println!("managed_doc_count: {}", counts.managed_doc_count());
+    println!("issues: {}", counts.issue_count());
     println!(
         "blocks_mode: {}",
         match blocks_mode {
@@ -4925,7 +4925,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
         // effective record.
         if paths.is_empty() {
             reports.extend(lint::archive_reports(&vault)?);
-            reports.extend(nask_core::validate::managed_path_reports(&vault));
+            nask_core::validate::merge_managed_path_reports(&mut reports, &vault);
         }
         Ok(reports)
     })();

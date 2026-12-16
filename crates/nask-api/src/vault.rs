@@ -10,8 +10,14 @@ use serde::Serialize;
 pub struct VaultInfoResult {
     /// Absolute path of the vault root.
     pub root: String,
-    /// Markdown files under `docs/`.
+    /// Document count: Markdown files under `docs/` plus every resolvable
+    /// entry declared in the `managed_paths:` register.
     pub doc_count: usize,
+    /// The `managed_paths:` breakdown of [`Self::doc_count`]: resolvable
+    /// entries declared in the register. "Managed" here means declared in
+    /// `managed_paths:`, not every document the vault knows about; a stale
+    /// entry is a finding, never counted.
+    pub managed_doc_count: usize,
     /// Markdown files under `issues/`.
     pub issue_count: usize,
     /// The active embedded-block parser mode (`lint.blocks:` in

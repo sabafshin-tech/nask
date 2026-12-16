@@ -508,6 +508,121 @@ async fn vault_info_reports_root_and_counts() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `vault_info`, `read view: overview`, `validate` and its scoped form
+/// agree on one docs-tree doc plus one registered doc: a stale register
+/// entry adds no managed count and is reported by the whole-vault run.
+#[tokio::test]
+async fn vault_info_overview_and_validate_agree_on_registered_doc_counts() -> anyhow::Result<()> {
+    let root = temp_vault("registered-counts-parity");
+    let vault = Vault::init(&root, "TEST")?;
+    doc::create_doc(
+        &vault,
+        "doc",
+        "Counted",
+        Some(
+            "# Counted\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n\
+             ## Related\n\n- Related docs: [[README]]\n",
+        ),
+    )?;
+    fs::write(
+        root.join("README.md"),
+        "# Readme\n\nSee [[missing-target]].\n",
+    )?;
+    let config_path = root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  README.md: raw\n  GONE.md: raw\n");
+    fs::write(&config_path, config)?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let info = client
+        .call_tool(CallToolRequestParams::new("vault_info"))
+        .await?;
+    assert!(!info.is_error.unwrap_or(false), "{}", first_text(&info));
+    let info = info.structured_content.expect("vault info");
+    assert_eq!(info["doc_count"], 2, "docs-tree plus registered: {info}");
+    assert_eq!(
+        info["managed_doc_count"], 1,
+        "the stale entry adds no managed count: {info}"
+    );
+    assert_eq!(info["issue_count"], 0, "{info}");
+
+    let overview = client
+        .call_tool(
+            CallToolRequestParams::new("read").with_arguments(args(&json!({
+                "target": "anything-unresolvable", "view": "overview"
+            }))),
+        )
+        .await?;
+    assert!(
+        !overview.is_error.unwrap_or(false),
+        "{}",
+        first_text(&overview)
+    );
+    let overview = overview.structured_content.expect("overview view");
+    assert_eq!(overview["docs"]["total"], 2, "{overview}");
+    assert_eq!(
+        overview["docs"]["by_source"]["frontmatter"], 1,
+        "{overview}"
+    );
+    assert_eq!(overview["docs"]["by_source"]["register"], 1, "{overview}");
+    assert_eq!(overview["docs"]["unimported"], 0, "{overview}");
+    assert!(
+        overview["docs"]["by_type"]
+            .as_array()
+            .is_some_and(
+                |rows| rows.contains(&json!(["doc", 1])) && rows.contains(&json!(["raw", 1]))
+            ),
+        "{overview}"
+    );
+
+    let whole = client
+        .call_tool(CallToolRequestParams::new("validate"))
+        .await?;
+    assert!(!whole.is_error.unwrap_or(false), "{}", first_text(&whole));
+    let whole = whole.structured_content.expect("whole validate");
+    assert_eq!(whole["validated"], 2, "{whole}");
+    assert!(
+        whole["findings"].as_array().is_some_and(|reports| reports
+            .iter()
+            .any(|report| report["path"] == "README.md")
+            && reports.iter().any(|report| report["path"] == "GONE.md")),
+        "whole-vault validate reports the registered file and the stale entry: {whole}"
+    );
+
+    let scoped = client
+        .call_tool(
+            CallToolRequestParams::new("validate").with_arguments(args(&json!({
+                "paths": ["README.md"]
+            }))),
+        )
+        .await?;
+    assert!(!scoped.is_error.unwrap_or(false), "{}", first_text(&scoped));
+    let scoped = scoped.structured_content.expect("scoped validate");
+    assert_eq!(scoped["validated"], 1, "{scoped}");
+    let reports = scoped["findings"].as_array().expect("findings");
+    assert_eq!(reports.len(), 1, "{scoped}");
+    assert_eq!(reports[0]["path"], "README.md", "{scoped}");
+    assert!(
+        reports[0]["findings"].as_array().is_some_and(|findings| {
+            findings.iter().any(|finding| finding["rule"] == "WIKILINK")
+                && findings
+                    .iter()
+                    .all(|finding| finding["rule"] != "SCHEMA" && finding["rule"] != "SECTIONS")
+        }),
+        "{scoped}"
+    );
+    assert!(
+        scoped.get("findings_count").is_none(),
+        "scoped calls omit the sample companions: {scoped}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 /// The structured-result half of the outputSchema policy: the served
 /// `tools/list` carries no schema, yet a representative call still
 /// returns its structured payload — `Json<T>` results keep populating

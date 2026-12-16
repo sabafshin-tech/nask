@@ -8,9 +8,10 @@
 //! envelopes (`nask_api::ValidateResult`).
 //!
 //! Target resolution is [`crate::lint::resolve_targets`] — the same seam
-//! `nask lint [paths]` uses: an empty list checks every doc and issue, an
-//! explicit list is resolved against the vault root (directories recurse,
-//! containment and existence checked loudly).
+//! `nask lint [paths]` uses: an empty list checks every doc, issue and
+//! resolvable `managed_paths:` register file, an explicit list is resolved
+//! against the vault root (directories recurse, containment and existence
+//! checked loudly).
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,8 @@ use crate::vault::Vault;
 pub struct ValidateOptions<'a> {
     /// Targets to check (vault-relative or absolute paths under the
     /// vault; directories recurse through their markdown files). Empty
-    /// checks every doc and issue.
+    /// checks every doc, issue and resolvable `managed_paths:` register
+    /// file.
     pub paths: &'a [PathBuf],
     /// Drop clean-file reports from [`ValidateRun::findings`]: a file
     /// with no findings and no failing blocks is omitted (the
@@ -103,7 +105,7 @@ pub fn validate_run(
     // entry must still be reported by a whole-vault validate. A scoped run
     // names files, so it keeps to them.
     if options.paths.is_empty() {
-        findings.extend(managed_path_reports(vault));
+        merge_managed_path_reports(&mut findings, vault);
     }
     if options.findings_only {
         findings.retain(|report| !report.is_clean());
@@ -147,6 +149,28 @@ pub fn managed_path_reports(vault: &Vault) -> Vec<FileReport> {
         }
     }
     reports
+}
+
+/// Merge the in-place register's per-path findings into a run's report
+/// list: a key the run already linted receives the register findings in
+/// its own report, so one path never appears twice, while a stale key
+/// adds a report of its own. The merged report's findings keep the
+/// line/rule order a single lint pass produces.
+pub fn merge_managed_path_reports(reports: &mut Vec<FileReport>, vault: &Vault) {
+    for managed in managed_path_reports(vault) {
+        if let Some(existing) = reports
+            .iter_mut()
+            .find(|report| report.path == managed.path)
+        {
+            existing.findings.extend(managed.findings);
+            existing.findings.sort_by(|a, b| {
+                (a.line, a.column, &a.rule, &a.message)
+                    .cmp(&(b.line, b.column, &b.rule, &b.message))
+            });
+        } else {
+            reports.push(managed);
+        }
+    }
 }
 
 /// Schema-validate one file: `None` when valid, else the display line

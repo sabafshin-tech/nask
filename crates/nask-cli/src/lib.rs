@@ -428,14 +428,15 @@ pub enum Commands {
 /// and the validation family (lint, validate, doctor).
 #[derive(Subcommand)]
 pub enum VaultCommands {
-    /// Show vault facts: root path, doc/issue counts, embedded-block
-    /// parser mode, the auto-index toggle, and the effective workflow
-    /// (status machine plus issue type map) — the CLI counterpart of
-    /// the MCP `vault_info` tool (1:1 parity).
+    /// Show vault facts: root path, doc/issue counts (with the
+    /// `managed_paths:` register breakdown), embedded-block parser mode,
+    /// the auto-index toggle, and the effective workflow (status machine
+    /// plus issue type map) — the CLI counterpart of the MCP
+    /// `vault_info` tool (1:1 parity).
     Info,
-    /// Show the deterministic vault overview: doc-type counts,
-    /// issue-status distribution, archive and orphan/dangling totals,
-    /// top linked clusters, and the link-integrity summary.
+    /// Show the deterministic vault overview: doc-type and source
+    /// counts, issue-status distribution, archive and orphan/dangling
+    /// totals, top linked clusters, and the link-integrity summary.
     ///
     /// No LLM — the counts ARE the summary, derived from the versioned
     /// graph/index state. The MCP counterpart is the `read` tool's

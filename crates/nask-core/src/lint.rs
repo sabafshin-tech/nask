@@ -1341,16 +1341,21 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // RELISSUE/RELTARGET severities come from the conformance config
     // (`relissue` / `reltarget`). A section the `doc_sections:` config
     // disables for the doc type is not linted (doc_sections config).
-    doc_section_findings(
-        text,
-        &parsed.body,
-        graph,
-        &display,
-        input.conformance,
-        input.doc_sections,
-        &doc_type,
-        &mut findings,
-    );
+    // A registered file owns no managed tail: its `## History`,
+    // `## Comments` and `## Related` headings are ordinary authored prose,
+    // so the section-order and section-contract rules do not apply.
+    if !registered {
+        doc_section_findings(
+            text,
+            &parsed.body,
+            graph,
+            &display,
+            input.conformance,
+            input.doc_sections,
+            &doc_type,
+            &mut findings,
+        );
+    }
 
     // Issue files: layout, type, subtask invariants.
     if is_issue {
@@ -2713,10 +2718,12 @@ pub enum LintError {
 }
 
 /// Resolve caller-supplied lint/validate targets to the markdown files to
-/// check: an empty list means every doc and issue (docs tree first, then
-/// the issues tree); an explicit list resolves each path against the
-/// vault root — a directory recurses through its markdown files, a file
-/// passes through — with containment and existence checked loudly.
+/// check: an empty list means every doc, issue and resolvable
+/// `managed_paths:` register file (docs-tree Markdown, issues-tree
+/// Markdown and the resolvable register paths, sorted and deduplicated);
+/// an explicit list resolves each path against the vault root — a
+/// directory recurses through its markdown files, a file passes through —
+/// with containment and existence checked loudly.
 ///
 /// One resolution seam for every lint surface: `nask lint
 /// [paths]` and both `validate` faces cannot drift. Containment binds on
@@ -2735,6 +2742,13 @@ pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>,
     if paths.is_empty() {
         let mut all = crate::index::markdown_files(vault, &vault.docs_dir())?;
         all.extend(crate::index::markdown_files(vault, &vault.issues_dir())?);
+        all.extend(
+            crate::target::resolvable_register_keys(vault)
+                .into_iter()
+                .map(|(key, _)| vault.root.join(key)),
+        );
+        all.sort();
+        all.dedup();
         return Ok(all);
     }
     let root_canonical = crate::target::normalize_verbatim(

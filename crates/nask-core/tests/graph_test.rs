@@ -4469,11 +4469,10 @@ fn vault_overview_counts_types_statuses_and_archives() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The overview's doc totals stay on the docs-tree namespace: a register
-/// entry joins the listing but changes no count that has no by-source
-/// breakdown yet.
+/// The overview counts registered documents beside the docs tree, with a
+/// stale register entry excluded from every count.
 #[test]
-fn vault_overview_doc_totals_count_the_docs_tree_alone() {
+fn vault_overview_counts_registered_docs_beside_the_docs_tree() {
     let dir = temp_dir("overview-registered");
     let vault = Vault::init(&dir, "TEST").unwrap();
     doc::create_doc(&vault, "doc", "Alpha", None).unwrap();
@@ -4483,7 +4482,7 @@ fn vault_overview_doc_totals_count_the_docs_tree_alone() {
     let config = fs::read_to_string(&config_path).unwrap();
     fs::write(
         &config_path,
-        format!("{config}managed_paths:\n  README.md: raw\n"),
+        format!("{config}managed_paths:\n  README.md: raw\n  GONE.md: raw\n"),
     )
     .unwrap();
 
@@ -4495,16 +4494,25 @@ fn vault_overview_doc_totals_count_the_docs_tree_alone() {
     );
     assert_eq!(listing.docs.len(), 2, "{:?}", listing.docs);
 
-    // ...and the overview counts the docs tree alone.
+    // ...and the overview counts the conformant docs-tree document plus
+    // the resolvable registered document, never the stale entry.
     let overview = nask_core::graph::vault_overview(&vault).expect("overview builds");
     assert_eq!(
-        overview.docs.total, 1,
-        "the docs-tree total is unmoved: {overview:?}"
+        overview.docs.total, 2,
+        "the docs-tree and registered documents both count: {overview:?}"
     );
     assert_eq!(
         overview.docs.by_type,
-        vec![("doc".to_string(), 1)],
-        "no count for a source the payload cannot name: {overview:?}"
+        vec![("doc".to_string(), 1), ("raw".to_string(), 1)],
+        "the frontmatter and register-declared types both count: {overview:?}"
+    );
+    assert_eq!(
+        overview.docs.by_source.frontmatter, 1,
+        "one docs-tree document: {overview:?}"
+    );
+    assert_eq!(
+        overview.docs.by_source.register, 1,
+        "one resolvable register entry: {overview:?}"
     );
     assert_eq!(overview.docs.unimported, 0, "{overview:?}");
     fs::remove_dir_all(&dir).ok();

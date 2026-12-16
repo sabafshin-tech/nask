@@ -1374,14 +1374,39 @@ pub const OVERVIEW_CLUSTER_CAP: usize = 10;
 /// The member-preview cap of a single cluster.
 pub const OVERVIEW_CLUSTER_MEMBER_CAP: usize = 10;
 
+/// Doc counts split by where each document's metadata lives.
+///
+/// Both keys are always emitted, including at zero: `frontmatter` counts
+/// conformant docs-tree documents, and `register` counts resolvable
+/// entries declared in the `managed_paths:` register — the managed
+/// documents, meaning declared in `managed_paths:` rather than every
+/// document the vault knows about. A stale register entry counts in
+/// neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct OverviewDocSources {
+    /// Conformant docs-tree documents whose metadata is frontmatter.
+    pub frontmatter: usize,
+    /// Resolvable `managed_paths:` register entries whose metadata is the
+    /// register entry.
+    pub register: usize,
+}
+
 /// The doc-side counts of the overview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct OverviewDocs {
-    /// Nask doc count (conformant docs, sorted by path).
+    /// Document count: conformant docs-tree documents plus resolvable
+    /// `managed_paths:` register entries.
     pub total: usize,
-    /// Counts per frontmatter `type`, sorted by count (desc) then name.
+    /// Counts per doc type — frontmatter `type` for docs-tree documents
+    /// and the register-declared type for registered documents — sorted by
+    /// count (desc) then name.
     pub by_type: Vec<(String, usize)>,
-    /// Markdown files under `docs/` that are not nask docs.
+    /// Counts by metadata source: `frontmatter` for docs-tree documents
+    /// and `register` for resolvable `managed_paths:` entries; both keys
+    /// are always present.
+    pub by_source: OverviewDocSources,
+    /// Plain Markdown files under `docs/` that are not nask docs — the
+    /// docs-tree unimported count, separate from [`Self::total`].
     pub unimported: usize,
 }
 
@@ -1463,12 +1488,12 @@ pub fn vault_overview(vault: &Vault) -> Result<VaultOverview, GraphError> {
     // scan — one stat walk for the whole overview instead of two.
     let version = cached.staleness.version.clone();
 
-    // Doc counts (canonical docs-tree listing). A registered file is
-    // served by the listings but is not a docs-tree document, so the
-    // totals stay on the docs tree until the payload reports them by
-    // source.
+    // Doc counts: the conformant docs-tree listing plus the resolvable
+    // `managed_paths:` register entries the listing and graph share. A
+    // stale entry counts nowhere; the whole-vault validation reports it.
     let doc_report = crate::doc::list_docs_tree(vault, None)
         .map_err(|error| GraphError::Io(std::io::Error::other(error.to_string())))?;
+    let registered = crate::target::resolvable_register_keys(vault);
     let mut type_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for doc in &doc_report.docs {
@@ -1478,11 +1503,20 @@ pub fn vault_overview(vault: &Vault) -> Result<VaultOverview, GraphError> {
             .unwrap_or_else(|| "unknown".to_string());
         *type_counts.entry(key).or_default() += 1;
     }
+    for (_, declared_type) in &registered {
+        *type_counts.entry(declared_type.clone()).or_default() += 1;
+    }
     let mut by_type: Vec<(String, usize)> = type_counts.into_iter().collect();
     by_type.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let frontmatter = doc_report.docs.len();
+    let register = registered.len();
     let docs = OverviewDocs {
-        total: doc_report.docs.len(),
+        total: frontmatter + register,
         by_type,
+        by_source: OverviewDocSources {
+            frontmatter,
+            register,
+        },
         unimported: doc_report.unimported.len(),
     };
 
