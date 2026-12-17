@@ -55,10 +55,13 @@ managed_paths:
 | Content-root overlap | A config error: a registered path inside `paths.docs` or `paths.issues` would give one file two identities. The vault does not open, so the repair is a config decision: remove the entry or move the file out. |
 
 A register that fails a key-shape, duplicate, case, content-root or
-declared-type check stops the vault from loading: `nask config check` and every
-vault command report the offending key. The filesystem-state checks report
-findings on a vault that opens, so a deleted file never blocks the vault from
-opening.
+declared-type value-shape check stops the vault from loading: `nask config
+check` and every vault command report the offending key. The declared-type
+check is a value-shape check only: a non-string or empty value is fatal, while
+a non-empty string with no matching schema type is a report-only finding
+(`MANAGED-UNKNOWN-TYPE`), so the vault opens. The filesystem-state checks
+report findings on a vault that opens, so a deleted file never blocks the
+vault from opening.
 
 The `managed` doctor area carries these findings and repairs the register by
 editing `.nask/nask.yaml` only — it never writes a registered file.
