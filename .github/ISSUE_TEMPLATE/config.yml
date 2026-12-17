@@ -2,10 +2,10 @@ blank_issues_enabled: false
 contact_links:
   - name: Report a bug
     url: https://github.com/sabafshin-tech/nask/discussions/new?category=bug-report
-    about: Bugs are reported through Discussions; the form asks for what makes a report actionable.
+    about: Bugs are reported through Discussions. The form asks for the version, the steps and the output.
   - name: Suggest an idea or feature
     url: https://github.com/sabafshin-tech/nask/discussions/new?category=ideas
-    about: Ideas and feature requests are collected in Discussions.
+    about: Ideas and feature requests are recorded in Discussions, not in the issue tracker.
   - name: Report a security vulnerability
     url: https://github.com/sabafshin-tech/nask/security/advisories/new
     about: Report vulnerabilities privately; never in a public issue or discussion.
