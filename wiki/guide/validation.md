@@ -88,8 +88,8 @@ exist and only a case variant does, the entry is stale, the key is not
 rewritten, and the finding offers the variant. A registered file carrying
 its own frontmatter block at byte 0, a key whose last component is a
 directory or whose ancestor is not a directory, a symlinked component, a
-path that cannot be inspected, and a declared type the schema no longer
-knows stay report-only findings; an unknown declared type also surfaces in
+path that cannot be inspected, and a declared type the schema does not
+know stay report-only findings; an unknown declared type also surfaces in
 validation as `unknown doc type: <type> (valid types: …)` while the file
 keeps rendering. A registered path inside a content root is a fatal
 configuration error and the vault does not open. `nask vault doctor fix

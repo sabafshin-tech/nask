@@ -214,7 +214,7 @@ remains the default when `--type` is omitted: no required sections, title
 optional. Re-importing the same path with the same type is a no-op
 (`already_managed`); re-importing with a different type updates the
 register entry's declared type (`updated`) and leaves the file
-byte-identical. A declared type that no longer exists is a finding naming
+byte-identical. A declared type absent from the schema is a finding naming
 the type; the file keeps rendering, and validation reports the unknown type
 rather than falling back. Templated section names — such as the `readme`
 default's `What {{ title }} is` — resolve against the derived title.
@@ -275,7 +275,7 @@ spelling when the key's exact path exists, and is reported without a
 rewrite when only a case variant exists — the entry is stale then. A
 registered file carrying its own frontmatter block at byte 0, a directory
 or non-directory ancestor at the key, a symlinked component, and a
-declared type the schema no longer knows are report-only findings: the
+declared type the schema does not know are report-only findings: the
 unknown type is reported while the file keeps rendering and validation
 reports the unknown type. A registered path inside a content root is a
 fatal configuration error and the vault does not open.
