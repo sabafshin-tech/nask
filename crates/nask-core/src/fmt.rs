@@ -181,6 +181,7 @@ pub fn format_vault(
     let input = LintInput {
         vault,
         placement: crate::config::PlacementTable::load(vault),
+        register: crate::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config()?,
@@ -608,6 +609,7 @@ mod tests {
         let input = LintInput {
             vault,
             placement: crate::config::PlacementTable::load(vault),
+            register: crate::target::RegisterSnapshot::load(vault),
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config().unwrap(),

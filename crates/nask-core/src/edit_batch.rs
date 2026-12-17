@@ -2855,49 +2855,97 @@ fn schema_conformance_delta(
         tolerated: Vec::new(),
         newly: Vec::new(),
     };
-    // A target that owns no managed section has no frontmatter field
-    // inventory and no doc-type section contract to conform to: plain
-    // Markdown, and a register entry whose declared type is the
-    // register's, not a frontmatter `type`. Running the doc-shaped
-    // passes here would report a missing frontmatter or a mandatory
-    // field the file has no way to carry.
-    if !target.protection_context(vault).owns_managed_sections() {
+    // Plain Markdown owns no doc-shaped contract: no frontmatter field
+    // inventory and no doc-type section manifest. A register entry is
+    // repository-authored too, but it is typed: its derived `{type, title}`
+    // view runs the same schema and conformance delta as any doc.
+    if target.kind() == TargetKind::PlainMarkdown {
         return Ok(delta);
     }
     let display_path = crate::graph::vault_relative_path(vault, target.path());
     let document =
         Document::parse(text).map_err(|error| SnapshotError::Source(error.to_string()))?;
-    let frontmatter = document
-        .frontmatter
-        .as_ref()
-        .ok_or_else(|| SnapshotError::Source("missing frontmatter".to_string()))?;
-    let schema =
-        crate::doc::load_schema(vault).map_err(|error| SnapshotError::Source(error.to_string()))?;
-    let doc_type = if matches!(
-        target.kind(),
-        TargetKind::LiveIssue | TargetKind::ArchivedIssue
-    ) {
-        "issue"
-    } else {
-        frontmatter
-            .get(serde_yaml::Value::String("type".to_string()))
-            .and_then(serde_yaml::Value::as_str)
-            .unwrap_or("doc")
-    };
-    // The pre-edit frontmatter: the source is validated before the batch
-    // runs, so a parse failure here is an internal anomaly.
     let before_document =
         Document::parse(before).map_err(|error| SnapshotError::Source(error.to_string()))?;
-    let before_frontmatter = before_document.frontmatter.as_ref();
+    let schema =
+        crate::doc::load_schema(vault).map_err(|error| SnapshotError::Source(error.to_string()))?;
+    let register = crate::target::RegisterSnapshot::load(vault);
+    let context = register.context(vault, target.kind(), target.path());
+    let is_issue = matches!(
+        target.kind(),
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue
+    );
+    let (registered_view, before_registered_view) = if context.is_registered() {
+        let declared_type = register
+            .declared_type(vault, target.path())
+            .unwrap_or_default()
+            .to_string();
+        (
+            Some(crate::doc::registered_doc_view(
+                target.path(),
+                &document.body,
+                &declared_type,
+            )),
+            Some(crate::doc::registered_doc_view(
+                target.path(),
+                &before_document.body,
+                &declared_type,
+            )),
+        )
+    } else {
+        (None, None)
+    };
+    let doc_type = if is_issue {
+        "issue".to_string()
+    } else if let Some(view) = &registered_view {
+        view.declared_type.clone()
+    } else {
+        document
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| {
+                frontmatter
+                    .get(serde_yaml::Value::String("type".to_string()))
+                    .and_then(serde_yaml::Value::as_str)
+            })
+            .unwrap_or("doc")
+            .to_string()
+    };
+    let empty = serde_yaml::Mapping::new();
+    let frontmatter = match (&registered_view, &document.frontmatter) {
+        (Some(view), _) => &view.frontmatter,
+        (None, Some(frontmatter)) => frontmatter,
+        (None, None) => {
+            return Err(SnapshotError::Source("missing frontmatter".to_string()));
+        }
+    };
+    let before_frontmatter = match (&before_registered_view, &before_document.frontmatter) {
+        (Some(view), _) => Some(&view.frontmatter),
+        (None, frontmatter) => frontmatter.as_ref(),
+    };
+    let current_scope = match &registered_view {
+        Some(view) => crate::conformance::SpecScope {
+            title: view.title_context(),
+            owns_managed_sections: false,
+        },
+        None => crate::conformance::SpecScope::docs_tree(frontmatter),
+    };
+    let before_scope = match &before_registered_view {
+        Some(view) => crate::conformance::SpecScope {
+            title: view.title_context(),
+            owns_managed_sections: false,
+        },
+        None => crate::conformance::SpecScope::docs_tree(before_frontmatter.unwrap_or(&empty)),
+    };
 
     // Schema violations, one-for-one against the baseline.
     let mut tolerated: Vec<String> = before_frontmatter.map_or_else(Vec::new, |frontmatter| {
-        crate::schema::validate_doc_errors(&schema, doc_type, frontmatter)
+        crate::schema::validate_doc_errors(&schema, &doc_type, frontmatter)
             .iter()
             .map(ToString::to_string)
             .collect()
     });
-    for error in crate::schema::validate_doc_errors(&schema, doc_type, frontmatter) {
+    for error in crate::schema::validate_doc_errors(&schema, &doc_type, frontmatter) {
         let message = error.to_string();
         let warning = crate::warning::Warning::new(
             "SCHEMA",
@@ -2919,13 +2967,10 @@ fn schema_conformance_delta(
     let doc_sections = vault
         .doc_sections_config()
         .map_err(|error| SnapshotError::Source(error.to_string()))?;
-    let spec = if matches!(
-        target.kind(),
-        TargetKind::LiveIssue | TargetKind::ArchivedIssue
-    ) {
+    let spec = if is_issue {
         Some(crate::schema::issue_spec_with(&schema.issue_fields))
     } else {
-        schema.doc_types.get(doc_type).cloned()
+        schema.doc_types.get(&doc_type).cloned()
     };
     if let Some(spec) = spec {
         let baseline_findings = before_frontmatter.map_or_else(Vec::new, |frontmatter| {
@@ -2933,18 +2978,20 @@ fn schema_conformance_delta(
                 &spec,
                 &config,
                 &doc_sections,
-                doc_type,
+                &doc_type,
                 frontmatter,
                 before,
+                before_scope,
             )
         });
         let findings = conformance_as_lint_findings(
             &spec,
             &config,
             &doc_sections,
-            doc_type,
+            &doc_type,
             frontmatter,
             text,
+            current_scope,
         );
         let new_errors: Vec<crate::lint::Finding> =
             new_lint_findings(&baseline_findings, &findings)
@@ -2975,17 +3022,26 @@ fn conformance_as_lint_findings(
     doc_type: &str,
     frontmatter: &serde_yaml::Mapping,
     text: &str,
+    scope: crate::conformance::SpecScope<'_>,
 ) -> Vec<crate::lint::Finding> {
-    crate::conformance::check_spec(spec, config, doc_sections, doc_type, frontmatter, text)
-        .into_iter()
-        .map(|finding| crate::lint::Finding {
-            rule: finding.rule.to_string(),
-            severity: finding.severity,
-            line: finding.line,
-            column: 0,
-            message: finding.message,
-        })
-        .collect()
+    crate::conformance::check_spec_with(
+        spec,
+        config,
+        doc_sections,
+        doc_type,
+        frontmatter,
+        text,
+        scope,
+    )
+    .into_iter()
+    .map(|finding| crate::lint::Finding {
+        rule: finding.rule.to_string(),
+        severity: finding.severity,
+        line: finding.line,
+        column: 0,
+        message: finding.message,
+    })
+    .collect()
 }
 
 /// The new-findings-vs-baseline diff: findings the mutation

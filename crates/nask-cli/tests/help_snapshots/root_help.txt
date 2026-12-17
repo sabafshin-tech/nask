@@ -708,8 +708,10 @@ the body byte-for-byte (no section backfill by default). Explicit opt-in — `do
 converts.
 
 A path inside the docs tree takes the frontmatter route. A path outside both content roots is
-registered in place instead: nask records it as a managed document and leaves every byte of the file
-as it is. The result reports the route it took.
+registered in place instead: nask records it as a managed document, declares the requested `--type`
+(default `raw`), and leaves every byte of the file as it is. The result reports the route it took.
+Re-importing a registered path with a different `--type` updates the entry's declared type and
+leaves the file untouched.
 
 `--skeleton-only` backfills the doc type's missing required sections as bare headings — never the
 template's placeholder prose. `--raw` imports as the shape-free `raw` caliber instead: no required
@@ -746,8 +748,8 @@ Options:
           name is preserved as `original_type`)
 
       --type <TYPE>
-          Declare the document's type (defaults to `raw` for an in-place file, which is the only
-          type this release manages in place)
+          Declare the document's type (defaults to `raw` for an in-place file; a re-import of a
+          registered path with a different type updates the entry's declared type)
 
       --expect-version <VERSION>
           Version tokens for existing nask docs' current bytes (mandatory for the overwrite path —

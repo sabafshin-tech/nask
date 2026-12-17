@@ -2711,6 +2711,83 @@ fn doctor_is_clean_for_a_registered_file_that_resolves() {
 }
 
 #[test]
+fn doctor_stale_readme_entry_names_the_declared_type_in_the_remedy() {
+    let vault = init_vault("managed-stale-readme");
+    append_config(&vault, "managed_paths:\n  README.md: readme\n");
+    let rows = managed_rows(&vault);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("nask doc import <new-path> --type readme"),
+        "the remedy names the declared type: {rows:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_an_unknown_declared_type_as_a_report_only_finding() {
+    let vault = init_vault("managed-unknown-type");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: gone-type\n");
+
+    let rows = managed_rows(&vault);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("MANAGED-UNKNOWN-TYPE"), "{rows:?}");
+    assert!(rows[0].contains("README.md"), "{rows:?}");
+    assert!(rows[0].contains("gone-type"), "{rows:?}");
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    let check = check_event(&fixed, "managed");
+    assert!(
+        matches!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            }
+        ),
+        "an unknown declared type is report-only: {check:?}"
+    );
+    assert!(
+        repair_rows(&fixed, DoctorArea::Managed).is_empty(),
+        "no repair touches the entry"
+    );
+    assert!(
+        fs::read_to_string(vault.root.join(".nask/nask.yaml"))
+            .unwrap()
+            .contains("README.md: gone-type"),
+        "the entry is left in place"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_a_gitignored_unknown_type_entry_without_a_residual_row() {
+    let vault = init_vault("managed-gitignored-unknown");
+    if !git_available() {
+        return;
+    }
+    git_init(&vault.root);
+    fs::write(vault.root.join(".gitignore"), "README.md\n").unwrap();
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: gone-type\n");
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Managed], true, false)).unwrap();
+    let check = check_event(&fixed, "managed");
+    assert!(
+        matches!(check.kind, DoctorEventKind::Check { healthy: true, .. }),
+        "the entry is removed once and the later unknown-type row is suppressed: {check:?}"
+    );
+    assert_eq!(check.lines, vec!["managed: ok".to_string()], "{check:?}");
+    assert!(
+        !fs::read_to_string(vault.root.join(".nask/nask.yaml"))
+            .unwrap()
+            .contains("managed_paths"),
+        "the entry is removed"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn doctor_catalogue_places_managed_before_index() {
     let areas = DoctorArea::ALL;
     assert_eq!(areas.len(), 9, "{areas:?}");

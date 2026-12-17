@@ -190,15 +190,17 @@ pub struct DocImportFileResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
     /// `converted`, `already_doc` (a conformant no-op), `registered` (an
-    /// in-place register entry was written), `already_managed` (the
-    /// register already declares the path), or `error`.
+    /// in-place register entry was written), `updated` (an existing
+    /// register entry's declared type was changed), `already_managed` (the
+    /// register already declares the path with that type), or `error`.
     pub outcome: String,
     /// How the document is stored: `frontmatter` inside the docs tree,
     /// `register` outside the content roots.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub route: String,
     /// The doc type the file was imported as (declared, or the schema
-    /// fallback); empty for `already_doc`/`error`.
+    /// fallback; on an `updated` register result, the new declared type);
+    /// empty for `already_doc`/`already_managed`/`error`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub doc_type: String,
     /// Frontmatter keys added or recomputed by the import.

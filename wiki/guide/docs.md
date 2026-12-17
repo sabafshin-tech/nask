@@ -48,7 +48,9 @@ import decides it for an existing file:
   recording the path and the declared type. The file is written first and
   the entry second, so a failure between them leaves an unmanaged file —
   the harmless state, which `doc import` adopts on the next run — never an
-  entry naming a file that does not exist.
+  entry naming a file that does not exist. The type must be satisfiable
+  by the derived `{type, title}` field set, so a type declaring a
+  mandatory field outside it is refused before anything is written.
 
 ```sh
 nask doc create --type raw --title "Agent guide" --path AGENTS.md
@@ -68,9 +70,10 @@ docs tree a hidden component is refused as well: that tree's content walk
 never lists a dot-name, so the document would exist without being content —
 reachable only by typing its exact path. Outside both content roots a hidden
 path is allowed, because a registered path is named explicitly and never
-walked. The in-place boundary holds: `raw` is the only type admitted outside
-the docs tree, and a registered file has no frontmatter for `--field` values
-to land in — or for `--category`, which needs frontmatter too.
+walked. A registered file is typed: the create declares the requested type,
+and the type's mandatory fields must lie within the derived `{type, title}`
+set. A registered file has no frontmatter for `--field` values to land in —
+or for `--category`, which needs frontmatter too.
 
 Two types carry their own identity rules. An ADR keeps one number space
 across the docs tree: a named destination spells `ADR-NNNN` in its file name,
@@ -197,24 +200,38 @@ tree, `register` outside it, with the declared type. A hidden path such
 as `.github/SECURITY.md` is allowed: it is named, never walked, so no
 default walk starts managing it.
 
-This release manages in-place files as `raw` only. Asking for another
-type is refused, naming both remedies: declare `raw`, or keep the
-document in the docs tree. Re-importing the same path as `raw` is a
-no-op (`already_managed`).
+The declared type is the document's type. It is any doc type the schema
+declares — a built-in or a `doc_types:` registration — and it is validated
+like any doc type: field conformance against exactly `{type, title}` (the
+type from the register, the title from the first body heading and then the
+file stem; never the file's own frontmatter) and section conformance
+against the type's section manifest. A type whose manifest declares a
+mandatory field outside `{type, title}` is an honest refusal at validation
+(`missing mandatory field: owner`), and `doc create --path` refuses it
+before writing anything, naming the field and both remedies: create the
+document in the docs tree, or choose a type without that field. `raw`
+remains the default when `--type` is omitted: no required sections, title
+optional. Re-importing the same path with the same type is a no-op
+(`already_managed`); re-importing with a different type updates the
+register entry's declared type (`updated`) and leaves the file
+byte-identical. A declared type absent from the schema is a finding naming
+the type; the file keeps rendering, and validation reports the unknown type
+rather than falling back. Templated section names — such as the `readme`
+default's `What {{ title }} is` — resolve against the derived title.
 
 An in-place file is a document like any other afterwards. `read`, `list`,
 body edits, and graph and index views serve it; its register entry carries
-the declared `raw` type, and the bare name, `.md` spelling, and path
-spelling resolve to the same target. Whole-vault `validate` and `lint`
-cover the docs tree, the issues tree, and every resolvable registered
-file, and report a stale register entry whose file is missing as a
-finding; a scoped call stays scoped to the paths it names. `vault info`
-counts a resolvable registered file in its document total and reports the
-register share as `managed_doc_count`. `vault overview` includes the file
-in its document total and type counts and breaks the total out by source —
-`frontmatter` for docs-tree documents and `register` for registered files;
-unimported plain Markdown under the docs tree stays a separate count. A
-stale entry is reported as a finding and never counted as a document.
+the declared type, and the bare name, `.md` spelling, and path spelling
+resolve to the same target. Whole-vault `validate` and `lint` cover the
+docs tree, the issues tree, and every resolvable registered file, and
+report a stale register entry whose file is missing as a finding; a scoped
+call stays scoped to the paths it names. `vault info` counts a resolvable
+registered file in its document total and reports the register share as
+`managed_doc_count`. `vault overview` includes the file in its document
+total and type counts and breaks the total out by source — `frontmatter`
+for docs-tree documents and `register` for registered files; unimported
+plain Markdown under the docs tree stays a separate count. A stale entry is
+reported as a finding and never counted as a document.
 
 The writes that would give it nask metadata are refused, because the
 register entry is its identity: frontmatter edits, delete and restore,
@@ -251,14 +268,17 @@ and leaves the file as it is.
 doctor repair never changes a registered file's bytes. A stale entry (the
 file was deleted or moved) and a gitignored path lose their entry on
 `nask vault doctor fix`, reported by path; a moved file is re-imported
-with `nask doc import <new-path> --type raw`. A key whose spelling differs
+with `nask doc import <new-path> --type <type>` (the finding names the
+declared type). A key whose spelling differs
 from the on-disk name only by ASCII case is rewritten to the on-disk
 spelling when the key's exact path exists, and is reported without a
 rewrite when only a case variant exists — the entry is stale then. A
 registered file carrying its own frontmatter block at byte 0, a directory
-or non-directory ancestor at the key, and a symlinked component are
-report-only findings. A registered path inside a content root is a fatal
-configuration error and the vault does not open.
+or non-directory ancestor at the key, a symlinked component, and a
+declared type the schema does not know are report-only findings: the
+unknown type is reported while the file keeps rendering and validation
+reports the unknown type. A registered path inside a content root is a
+fatal configuration error and the vault does not open.
 
 ## See also
 

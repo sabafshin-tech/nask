@@ -297,6 +297,19 @@ impl RegisterSnapshot {
         self.register.get(key).is_some()
     }
 
+    /// The declared type of the register entry for `path`, verbatim.
+    ///
+    /// No resolvability check and no fallback type: a registered path
+    /// takes its entry's type even when the schema no longer knows it, so
+    /// the unknown type is reported rather than guessed.
+    #[must_use]
+    pub fn declared_type(&self, vault: &Vault, path: &Path) -> Option<&str> {
+        let key = register_key(vault, path)?;
+        self.register
+            .get(&key)
+            .map(|entry| entry.declared_type.as_str())
+    }
+
     /// The declared entries, in register order.
     #[must_use]
     pub fn entries(&self) -> &[crate::config::ManagedPathEntry] {

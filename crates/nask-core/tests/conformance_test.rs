@@ -1447,3 +1447,124 @@ fn readme_variant_templates_keep_their_headings_unchanged() {
         );
     }
 }
+
+#[test]
+fn check_spec_with_resolves_a_templated_section_from_an_explicit_title() {
+    let schema = parse_schema(
+        r#"
+doc_types:
+  article:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "What {{ title }} is"
+        kind: required
+      - name: "Summary"
+        kind: required
+"#,
+    )
+    .unwrap();
+    let spec = &schema.doc_types["article"];
+    let config = ConformanceConfig::default();
+    let doc_sections = DocSectionsConfig::default();
+    let frontmatter = fm(&[("title", Value::String("Ignored".to_string()))]);
+    let text = "# Roadmap\n\n## What Roadmap is\n\ns.\n\n## Summary\n\ns.\n";
+
+    let findings = nask_core::conformance::check_spec_with(
+        spec,
+        &config,
+        &doc_sections,
+        "article",
+        &frontmatter,
+        text,
+        nask_core::conformance::SpecScope {
+            title: nask_core::schema::TitleContext::from_title(Some("Roadmap")),
+            owns_managed_sections: false,
+        },
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // The docs-tree default still resolves from the frontmatter title.
+    let findings = check(
+        &schema,
+        &config,
+        &doc_sections,
+        "article",
+        &frontmatter,
+        text,
+    );
+    assert!(
+        findings.iter().any(|finding| finding.rule == "SECTIONS"
+            && finding.message.contains("renders to `What Ignored is`")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn check_spec_with_managed_section_scope_controls_the_strict_exemption() {
+    let schema = parse_schema(
+        r#"
+doc_types:
+  article:
+    fields:
+      title:
+        kind: mandatory
+    sections:
+      - name: "Summary"
+        kind: required
+      - name: "Details"
+        kind: required
+"#,
+    )
+    .unwrap();
+    let spec = &schema.doc_types["article"];
+    let config = ConformanceConfig {
+        strict: true,
+        ..ConformanceConfig::default()
+    };
+    let doc_sections = DocSectionsConfig::default();
+    let frontmatter = fm(&[("title", Value::String("Article".to_string()))]);
+    let text = "# Article\n\n## Summary\n\ns.\n\n## Details\n\nd.\n\n## History\n\n- h\n\n## \
+                Comments\n\nnote\n\n## Related\n\n- r\n";
+
+    let registered = nask_core::conformance::check_spec_with(
+        spec,
+        &config,
+        &doc_sections,
+        "article",
+        &frontmatter,
+        text,
+        nask_core::conformance::SpecScope {
+            title: nask_core::schema::TitleContext::from_title(Some("Article")),
+            owns_managed_sections: false,
+        },
+    );
+    for section in ["History", "Comments", "Related"] {
+        assert!(
+            registered.iter().any(|finding| finding.rule == "SECTIONS"
+                && finding
+                    .message
+                    .contains(&format!("extra section `{section}`"))),
+            "a registered target owns no managed section: {registered:?}"
+        );
+    }
+
+    let docs_tree = check(
+        &schema,
+        &config,
+        &doc_sections,
+        "article",
+        &frontmatter,
+        text,
+    );
+    for section in ["History", "Comments", "Related"] {
+        assert!(
+            docs_tree.iter().all(|finding| !(finding.rule == "SECTIONS"
+                && finding
+                    .message
+                    .contains(&format!("extra section `{section}`")))),
+            "a docs-tree doc keeps the strict exemption: {docs_tree:?}"
+        );
+    }
+}

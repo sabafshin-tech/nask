@@ -720,11 +720,18 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
     // same-file case rekey changes the key, so the entry's later findings
     // (a gitignored warning, say) target the new spelling.
     let mut rekeyed: Vec<(String, String)> = Vec::new();
+    // Keys whose entry this run removed (or, under a dry run, planned to
+    // remove): the entry is gone, so a later finding for the same key —
+    // the unknown-type row after a gitignored removal — is not residual.
+    let mut removed: Vec<String> = Vec::new();
     for finding in findings {
+        let key = effective_managed_key(&finding.key, &rekeyed);
+        if removed.contains(&key) {
+            continue;
+        }
         match &finding.repair {
             ManagedPathRepair::RemoveEntry => {
                 let reason = managed_removal_reason(finding.rule);
-                let key = effective_managed_key(&finding.key, &rekeyed);
                 // A removal moves the index fingerprint only when the key
                 // is resolvable before the removal; a stale key was never
                 // in the snapshot.
@@ -736,6 +743,7 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                     } else {
                         b.push_unindexed_repair(Some(DoctorArea::Managed), line);
                     }
+                    removed.push(key);
                 } else {
                     match crate::config_edit::remove_managed_path(vault, &key, b.annotations()) {
                         Ok(result) if result.changed => {
@@ -745,6 +753,7 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                             } else {
                                 b.push_unindexed_repair(Some(DoctorArea::Managed), line);
                             }
+                            removed.push(key);
                         }
                         Ok(_) => residual.push(format!(
                             "{} (removal made no change: `{key}` is not declared in the register)",

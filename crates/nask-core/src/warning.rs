@@ -219,33 +219,29 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
         .and_then(serde_yaml::Value::as_str);
     let is_issue = crate::target::normalize_verbatim(path)
         .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()));
-    let registered = matches!(
-        crate::target::register_membership(vault, path),
-        crate::target::RegisterMembership::Registered
-    );
+    let register = crate::target::RegisterSnapshot::load(vault);
+    let registered_type = register.declared_type(vault, path);
     let doc_type = if is_issue {
         "issue".to_string()
+    } else if let Some(declared_type) = registered_type {
+        declared_type.to_string()
     } else {
         declared.unwrap_or("doc").to_string()
     };
+    // A registered file is validated against the derived `{type, title}`
+    // view: its declared type from the register entry, its title from the
+    // first body heading and then the file stem.
+    let registered_view = registered_type
+        .map(|declared_type| crate::doc::registered_doc_view(path, &document.body, declared_type));
 
     let mut warnings = Vec::new();
-    // A registered file carries no frontmatter and no doc-shaped field or
-    // section contract: its declared type is the register entry's, and a
-    // frontmatter-shaped pass here would report a mandatory `title` the
-    // file cannot carry. Typed validation of a registered file belongs to
-    // the validate surface, not to a pre-write warning pass.
-    if registered {
-        let rules = crate::lint::vault_markdown_rules(vault);
-        for finding in
-            crate::lint::lint_markdown_scoped(text, &rules, crate::edit_ops::SpanOwnership::Unowned)
-        {
-            warnings.push(Warning::from_finding(&finding, display.as_str()));
-        }
-        return warnings;
-    }
     if let Ok(schema) = crate::doc::load_schema(vault) {
-        for error in crate::schema::validate_doc_errors(&schema, &doc_type, frontmatter) {
+        let validation_frontmatter = match &registered_view {
+            Some(view) => &view.frontmatter,
+            None => frontmatter,
+        };
+        for error in crate::schema::validate_doc_errors(&schema, &doc_type, validation_frontmatter)
+        {
             warnings.push(Warning::new(
                 "SCHEMA",
                 WarningSeverity::Error,
@@ -263,13 +259,21 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
             schema.doc_types.get(&doc_type).cloned()
         };
         if let Some(spec) = spec {
-            for finding in crate::conformance::check_spec(
+            let scope = match &registered_view {
+                Some(view) => crate::conformance::SpecScope {
+                    title: view.title_context(),
+                    owns_managed_sections: false,
+                },
+                None => crate::conformance::SpecScope::docs_tree(validation_frontmatter),
+            };
+            for finding in crate::conformance::check_spec_with(
                 &spec,
                 &config,
                 &doc_sections,
                 &doc_type,
-                frontmatter,
+                validation_frontmatter,
                 text,
+                scope,
             ) {
                 warnings.push(Warning::new(
                     finding.rule.to_string(),
@@ -285,7 +289,14 @@ pub fn cheap_warnings(vault: &crate::vault::Vault, path: &Path, text: &str) -> V
             }
         }
         let rules = crate::lint::vault_markdown_rules(vault);
-        for finding in crate::lint::lint_markdown(text, &rules) {
+        // A registered target owns no managed `## Comments` span, so its
+        // authored headings stay ordinary content for the markdown rules.
+        let markdown_findings = if registered_view.is_some() {
+            crate::lint::lint_markdown_scoped(text, &rules, crate::edit_ops::SpanOwnership::Unowned)
+        } else {
+            crate::lint::lint_markdown(text, &rules)
+        };
+        for finding in markdown_findings {
             warnings.push(Warning::from_finding(&finding, display.as_str()));
         }
     }

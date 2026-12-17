@@ -854,6 +854,7 @@ fn frontmatter_messages(vault: &nask_core::vault::Vault, path: &std::path::Path)
     let input = nask_core::lint::LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().unwrap(),

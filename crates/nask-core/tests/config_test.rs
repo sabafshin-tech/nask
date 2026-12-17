@@ -1578,6 +1578,51 @@ fn set_managed_path_stores_a_dotted_stem_as_one_literal_key() {
 }
 
 #[test]
+fn set_managed_path_replaces_an_existing_entrys_type_and_preserves_order_and_comments() {
+    let root = temp_vault("managed-patch-replace");
+    append_config(
+        &root,
+        "# Register policy survives a type change.\nmanaged_paths:\n  README.md: raw\n  AGENTS.md: raw\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let before = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+
+    let result =
+        nask_core::config_edit::set_managed_path(&vault, "README.md", "readme", &annotations())
+            .unwrap();
+    assert!(result.changed);
+    assert_eq!(result.key, "README.md");
+    assert_eq!(result.old.as_deref(), Some("raw"));
+    assert_eq!(result.new.as_deref(), Some("readme"));
+
+    let after = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    assert!(
+        after.contains("# Register policy survives a type change."),
+        "{after}"
+    );
+    assert!(after.contains("  README.md: readme"), "{after}");
+    assert!(after.contains("  AGENTS.md: raw"), "{after}");
+    assert!(
+        after.find("README.md").unwrap() < after.find("AGENTS.md").unwrap(),
+        "declaration order is preserved: {after}"
+    );
+    let register = config::managed_paths_register(&after);
+    assert_eq!(register.get("README.md").unwrap().declared_type, "readme");
+    assert_eq!(register.get("AGENTS.md").unwrap().declared_type, "raw");
+    assert_ne!(after, before);
+
+    let result =
+        nask_core::config_edit::set_managed_path(&vault, "README.md", "readme", &annotations())
+            .unwrap();
+    assert!(!result.changed, "the same value is a byte-stable no-op");
+    assert_eq!(
+        fs::read_to_string(root.join(".nask/nask.yaml")).unwrap(),
+        after
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn remove_managed_path_removes_one_literal_key_and_keeps_the_rest() {
     let root = temp_vault("managed-patch-remove");
     append_config(

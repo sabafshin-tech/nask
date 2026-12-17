@@ -1014,10 +1014,8 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     let issues = input.issues;
     let mut findings = Vec::new();
     let is_issue = path.starts_with(vault.issues_dir());
-    let registered = matches!(
-        crate::target::register_membership(vault, path),
-        crate::target::RegisterMembership::Registered
-    );
+    let registered_type = input.register.declared_type(vault, path);
+    let registered = registered_type.is_some();
 
     // FRONTMATTER YAML-syntax findings run on the raw frontmatter block,
     // so they fire even when the mapping itself fails to parse —
@@ -1063,15 +1061,27 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         .and_then(serde_yaml::Value::as_str);
     let doc_type = if is_issue {
         "issue".to_string()
-    } else if registered {
-        crate::config::registered_declared_type(vault, path).unwrap_or_else(|| "raw".to_string())
+    } else if let Some(declared_type) = registered_type {
+        declared_type.to_string()
     } else {
         declared.unwrap_or("doc").to_string()
     };
-    // A registered file carries no frontmatter and no doc-shaped field or
-    // section contract: its declared type is the register entry's, so the
-    // manifest's frontmatter/required-section checks are skipped.
-    if !registered && let Err(error) = schema::validate_doc(schema, &doc_type, frontmatter) {
+    // A registered file carries no frontmatter: its type is the register
+    // entry's and its derived field set is `{type, title}` — title from
+    // the first body heading, then the file stem.
+    let registered_view = registered_type
+        .map(|declared_type| crate::doc::registered_doc_view(path, &parsed.body, declared_type));
+    if let Some(view) = &registered_view {
+        for error in schema::validate_doc_errors(schema, &doc_type, &view.frontmatter) {
+            findings.push(Finding {
+                rule: "SCHEMA".to_string(),
+                severity: Severity::Error,
+                line: 0,
+                column: 0,
+                message: error.to_string(),
+            });
+        }
+    } else if let Err(error) = schema::validate_doc(schema, &doc_type, frontmatter) {
         findings.push(Finding {
             rule: "SCHEMA".to_string(),
             severity: Severity::Error,
@@ -1090,20 +1100,34 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
     // undeclared issue fields stay allowed — the phase-1 passthrough).
     // The synthesized spec carries no sections, so SECTIONS no-ops
     // safely; unknown undeclared headings in issue bodies are covered
-    // by the issue-specific rules below.
+    // by the issue-specific rules below. A registered target resolves
+    // templated section names from its derived title and owns no
+    // tool-managed sections; an unknown declared type has no spec, so no
+    // section check runs.
     let conformance_spec = if is_issue {
         Some(schema::issue_spec_with(&schema.issue_fields))
     } else {
         schema.doc_types.get(&doc_type).cloned()
     };
-    if !registered && let Some(spec) = &conformance_spec {
-        for finding in conformance::check_spec(
+    if let Some(spec) = &conformance_spec {
+        let (validation_frontmatter, scope) = match &registered_view {
+            Some(view) => (
+                &view.frontmatter,
+                conformance::SpecScope {
+                    title: view.title_context(),
+                    owns_managed_sections: false,
+                },
+            ),
+            None => (frontmatter, conformance::SpecScope::docs_tree(frontmatter)),
+        };
+        for finding in conformance::check_spec_with(
             spec,
             input.conformance,
             input.doc_sections,
             &doc_type,
-            frontmatter,
+            validation_frontmatter,
             text,
+            scope,
         ) {
             findings.push(Finding {
                 rule: finding.rule.to_string(),
@@ -2036,6 +2060,10 @@ pub struct LintInput<'a> {
     /// The type→directory table this run resolves placement from: the
     /// config is read once when the table is built, never per document.
     pub placement: PlacementTable,
+    /// The vault's `managed_paths:` register, read once per run: a
+    /// registered path's declared type and membership come from this
+    /// snapshot, never a per-file config read.
+    pub register: crate::target::RegisterSnapshot,
     /// The doc/issue frontmatter schema.
     pub schema: &'a schema::DocSchema,
     /// The doc-conformance configuration (per-rule severities + strict

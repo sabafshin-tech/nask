@@ -356,6 +356,7 @@ fn toc_section_does_not_trip_strict_sections_lint() {
     let input = LintInput {
         vault: &vault,
         placement: nask_core::config::PlacementTable::load(&vault),
+        register: nask_core::target::RegisterSnapshot::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

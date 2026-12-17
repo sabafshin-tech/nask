@@ -208,16 +208,7 @@ fn every_refusal_reads_as_a_predicate() {
         let message = create_at(&vault, doc_type, title, Some(destination))
             .expect_err("each row names a destination the create refuses")
             .to_string();
-        if message.starts_with("destination `") {
-            assert_refusal_reads_as_a_predicate(&message);
-        } else {
-            // The admission rule speaks for the route, not for one
-            // destination, and states its own subject.
-            assert!(
-                message.contains("`raw` only"),
-                "a refusal that is not destination-scoped is the route's rule: {message}"
-            );
-        }
+        assert_refusal_reads_as_a_predicate(&message);
     }
 
     create_at(&vault, "raw", "Other", Some("OTHER.md")).unwrap();
@@ -938,56 +929,171 @@ fn a_hidden_path_outside_the_docs_tree_still_registers() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn already_managed_is_reported_before_the_in_place_type_boundary() {
+fn already_managed_is_reported_before_the_manifest_preflight() {
     let vault = init_vault("order-managed");
     let created = create_at(&vault, "raw", "Other", Some("OTHER.md")).unwrap();
     assert_eq!(created.key, "OTHER.md");
 
-    let error = create_at(&vault, "doc", "Other", Some("OTHER.md"))
+    let error = create_at(&vault, "research-note", "Other", Some("OTHER.md"))
         .expect_err("a registered destination is refused");
     assert!(
         error.to_string().contains("already managed"),
-        "already managed outranks the type boundary: {error}"
+        "already managed outranks the manifest preflight: {error}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]
-fn the_route_admission_rule_outranks_the_manifest_preflight() {
+fn the_manifest_preflight_refuses_unrepresentable_fields_with_both_remedies() {
     let vault = init_vault("order-admission");
 
-    // A type the route never admits reports the boundary, never the
-    // effective manifest's fields: the field remedy cannot be taken here.
+    // A built-in witness: research-note's mandatory `category` lies
+    // outside `{type, title}` and is refused before anything is written.
     let error = create_at(&vault, "research-note", "R", Some("R.md"))
-        .expect_err("the register route admits one type");
+        .expect_err("a mandatory field outside {type, title} is refused");
     let message = error.to_string();
+    assert!(message.contains("`category`"), "{message}");
     assert!(
-        message.contains("`raw` only") && !message.contains("manifest"),
-        "the type boundary is the first question: {message}"
+        message.contains("create the document in the docs tree"),
+        "the first remedy is named: {message}"
+    );
+    assert!(
+        message.contains("choose a type without that field"),
+        "the second remedy is named: {message}"
     );
     assert!(!vault.root.join("R.md").exists());
+    assert!(
+        !config_text(&vault).contains("R.md"),
+        "no register entry was written"
+    );
 
-    // An admitted type with an unsatisfiable manifest reports the fields.
+    // A second built-in witness: adr's mandatory `status`.
+    let error = create_at(&vault, "adr", "Decision", Some("DECISION.md"))
+        .expect_err("adr's mandatory status is unrepresentable in place");
+    assert!(error.to_string().contains("`status`"), "{error}");
+    assert!(!vault.root.join("DECISION.md").exists());
+
+    // A custom mandatory field is refused the same way.
     append_config(
         &vault,
-        "doc_types:\n  raw:\n    fields:\n      owner:\n        kind: mandatory\n",
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      \
+         owner:\n        kind: mandatory\n",
     );
-    let error = create_at(&vault, "raw", "Agent", Some("AGENTS.md"))
-        .expect_err("a mandatory field cannot be represented without frontmatter");
+    let error = create_at(&vault, "article", "Note", Some("ARTICLE.md"))
+        .expect_err("a mandatory custom field is refused");
+    let message = error.to_string();
+    assert!(message.contains("`owner`"), "{message}");
+    assert!(message.contains("docs tree"), "{message}");
     assert!(
-        error.to_string().contains("`owner`"),
-        "the manifest preflight follows the boundary: {error}"
+        message.contains("choose a type without that field"),
+        "{message}"
     );
-
-    // A registered destination still outranks both.
+    assert!(!vault.root.join("ARTICLE.md").exists());
+    assert!(
+        !config_text(&vault).contains("ARTICLE.md"),
+        "no register entry was written"
+    );
     fs::remove_dir_all(&vault.root).ok();
+
+    // A registered destination still outranks the manifest preflight.
     let vault = init_vault("order-admission-managed");
     create_at(&vault, "raw", "Other", Some("OTHER.md")).unwrap();
     let error = create_at(&vault, "research-note", "R", Some("OTHER.md"))
         .expect_err("a registered destination is refused first");
     assert!(
         error.to_string().contains("already managed"),
-        "already managed outranks admission and the manifest: {error}"
+        "already managed outranks the manifest preflight: {error}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn creating_a_readme_at_the_root_registers_it_and_validates_clean() {
+    let vault = init_vault("create-readme");
+    let created = create_at(&vault, "readme", "nask", Some("README.md"))
+        .expect("the generalised readme type is creatable in place");
+    assert_eq!(created.declared_type.as_deref(), Some("readme"));
+    assert_eq!(created.key, "README.md");
+    assert!(is_registered_relative(&vault, "README.md"));
+    let body = fs::read_to_string(&created.doc.path).unwrap();
+    assert!(
+        !body.starts_with("---"),
+        "a registered create writes no frontmatter: {body}"
+    );
+    assert!(body.contains("## What nask is"), "{body}");
+
+    let paths = [vault.root.join("README.md")];
+    let run = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .unwrap();
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the created README");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the rendered template satisfies the seven-section default: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn every_builtin_type_with_a_template_and_representable_fields_creates_in_place() {
+    let vault = init_vault("create-builtin-register-gate");
+    let schema = nask_core::schema::builtin_schema();
+    let mut checked = 0;
+    for name in nask_core::template::builtin_doc_template_names() {
+        if !schema.doc_types.contains_key(name) || name == "adr" || name == "research-note" {
+            continue;
+        }
+        let path = format!("GEN-{name}.md");
+        let created = create_at(&vault, name, "Sample title", Some(&path))
+            .unwrap_or_else(|error| panic!("{name} at {path}: {error}"));
+        assert_eq!(created.declared_type.as_deref(), Some(name));
+        let body = fs::read_to_string(&created.doc.path).unwrap();
+        assert!(
+            !body.starts_with("---"),
+            "{name}: a registered create writes no frontmatter"
+        );
+        let paths = [vault.root.join(&path)];
+        let run = nask_core::validate::validate_run(
+            &vault,
+            &nask_core::validate::ValidateOptions {
+                paths: &paths,
+                findings_only: false,
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: validate: {error}"));
+        assert!(run.violations.is_empty(), "{name}: {:?}", run.violations);
+        let report = run
+            .findings
+            .iter()
+            .find(|report| report.path == path)
+            .unwrap_or_else(|| panic!("{name}: report"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "SECTIONS"),
+            "{name}: {:?}",
+            report.findings
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 20,
+        "expected the built-in template family, checked {checked}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

@@ -1784,10 +1784,9 @@ pub fn deps_key_findings(text: &str) -> Vec<String> {
 // filesystem half does not run, so a key that is not a `.md` path is
 // never also tested for existence, symlinks or gitignore.
 
-/// The only doc type this release admits in a register entry. Per-file
-/// typing widens later; the refusal states the release boundary and both
-/// remedies in user terms.
-pub(crate) const REGISTER_RELEASE_TYPE: &str = "raw";
+/// The doc type a register entry declares when the caller names none:
+/// the shape-free caliber that needs no frontmatter and no sections.
+pub(crate) const REGISTER_DEFAULT_TYPE: &str = "raw";
 
 /// One declared register entry: the path key and its declared doc type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2525,27 +2524,28 @@ pub(crate) fn is_register_key(key: &str) -> bool {
             .all(|component| !component.is_empty() && component != "." && component != "..")
 }
 
-/// The declared doc type names for `vault`.
+/// The declared doc type names for `vault`, when the effective schema
+/// loads.
 ///
-/// The schema loader owns its own failure report, so a schema that cannot
-/// load falls back to the compiled-in manifest instead of making the
-/// register the place where a broken schema surfaces — and the fallback
-/// keeps the register from silently accepting a name no shipped type
-/// declares.
-fn declared_doc_types(vault: &Vault) -> BTreeSet<String> {
+/// A schema that cannot load is reported by its own loader, and the
+/// unknown-type finding is suppressed rather than guessing from a
+/// fallback manifest: a malformed schema must not produce a false
+/// "unknown type" row against an otherwise sound register.
+fn declared_doc_types(vault: &Vault) -> Option<BTreeSet<String>> {
     crate::doc::load_schema(vault)
-        .unwrap_or_else(|_| crate::schema::builtin_schema())
-        .doc_types
-        .into_keys()
-        .collect()
+        .ok()
+        .map(|schema| schema.doc_types.into_keys().collect())
 }
 
 /// The configuration-string fatals, each naming its key, in register
 /// order, first failing class per key.
 ///
 /// The classes run in a stated order — key shape, duplicate key,
-/// case-only pair, content-root overlap, declared type — and every fatal
-/// is collected: no fatal is suppressed in favour of another.
+/// case-only pair, content-root overlap, value shape — and every fatal
+/// is collected: no fatal is suppressed in favour of another. A
+/// non-empty string naming no declared doc type is not fatal: the vault
+/// opens, the file keeps rendering, and the loader reports the unknown
+/// type as a finding.
 pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
     let Some(raw) = raw_register(text) else {
         return Vec::new();
@@ -2563,7 +2563,6 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
             render_value(&value)
         )];
     }
-    let declared = declared_doc_types(vault);
     let mut shaped: Vec<&str> = Vec::new();
     let mut fatals = Vec::new();
     for (key, value) in &raw.pairs {
@@ -2613,12 +2612,9 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
                 "key `{key}` must name one declared doc type, found: {}",
                 render_value(value)
             )),
-            Some(declared_type) if !declared.contains(declared_type) => fatals.push(format!(
-                "key `{key}` names `{declared_type}`, which is not a declared doc type"
-            )),
-            Some(declared_type) if declared_type != REGISTER_RELEASE_TYPE => fatals.push(format!(
-                "key `{key}` declares type `{declared_type}`; this release manages in-place files \
-                 as `raw` only — declare `raw`, or keep the document in the docs tree"
+            Some(declared_type) if declared_type.trim().is_empty() => fatals.push(format!(
+                "key `{key}` must name one declared doc type, found: {}",
+                render_value(value)
             )),
             Some(_) => {}
         }
@@ -2656,10 +2652,11 @@ pub fn managed_paths_check(vault: &Vault, text: &str) -> ManagedPathsCheck {
             findings: Vec::new(),
         };
     }
+    let declared = declared_doc_types(vault);
     let findings = register
         .entries
         .iter()
-        .flat_map(|entry| entry_findings(vault, entry))
+        .flat_map(|entry| entry_findings(vault, entry, declared.as_ref()))
         .collect();
     ManagedPathsCheck {
         register,
@@ -2684,7 +2681,11 @@ pub fn managed_path_findings(vault: &Vault) -> Vec<ManagedPathFinding> {
     clippy::too_many_lines,
     reason = "the register-versus-tree walk is one flat pass over the key's components"
 )]
-fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFinding> {
+fn entry_findings(
+    vault: &Vault,
+    entry: &ManagedPathEntry,
+    declared_types: Option<&BTreeSet<String>>,
+) -> Vec<ManagedPathFinding> {
     let mut findings = Vec::new();
     let components: Vec<&str> = entry.key.split('/').collect();
     let mut current = vault.root.clone();
@@ -2816,6 +2817,20 @@ fn entry_findings(vault: &Vault, entry: &ManagedPathEntry) -> Vec<ManagedPathFin
                  not — track the file or remove the entry"
             ),
             ManagedPathRepair::RemoveEntry,
+        ));
+    }
+    if let Some(declared_types) = declared_types
+        && !declared_types.contains(&entry.declared_type)
+    {
+        findings.push(entry.finding(
+            "MANAGED-UNKNOWN-TYPE",
+            false,
+            format!(
+                "declares type `{}`, which is not a declared doc type: the file keeps rendering, \
+                 and validation reports the unknown type — re-import the path with `--type \
+                 <type>` naming an existing type, or remove the entry",
+                entry.declared_type
+            ),
         ));
     }
     findings
@@ -3804,7 +3819,8 @@ mod tests {
             "managed_paths:\n  README.md: [raw]\n",
             "managed_paths:\n  README.md:\n",
             "managed_paths:\n  README.md: 5\n",
-            "managed_paths:\n  README.md: no-such-type\n",
+            "managed_paths:\n  README.md: \"\"\n",
+            "managed_paths:\n  README.md: \"   \"\n",
         ] {
             let checked = check(&vault, candidate);
             assert!(!checked.loaded(), "{candidate:?} must be fatal");
@@ -3901,25 +3917,114 @@ mod tests {
     }
 
     #[test]
-    fn a_type_outside_the_release_boundary_is_fatal_in_user_terms() {
-        let vault = scratch_vault("boundary");
+    fn a_non_raw_declared_type_is_admitted() {
+        let vault = scratch_vault("admitted-type");
         write(vault.root.as_path(), "README.md", "# Readme\n");
         let checked = check(&vault, &block(&[("README.md", "readme")]));
-        assert!(!checked.loaded(), "a non-raw type must be fatal");
-        let message = &checked.fatals[0];
-        for needle in ["README.md", "readme", "raw"] {
-            assert!(message.contains(needle), "missing {needle:?}: {message}");
-        }
         assert!(
-            message.contains("declare `raw`") && message.contains("in the docs tree"),
-            "the message names both remedies: {message}"
+            checked.loaded(),
+            "a non-raw type must load: {:?}",
+            checked.fatals
         );
-        for forbidden in ["band", "NASK-"] {
+        assert!(checked.fatals.is_empty(), "{:?}", checked.fatals);
+        assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+        assert_eq!(
+            checked.register.get("README.md").unwrap().declared_type,
+            "readme"
+        );
+    }
+
+    #[test]
+    fn the_register_types_are_admitted_by_the_loader() {
+        let vault = scratch_vault("register-types");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        for doc_type in [
+            "changelog",
+            "contributing-guide",
+            "code-of-conduct",
+            "security-policy",
+            "vulnerability-advisory",
+            "bug-report",
+            "agents",
+        ] {
+            let checked = check(&vault, &block(&[("README.md", doc_type)]));
+            assert!(checked.loaded(), "{doc_type}: {:?}", checked.fatals);
             assert!(
-                !message.contains(forbidden),
-                "internal vocabulary {forbidden:?} in a user-facing fatal: {message}"
+                checked.findings.is_empty(),
+                "{doc_type}: {:?}",
+                checked.findings
             );
         }
+    }
+
+    #[test]
+    fn a_custom_declared_type_is_admitted() {
+        let vault = scratch_vault("custom-type");
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n",
+        );
+        write(vault.root.as_path(), "ARTICLE.md", "# Article\n");
+        let checked = check(&vault, &block(&[("ARTICLE.md", "article")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+    }
+
+    #[test]
+    fn an_unknown_declared_type_is_a_finding_naming_the_type() {
+        let vault = scratch_vault("unknown-type");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        let checked = check(&vault, &block(&[("README.md", "gone-type")]));
+        assert!(
+            checked.loaded(),
+            "an unknown declared type is not a load error: {:?}",
+            checked.fatals
+        );
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.rule, "MANAGED-UNKNOWN-TYPE");
+        assert!(!finding.warn, "an unknown declared type is a plain finding");
+        assert_eq!(finding.repair, ManagedPathRepair::None);
+        let rendered = finding.to_string();
+        assert!(
+            rendered.contains("README.md") && rendered.contains("gone-type"),
+            "{rendered}"
+        );
+        for forbidden in ["band", "NASK-", "ADR-"] {
+            assert!(
+                !rendered.contains(forbidden),
+                "internal vocabulary {forbidden:?} in a user-facing finding: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_entry_adds_no_unknown_type_row_and_unknown_type_keeps_filesystem_findings() {
+        let vault = scratch_vault("unknown-stale");
+        let checked = check(&vault, &block(&[("GONE.md", "gone-type")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
+        assert_eq!(checked.findings[0].rule, "MANAGED-STALE");
+    }
+
+    #[test]
+    fn a_schema_load_failure_suppresses_the_unknown_type_finding() {
+        let vault = scratch_vault("unknown-bad-schema");
+        write(vault.root.as_path(), "README.md", "# Readme\n");
+        write(
+            &vault.root,
+            ".nask/nask.yaml",
+            "doc_types:\n  readme:\n    fields:\n      title:\n        kind: mandatory\n    \
+             sections:\n      - name: \"Highlights\"\n        level: 9\n        kind: required\n",
+        );
+        let checked = check(&vault, &block(&[("README.md", "gone-type")]));
+        assert!(checked.loaded(), "{:?}", checked.fatals);
+        assert!(
+            checked.findings.is_empty(),
+            "a schema that cannot load must not produce a false unknown-type row: {:?}",
+            checked.findings
+        );
     }
 
     #[test]
@@ -3927,7 +4032,7 @@ mod tests {
         let vault = scratch_vault("order");
         let candidate = block(&[
             ("../first.md", "raw"),
-            ("second.md", "no-such-type"),
+            ("second.md", ""),
             ("third.md", "raw"),
             ("./fourth.md", "raw"),
         ]);

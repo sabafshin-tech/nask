@@ -446,6 +446,8 @@ impl NaskServer {
     /// document where it is, and no byte of it is written. Each result
     /// reports the route it took; a register entry that shares its stem
     /// lists every candidate and the spelling that names each one.
+    /// Re-importing a registered path with another `doc_type` updates the
+    /// entry's declared type and leaves the file untouched.
     ///
     /// An ADR keeps the number it names, in its file name or in its `adr`
     /// field, and takes the next free number when it names none; the
@@ -454,7 +456,7 @@ impl NaskServer {
     /// disagreeing claims in one source, refuse the import before anything
     /// is written.
     #[tool(
-        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place and left byte-identical. An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place, left byte-identical, and declared as the requested `doc_type` (default `raw`; a re-import with another type updates the entry). An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -519,6 +521,19 @@ impl NaskServer {
                             warnings: Vec::new(),
                             warnings_count: 0,
                             warnings_truncated: false,
+                        });
+                    }
+                    Ok(doc::RegisterImportOutcome::Updated {
+                        key: _,
+                        declared_type,
+                        previous_type: _,
+                    }) => {
+                        files.push(DocImportFileResult {
+                            path: target.path.display().to_string(),
+                            outcome: "updated".to_string(),
+                            route: "register".to_string(),
+                            doc_type: declared_type,
+                            ..DocImportFileResult::empty()
                         });
                     }
                     Ok(doc::RegisterImportOutcome::AlreadyManaged) => {
@@ -1364,7 +1379,8 @@ pub struct DocImportArgs {
     #[serde(default)]
     pub raw: bool,
     /// Declare the document's type (defaults to `raw` for an in-place
-    /// file, which is the only type this release manages in place).
+    /// file; a re-import of a registered path with a different type
+    /// updates the entry's declared type).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_type: Option<String>,
     /// Caller-supplied expect-version token for the doc's current

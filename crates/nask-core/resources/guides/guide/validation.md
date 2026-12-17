@@ -81,19 +81,28 @@ and repairs it by editing `.nask/nask.yaml` only — it never writes,
 moves, or recreates a registered file. A stale entry (a deleted or moved
 file) and a gitignored path lose their entry on `nask vault doctor fix`,
 reported by path; a stale entry's finding names the declared type and the
-remedy for a moved file, `nask doc import <new-path> --type raw`. A key
+remedy for a moved file, `nask doc import <new-path> --type <type>`. A key
 whose on-disk spelling differs only by ASCII case is rewritten to that
 spelling where the key's exact path exists; where the exact path does not
 exist and only a case variant does, the entry is stale, the key is not
 rewritten, and the finding offers the variant. A registered file carrying
 its own frontmatter block at byte 0, a key whose last component is a
-directory or whose ancestor is not a directory, a symlinked component,
-and a path that cannot be inspected stay report-only findings; a
-registered path inside a content root is a fatal configuration error and
-the vault does not open. `nask vault doctor fix --only managed` runs the
-register area alone. Because a register repair can move the index
-fingerprint, `managed` runs before `index`, and a fix run rebuilds the
-index in the same pass when a repair changed a resolvable entry.
+directory or whose ancestor is not a directory, a symlinked component, a
+path that cannot be inspected, and a declared type the schema does not
+know stay report-only findings; an unknown declared type also surfaces in
+validation as `unknown doc type: <type> (valid types: …)` while the file
+keeps rendering. A registered path inside a content root is a fatal
+configuration error and the vault does not open. `nask vault doctor fix
+--only managed` runs the register area alone. Because a register repair
+can move the index fingerprint, `managed` runs before `index`, and a fix
+run rebuilds the index in the same pass when a repair changed a resolvable
+entry.
+
+Registered files are validated like any doc: field conformance against the
+derived `{type, title}` set and section conformance against the declared
+type's manifest. Section and template backfill never touches a registered
+file — the `sections` and `templates` areas skip it — because its headings
+are repository-authored prose.
 
 ## Formatting
 
