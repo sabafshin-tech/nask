@@ -11,11 +11,11 @@ and writes both from the command line or over MCP.
 
 > nask is in beta: the first public release is `v0.1.0-beta.1`.
 
-## The name
+## What nask is
+
+### The name
 
 nask is a Persian word, written نسک, and it comes from Middle Persian. It names a division of the Avesta, the Zoroastrian canon: one part of the whole, and a complete book in its own right. The vault follows the same shape: a project's record, whole in itself, kept with the project.
-
-## What nask is
 
 Nask keeps durable knowledge and tracked work in one git-native vault. Typed
 documents live under `docs/`, the issue queue under `issues/`, and a link graph
@@ -64,6 +64,10 @@ Nask is a tool for people first: the command line carries the larger surface,
 and the same vault is served to AI agents over MCP as a first-class second
 channel.
 
+### Why I built it
+
+I built nask because I wanted one place for my notes and my work, and I wanted that place to be the project itself rather than an account I log in to. The vault is a directory of Markdown in the repository: a search answers from the disk in front of you, the record opens with no network, the files diff like code, and an agent works from the same vault. The record belongs to the project, and the agent and I work on the same files.
+
 ## Highlights
 
 - Documents are typed and schema-enforced: each declares a type in its
@@ -83,10 +87,6 @@ channel.
   (`type:`, `status:`, `links:`) and scopes.
 - Each doc type ships a template skeleton, and `nask vault doctor fix` backfills
   a required section that is missing.
-
-## Why I built it
-
-I built nask because I wanted one place for my notes and my work, and I wanted that place to be the project itself rather than an account I log in to. The vault is a directory of Markdown in the repository: a search answers from the disk in front of you, the record opens with no network, the files diff like code, and an agent works from the same vault. The record belongs to the project, and the agent and I work on the same files.
 
 ## Quick start
 
