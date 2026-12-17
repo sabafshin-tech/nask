@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 79906.0,
+      "measured": 80067.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 19977.0,
+      "measured": 20017.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -647,7 +647,7 @@
       "a": "issue_create",
       "b": "issue_update",
       "nsim": 0.5,
-      "dsim": 0.3058281129445228,
+      "dsim": 0.3028695556068784,
       "ssim": 0.7272727272727273
     }
   ],
@@ -658,13 +658,13 @@
     "static_count": 30,
     "template_count": 57,
     "listing_bytes": 7959,
-    "served_total_bytes": 366221,
+    "served_total_bytes": 378672,
     "entries": [
       {
         "uri": "nask://schema",
         "name": "Effective vault schema",
         "description_bytes": 126,
-        "served_bytes": 37391
+        "served_bytes": 37257
       },
       {
         "uri": "nask://guide",
@@ -694,7 +694,7 @@
         "uri": "nask://guide/docs",
         "name": "Docs: types, templates, and conformance",
         "description_bytes": 106,
-        "served_bytes": 13313
+        "served_bytes": 16605
       },
       {
         "uri": "nask://guide/editing",
@@ -718,7 +718,7 @@
         "uri": "nask://guide/validation",
         "name": "Validation, lint, and doctor",
         "description_bytes": 81,
-        "served_bytes": 4134
+        "served_bytes": 6819
       },
       {
         "uri": "nask://guide/troubleshooting",
@@ -766,7 +766,7 @@
         "uri": "nask://reference/doc-types",
         "name": "Nask doc types",
         "description_bytes": 193,
-        "served_bytes": 6470
+        "served_bytes": 9595
       },
       {
         "uri": "nask://reference/cli",
@@ -796,7 +796,7 @@
         "uri": "nask://config/doc-types",
         "name": "Configuring doc types",
         "description_bytes": 107,
-        "served_bytes": 4937
+        "served_bytes": 5874
       },
       {
         "uri": "nask://config/issue-types",
@@ -826,7 +826,7 @@
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
         "description_bytes": 81,
-        "served_bytes": 4906
+        "served_bytes": 7639
       },
       {
         "uri": "nask://config/gating",
@@ -1078,7 +1078,7 @@
         "uri": "nask://template/readme",
         "name": "readme template",
         "description_bytes": 60,
-        "served_bytes": 2011
+        "served_bytes": 1824
       },
       {
         "uri": "nask://template/readme-cli",
