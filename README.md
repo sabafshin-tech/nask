@@ -3,7 +3,7 @@
 <img src="./assets/brand/compact.svg#gh-light-mode-only" alt="nask wordmark" width="180">
 <img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
 
-[![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/Licence-MIT%20OR%20Apache--2.0-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.97](https://img.shields.io/badge/MSRV-1.97-blue)
+[![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.97](https://img.shields.io/badge/MSRV-1.97-blue)
 
 A typed, schema-enforced Markdown knowledge base for your repository. Docs and
 issues live as plain Markdown in one vault and one graph, and one binary reads
@@ -140,7 +140,7 @@ edit surface, and `wiki/config/` documents every configuration key.
 
 ## Feedback and participation
 
-Bug reports, ideas, and questions go through [GitHub Discussions](https://github.com/sabafshin-tech/nask/discussions), where the intake forms ask for what makes a report actionable. Issues and pull requests are restricted to collaborators by design, and [CONTRIBUTING](CONTRIBUTING.md) explains the reasoning and what to expect. Security problems never go in a public discussion: report them privately through [SECURITY.md](SECURITY.md).
+Bug reports, ideas, and questions go through [GitHub Discussions](https://github.com/sabafshin-tech/nask/discussions), where the intake forms ask for what makes a report actionable. Reports are read in a weekly pass. Issues and pull requests are restricted to collaborators by design; forking is open, and [CONTRIBUTING](CONTRIBUTING.md) explains the reasoning and what to expect. Security problems never go in a public discussion: report them privately through [SECURITY.md](SECURITY.md).
 
 ## Status
 

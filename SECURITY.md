@@ -22,3 +22,7 @@ Out of scope: vulnerabilities in third-party dependencies (report those to the d
 ## What happens next
 
 The maintainer reads the report and replies on it. If the report is confirmed, a fix is prepared privately and published with the report; credit is given unless you ask otherwise.
+
+## If a vulnerability is posted publicly
+
+If a security problem is posted in a discussion, an issue, or a pull request, do not add detail to the public thread. The maintainer hides or deletes the post and locks the thread, and asks the reporter to use the private form above. A publicly posted report is treated as disclosed: the fix is prepared in the open, and the report may be closed as a duplicate of the private one.
