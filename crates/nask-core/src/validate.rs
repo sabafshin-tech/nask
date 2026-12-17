@@ -63,11 +63,12 @@ pub fn validate_run(
     options: &ValidateOptions<'_>,
 ) -> Result<ValidateRun, LintError> {
     let schema = crate::doc::load_schema(vault)?;
+    let register = crate::target::RegisterSnapshot::load(vault);
     let targets = lint::resolve_targets(vault, options.paths)?;
 
     let mut violations = Vec::new();
     for path in &targets {
-        if let Some(violation) = schema_violation(vault, &schema, path) {
+        if let Some(violation) = schema_violation(vault, &schema, &register, path) {
             violations.push(violation);
         }
     }
@@ -75,9 +76,11 @@ pub fn validate_run(
 
     let rules = lint::vault_markdown_rules(vault);
     let (graph, machine, layout, issues, trashed, links) = lint::lint_context(vault)?;
+    let placement = register.placement().clone();
     let input = lint::LintInput {
         vault,
-        placement: crate::config::PlacementTable::load(vault),
+        placement,
+        register,
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config()?,
@@ -181,7 +184,12 @@ pub fn merge_managed_path_reports(reports: &mut Vec<FileReport>, vault: &Vault) 
 /// document whose `id` is not the vault shape keeps its kind and its path
 /// and stem addresses but loses the id address, and saying so is the point
 /// of the run — a schema error on the same file would bury it.
-fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<String> {
+fn schema_violation(
+    vault: &Vault,
+    schema: &DocSchema,
+    register: &crate::target::RegisterSnapshot,
+    path: &Path,
+) -> Option<String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => return Some(format!("{}: io error: {error}", path.display())),
@@ -196,10 +204,8 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
         .and_then(serde_yaml::Value::as_str);
     let is_issue = crate::target::normalize_verbatim(path)
         .starts_with(crate::target::normalize_verbatim(&vault.issues_dir()));
-    let registered = matches!(
-        crate::target::register_membership(vault, path),
-        crate::target::RegisterMembership::Registered
-    );
+    let registered_type = register.declared_type(vault, path);
+    let registered = registered_type.is_some();
     if !is_issue
         && !registered
         && !is_doc_template(vault, path)
@@ -216,16 +222,17 @@ fn schema_violation(vault: &Vault, schema: &DocSchema, path: &Path) -> Option<St
             crate::doc::id_shape(vault)
         ));
     }
+    if let Some(declared_type) = registered_type {
+        let view = crate::doc::registered_doc_view(path, &document.body, declared_type);
+        return schema::validate_doc_errors(schema, declared_type, &view.frontmatter)
+            .first()
+            .map(|error| format!("{}: {error}", path.display()));
+    }
     let doc_type = if is_issue {
         "issue".to_string()
-    } else if registered {
-        crate::config::registered_declared_type(vault, path).unwrap_or_else(|| "raw".to_string())
     } else {
         declared.unwrap_or("doc").to_string()
     };
-    if registered {
-        return None;
-    }
     let empty = serde_yaml::Mapping::new();
     let frontmatter = frontmatter.unwrap_or(&empty);
     schema::validate_doc(schema, &doc_type, frontmatter)

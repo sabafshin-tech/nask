@@ -22,7 +22,7 @@ Research category for `research\-note` docs: the `docs/research/<category>/` sub
 Read the body from a file, or `\-` for stdin (never argv)
 .TP
 \fB\-\-path\fR \fI<PATH>\fR
-Destination, vault\-root\-relative: a value ending in `.md` names the file, a value ending in `/` names the directory (the file name derives from the title), and `./` names the vault root. Omitting it lands the document at the type\*(Aqs place in the docs tree. Inside the docs tree the file is a nask doc with frontmatter; outside both content roots it is registered in `nask.yaml` and written without frontmatter
+Destination, vault\-root\-relative: a value ending in `.md` names the file, a value ending in `/` names the directory (the file name derives from the title), and `./` names the vault root. Omitting it lands the document at the type\*(Aqs place in the docs tree. Inside the docs tree the file is a nask doc with frontmatter; outside both content roots it is registered in `nask.yaml` and written without frontmatter, so the type\*(Aqs mandatory fields must lie within `type` and `title`
 .TP
 \fB\-\-field\fR \fI<KEY=VALUE>\fR
 Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars — `sprint=12` is an int; reserved keys are rejected loudly; wins over template defaults)

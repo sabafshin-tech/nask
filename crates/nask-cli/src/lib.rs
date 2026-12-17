@@ -523,7 +523,8 @@ pub enum VaultCommands {
     /// The default scope is every doc, issue and resolvable
     /// `managed_paths:` register file; stale register entries are reported
     /// as findings, and a scoped call stays scoped to the paths it names.
-    /// Registered raw files skip SCHEMA and SECTIONS findings.
+    /// A registered file validates against its declared type: the derived
+    /// `{type, title}` field set and the type's section manifest.
     ///
     /// Doc conformance checks each doc against its type's manifest
     /// (`sections:` + `field_type` from the built-in schema — the schema
@@ -594,8 +595,9 @@ pub enum VaultCommands {
     /// `managed_paths:` register file; stale register entries are reported
     /// as findings, and a scoped call stays scoped to the paths it names.
     /// Schema validation checks every doc and issue against its type's
-    /// manifest (required fields and field types); registered raw files
-    /// skip SCHEMA and SECTIONS findings. The lint pass reports
+    /// manifest (required fields and field types); a registered file
+    /// validates against its declared type with the derived `{type, title}`
+    /// field set and the type's section manifest. The lint pass reports
     /// per-file markdown rules (rumdl `MD0xx`), embedded-block validation,
     /// and the nask-native checks (frontmatter schema, doc conformance,
     /// wikilinks, issue layout, supersedes/related-issues consistency,
@@ -1069,7 +1071,8 @@ pub enum DocCommands {
         /// root. Omitting it lands the document at the type's place in
         /// the docs tree. Inside the docs tree the file is a nask doc
         /// with frontmatter; outside both content roots it is registered
-        /// in `nask.yaml` and written without frontmatter
+        /// in `nask.yaml` and written without frontmatter, so the type's
+        /// mandatory fields must lie within `type` and `title`
         #[arg(long, value_name = "PATH")]
         path: Option<String>,
         /// Extra frontmatter field `KEY=VALUE` (repeatable; values parse
@@ -1322,8 +1325,11 @@ pub enum DocCommands {
     ///
     /// A path inside the docs tree takes the frontmatter route. A path
     /// outside both content roots is registered in place instead: nask
-    /// records it as a managed document and leaves every byte of the file
-    /// as it is. The result reports the route it took.
+    /// records it as a managed document, declares the requested `--type`
+    /// (default `raw`), and leaves every byte of the file as it is. The
+    /// result reports the route it took. Re-importing a registered path
+    /// with a different `--type` updates the entry's declared type and
+    /// leaves the file untouched.
     ///
     /// `--skeleton-only` backfills the doc type's missing required
     /// sections as bare headings — never the template's placeholder
@@ -1362,7 +1368,8 @@ pub enum DocCommands {
         #[arg(long)]
         raw: bool,
         /// Declare the document's type (defaults to `raw` for an in-place
-        /// file, which is the only type this release manages in place)
+        /// file; a re-import of a registered path with a different type
+        /// updates the entry's declared type)
         #[arg(long = "type", value_name = "TYPE")]
         doc_type: Option<String>,
         /// Version tokens for existing nask docs' current bytes

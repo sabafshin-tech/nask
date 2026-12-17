@@ -2625,6 +2625,7 @@ fn lint_doc(vault: &Vault, path: &std::path::Path) -> Vec<nask_core::lint::Findi
     let input = nask_core::lint::LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -9428,8 +9429,8 @@ fn importing_a_root_readme_registers_it_as_raw_and_reports_the_route() {
             assert_eq!(declared_type, "raw");
             assert!(collision.is_none(), "a unique stem collides with nothing");
         }
-        other @ doc::RegisterImportOutcome::AlreadyManaged => {
-            panic!("expected a register entry, got {other:?}")
+        doc::RegisterImportOutcome::AlreadyManaged | doc::RegisterImportOutcome::Updated { .. } => {
+            panic!("expected a register entry")
         }
     }
     assert_eq!(
@@ -9483,50 +9484,185 @@ fn reimporting_the_same_entry_is_a_no_op_reporting_already_managed() {
 }
 
 #[test]
-fn a_different_type_is_refused_into_the_raw_boundary_message() {
-    let vault = init_vault("entry-type-refusal");
+fn a_fresh_import_declares_any_type_the_schema_knows() {
+    let vault = init_vault("entry-any-type");
     let path = vault.root.join("README.md");
-    fs::write(&path, "# Readme\n").unwrap();
-    let before_config = config_text(&vault);
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
 
-    let check_message = |message: &str| {
-        assert!(
-            message.contains("manages in-place files as `raw` only"),
-            "the release boundary is stated: {message}"
-        );
-        assert!(
-            message.contains("declare `raw`"),
-            "the first remedy is named: {message}"
-        );
-        assert!(
-            message.contains("keep the document in the docs tree"),
-            "the second remedy is named: {message}"
-        );
-        for forbidden in ["A2", "NASK-", "ADR-", "band"] {
-            assert!(
-                !message.contains(forbidden),
-                "no development vocabulary ({forbidden}) in a user-facing message: {message}"
-            );
+    let outcome = register_entry(&vault, "README.md", Some("readme"), false).unwrap();
+    match outcome {
+        doc::RegisterImportOutcome::Registered {
+            key, declared_type, ..
+        } => {
+            assert_eq!(key, "README.md");
+            assert_eq!(declared_type, "readme");
         }
-    };
-
-    // A fresh path asked for a type outside the release boundary.
-    let error = register_entry(&vault, "README.md", Some("readme"), false).unwrap_err();
-    check_message(&error.to_string());
+        other => panic!("expected a register entry, got {other:?}"),
+    }
     assert_eq!(
-        config_text(&vault),
-        before_config,
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("readme")
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn reimporting_with_a_different_type_updates_the_entry_and_leaves_the_file_untouched() {
+    let vault = init_vault("entry-type-change");
+    let path = vault.root.join("README.md");
+    let before = "# Readme\n\nBody prose.\n";
+    fs::write(&path, before).unwrap();
+    register_entry(&vault, "README.md", None, false).unwrap();
+
+    let outcome = register_entry(&vault, "README.md", Some("readme"), false).unwrap();
+    assert_eq!(
+        outcome,
+        doc::RegisterImportOutcome::Updated {
+            key: "README.md".to_string(),
+            declared_type: "readme".to_string(),
+            previous_type: "raw".to_string(),
+        }
+    );
+    assert_eq!(
+        declared_type_of(&vault, "README.md").as_deref(),
+        Some("readme"),
+        "the entry's literal value is updated"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the file is byte-identical across a type change"
+    );
+    let outcome = register_entry(&vault, "README.md", Some("readme"), false).unwrap();
+    assert_eq!(
+        outcome,
+        doc::RegisterImportOutcome::AlreadyManaged,
+        "the same type again is the idempotent no-op"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_type_change_preserves_comments_and_unrelated_keys_in_the_config() {
+    let vault = init_vault("entry-type-change-comments");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    fs::write(vault.root.join("WEIRD.md"), "# Weird\n").unwrap();
+    fs::write(vault.root.join("NOTES.md"), "# Notes\n").unwrap();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{config}# Keep this comment.\nauthor: kept\nmanaged_paths:\n  README.md: raw\n  \
+             WEIRD.md: raw\n  NOTES.md: raw\n"
+        ),
+    )
+    .unwrap();
+
+    register_entry(&vault, "README.md", Some("readme"), false).unwrap();
+    let after = fs::read_to_string(&config_path).unwrap();
+    assert!(after.contains("# Keep this comment."), "{after}");
+    assert!(after.contains("author: kept"), "{after}");
+    assert!(after.contains("  README.md: readme"), "{after}");
+    assert!(after.contains("  WEIRD.md: raw"), "{after}");
+    assert!(after.contains("  NOTES.md: raw"), "{after}");
+    let readme = after.find("README.md").unwrap();
+    let weird = after.find("WEIRD.md").unwrap();
+    let notes = after.find("NOTES.md").unwrap();
+    assert!(
+        readme < weird && weird < notes,
+        "declaration order preserved: {after}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_dry_run_type_change_writes_nothing_and_reports_the_would_be_update() {
+    let vault = init_vault("entry-type-change-dry");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    register_entry(&vault, "README.md", None, false).unwrap();
+    let before = config_text(&vault);
+
+    let outcome = register_entry(&vault, "README.md", Some("readme"), true).unwrap();
+    assert_eq!(
+        outcome,
+        doc::RegisterImportOutcome::Updated {
+            key: "README.md".to_string(),
+            declared_type: "readme".to_string(),
+            previous_type: "raw".to_string(),
+        }
+    );
+    assert_eq!(config_text(&vault), before, "a dry run writes nothing");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_unknown_type_on_the_register_route_is_refused_naming_the_valid_types() {
+    let vault = init_vault("entry-type-unknown");
+    fs::write(vault.root.join("README.md"), "# Readme\n").unwrap();
+    let error = register_entry(&vault, "README.md", Some("no-such-type"), false)
+        .expect_err("an unknown type is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown doc type: no-such-type"),
+        "{message}"
+    );
+    assert!(message.contains("valid types:"), "{message}");
+    assert!(
+        nask_core::config::managed_paths_register(&config_text(&vault))
+            .get("README.md")
+            .is_none(),
         "the refusal wrote no entry"
     );
 
-    // The same refusal answers an existing entry asked for another type.
     register_entry(&vault, "README.md", None, false).unwrap();
-    let error = register_entry(&vault, "README.md", Some("readme"), false).unwrap_err();
-    check_message(&error.to_string());
+    let error = register_entry(&vault, "README.md", Some("no-such-type"), false)
+        .expect_err("an unknown type is refused for an existing entry too");
+    assert!(error.to_string().contains("unknown doc type: no-such-type"));
     assert_eq!(
         declared_type_of(&vault, "README.md").as_deref(),
         Some("raw"),
         "the existing entry keeps its declared type"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_type_change_to_a_type_with_a_mandatory_field_succeeds_and_validation_reports_it() {
+    let vault = init_vault("entry-type-change-mandatory");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str(
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      \
+         owner:\n        kind: mandatory\n",
+    );
+    fs::write(&config_path, config).unwrap();
+    let path = vault.root.join("ARTICLE.md");
+    fs::write(&path, "# Article\n\nProse.\n").unwrap();
+    register_entry(&vault, "ARTICLE.md", None, false).unwrap();
+
+    let outcome = register_entry(&vault, "ARTICLE.md", Some("article"), false).unwrap();
+    assert!(matches!(
+        outcome,
+        doc::RegisterImportOutcome::Updated { .. }
+    ));
+    let paths = [path];
+    let run = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("missing mandatory field: owner")),
+        "validation reports the unrepresentable field loudly: {:?}",
+        run.violations
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -10736,7 +10872,8 @@ fn the_register_key_is_derived_canonically_from_the_path() {
             doc::RegisterImportOutcome::Registered { key, .. } => {
                 assert_eq!(key, "notes/README.md", "{spelling} derives one key");
             }
-            doc::RegisterImportOutcome::AlreadyManaged => {}
+            doc::RegisterImportOutcome::AlreadyManaged
+            | doc::RegisterImportOutcome::Updated { .. } => {}
         }
         assert_eq!(
             nask_core::config::managed_paths_register(&config_text(&vault))
@@ -11267,16 +11404,46 @@ fn a_destination_differing_only_by_ascii_case_from_a_registered_key_is_refused()
 }
 
 #[test]
-fn a_type_other_than_the_in_place_boundary_is_refused_on_the_register_route() {
+fn a_declared_type_is_admitted_on_the_register_route() {
     let vault = init_vault("create-path-type");
 
-    let error = create_at(&vault, "doc", "Agent guide", Some("AGENTS.md"))
-        .expect_err("a docs-tree type is refused in place");
-    assert!(
-        error.to_string().contains("`raw` only"),
-        "the refusal states the in-place boundary and both remedies: {error}"
+    let created = create_at(&vault, "agents", "Agent guide", Some("AGENTS.md"))
+        .expect("a declared type is admitted in place");
+    assert_eq!(created.declared_type.as_deref(), Some("agents"));
+    assert_eq!(
+        declared_type_of(&vault, "AGENTS.md").as_deref(),
+        Some("agents")
     );
-    assert!(!vault.root.join("AGENTS.md").exists());
+    let body = fs::read_to_string(&created.doc.path).unwrap();
+    assert!(
+        !body.starts_with("---"),
+        "a registered create writes no frontmatter: {body}"
+    );
+    assert!(body.contains("### Project overview"), "{body}");
+
+    let paths = [vault.root.join("AGENTS.md")];
+    let run = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .unwrap();
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "AGENTS.md")
+        .expect("report for the created file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the rendered template satisfies the manifest: {:?}",
+        report.findings
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

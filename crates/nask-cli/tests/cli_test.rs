@@ -30253,18 +30253,70 @@ fn doc_import_registers_an_out_of_root_file_and_reports_the_route() {
         "the no-op is reported: {stdout}"
     );
 
-    // A different type is refused into the release boundary's message.
-    let (ok, _, stderr) = run_in(&dir, &["doc", "import", "README.md", "--type", "readme"]);
-    assert!(!ok, "a different type is refused");
-    assert!(
-        stderr.contains("manages in-place files as `raw` only"),
-        "the boundary is stated: {stderr}"
+    // A different type updates the entry; a dry run reports the change
+    // without writing.
+    let config_before = fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap();
+    let (ok, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "import",
+            "README.md",
+            "--type",
+            "readme",
+            "--dry-run",
+        ],
     );
+    assert!(ok, "dry-run update: {stderr}");
     assert!(
-        stderr.contains("declare `raw`") && stderr.contains("keep the document in the docs tree"),
-        "both remedies are named: {stderr}"
+        stdout.contains(
+            "dry-run: would update ./README.md (route: register, type: readme, was: raw)"
+        ),
+        "the dry run reports the would-be update: {stdout}"
     );
-    assert!(!stderr.contains("NASK-"), "no tracker id: {stderr}");
+    assert_eq!(
+        fs::read_to_string(dir.join(".nask/nask.yaml")).unwrap(),
+        config_before,
+        "the dry run writes nothing"
+    );
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md", "--type", "readme"]);
+    assert!(ok, "type update: {stderr}");
+    assert!(
+        stdout.contains("updated ./README.md (route: register, type: readme, was: raw)"),
+        "the update row names both types: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        before,
+        "the file is byte-identical across a type change"
+    );
+    let (ok, shown, stderr) = run_in(&dir, &["doc", "show", "README.md", "--json"]);
+    assert!(ok, "doc show: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(parsed["doc_type"], "readme");
+
+    let (ok, stdout, stderr) = run_in(&dir, &["doc", "import", "README.md", "--type", "readme"]);
+    assert!(ok, "re-import: {stderr}");
+    assert!(
+        stdout.contains("already managed"),
+        "the same type is the idempotent no-op: {stdout}"
+    );
+
+    // An unknown type is refused naming the valid types; the entry stays.
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &["doc", "import", "README.md", "--type", "no-such-type"],
+    );
+    assert!(!ok, "an unknown type is refused");
+    assert!(
+        stderr.contains("unknown doc type: no-such-type") && stderr.contains("valid types:"),
+        "the refusal names the unknown type and the valid set: {stderr}"
+    );
+    let (ok, shown, stderr) = run_in(&dir, &["doc", "show", "README.md", "--json"]);
+    assert!(ok, "doc show: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(parsed["doc_type"], "readme", "the entry keeps its type");
     fs::remove_dir_all(&dir).ok();
 }
 

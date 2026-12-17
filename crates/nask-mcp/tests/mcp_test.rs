@@ -2634,8 +2634,8 @@ async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> any
         .await?;
     assert!(!search.is_error.unwrap_or(false), "{}", first_text(&search));
 
-    // A re-import is the idempotent no-op; a different type is refused
-    // into the release boundary's user-term message.
+    // A re-import is the idempotent no-op; a different type updates the
+    // entry and leaves the file untouched; an unknown type is refused.
     let again = client
         .call_tool(
             CallToolRequestParams::new("doc_import")
@@ -2648,11 +2648,47 @@ async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> any
         .clone();
     assert_eq!(files[0]["outcome"], "already_managed", "{files:?}");
 
-    let refused = client
+    let updated = client
         .call_tool(
             CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
                 "paths": ["README.md"],
                 "doc_type": "readme",
+            }))),
+        )
+        .await?;
+    assert!(
+        !updated.is_error.unwrap_or(false),
+        "{}",
+        first_text(&updated)
+    );
+    let files = updated.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "updated", "{files:?}");
+    assert_eq!(files[0]["route"], "register", "{files:?}");
+    assert_eq!(files[0]["doc_type"], "readme", "{files:?}");
+    assert_eq!(fs::read_to_string(vault.root.join("README.md"))?, before);
+
+    let again = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
+                "paths": ["README.md"],
+                "doc_type": "readme",
+            }))),
+        )
+        .await?;
+    let files = again.structured_content.expect("structured content")["files"]
+        .as_array()
+        .expect("files array")
+        .clone();
+    assert_eq!(files[0]["outcome"], "already_managed", "{files:?}");
+
+    let refused = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import").with_arguments(args(&json!({
+                "paths": ["README.md"],
+                "doc_type": "no-such-type",
             }))),
         )
         .await?;
@@ -2662,12 +2698,8 @@ async fn doc_import_registers_an_out_of_root_file_and_reports_the_route() -> any
         .clone();
     let error = files[0]["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("manages in-place files as `raw` only"),
-        "the boundary is stated: {error}"
-    );
-    assert!(
-        error.contains("declare `raw`") && error.contains("keep the document in the docs tree"),
-        "both remedies are named: {error}"
+        error.contains("unknown doc type: no-such-type") && error.contains("valid types:"),
+        "the refusal names the unknown type and the valid set: {error}"
     );
 
     teardown(server_handle, client).await;
@@ -23537,8 +23569,8 @@ async fn doc_create_path_refusals_reach_the_wire() -> anyhow::Result<()> {
             "`.md`",
         ),
         (
-            json!({"doc_type": "doc", "title": "Agent guide", "path": "GUIDE.md"}),
-            "`raw` only",
+            json!({"doc_type": "research-note", "title": "Note", "path": "GUIDE.md"}),
+            "choose a type without that field",
         ),
     ] {
         let refused = client

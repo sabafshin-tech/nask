@@ -44,6 +44,7 @@ fn lint_vault(vault: &Vault) -> Vec<FileReport> {
     let input = LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -364,13 +365,14 @@ fn lint_respects_doc_sections_config() {
 /// Lint one file through the same scoped `lint_file` seam `nask vault
 /// lint <path>` uses.
 fn lint_one_file(vault: &Vault, path: &std::path::Path) -> FileReport {
-    let schema = nask_core::schema::builtin_schema();
+    let schema = nask_core::doc::load_schema(vault).expect("effective schema");
     let rules = vault_markdown_rules(vault);
     let (graph, machine, layout, issues, trashed, links) =
         lint_context(vault).expect("lint context");
     let input = LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -386,8 +388,19 @@ fn lint_one_file(vault: &Vault, path: &std::path::Path) -> FileReport {
     lint_file(&input, path).expect("lint file")
 }
 
-/// A registered file carries no frontmatter and no doc-shaped field or
-/// section contract: a scoped lint reports no SCHEMA/SECTIONS findings.
+/// Append a config block to the vault's `nask.yaml`.
+fn append_config(vault: &Vault, block: &str) {
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(block);
+    fs::write(&nask_yaml, config).unwrap();
+}
+
+/// A registered file declared `raw` has no required sections and only an
+/// optional title: a scoped lint reports no SCHEMA/SECTIONS findings.
 #[test]
 fn a_scoped_lint_of_a_registered_raw_file_reports_no_schema_or_section_findings() {
     let vault = init_vault("registered-raw");
@@ -407,6 +420,136 @@ fn a_scoped_lint_of_a_registered_raw_file_reports_no_schema_or_section_findings(
         "a registered raw file reports no SCHEMA/SECTIONS findings: {:?}",
         report.findings
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered file runs the derived `{type, title}` field conformance
+/// and the declared type's section conformance on the scoped lint path.
+#[test]
+fn a_registered_file_runs_derived_schema_and_section_conformance() {
+    let vault = init_vault("registered-typed");
+    append_config(
+        &vault,
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      \
+         owner:\n        kind: mandatory\n    sections:\n      - name: \"Summary\"\n        \
+         kind: required\n      - name: \"Details\"\n        kind: required\n\
+         managed_paths:\n  ARTICLE.md: article\n",
+    );
+    let path = vault.root.join("ARTICLE.md");
+    fs::write(&path, "# Article\n\n## Summary\n\ns.\n").unwrap();
+
+    let report = lint_one_file(&vault, &path);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding.message == "missing mandatory field: owner"),
+        "the mandatory field outside {{type, title}} is reported: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"
+                && finding
+                    .message
+                    .contains("missing required section: `Details`")),
+        "the declared section manifest is checked: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| !(finding.rule == "SECTIONS" && finding.message.contains("Summary"))),
+        "the present section matches: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered file's title comes from its first body heading, so the
+/// templated section resolves from it; a docs-tree doc keeps taking its
+/// title from frontmatter.
+#[test]
+fn a_registered_file_resolves_a_templated_section_from_its_derived_title() {
+    let vault = init_vault("registered-templated");
+    append_config(
+        &vault,
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n    \
+         sections:\n      - name: \"What {{ title }} is\"\n        kind: required\n\
+         managed_paths:\n  ARTICLE.md: article\n",
+    );
+    let path = vault.root.join("ARTICLE.md");
+    fs::write(&path, "# Roadmap\n\n## What Roadmap is\n\ns.\n").unwrap();
+
+    let report = lint_one_file(&vault, &path);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the first body heading resolves the templated section: {:?}",
+        report.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Strict mode does not exempt tool-managed section names on a registered
+/// target — a register entry is repository-authored and owns none — while
+/// the docs-tree control keeps the exemption.
+#[test]
+fn strict_mode_flags_authored_history_and_related_on_a_registered_file() {
+    let vault = init_vault("registered-strict");
+    append_config(
+        &vault,
+        "conformance:\n  strict: true\ndoc_types:\n  article:\n    fields:\n      title:\n        \
+         kind: mandatory\n    sections:\n      - name: \"Summary\"\n        kind: required\n      \
+         - name: \"Details\"\n        kind: required\n\
+         managed_paths:\n  ARTICLE.md: article\n",
+    );
+    let body = "# Article\n\n## Summary\n\ns.\n\n## Details\n\nd.\n\n## History\n\n- h\n\n## \
+                Comments\n\nnote\n\n## Related\n\n- r\n";
+    let path = vault.root.join("ARTICLE.md");
+    fs::write(&path, body).unwrap();
+    let report = lint_one_file(&vault, &path);
+    for section in ["History", "Comments", "Related"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "SECTIONS"
+                    && finding
+                        .message
+                        .contains(&format!("extra section `{section}`"))),
+            "a registered target owns no managed section, so `{section}` is authored prose: {:?}",
+            report.findings
+        );
+    }
+
+    fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    let control = vault.docs_dir().join("knowledge/article.md");
+    fs::write(
+        &control,
+        format!("---\ntype: article\ntitle: Article\n---\n\n{body}"),
+    )
+    .unwrap();
+    let report = lint_one_file(&vault, &control);
+    for section in ["History", "Comments", "Related"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| !(finding.rule == "SECTIONS"
+                    && finding
+                        .message
+                        .contains(&format!("extra section `{section}`")))),
+            "the docs-tree control exempts `{section}` in strict mode: {:?}",
+            report.findings
+        );
+    }
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -938,6 +1081,7 @@ fn native_findings_reports_document_level_errors() {
     let input = LintInput {
         vault: &vault,
         placement: nask_core::config::PlacementTable::load(&vault),
+        register: nask_core::target::RegisterSnapshot::load(&vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -1026,6 +1170,7 @@ fn lint_body(vault: &Vault, text: &str) -> Vec<Finding> {
     let input = LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),
@@ -2254,6 +2399,7 @@ fn lint_file_at(vault: &Vault, path: &std::path::Path) -> FileReport {
     let input = LintInput {
         vault,
         placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
         schema: &schema,
         conformance: &vault.conformance_config(),
         doc_sections: &vault.doc_sections_config().expect("doc sections config"),

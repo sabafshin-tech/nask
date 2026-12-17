@@ -157,22 +157,20 @@ pub enum DocError {
         /// The clause the path broke, in user terms.
         reason: String,
     },
-    /// The requested declared type is outside the release's in-place
-    /// typing boundary. The message states the boundary and both
-    /// remedies; it carries no development vocabulary.
-    #[error("{0}")]
-    RegisterType(String),
     /// A created file is on disk, but the register entry that would manage
     /// it was not written. The file is an unmanaged plain-Markdown file —
     /// the harmless state — and the recovery is the idempotent import,
-    /// which adopts it without touching a byte.
+    /// which adopts it without touching a byte and records the type the
+    /// create asked for.
     #[error(
         "could not record `{key}` in the managed_paths register ({reason}); the file was written \
-         and is unmanaged — `doc import {key}` manages it"
+         and is unmanaged — `doc import {key} --type {declared_type}` manages it"
     )]
     RegisterIncomplete {
         /// The register key the entry would have declared.
         key: String,
+        /// The declared type the create asked for.
+        declared_type: String,
         /// Why the register patch failed.
         reason: String,
     },
@@ -180,13 +178,13 @@ pub enum DocError {
     /// That route takes the type from the file's own frontmatter (or the
     /// `raw` caliber), so the argument would be accepted and ignored. The
     /// `path` field carries it for structured consumers; the message keeps
-    /// to the route rule, the release's in-place boundary, and the choices
-    /// a caller has, because every surface already names the input.
+    /// to the route rule and the choices a caller has, because every
+    /// surface already names the input.
     #[error(
-        "is in the docs tree, so its type comes from the file's own frontmatter; this release \
-         manages in-place files as `raw` only — drop `--type` and let the file's own frontmatter \
-         declare the type, or pass `--raw` for the shape-free caliber; a declared type applies to \
-         a registered file, so register the file in place to declare one"
+        "is in the docs tree, so its type comes from the file's own frontmatter — drop `--type` \
+         and let the file's own frontmatter declare the type, or pass `--raw` for the shape-free \
+         caliber; a declared type applies to a registered file, so register the file in place to \
+         declare one"
     )]
     ImportTypeRoute {
         /// The path, vault-root-relative.
@@ -1065,9 +1063,8 @@ pub fn create_doc_with_fields(
 ///   for one that fails the entry boundary (a symlink, a directory, a
 ///   `..`, the issues tree, nask's storage, a gitignored path, or a key
 ///   differing only by ASCII case from a registered one).
-/// - [`DocError::RegisterType`] for a type outside the release's in-place
-///   typing boundary, [`DocError::RegisterIncomplete`] when the file was
-///   written and the register patch failed.
+/// - [`DocError::RegisterIncomplete`] when the file was written and the
+///   register patch failed.
 /// - [`DocError::IdGeneration`] when no collision-free id could be
 ///   derived.
 /// - [`DocError::Io`] / [`DocError::Parse`] on filesystem or parse
@@ -2249,10 +2246,11 @@ fn render_create_content(
 /// Refuse a register-route create whose effective manifest declares a
 /// mandatory field a frontmatter-free file cannot carry.
 ///
-/// The derived set a registered file can satisfy is `{type, title}` plus
-/// the tool-maintained auto fields, which the register itself supplies. Any
-/// other mandatory field has no storage in such a file, so the create
-/// refuses before any byte lands, naming the field and both remedies.
+/// The derived field set a registered file can satisfy is exactly
+/// `{type, title}`: the type from the register, the title from the first
+/// body heading and then the file stem. Any other mandatory field has no
+/// storage in such a file, so the create refuses before any byte lands,
+/// naming the field and both remedies.
 fn refuse_unrepresentable_fields(
     vault: &Vault,
     path: &Path,
@@ -2263,9 +2261,7 @@ fn refuse_unrepresentable_fields(
         .fields
         .iter()
         .filter(|(name, spec)| {
-            spec.kind == FieldKind::Mandatory
-                && !AUTO_FIELDS.contains(&name.as_str())
-                && name.as_str() != "title"
+            spec.kind == FieldKind::Mandatory && name.as_str() != "title" && name.as_str() != "type"
         })
         .map(|(name, _)| name.clone())
         .collect();
@@ -2278,8 +2274,8 @@ fn refuse_unrepresentable_fields(
         path,
         format!(
             "cannot carry the effective `{doc_type}` manifest's mandatory field(s) `{}`: a \
-             registered file has no frontmatter to store them — create the document in the docs \
-             tree, or choose a type whose only mandatory fields are its title",
+             registered file carries no frontmatter, so the derived field set is only `type` and \
+             `title` — create the document in the docs tree, or choose a type without that field",
             fields.join("`, `")
         ),
     ))
@@ -2409,14 +2405,9 @@ fn create_register_entry(
             ),
         ));
     }
-    if doc_type != crate::config::REGISTER_RELEASE_TYPE {
-        return Err(DocError::RegisterType(create_raw_only_message(
-            &key, doc_type,
-        )));
-    }
-    // The effective manifest is the next question: only a type the route
-    // admits can have a body written, so a refusal here never points at a
-    // remedy the boundary has already ruled out.
+    // The effective manifest is the next question: only a type whose
+    // manifest the derived `{type, title}` field set can satisfy can have
+    // a frontmatter-free body written.
     refuse_unrepresentable_fields(vault, &resolved.absolute, doc_type, schema_type)?;
     // The invariant the write surface shares with the read surface: a
     // registered file is a regular file that does not exist yet.
@@ -2491,8 +2482,16 @@ fn create_register_entry(
     // backfills them, so a required section that the body the create writes
     // does not carry can never be satisfied in place. The diagnosis and the
     // remedy name the source the body came from: the caller's own text when
-    // it supplied one, the type's template otherwise.
-    let missing = conformance::missing_required_sections(schema_type, &body);
+    // it supplied one, the type's template otherwise. Templated section
+    // names resolve against the derived title of the rendered body — its
+    // first heading, then the destination stem — the same title validation
+    // will derive.
+    let derived = registered_doc_view(&path, &body, doc_type);
+    let missing = conformance::missing_required_sections_with_title(
+        schema_type,
+        &body,
+        derived.title_context(),
+    );
     if !missing.is_empty() {
         let (source, remedy) = if body_override.is_some() {
             (
@@ -2523,15 +2522,12 @@ fn create_register_entry(
     // The file first, the register entry second: a crash between them
     // leaves an unmanaged file, never a stale entry.
     crate::edit_batch::write_atomic(&path, &body)?;
-    crate::config_edit::set_managed_path(
-        vault,
-        &key,
-        crate::config::REGISTER_RELEASE_TYPE,
-        annotations,
-    )
-    .map_err(|error| DocError::RegisterIncomplete {
-        key: key.clone(),
-        reason: error.to_string(),
+    crate::config_edit::set_managed_path(vault, &key, doc_type, annotations).map_err(|error| {
+        DocError::RegisterIncomplete {
+            key: key.clone(),
+            declared_type: doc_type.to_string(),
+            reason: error.to_string(),
+        }
     })?;
     let (collision, collision_error) = create_collision_report(vault, &key);
     let doc = Document::parse(&fs::read_to_string(&path)?)?;
@@ -2539,7 +2535,7 @@ fn create_register_entry(
         doc: Doc { path, doc },
         route: ImportRoute::Register,
         key,
-        declared_type: Some(crate::config::REGISTER_RELEASE_TYPE.to_string()),
+        declared_type: Some(doc_type.to_string()),
         collision,
         collision_error,
     })
@@ -2553,15 +2549,6 @@ fn create_collision_report(vault: &Vault, key: &str) -> (Option<StemCollision>, 
         Ok(collision) => (collision, None),
         Err(error) => (None, Some(error.to_string())),
     }
-}
-
-/// The in-place typing boundary as a create states it: the same boundary
-/// and remedies, plus the anchoring fact a create destination needs.
-fn create_raw_only_message(key: &str, requested: &str) -> String {
-    format!(
-        "{} (a destination is vault-root-relative: a docs-tree file is named `docs/…`)",
-        raw_only_message(key, requested, None)
-    )
 }
 
 impl From<crate::target::TargetError> for DocError {
@@ -5431,20 +5418,6 @@ fn walk_entry_path(vault: &Vault, path: &Path, key: &str) -> Result<(), DocError
     Ok(())
 }
 
-/// The message that states the release's in-place typing boundary and both
-/// remedies, in user terms. `declared` is the type the entry already
-/// carries, when there is one.
-fn raw_only_message(key: &str, requested: &str, declared: Option<&str>) -> String {
-    let boundary = "this release manages in-place files as `raw` only — declare `raw`, or keep \
-                    the document in the docs tree";
-    match declared {
-        Some(current) => {
-            format!("cannot change `{key}` from type `{current}` to `{requested}`: {boundary}")
-        }
-        None => format!("cannot register `{key}` as type `{requested}`: {boundary}"),
-    }
-}
-
 /// One document a bare spelling can reach, with the spelling that names it
 /// unambiguously.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5542,6 +5515,17 @@ pub enum RegisterImportOutcome {
     /// The register already declares the path with the same declared type;
     /// nothing was written.
     AlreadyManaged,
+    /// The register already declared the path under another type; the
+    /// entry's value was updated to the requested type (or, under a dry
+    /// run, would be). The file is untouched.
+    Updated {
+        /// The register key the entry declares.
+        key: String,
+        /// The new declared type.
+        declared_type: String,
+        /// The type the entry declared before the update.
+        previous_type: String,
+    },
 }
 
 /// Make one out-of-root file a managed document: validate the entry path,
@@ -5556,9 +5540,10 @@ pub enum RegisterImportOutcome {
 /// # Errors
 ///
 /// [`DocError::EntryPath`] for a path that fails a boundary clause,
-/// [`DocError::RegisterType`] for a declared type outside the release
-/// boundary, [`DocError::Config`] when the register patch is rejected, and
-/// [`DocError::Io`] when the file or the config cannot be read.
+/// [`DocError::Schema`] with [`SchemaError::UnknownDocType`] when the
+/// requested type is not declared, [`DocError::Config`] when the register
+/// patch is rejected, and [`DocError::Io`] when the file or the config
+/// cannot be read.
 pub fn import_register_entry(
     vault: &Vault,
     path: &Path,
@@ -5575,25 +5560,35 @@ pub fn import_register_entry(
                 .to_string(),
         ));
     }
-    let requested = requested_type.unwrap_or(crate::config::REGISTER_RELEASE_TYPE);
+    let requested = requested_type.unwrap_or(crate::config::REGISTER_DEFAULT_TYPE);
+    // The schema is the authority on declared types: a name it does not
+    // declare is refused with the valid set before anything is written.
+    let schema = load_schema(vault)?;
+    if !schema.doc_types.contains_key(requested) {
+        let mut valid: Vec<String> = schema.doc_types.keys().cloned().collect();
+        valid.sort();
+        return Err(DocError::Schema(SchemaError::UnknownDocType {
+            requested: requested.to_string(),
+            valid,
+        }));
+    }
     let text =
         crate::config::read_text(vault).map_err(|error| DocError::Config(error.to_string()))?;
     let register = crate::config::managed_paths_register(&text);
     if let Some(entry) = register.get(&key) {
-        return if entry.declared_type == requested {
-            Ok(RegisterImportOutcome::AlreadyManaged)
-        } else {
-            Err(DocError::RegisterType(raw_only_message(
-                &key,
-                requested,
-                Some(&entry.declared_type),
-            )))
-        };
-    }
-    if requested != crate::config::REGISTER_RELEASE_TYPE {
-        return Err(DocError::RegisterType(raw_only_message(
-            &key, requested, None,
-        )));
+        if entry.declared_type == requested {
+            return Ok(RegisterImportOutcome::AlreadyManaged);
+        }
+        let previous_type = entry.declared_type.clone();
+        if !opts.dry_run {
+            crate::config_edit::set_managed_path(vault, &key, requested, annotations)
+                .map_err(|error| DocError::Config(error.to_string()))?;
+        }
+        return Ok(RegisterImportOutcome::Updated {
+            key,
+            declared_type: requested.to_string(),
+            previous_type,
+        });
     }
     // The registered file must read as a document on every surface, so the
     // candidate is parsed before the entry exists — the same precondition
@@ -10512,6 +10507,64 @@ fn first_heading(body: &str) -> Option<String> {
         .into_iter()
         .next()
         .map(|heading| heading.title)
+}
+
+/// The derived view of a registered document: the field set a
+/// frontmatter-free file can satisfy, and the title its section names
+/// resolve against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredDocView {
+    /// The type the register entry declares.
+    pub declared_type: String,
+    /// The derived title: the first body heading, trimmed; when there is
+    /// none or it is empty, the file stem. Never the file's own
+    /// frontmatter `title`.
+    pub title: String,
+    /// The synthetic frontmatter mapping `{type, title}` — the derived
+    /// field set — with `title` omitted when empty.
+    pub frontmatter: Mapping,
+}
+
+impl RegisteredDocView {
+    /// The title context templated section names resolve against.
+    #[must_use]
+    pub fn title_context(&self) -> crate::schema::TitleContext<'_> {
+        crate::schema::TitleContext::from_title(Some(self.title.as_str()))
+    }
+}
+
+/// Build the derived view of a registered document from its body text,
+/// its path (for the stem fallback) and the register entry's declared
+/// type.
+#[must_use]
+pub fn registered_doc_view(path: &Path, body: &str, declared_type: &str) -> RegisteredDocView {
+    let heading = parse::headings(body)
+        .into_iter()
+        .next()
+        .map_or_default(|heading| heading.title.trim().to_string());
+    let title = if heading.is_empty() {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .map_or_default(|stem| stem.trim().to_string())
+    } else {
+        heading
+    };
+    let mut frontmatter = Mapping::new();
+    frontmatter.insert(
+        Value::String("type".to_string()),
+        Value::String(declared_type.to_string()),
+    );
+    if !title.is_empty() {
+        frontmatter.insert(
+            Value::String("title".to_string()),
+            Value::String(title.clone()),
+        );
+    }
+    RegisteredDocView {
+        declared_type: declared_type.to_string(),
+        title,
+        frontmatter,
+    }
 }
 
 /// The presentation title of a doc: frontmatter `title`,

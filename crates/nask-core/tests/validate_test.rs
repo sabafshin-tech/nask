@@ -35,6 +35,30 @@ fn init_vault(name: &str) -> Vault {
     Vault::init(&vault_dir(name), "TEST").expect("init")
 }
 
+/// Append a config block to the vault's `nask.yaml`.
+fn append_config(vault: &Vault, block: &str) {
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(block);
+    std::fs::write(&config_path, config).unwrap();
+}
+
+/// A scoped validate over one vault-relative path.
+fn validate_one(vault: &Vault, path: &str) -> nask_core::validate::ValidateRun {
+    let paths = [PathBuf::from(path)];
+    validate_run(
+        vault,
+        &ValidateOptions {
+            paths: &paths,
+            findings_only: false,
+        },
+    )
+    .expect("scoped run")
+}
+
 /// A schema-valid, lint-clean doc.
 const GOOD_DOC: &str = "---\ntype: \"doc\"\ntitle: \"Good\"\n---\n\n# Good\n\n## Summary\n\ns\n\n## Context\n\nc\n\n## Details\n\nd\n\n## Related\n\n- Related docs: [[good]]\n";
 
@@ -301,10 +325,9 @@ fn validate_reports_duplicate_doc_ids() {
     );
 }
 
-/// A registered file carries no frontmatter and no doc-shaped field or
-/// section contract: its type is the register entry's `raw` caliber, so a
-/// scoped validate reports neither a mandatory-field violation nor
-/// SCHEMA/SECTIONS findings.
+/// A registered file declared `raw` has no required sections and only an
+/// optional title, so a scoped validate reports neither a mandatory-field
+/// violation nor SCHEMA/SECTIONS findings.
 #[test]
 fn a_scoped_validate_of_a_registered_raw_file_reports_no_schema_or_section_findings() {
     let vault = init_vault("registered-raw");
@@ -340,6 +363,369 @@ fn a_scoped_validate_of_a_registered_raw_file_reports_no_schema_or_section_findi
             .iter()
             .all(|finding| finding.rule != "SCHEMA" && finding.rule != "SECTIONS"),
         "a registered raw file reports no SCHEMA/SECTIONS findings: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The repository front door validates seven-of-seven against the
+/// generalised `readme` default; a missing required section and a
+/// retitled first heading each report the expected SECTIONS finding.
+#[test]
+fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
+    let readme = include_str!("../../../README.md");
+
+    let vault = init_vault("registered-readme-gate");
+    std::fs::write(vault.root.join("README.md"), readme).unwrap();
+    append_config(
+        &vault,
+        "conformance:\n  strict: true\nmanaged_paths:\n  README.md: readme\n",
+    );
+    let run = validate_one(&vault, "README.md");
+    assert_eq!(run.validated, 1);
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered README");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the front door matches all seven declared headings: {:?}",
+        report.findings
+    );
+    let shown = nask_core::doc::read_doc(&vault, "./README.md").expect("the README reads");
+    assert_eq!(
+        nask_core::doc::reported_type(&vault, &shown),
+        "readme",
+        "the reading surface reports the declared type"
+    );
+    let listed = nask_core::doc::list_docs(&vault, Some("readme")).expect("typed listing");
+    assert!(
+        listed
+            .docs
+            .iter()
+            .any(|doc| doc.path.ends_with("README.md")),
+        "a typed listing serves the registered README: {:?}",
+        listed.docs
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+
+    // Negative control: a removed required section is reported by name.
+    let without_highlights = readme.replacen("## Highlights\n", "", 1);
+    assert_ne!(without_highlights, readme, "the fixture carries Highlights");
+    let vault = init_vault("registered-readme-missing-section");
+    std::fs::write(vault.root.join("README.md"), without_highlights).unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: readme\n");
+    let run = validate_one(&vault, "README.md");
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered README");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"
+                && finding
+                    .message
+                    .contains("missing required section: `Highlights`")),
+        "{:?}",
+        report.findings
+    );
+
+    // Negative control: the derived title moves the templated heading.
+    let retitled = readme.replacen("# nask\n", "# other\n", 1);
+    assert_ne!(retitled, readme, "the fixture opens with the H1 title");
+    let vault = init_vault("registered-readme-retitled");
+    std::fs::write(vault.root.join("README.md"), retitled).unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: readme\n");
+    let run = validate_one(&vault, "README.md");
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered README");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"
+                && finding.message.contains("What {{ title }} is")
+                && finding.message.contains("renders to `What other is`")),
+        "the finding names the declaration and the rendered heading: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The docs-tree copy of the repository front door (frontmatter plus the
+/// same body) conforms strict seven-of-seven too.
+#[test]
+fn a_docs_tree_readme_copy_conforms_strict_seven_of_seven() {
+    let readme = include_str!("../../../README.md");
+    let vault = init_vault("docs-tree-readme-copy");
+    append_config(&vault, "conformance:\n  strict: true\n");
+    std::fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    std::fs::write(
+        vault.docs_dir().join("knowledge/readme.md"),
+        format!("---\ntype: \"readme\"\ntitle: \"nask\"\nid: \"TEST-aaaaaa\"\n---\n\n{readme}"),
+    )
+    .unwrap();
+    let run = validate_one(&vault, "docs/knowledge/readme.md");
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "docs/knowledge/readme.md")
+        .expect("report for the docs-tree copy");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the docs-tree copy conforms strict seven-of-seven: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered file validates its fields against exactly `{type, title}`:
+/// a type with a mandatory field outside it reports the missing field
+/// loudly on both the violation and lint channels.
+#[test]
+fn a_registered_file_reports_a_mandatory_field_outside_type_and_title() {
+    let vault = init_vault("registered-custom-mandatory");
+    append_config(
+        &vault,
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      \
+         owner:\n        kind: mandatory\n    sections:\n      - name: \"Summary\"\n        \
+         kind: required\nmanaged_paths:\n  ARTICLE.md: article\n",
+    );
+    std::fs::write(
+        vault.root.join("ARTICLE.md"),
+        "# Article\n\n## Summary\n\ns.\n",
+    )
+    .unwrap();
+    let run = validate_one(&vault, "ARTICLE.md");
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("ARTICLE.md")
+                && violation.contains("missing mandatory field: owner")),
+        "{:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "ARTICLE.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding.message == "missing mandatory field: owner"),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the declared section is present: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The derived title chain is the first body heading, then the file stem —
+/// never the file's own frontmatter `title`.
+#[test]
+fn a_registered_file_derives_its_title_from_the_first_heading_then_the_stem() {
+    let vault = init_vault("registered-derived-title");
+    append_config(
+        &vault,
+        "doc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n    \
+         sections:\n      - name: \"What {{ title }} is\"\n        kind: required\n\
+         managed_paths:\n  ARTICLE.md: article\n  OTHER.md: article\n",
+    );
+    std::fs::write(
+        vault.root.join("ARTICLE.md"),
+        "---\ntitle: Stray\n---\n\n# Heading\n\n## What Heading is\n\ns.\n",
+    )
+    .unwrap();
+    let run = validate_one(&vault, "ARTICLE.md");
+    assert!(run.violations.is_empty(), "{:?}", run.violations);
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "ARTICLE.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "the first body heading, not the stray frontmatter title, resolves the section: {:?}",
+        report.findings
+    );
+
+    // A heading-less file takes the stem as its title (satisfying the
+    // mandatory field) and the templated section renders from it.
+    std::fs::write(vault.root.join("OTHER.md"), "Prose with no heading.\n").unwrap();
+    let run = validate_one(&vault, "OTHER.md");
+    assert!(
+        run.violations.is_empty(),
+        "the stem supplies the derived title: {:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "OTHER.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"
+                && finding.message.contains("renders to `What OTHER is`")),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| !finding.message.contains("missing mandatory field: title")),
+        "{:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A built-in witness: an in-place file declared `adr` cannot carry the
+/// mandatory `status` field and validation says so loudly.
+#[test]
+fn a_registered_adr_reports_its_missing_mandatory_status() {
+    let vault = init_vault("registered-adr");
+    append_config(&vault, "managed_paths:\n  ADR.md: adr\n");
+    std::fs::write(
+        vault.root.join("ADR.md"),
+        "# Decision\n\n### Context\n\nc\n",
+    )
+    .unwrap();
+    let run = validate_one(&vault, "ADR.md");
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("missing mandatory field: status")),
+        "{:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "ADR.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding.message == "missing mandatory field: status"),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SECTIONS"
+                && finding
+                    .message
+                    .contains("missing required section: `Decision Drivers`")),
+        "section conformance runs for the declared type: {:?}",
+        report.findings
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A declared type that no longer exists is reported rather than guessed:
+/// validation reports the unknown type, never a `raw` fallback, and no
+/// section check runs for a spec that does not exist. The file still
+/// renders.
+#[test]
+fn an_unknown_declared_type_reports_the_unknown_type_without_a_section_check() {
+    let vault = init_vault("registered-unknown-type");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: gone-type\n");
+    std::fs::write(vault.root.join("README.md"), "# Readme\n\nProse.\n").unwrap();
+
+    let run = validate_one(&vault, "README.md");
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("unknown doc type: gone-type (valid types:")),
+        "{:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding.message.contains("unknown doc type: gone-type")),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "no section check runs without a spec: {:?}",
+        report.findings
+    );
+
+    // The file keeps rendering with its declared type string.
+    let shown = nask_core::doc::read_doc(&vault, "./README.md").expect("the file still renders");
+    assert!(shown.doc.body.contains("Prose."));
+
+    // The whole-vault run merges the loader's own unknown-type finding.
+    let whole = validate_run(
+        &vault,
+        &ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .expect("whole-vault run");
+    let report = whole
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "MANAGED-UNKNOWN-TYPE"
+                && finding.message.contains("gone-type")),
+        "{:?}",
         report.findings
     );
     std::fs::remove_dir_all(&vault.root).ok();

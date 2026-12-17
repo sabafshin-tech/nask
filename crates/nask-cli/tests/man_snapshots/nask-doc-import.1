@@ -8,7 +8,7 @@ nask\-doc\-import \- Make foreign markdown files nask docs: adds the auto fields
 .SH DESCRIPTION
 Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts.
 .PP
-A path inside the docs tree takes the frontmatter route. A path outside both content roots is registered in place instead: nask records it as a managed document and leaves every byte of the file as it is. The result reports the route it took.
+A path inside the docs tree takes the frontmatter route. A path outside both content roots is registered in place instead: nask records it as a managed document, declares the requested `\-\-type` (default `raw`), and leaves every byte of the file as it is. The result reports the route it took. Re\-importing a registered path with a different `\-\-type` updates the entry\*(Aqs declared type and leaves the file untouched.
 .PP
 `\-\-skeleton\-only` backfills the doc type\*(Aqs missing required sections as bare headings — never the template\*(Aqs placeholder prose. `\-\-raw` imports as the shape\-free `raw` caliber instead: no required sections, title optional, no backfill (a declared type of another name is preserved verbatim as `original_type`).
 .PP
@@ -27,7 +27,7 @@ Backfill the doc type\*(Aqs missing required sections as bare headings (skeleton
 Import as the shape\-free `raw` caliber (no required sections; a declared type of another name is preserved as `original_type`)
 .TP
 \fB\-\-type\fR \fI<TYPE>\fR
-Declare the document\*(Aqs type (defaults to `raw` for an in\-place file, which is the only type this release manages in place)
+Declare the document\*(Aqs type (defaults to `raw` for an in\-place file; a re\-import of a registered path with a different type updates the entry\*(Aqs declared type)
 .TP
 \fB\-\-expect\-version\fR \fI<VERSION>\fR
 Version tokens for existing nask docs\*(Aq current bytes (mandatory for the overwrite path — re\-importing a foreign file or a no\-op re\-import needs no version because the artifact IS the version). The tokens are matched positionally to `paths`; if fewer versions are supplied than paths, the remaining paths get an empty token (the fresh\-conversion / no\-op paths accept it). A stale or empty token on an overwrite path is rejected loudly

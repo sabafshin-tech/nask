@@ -2895,6 +2895,21 @@ fn import_register_file(
             }
             Ok(ImportReport::Converted)
         }
+        Ok(doc::RegisterImportOutcome::Updated {
+            key,
+            declared_type,
+            previous_type,
+        }) => {
+            println!(
+                "{} ./{key} (route: register, type: {declared_type}, was: {previous_type})",
+                if opts.dry_run {
+                    "dry-run: would update"
+                } else {
+                    "updated"
+                }
+            );
+            Ok(ImportReport::Converted)
+        }
         Ok(doc::RegisterImportOutcome::AlreadyManaged) => {
             println!("already managed: {input} (route: register)");
             Ok(ImportReport::NoOp)
@@ -4901,6 +4916,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
         let input = lint::LintInput {
             vault: &vault,
             placement: nask_core::config::PlacementTable::load(&vault),
+            register: nask_core::target::RegisterSnapshot::load(&vault),
             schema: &schema,
             conformance: &vault.conformance_config(),
             doc_sections: &vault.doc_sections_config()?,

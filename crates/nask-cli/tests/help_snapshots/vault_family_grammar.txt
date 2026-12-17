@@ -403,8 +403,9 @@ consistency, `<details>` blocks).
 Exit codes: 0 = clean, 1 = findings, 2 = error.
 
 The default scope is every doc, issue and resolvable `managed_paths:` register file; stale register
-entries are reported as findings, and a scoped call stays scoped to the paths it names. Registered
-raw files skip SCHEMA and SECTIONS findings.
+entries are reported as findings, and a scoped call stays scoped to the paths it names. A registered
+file validates against its declared type: the derived `{type, title}` field set and the type's
+section manifest.
 
 Doc conformance checks each doc against its type's manifest (`sections:` + `field_type` from the
 built-in schema — the schema is compiled into the binary, never read from disk): a missing required
@@ -518,10 +519,11 @@ Validate the vault against the schema and lint it
 The default scope is every doc, issue and resolvable `managed_paths:` register file; stale register
 entries are reported as findings, and a scoped call stays scoped to the paths it names. Schema
 validation checks every doc and issue against its type's manifest (required fields and field types);
-registered raw files skip SCHEMA and SECTIONS findings. The lint pass reports per-file markdown
-rules (rumdl `MD0xx`), embedded-block validation, and the nask-native checks (frontmatter schema,
-doc conformance, wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks)
-— the same data `nask vault lint` prints.
+a registered file validates against its declared type with the derived `{type, title}` field set and
+the type's section manifest. The lint pass reports per-file markdown rules (rumdl `MD0xx`),
+embedded-block validation, and the nask-native checks (frontmatter schema, doc conformance,
+wikilinks, issue layout, supersedes/related-issues consistency, `<details>` blocks) — the same data
+`nask vault lint` prints.
 
 The gate is the aggregate of both channels: 0 = no violations and no findings, 1 = at least one
 violation or finding, 2 = error. Findings are stated in the human output when they exist.

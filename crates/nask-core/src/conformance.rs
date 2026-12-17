@@ -525,6 +525,35 @@ pub fn check(
     check_spec(spec, config, doc_sections, doc_type, frontmatter, text)
 }
 
+/// The per-target conformance scope: the title templated section names
+/// resolve against, and whether the target owns nask-managed body
+/// sections that strict mode exempts.
+///
+/// A docs-tree document takes its title from frontmatter and owns the
+/// tool-managed sections; a registered file is repository-authored and
+/// owns none, so its managed-section set is empty and its title is the
+/// derived one (first body heading, then the file stem).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpecScope<'a> {
+    /// The title context templated section names resolve against.
+    pub title: TitleContext<'a>,
+    /// Whether the target owns nask-managed body sections (`History`,
+    /// `Comments`, `Related`, `Table of Contents`) exempt in strict mode.
+    pub owns_managed_sections: bool,
+}
+
+impl<'a> SpecScope<'a> {
+    /// The docs-tree scope: the title from frontmatter, managed sections
+    /// exempt.
+    #[must_use]
+    pub fn docs_tree(frontmatter: &'a Mapping) -> Self {
+        Self {
+            title: TitleContext::from_frontmatter(frontmatter),
+            owns_managed_sections: true,
+        }
+    }
+}
+
 /// Run the conformance rules (SECTIONS + FRONTMATTER) over an explicit
 /// manifest spec. [`check`] looks the spec up by type; this variant
 /// lets callers hand a synthesized spec — the issue spec built from the
@@ -532,12 +561,10 @@ pub fn check(
 /// the lint runs for issue files. The synthesized spec carries no
 /// sections, so SECTIONS no-ops safely; the FRONTMATTER rule enforces
 /// the declared user issue field types. `doc_type` feeds the strict
-/// mode's tool-managed-section exemption (as in [`check`]).
+/// mode's tool-managed-section exemption (as in [`check`]); the title
+/// context is the document's frontmatter `title` and the target owns
+/// its managed sections.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single pass over SECTIONS + FRONTMATTER mirroring `check`; splitting would duplicate the finding-shaping glue"
-)]
 pub fn check_spec(
     spec: &crate::schema::DocType,
     config: &ConformanceConfig,
@@ -545,6 +572,34 @@ pub fn check_spec(
     doc_type: &str,
     frontmatter: &Mapping,
     text: &str,
+) -> Vec<ConformanceFinding> {
+    check_spec_with(
+        spec,
+        config,
+        doc_sections,
+        doc_type,
+        frontmatter,
+        text,
+        SpecScope::docs_tree(frontmatter),
+    )
+}
+
+/// [`check_spec`] under an explicit title context and managed-section
+/// scope: the seam a registered target uses, where the title is the
+/// derived one and the managed-section set is empty.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single pass over SECTIONS + FRONTMATTER mirroring `check`; splitting would duplicate the finding-shaping glue"
+)]
+pub fn check_spec_with(
+    spec: &crate::schema::DocType,
+    config: &ConformanceConfig,
+    doc_sections: &crate::doc_sections::DocSectionsConfig,
+    doc_type: &str,
+    frontmatter: &Mapping,
+    text: &str,
+    scope: SpecScope<'_>,
 ) -> Vec<ConformanceFinding> {
     let mut findings = Vec::new();
     let body = crate::parse::Document::parse(text).map_or_default(|doc| doc.body);
@@ -561,7 +616,7 @@ pub fn check_spec(
 
     // SECTIONS: resolve each declaration against the document's title
     // context, then check required/optional/repeatable + strict extras.
-    let title = TitleContext::from_frontmatter(frontmatter);
+    let title = scope.title;
     let resolved_sections = resolve_declarations(spec, title);
     let mut unresolved_levels: BTreeSet<usize> = BTreeSet::new();
     for (section, resolution) in &resolved_sections {
@@ -659,7 +714,8 @@ pub fn check_spec(
             .map(|(section, _)| usize::from(section.level))
             .collect();
         let managed = |heading: &Heading| {
-            heading.level == 2
+            scope.owns_managed_sections
+                && heading.level == 2
                 && match heading.title.to_ascii_lowercase().as_str() {
                     "history" => {
                         doc_sections.enabled(doc_type, crate::doc_sections::Section::History)
@@ -881,6 +937,19 @@ pub fn missing_required_sections(spec: &crate::schema::DocType, text: &str) -> V
         .as_ref()
         .and_then(|document| document.frontmatter.as_ref());
     let title = TitleContext::from_frontmatter(frontmatter.unwrap_or(&empty));
+    missing_required_sections_with_title(spec, text, title)
+}
+
+/// [`missing_required_sections`] under an explicit title context: the
+/// seam a registered create preflight uses, so the refusal and the
+/// SECTIONS rule resolve templated declarations from the same title.
+#[must_use]
+pub fn missing_required_sections_with_title(
+    spec: &crate::schema::DocType,
+    text: &str,
+    title: TitleContext<'_>,
+) -> Vec<String> {
+    let parsed = crate::parse::Document::parse(text).ok();
     let body = parsed
         .as_ref()
         .map_or_else(|| text.to_string(), |document| document.body.clone());

@@ -3884,31 +3884,33 @@ fn a_registered_doc_persists_through_the_byte_discipline() {
     assert!(result.text.contains("Intro changed."), "{}", result.text);
 }
 
-/// The schema/conformance delta is blind to a registered target: it has no
-/// frontmatter to validate and no doc-shaped spec to conform to. A schema
-/// whose `doc` type demands `title` must not turn a body edit on a
-/// frontmatter-less registered README into a `missing frontmatter` error or
-/// a SCHEMA finding.
+/// The schema/conformance delta runs for a registered target against its
+/// derived view: a pre-existing finding is tolerated, a newly introduced
+/// missing required section rides the payload as a warning under the
+/// default write mode, and `conformance.writes: block` refuses it.
 #[test]
-fn a_registered_doc_is_not_asked_for_a_schema_or_conformance_delta() {
+fn a_registered_doc_runs_the_derived_schema_and_conformance_delta() {
     let vault = temp_vault("registered-schema-delta");
     fs::write(
         vault.root.join(".nask/nask.yaml"),
-        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n",
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\n    sections:\n      - name: \"Summary\"\n        kind: required\n      - name: \"Details\"\n        kind: required\nmanaged_paths:\n  README.md: article\n",
     )
     .unwrap();
-    register_managed_path(&vault, "README.md");
     let path = vault.root.join("README.md");
-    fs::write(&path, REGISTERED_README).unwrap();
+    let original = "# Readme\n\nIntro.\n\n## Summary\n\ns.\n\n## Details\n\nd.\n";
+    fs::write(&path, original).unwrap();
 
-    let target = Target::ImportedDoc { path, id: None };
+    let target = Target::ImportedDoc {
+        path: path.clone(),
+        id: None,
+    };
     let snapshot = Snapshot::read(&vault, &target).expect("snapshot");
-    let line = snapshot
+    let intro_line = snapshot
         .lines()
         .iter()
-        .position(|line| line.text == "Intro.")
+        .find(|line| line.text == "Intro.")
         .expect("intro line")
-        + 1;
+        .number;
     let result = apply_batch_to_target(
         &vault,
         &snapshot,
@@ -3916,22 +3918,118 @@ fn a_registered_doc_is_not_asked_for_a_schema_or_conformance_delta() {
             &snapshot,
             vec![EditOperation::update(
                 EditTarget::Lines {
-                    start: line,
-                    end: line,
+                    start: intro_line,
+                    end: intro_line,
                 },
                 "Intro changed.",
             )],
         ),
     )
-    .expect("a registered body edit is served without a frontmatter-shaped gate");
+    .expect("a registered body edit is served");
     assert!(
         result
             .warnings
             .iter()
             .all(|warning| warning.rule != "SCHEMA"),
-        "no SCHEMA warning is manufactured: {:?}",
+        "the pre-existing mandatory-field finding is tolerated: {:?}",
         result.warnings
     );
+
+    let snapshot = Snapshot::read(&vault, &target).expect("re-read snapshot");
+    let details_line = snapshot
+        .lines()
+        .iter()
+        .find(|line| line.text == "## Details")
+        .expect("details heading")
+        .number;
+    let result = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::delete(EditTarget::Lines {
+                start: details_line,
+                end: details_line,
+            })],
+        ),
+    )
+    .expect("the demoted conformance finding must not refuse the write");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule == "SECTIONS" && warning.message.contains("Details")),
+        "the introduced conformance finding rides the payload: {:?}",
+        result.warnings
+    );
+
+    fs::write(&path, original).unwrap();
+    set_conformance_writes(&vault, "block");
+    let snapshot = Snapshot::read(&vault, &target).expect("re-read snapshot");
+    let details_line = snapshot
+        .lines()
+        .iter()
+        .find(|line| line.text == "## Details")
+        .expect("details heading")
+        .number;
+    let error = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::delete(EditTarget::Lines {
+                start: details_line,
+                end: details_line,
+            })],
+        ),
+    )
+    .expect_err("block mode refuses the new conformance finding");
+    assert!(matches!(error, EditBatchError::InvalidOutput(_)));
+    assert!(error.to_string().contains("Details"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original,
+        "a refused payload must not be written"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Retitling a registered file moves the templated required heading with
+/// it: the edit lands under the default write mode and the newly missing
+/// section is reported — the documented cost of a title-sourced heading.
+#[test]
+fn a_registered_retitle_reports_the_newly_missing_templated_section() {
+    let vault = temp_vault("registered-retitle");
+    fs::write(
+        vault.root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n    sections:\n      - name: \"What {{ title }} is\"\n        kind: required\nmanaged_paths:\n  README.md: article\n",
+    )
+    .unwrap();
+    let path = vault.root.join("README.md");
+    fs::write(&path, "# Old\n\n## What Old is\n\ns.\n").unwrap();
+    let target = Target::ImportedDoc { path, id: None };
+    let snapshot = Snapshot::read(&vault, &target).expect("snapshot");
+    let result = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::replace(
+                EditTarget::Lines { start: 1, end: 1 },
+                "# New",
+            )],
+        ),
+    )
+    .expect("the retitle lands under the default write mode");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.rule == "SECTIONS" && warning.message.contains("What New is")),
+        "the retitle renames the required heading and the finding names it: {:?}",
+        result.warnings
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 /// The snapshot's section model is the authored one for a registered target:
@@ -3975,32 +4073,49 @@ fn a_registered_doc_snapshot_keeps_every_authored_heading() {
     );
 }
 
-/// The pre-write cheap-warning pass is blind to a registered file's
-/// frontmatter-shaped contract — it has none — and does not mask the
-/// authored `## Comments` region, which is ordinary content there. The
-/// unregistered neighbour keeps both behaviours, so the pin is not passing
-/// because the passes are asleep.
+/// The pre-write cheap-warning pass runs the derived schema and
+/// conformance checks for a registered file and does not mask the
+/// authored `## Comments` region, which is ordinary content there. A
+/// `raw` entry stays clean of SCHEMA/SECTIONS; the unregistered
+/// neighbour keeps its frontmatter contract.
 #[test]
-fn a_registered_doc_carries_no_schema_warning_from_the_cheap_pass() {
+fn a_registered_doc_cheap_warnings_use_the_derived_view() {
     let vault = temp_vault("registered-cheap-warnings");
     fs::write(
         vault.root.join(".nask/nask.yaml"),
-        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n",
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\ndoc_types:\n  article:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\n    sections:\n      - name: \"Summary\"\n        kind: required\nmanaged_paths:\n  README.md: raw\n  ARTICLE.md: article\n",
     )
     .unwrap();
-    register_managed_path(&vault, "README.md");
 
     let path = vault.root.join("README.md");
     let text = "# Readme\n\n## Comments\n\nan authored line with trailing space   \n";
     fs::write(&path, text).unwrap();
     let warnings = nask_core::warning::cheap_warnings(&vault, &path, text);
     assert!(
-        warnings.iter().all(|warning| warning.rule != "SCHEMA"),
-        "a registered file has no frontmatter contract to violate: {warnings:?}"
+        warnings
+            .iter()
+            .all(|warning| warning.rule != "SCHEMA" && warning.rule != "SECTIONS"),
+        "a registered raw file has no schema or section contract to violate: {warnings:?}"
     );
     assert!(
         warnings.iter().any(|warning| warning.rule == "MD009"),
         "the authored Comments line is content, so its finding is visible: {warnings:?}"
+    );
+
+    let article = vault.root.join("ARTICLE.md");
+    fs::write(&article, text).unwrap();
+    let warnings = nask_core::warning::cheap_warnings(&vault, &article, text);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.rule == "SCHEMA" && warning.message.contains("owner")),
+        "the declared type's mandatory field is reported from the derived view: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.rule == "SECTIONS" && warning.message.contains("Summary")),
+        "the declared type's required section is reported from the derived view: {warnings:?}"
     );
 
     let notes = vault.root.join("NOTES.md");
@@ -4012,4 +4127,5 @@ fn a_registered_doc_carries_no_schema_warning_from_the_cheap_pass() {
             .any(|warning| warning.rule == "SCHEMA" && warning.message.contains("title")),
         "the unregistered neighbour still reports the missing mandatory title: {warnings:?}"
     );
+    fs::remove_dir_all(&vault.root).ok();
 }
