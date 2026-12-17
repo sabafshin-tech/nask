@@ -4540,7 +4540,7 @@ fn import_relocation_target(
 
 /// The identity one ADR import writes: the number the document keeps (or
 /// gains) and the file name the marker is welded into.
-struct AdrImportIdentity {
+pub(crate) struct AdrImportIdentity {
     /// The canonical number, `ADR-NNNN`.
     number: String,
     /// The destination file name: the source's own stem, with the canonical
@@ -7073,6 +7073,57 @@ fn placement_sub_path(vault: &Vault, address: &str, base: &Path) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// The guarded destination directory a document lands in: the type's base
+/// (the docs root when none is given), the document's current sub-path
+/// beneath that base preserved, a misplaced research-note's `category`
+/// field supplying the sub-path, and the containment walk under the docs
+/// root. Returns the directory and whether a research-note had no `category`
+/// to place it by.
+///
+/// One resolver for rename and the doctor placement repair, so the two
+/// cannot disagree about a document's destination.
+///
+/// # Errors
+///
+/// The errors of [`docs_route_root`], [`validate_category`] and the
+/// containment walk ([`guard_contained_directory`]).
+pub(crate) fn placement_directory(
+    vault: &Vault,
+    address: &str,
+    doc_type: &str,
+    base: Option<&Path>,
+    category: Option<&str>,
+) -> Result<(PathBuf, bool), DocError> {
+    let base = base.map_or_else(|| vault.docs_dir(), Path::to_path_buf);
+    let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
+        DocError::Config(format!(
+            "the declared placement `{}` does not resolve under the docs root {}",
+            base.display(),
+            vault.docs_dir().display()
+        ))
+    })?;
+    let docs_root = docs_route_root(vault)?;
+    let mut sub_path = placement_sub_path(vault, address, &base);
+    let mut category_missing = false;
+    if doc_type == "research-note" && sub_path.as_os_str().is_empty() {
+        match category {
+            Some(category) => {
+                validate_category(category)?;
+                sub_path = PathBuf::from(category);
+            }
+            None => category_missing = true,
+        }
+    }
+    let directory = guard_contained_directory(
+        vault,
+        &docs_root,
+        &relative.join(&sub_path),
+        &base,
+        "docs root",
+    )?;
+    Ok((directory, category_missing))
+}
+
 /// The ADR identity a rename welds into its destination name, resolved under
 /// the destination directory's lock, or `None` for any other type.
 ///
@@ -7107,7 +7158,7 @@ fn adr_rename_identity(
 /// the walked docs root and a document carrying the resolved write path
 /// still compare equal. A side that does not resolve at all leaves the
 /// raw comparison as the answer — a destination is not required to exist.
-fn same_destination(destination: &Path, current: &Path) -> bool {
+pub(crate) fn same_destination(destination: &Path, current: &Path) -> bool {
     match (
         resolve_existing_prefix(destination),
         resolve_existing_prefix(current),
@@ -7210,7 +7261,7 @@ fn validate_rename_stem(new_stem: &str) -> Result<String, DocError> {
     clippy::too_many_lines,
     reason = "one linear identity check: source claims, holder collisions, destination marker"
 )]
-fn adr_explicit_path_identity(
+pub(crate) fn adr_explicit_path_identity(
     vault: &Vault,
     source: &Path,
     destination: &Path,
@@ -7529,32 +7580,16 @@ fn doc_rename_checked_inner_full(
                 if let Some(reason) = placement.refusal(&doc_type) {
                     return Err(DocError::Config(reason));
                 }
-                let base = placement.dir(&doc_type).unwrap_or_else(|| vault.docs_dir());
-                let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
-                    DocError::Config(format!(
-                        "the declared placement `{}` does not resolve under the docs root {}",
-                        base.display(),
-                        vault.docs_dir().display()
-                    ))
-                })?;
-                let docs_root = docs_route_root(vault)?;
-                let mut sub_path = placement_sub_path(vault, &old_rel, &base);
-                if doc_type == "research-note" && sub_path.as_os_str().is_empty() {
-                    match current.field_str("category") {
-                        Some(category) => {
-                            validate_category(&category)?;
-                            sub_path = PathBuf::from(category);
-                        }
-                        None => category_missing = true,
-                    }
-                }
-                let directory = guard_contained_directory(
+                let base = placement.dir(&doc_type);
+                let category = current.field_str("category");
+                let (directory, missing) = placement_directory(
                     vault,
-                    &docs_root,
-                    &relative.join(&sub_path),
-                    &base,
-                    "docs root",
+                    &old_rel,
+                    &doc_type,
+                    base.as_deref(),
+                    category.as_deref(),
                 )?;
+                category_missing = missing;
                 (directory.join(format!("{clean}.md")), directory)
             }
         }

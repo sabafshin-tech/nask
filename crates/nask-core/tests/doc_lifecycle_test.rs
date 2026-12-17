@@ -14924,3 +14924,238 @@ fn readme_validate_accepts_the_en_us_license_spelling() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Rename and the doctor placement repair resolve the same destination
+// ---------------------------------------------------------------------------
+
+fn doc_version(vault: &Vault, path: &std::path::Path) -> String {
+    doc::read_doc(vault, &path.display().to_string())
+        .unwrap()
+        .version()
+}
+
+fn layout_fix(vault: &Vault) -> nask_core::doctor::DoctorRun {
+    let options = nask_core::doctor::DoctorOptions {
+        paths: &[],
+        only: &[nask_core::doctor::DoctorArea::Layout],
+        fix: true,
+        dry_run: false,
+        skeleton_only: false,
+        annotations: &[],
+    };
+    nask_core::doctor::doctor_run(vault, &options).unwrap()
+}
+
+fn write_research_note_without_category(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    title: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!(
+        "---\nid: {id}\ntype: research-note\ntitle: {title}\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # {title}\n\n### Summary\n\ns\n"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn write_adr_note(
+    vault: &Vault,
+    rel: &str,
+    id: &str,
+    number: &str,
+    title: &str,
+) -> std::path::PathBuf {
+    let path = vault.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!(
+        "---\nid: {id}\ntype: adr\ntitle: {title}\nstatus: accepted\nadr: \"{number}\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # {number}: {title}\n\n## Context\n\nc\n"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn doctor_and_rename_agree_on_the_research_note_destination_with_category() {
+    let rename_vault = init_vault("agree-rename-note-category");
+    let doctor_vault = init_vault("agree-doctor-note-category");
+    for vault in [&rename_vault, &doctor_vault] {
+        write_research_note_at(
+            vault,
+            "docs/loose.md",
+            "NASK-rd0201",
+            "Loose",
+            "projects",
+            None,
+        );
+    }
+    let source = rename_vault.docs_dir().join("loose.md");
+    let renamed = doc::doc_rename_checked(
+        &rename_vault,
+        &source.display().to_string(),
+        "settled",
+        &doc_version(&rename_vault, &source),
+    )
+    .expect("rename");
+    assert_eq!(
+        renamed,
+        rename_vault.docs_dir().join("research/projects/settled.md")
+    );
+
+    let run = layout_fix(&doctor_vault);
+    assert!(run.healthy, "{:?}", run.events);
+    let moved = doctor_vault.docs_dir().join("research/projects/loose.md");
+    assert!(
+        moved.is_file(),
+        "the repair lands the note under its category"
+    );
+    assert!(!doctor_vault.docs_dir().join("loose.md").exists());
+    assert_eq!(
+        renamed
+            .parent()
+            .unwrap()
+            .strip_prefix(rename_vault.docs_dir()),
+        moved
+            .parent()
+            .unwrap()
+            .strip_prefix(doctor_vault.docs_dir()),
+        "rename and the repair resolve one directory"
+    );
+    fs::remove_dir_all(&rename_vault.root).ok();
+    fs::remove_dir_all(&doctor_vault.root).ok();
+}
+
+#[test]
+fn doctor_and_rename_agree_on_the_research_note_destination_without_category() {
+    let rename_vault = init_vault("agree-rename-note-bare");
+    let doctor_vault = init_vault("agree-doctor-note-bare");
+    for vault in [&rename_vault, &doctor_vault] {
+        write_research_note_without_category(vault, "docs/loose.md", "NASK-rd0202", "Loose");
+    }
+    let source = rename_vault.docs_dir().join("loose.md");
+    let renamed = doc::doc_rename_checked(
+        &rename_vault,
+        &source.display().to_string(),
+        "settled",
+        &doc_version(&rename_vault, &source),
+    )
+    .expect("rename");
+    assert_eq!(renamed, rename_vault.docs_dir().join("research/settled.md"));
+
+    let run = layout_fix(&doctor_vault);
+    let layout_check = run
+        .events
+        .iter()
+        .find(|event| {
+            event.id == "layout"
+                && matches!(event.kind, nask_core::doctor::DoctorEventKind::Check { .. })
+        })
+        .expect("the layout check is reported");
+    assert!(
+        matches!(
+            layout_check.kind,
+            nask_core::doctor::DoctorEventKind::Check { healthy: true, .. }
+        ),
+        "{layout_check:?}"
+    );
+    let moved = doctor_vault.docs_dir().join("research/loose.md");
+    assert!(
+        moved.is_file(),
+        "the repair lands the note at the research base"
+    );
+    assert!(!doctor_vault.docs_dir().join("loose.md").exists());
+    assert_eq!(
+        renamed
+            .parent()
+            .unwrap()
+            .strip_prefix(rename_vault.docs_dir()),
+        moved
+            .parent()
+            .unwrap()
+            .strip_prefix(doctor_vault.docs_dir()),
+        "both resolve the research base when no category supplies a sub-path"
+    );
+    fs::remove_dir_all(&rename_vault.root).ok();
+    fs::remove_dir_all(&doctor_vault.root).ok();
+}
+
+#[test]
+fn doctor_and_rename_agree_on_the_doc_and_adr_destinations() {
+    let rename_vault = init_vault("agree-rename-doc-adr");
+    let doctor_vault = init_vault("agree-doctor-doc-adr");
+    for vault in [&rename_vault, &doctor_vault] {
+        write_doc_at(vault, "docs/loose.md", "NASK-rd0203", "Loose", None);
+        write_adr_note(
+            vault,
+            "docs/engineering/ADR-0007-probe.md",
+            "NASK-rd0204",
+            "ADR-0007",
+            "Probe",
+        );
+    }
+
+    let doc_source = rename_vault.docs_dir().join("loose.md");
+    let renamed_doc = doc::doc_rename_checked(
+        &rename_vault,
+        &doc_source.display().to_string(),
+        "settled",
+        &doc_version(&rename_vault, &doc_source),
+    )
+    .expect("doc rename");
+    assert_eq!(
+        renamed_doc,
+        rename_vault.docs_dir().join("knowledge/settled.md")
+    );
+    let adr_source = rename_vault
+        .docs_dir()
+        .join("engineering/ADR-0007-probe.md");
+    let renamed_adr = doc::doc_rename_checked(
+        &rename_vault,
+        &adr_source.display().to_string(),
+        "probe-renamed",
+        &doc_version(&rename_vault, &adr_source),
+    )
+    .expect("adr rename");
+    assert_eq!(
+        renamed_adr,
+        rename_vault
+            .docs_dir()
+            .join("adr/ADR-0007-probe-renamed.md")
+    );
+
+    let run = layout_fix(&doctor_vault);
+    assert!(run.healthy, "{:?}", run.events);
+    let moved_doc = doctor_vault.docs_dir().join("knowledge/loose.md");
+    let moved_adr = doctor_vault.docs_dir().join("adr/ADR-0007-probe.md");
+    assert!(moved_doc.is_file(), "the doc lands under knowledge");
+    assert!(moved_adr.is_file(), "the ADR lands under adr");
+    assert_eq!(
+        renamed_doc
+            .parent()
+            .unwrap()
+            .strip_prefix(rename_vault.docs_dir()),
+        moved_doc
+            .parent()
+            .unwrap()
+            .strip_prefix(doctor_vault.docs_dir())
+    );
+    assert_eq!(
+        renamed_adr
+            .parent()
+            .unwrap()
+            .strip_prefix(rename_vault.docs_dir()),
+        moved_adr
+            .parent()
+            .unwrap()
+            .strip_prefix(doctor_vault.docs_dir())
+    );
+    fs::remove_dir_all(&rename_vault.root).ok();
+    fs::remove_dir_all(&doctor_vault.root).ok();
+}

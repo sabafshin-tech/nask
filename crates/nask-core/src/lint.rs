@@ -1747,11 +1747,18 @@ pub fn ambiguous_wikilink_findings(
     }
 }
 
-/// PLACEMENT: a typed document outside its type's directory. A type's
-/// declared directory is its base, and the first directory segment
-/// beneath that base is the document's group, so a grouped document is
-/// conformant at any depth. The base comes from the one type→directory
-/// table ([`crate::config::doc_type_dir`]).
+/// The severity both PLACEMENT emitters report at: the docs-tree base rule
+/// and the register-type membership rule share one constant so a promotion
+/// flips both together.
+const PLACEMENT_SEVERITY: Severity = Severity::Warning;
+
+/// PLACEMENT: a typed document outside its type's directory, or a register
+/// type outside its consumer-fixed legal set. For a docs-tree type a type's
+/// declared directory is its base, and the first directory segment beneath
+/// that base is the document's group, so a grouped document is conformant at
+/// any depth. A register type's legal set is membership — a legal location
+/// outside the docs tree is clean — and a type with an empty set is never a
+/// finding.
 fn placement_findings(
     input: &LintInput<'_>,
     path: &Path,
@@ -1759,7 +1766,17 @@ fn placement_findings(
     findings: &mut Vec<Finding>,
 ) {
     let vault = input.vault;
-    if path.starts_with(vault.issues_dir()) || !path.starts_with(vault.docs_dir()) {
+    if path.starts_with(vault.issues_dir()) {
+        return;
+    }
+    let display = display_path(vault, path);
+    if let Some(legal) = crate::config::register_doc_type_legal_locations(vault, doc_type) {
+        if let Some(finding) = register_placement_finding(doc_type, &display, &legal) {
+            findings.push(finding);
+        }
+        return;
+    }
+    if !path.starts_with(vault.docs_dir()) {
         return;
     }
     let Some(base) = input.placement.dir(doc_type) else {
@@ -1770,17 +1787,41 @@ fn placement_findings(
     }
     findings.push(Finding {
         rule: "PLACEMENT".to_string(),
-        severity: Severity::Warning,
+        severity: PLACEMENT_SEVERITY,
         line: 0,
         column: 0,
         message: format!(
             "a document of type `{doc_type}` belongs under `{}/` — this one is \
-             at `{}`; move it under that directory, or declare the type that \
+             at `{display}`; move it under that directory, or declare the type that \
              matches where it lives",
             crate::graph::vault_relative_path(vault, &base),
-            display_path(vault, path),
         ),
     });
+}
+
+/// The register-type membership finding: a document of a register type
+/// outside the legal set its consumer reads. A legal member and a type
+/// with no consumer-imposed location both produce nothing.
+fn register_placement_finding(doc_type: &str, display: &str, legal: &[String]) -> Option<Finding> {
+    if legal.is_empty() || legal.iter().any(|location| location == display) {
+        return None;
+    }
+    let remedy = if legal.len() == 1 {
+        "there"
+    } else {
+        "to one of those locations"
+    };
+    Some(Finding {
+        rule: "PLACEMENT".to_string(),
+        severity: PLACEMENT_SEVERITY,
+        line: 0,
+        column: 0,
+        message: format!(
+            "a document of type `{doc_type}` is read by its consumer at {} — this one is \
+             at `{display}`; move it {remedy}, or change its declared type",
+            crate::config::register_legal_locations_phrase(legal),
+        ),
+    })
 }
 
 /// The doc section rules: `RELATED` (a `## Related` section with neither

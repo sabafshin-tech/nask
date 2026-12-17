@@ -31779,14 +31779,23 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
         "the repair lands the issue at its canonical path"
     );
     assert!(!loose.is_file(), "the repair vacates the loose path");
+    // The misplaced `doc` was re-homed under its type's base by the same
+    // layout repair, with its forward destination re-anchored from the new
+    // directory.
+    let repaired = dir.join("docs/knowledge/note.md");
+    assert!(
+        repaired.is_file(),
+        "the repair lands the misplaced doc under docs/knowledge/"
+    );
+    assert!(!note.is_file(), "the misplaced doc source is vacated");
 
-    let version = cli_doc_version(&dir, "docs/research/cat-src/note.md");
+    let version = cli_doc_version(&dir, "docs/knowledge/note.md");
     let rename = nask()
         .current_dir(&dir)
         .args([
             "doc",
             "rename",
-            "docs/research/cat-src/note.md",
+            "docs/knowledge/note.md",
             "--new-stem",
             "note-two",
             "--expect-version",
@@ -31801,9 +31810,14 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
         String::from_utf8_lossy(&rename.stderr)
     );
     let landed = docs_file(&dir, "note-two");
+    assert_eq!(
+        landed,
+        dir.join("docs/knowledge/note-two.md"),
+        "the rename stays in the repaired directory"
+    );
     let text = fs::read_to_string(&landed).unwrap();
     let target = format!("issues/open/{file_name}");
-    let expected = nask_core::link_form::emit("docs/note-two.md", &target);
+    let expected = nask_core::link_form::emit("docs/knowledge/note-two.md", &target);
     assert!(
         text.contains(&expected),
         "the written destination is the emitted form ({expected}): {text}"
@@ -31812,15 +31826,17 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
     let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
     assert_eq!(
         graph
-            .resolve_md_uri("docs/note-two.md", &expected)
+            .resolve_md_uri("docs/knowledge/note-two.md", &expected)
             .map(str::to_string),
         Some(target),
         "the destination resolves to the post-repair path"
     );
     assert!(
-        graph.dangling_links("docs/note-two.md").is_empty(),
+        graph
+            .dangling_links("docs/knowledge/note-two.md")
+            .is_empty(),
         "no destination dangles from the landed document: {:?}",
-        graph.dangling_links("docs/note-two.md")
+        graph.dangling_links("docs/knowledge/note-two.md")
     );
     fs::remove_dir_all(&dir).ok();
 }
