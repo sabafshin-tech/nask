@@ -1,7 +1,9 @@
 # nask
 
-<img src="./assets/brand/compact.svg#gh-light-mode-only" alt="nask wordmark" width="180">
-<img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
+<p align="center">
+  <img src="./assets/brand/compact.svg#gh-light-mode-only" alt="nask wordmark" width="180">
+  <img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
+</p>
 
 [![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.97](https://img.shields.io/badge/MSRV-1.97-blue)
 
@@ -15,7 +17,7 @@ and writes both from the command line or over MCP.
 
 ### The name
 
-nask is a Persian word, written نسک, and it comes from Middle Persian. It names a division of the Avesta, the Zoroastrian canon: one part of the whole, and a complete book in its own right. The vault follows the same shape: a project's record, whole in itself, kept with the project.
+nask is a Persian word, written نسک, and it comes from Middle Persian. It names a division of the Avesta, the Zoroastrian canon: one part of the whole, and a complete book in its own right. In modern Persian the everyday words for a folder or a notebook are پوشه (pooshe) and دفترچه (daftarche), the same kind of thing nask names: a whole record kept as one volume. The vault follows the same shape: a project's record, whole in itself, kept with the project.
 
 Nask keeps durable knowledge and tracked work in one git-native vault. Typed
 documents live under `docs/`, the issue queue under `issues/`, and a link graph
