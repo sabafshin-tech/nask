@@ -14794,23 +14794,30 @@ fn init_prefix_is_used_for_doc_and_issue_ids() {
 
 #[test]
 fn custom_type_with_mandatory_fields_creates_via_template() {
-    let dir = temp_dir("changelog-e2e");
+    let dir = temp_dir("custom-type-e2e");
     init_ok(&dir);
     fs::write(
         dir.join(".nask/schema.yaml"),
-        "doc_types:\n  changelog:\n    fields:\n      title:\n        kind: mandatory\n      version:\n        kind: mandatory\n",
+        "doc_types:\n  release-note:\n    fields:\n      title:\n        kind: mandatory\n      version:\n        kind: mandatory\n",
     )
     .unwrap();
-    fs::create_dir_all(dir.join(".nask/templates/docs/changelog")).unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/release-note")).unwrap();
     fs::write(
-        dir.join(".nask/templates/docs/changelog/changelog.md"),
-        "---\nversion: \"0.0.0\"\n---\n# {{ title }}\n\n## Changelog\n",
+        dir.join(".nask/templates/docs/release-note/release-note.md"),
+        "---\nversion: \"0.0.0\"\n---\n# {{ title }}\n\n## Release notes\n",
     )
     .unwrap();
 
     let create = nask()
         .current_dir(&dir)
-        .args(["doc", "create", "--type", "changelog", "--title", "v1.0.0"])
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "release-note",
+            "--title",
+            "v1.0.0",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -14825,7 +14832,7 @@ fn custom_type_with_mandatory_fields_creates_via_template() {
         "template frontmatter must land in doc frontmatter: {doc}"
     );
     assert!(
-        !doc.contains("## Changelog\n\n---"),
+        !doc.contains("## Release notes\n\n---"),
         "no stray frontmatter in the body: {doc}"
     );
 
@@ -21930,7 +21937,7 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
     init_ok(&dir);
     // The template's conformant sections keep the lint claim about the LINK
     // alone: append the self-reference to the document's Related list.
-    let selfy = cli_create_doc(&dir, "changelog", "Selfy Doc");
+    let selfy = cli_create_doc(&dir, "doc", "Selfy Doc");
     let path = docs_file(&dir, &selfy);
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("{text}- [[{selfy}]]\n")).unwrap();
@@ -21980,9 +21987,14 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
 
     let links = nask()
         .current_dir(&dir)
-        .args(["doc", "links", "docs/selfy-doc2.md"])
+        .args(["doc", "links", "docs/knowledge/selfy-doc2.md"])
         .output()
         .unwrap();
+    assert!(
+        links.status.success(),
+        "the moved document's links resolve: {}",
+        String::from_utf8_lossy(&links.stderr)
+    );
     let link_text = String::from_utf8_lossy(&links.stdout);
     assert!(
         !link_text.contains("dangling: [[selfy-doc]]"),
