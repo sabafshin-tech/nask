@@ -480,9 +480,9 @@ fn fsm_noop_transitions_error_on_rule_d_statuses() {
 #[test]
 fn fsm_close_wall_names_closers_and_escape_hatch() {
     // The close wall is discoverable — the error names the close-only
-    // rule (integrate under the default machine), the escape
-    // hatch (deferred, enterable from any non-terminal status), and the
-    // allowed targets.
+    // rule (integrate under the default machine), the escape hatch
+    // (deferred, enterable only from a status whose exit rule lists it
+    // or from a rule-less status), and the allowed targets.
     let message = err_message(machine().can_close(IssueStatus::Review));
     assert!(
         message.contains("FSM: cannot close from review"),
@@ -491,7 +491,9 @@ fn fsm_close_wall_names_closers_and_escape_hatch() {
     assert!(message.contains("only integrate may close"), "{message}");
     assert!(message.contains("escape hatch: deferred"), "{message}");
     assert!(
-        message.contains("enterable from any non-terminal status"),
+        message.contains(
+            "enterable only from a status whose exit rule lists it or from a rule-less status"
+        ),
         "{message}"
     );
     assert!(

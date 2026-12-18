@@ -515,7 +515,7 @@ pub const PAGES: &[Page] = &[
         stem: "reference/read",
         wiki_path: "reference/read.md",
         title: "The read surface: views and parameters",
-        description: "The read surface's twelve views, the full parameter contract, and the \
+        description: "The read surface's views, the full parameter contract, and the \
                       version-token rules.",
         family: PageFamily::Reference,
         source: PageSource::Authored {
