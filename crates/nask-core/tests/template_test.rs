@@ -2222,6 +2222,19 @@ fn templates_live_in_per_type_subdirs() {
 // template lint-clean sweep
 // ---------------------------------------------------------------------------
 
+/// The register doc types: their paths are read by the consuming tool, so a
+/// path-less create under the docs tree carries the placement warning by
+/// design; the template's content is still judged clean by every other rule.
+const REGISTER_DOC_TYPES: &[&str] = &[
+    "agents",
+    "bug-report",
+    "changelog",
+    "code-of-conduct",
+    "contributing-guide",
+    "security-policy",
+    "vulnerability-advisory",
+];
+
 #[test]
 fn every_template_type_creates_a_lint_clean_doc() {
     // A doc created from ANY bundled doc template must lint clean in an
@@ -2263,11 +2276,38 @@ fn every_template_type_creates_a_lint_clean_doc() {
             blocks_mode: lint::BlockParserMode::Heuristic,
         };
         let report = lint::lint_file(&input, &doc.path).expect("lint doc");
-        assert!(
-            report.is_clean(),
-            "template `{name}` must create a lint-clean doc in an empty vault: {:?}",
-            report.findings
-        );
+        if REGISTER_DOC_TYPES.contains(name) {
+            let unexpected: Vec<&lint::Finding> = report
+                .findings
+                .iter()
+                .filter(|finding| finding.rule != "PLACEMENT")
+                .collect();
+            assert!(
+                unexpected.is_empty(),
+                "template `{name}` must create a lint-clean doc apart from the register-type \
+                 placement warning: {unexpected:?}"
+            );
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .all(|finding| finding.severity == lint::Severity::Warning),
+                "the register-type placement finding is a warning: {:?}",
+                report.findings
+            );
+            assert_eq!(
+                report.failing_blocks(),
+                0,
+                "template `{name}` must have only passing blocks: {:?}",
+                report.blocks
+            );
+        } else {
+            assert!(
+                report.is_clean(),
+                "template `{name}` must create a lint-clean doc in an empty vault: {:?}",
+                report.findings
+            );
+        }
         // Remove the doc before the next type: the shared vault must
         // stay empty so each template is judged against no other docs.
         fs::remove_file(&doc.path).unwrap();
