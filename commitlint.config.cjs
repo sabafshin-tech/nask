@@ -23,7 +23,7 @@ module.exports = {
     "scope-enum": [
       2,
       "always",
-      ["core", "cli", "mcp", "docs", "research", "config", "ci", "vault", "security", "nask", "deps"],
+      ["core", "cli", "mcp", "docs", "research", "config", "ci", "vault", "security", "nask", "deps", "release"],
     ],
 
     "body-max-line-length": [1, "always", 200],
