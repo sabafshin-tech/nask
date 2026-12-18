@@ -5,13 +5,13 @@
   <img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
 </p>
 
-[![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.97](https://img.shields.io/badge/MSRV-1.97-blue)
+[![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.98](https://img.shields.io/badge/MSRV-1.98-blue)
 
 A typed, schema-enforced Markdown knowledge base for your repository. Docs and
 issues live as plain Markdown in one vault and one graph, and one binary reads
 and writes both from the command line or over MCP.
 
-> nask is in beta: the first public release is `v0.1.0-beta.1`.
+> nask is in beta: the latest public release is on the [releases page](https://github.com/sabafshin-tech/nask/releases).
 
 ## What nask is
 
@@ -37,7 +37,7 @@ carry:
 
 ```markdown
 ---
-id: "<generated>"
+id: "DEMO-a1b2c3"
 type: "doc"
 title: "Retry policy for the ingest job"
 status: "draft"
@@ -49,8 +49,20 @@ updated: "2026-10-15T09:12:04Z"
 
 ## Summary
 
-Ingest retries three times with exponential backoff, then parks the batch
-for review.
+Ingest retries three times with exponential backoff, then parks the batch for review.
+
+## Context
+
+The ingest job retries transient upstream errors; this note records the policy for the operators who watch the queue.
+
+## Details
+
+Each retry waits 2^n seconds, up to three attempts; after the third failure the batch is parked for review.
+
+## Related
+
+<!-- - Related docs: [<related doc>](./<related-doc-slug>.md) — <relationship> -->
+<!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->
 ```
 
 `nask vault validate` checks the file against the manifest for its type: the
@@ -92,7 +104,7 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
 
 ## Quick start
 
-Build the binary from a checkout (Rust 1.97 or newer):
+Build the binary from a checkout (Rust 1.98 or newer):
 
 ```console
 cargo install --path crates/nask-cli
@@ -113,11 +125,7 @@ nask vault validate
 nask search "first"
 ```
 
-A clean vault reports `All 2 notes validated` and exits `0`; findings are
-reported with their rule and line. `nask init` prints two notices about skipped
-`.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the
-first write into each tree creates it, and `nask vault doctor fix` writes the
-skipped files afterwards. The vault is usable without that step.
+A clean vault reports `All 2 notes validated` and exits `0`; findings are reported with their rule and line. `nask init` prints two notices about skipped `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the first write into each tree creates the tree, and `nask vault doctor fix` writes the skipped files afterwards. The vault is usable without that step.
 
 Serve the vault to an MCP client over stdio, the default:
 
@@ -146,7 +154,7 @@ Bug reports, ideas, and questions go through [GitHub Discussions](https://github
 
 ## Status
 
-nask is in beta: the first public release is `v0.1.0-beta.1`. It uses 0.x versioning, and no compatibility promise is made before 1.0: the command line, the vault format, and the MCP surface can all change. There is no published package yet, so the binary is built from a checkout.
+nask is in beta. It uses 0.x versioning, and no compatibility promise is made before 1.0: the command line, the vault format, and the MCP surface can all change. There is no crates.io package yet, so the binary is built from a checkout or downloaded from the [releases page](https://github.com/sabafshin-tech/nask/releases); each release carries 12 assets: six platform archives and six matching `.sha256` checksum files.
 
 ## Licence
 
