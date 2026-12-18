@@ -12,7 +12,7 @@ nask vault validate
 
 A clean vault exits `0`; findings report their rule, severity, and line
 and exit `1`; a failure to run at all exits `2`. The scoped form takes
-paths, and `--findings-only` hides clean files. The vault-wide form covers
+paths, and with `--json`, `--findings-only` hides clean files. The vault-wide form covers
 the docs tree, the issues tree, and every resolvable registered file, and
 reports a stale register entry as a finding; a scoped form stays scoped to
 the paths it names. The loop is create → fill → validate → fix findings →
@@ -113,14 +113,15 @@ the vault or the named files, and only what a fix changes is rewritten
 (managed sections, folded tails, managed frontmatter) would change is
 refused and reported as a conflict, as are non-converged or
 newly-failing fixes. The CLI writes by default and previews with
-`--check`; the tool's `check: true` previews without writing, and its
-`rules` scope names the rule ids to apply.
+`--check`; the tool previews by default (`check: true`; pass
+`check: false` to write), and its `rules` scope names the rule ids to
+apply.
 
 ## Lint
 
-`nask lint` runs the Markdown rules plus the native rules over the vault
-or specific paths; a vault `.rumdl.toml` overrides the rule lists. The
-vault-wide form covers the docs tree, the issues tree, and every
+`nask vault lint` runs the Markdown rules plus the native rules over the
+vault or specific paths; a vault `.rumdl.toml` overrides the rule lists.
+The vault-wide form covers the docs tree, the issues tree, and every
 resolvable registered file, and reports a stale register entry as a
 finding; a scoped form stays scoped. Lint is the report-only half of the
 same engine `validate` uses.

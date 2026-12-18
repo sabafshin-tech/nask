@@ -35,9 +35,10 @@ Markdown). A path naming the managed `## Comments` span and continuing
 refuses before not-found resolution, with the boundary and one door
 (`comments` op `show` with `comment_id`); the span heading itself stays
 served. `links` serves the graph's nodes — one node per Markdown file
-under `docs/` and `issues/`, archived records included — so docs, live
-and archived issues serve; a target outside that node space is refused
-with that reason. `toc` serves doc targets only: the auto `## Table of
+under `docs/` and `issues/`, archived records included, plus each
+resolvable `managed_paths:` register entry — so docs, live and archived
+issues, and registered files serve; a target outside that node space is
+refused with that reason. `toc` serves doc targets only: the auto `## Table of
 Contents` facility is doc-type machinery, so a non-doc target has no
 auto-TOC subject. `meta` serves docs and live issues.
 `commits` is issue-scoped: the target is an issue id, live or archived.

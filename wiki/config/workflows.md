@@ -34,8 +34,10 @@ flag.
 Semicolon-separated rules; each names one source status and the comma-
 separated targets it may move to. Rules dominate the sequence: a
 transition is allowed only when the source's rule lists the target.
-Statuses without a rule fall back to the sequence (one step forward,
-plus `blocked` as an escape hatch); `closed` only allows `open`.
+Statuses without a rule fall back to the sequence: a backward in-
+sequence move is always allowed, a forward one takes exactly one step,
+and a rule-less status that is off-sequence is an escape hatch that can
+move anywhere. `closed` only allows `open` (reopen).
 
 ```yaml
 status_fsm: true

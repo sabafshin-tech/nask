@@ -21,10 +21,10 @@ is the modification signal. The effective doc-type schema is always
 - `docs/` — typed documents, including research notes under
   `docs/research/<category>/`.
 - `issues/` — the queue, one subdirectory per machine-reachable status
-  (`issues/open/`, `issues/in_progress/`, ...); closed issues may be
-  compacted into `issues/.archive/closed.jsonl`.
-- `.nask/` — configuration (`nask.yaml`), templates, the archive, and
-  the derived search index.
+  (`issues/open/`, `issues/in_progress/`, ...); closed issues compact
+  into `issues/.archive/closed.jsonl` by default.
+- `.nask/` — configuration (`nask.yaml`), templates, and the derived
+  search index.
 
 The vault is discovered from the working directory at server start; the
 resolved root is reported by `vault_info`.

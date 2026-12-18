@@ -18,7 +18,7 @@ common symptoms to their meaning and the action that clears them.
 | path-traversal rejection | a link or field escapes the vault | use vault-root-relative paths |
 | stale index warning | `index.auto` is off and writes happened | run `nask vault index rebuild` (search still answers from the last build) |
 | COLLISION finding | two managed files differ only by case | report-only: rename one file to a distinct name |
-| READONLY finding | a managed file has no write bits | report-only: clear the file's write bit before editing |
+| READONLY finding | a managed file has no write bits | report-only: restore the file's write permission (for example `chmod +w`) before editing |
 
 If a message names a rule or a key instead of an action, the rule's
 home page carries the context: conformance keys on [Configuring

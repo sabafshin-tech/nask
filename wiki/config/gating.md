@@ -22,7 +22,7 @@ Precedence: `enable` > `deny` > `preset`. Default preset: `all`.
 | Preset | Effect |
 | --- | --- |
 | `all` | Every tool enabled (the default). |
-| `safe` | Tools annotated destructive are denied; non-destructive writes (tracker create/update, links) pass. |
+| `safe` | Tools annotated destructive are denied; non-destructive writes (issue create/update, config set, restore) pass. |
 | `all-write` | Every tool enabled, destructive included. |
 
 ## Enforcement
