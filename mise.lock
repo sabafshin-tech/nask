@@ -398,7 +398,7 @@ provenance = "github-attestations"
 [[tools.release-plz]]
 version = "0.5.0"
 backend = "aqua:release-plz/release-plz"
-specifiers = ["latest"]
+specifiers = ["0.5.0"]
 unsupported_platforms = ["macos-x64"]
 
 [tools.release-plz."platforms.linux-arm64"]

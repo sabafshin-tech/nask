@@ -13,6 +13,6 @@ cargo-deny = "0.22.3"
 cargo-dist = "0.34.0"
 git-cliff = "2.14.2"
 "github:taiki-e/parse-changelog" = "0.6.18"
-release-plz = "latest"
+release-plz = "0.5.0"
 node = "26.15.0"
 rust = { version = "1.100.1", profile = "minimal", components = ["rustfmt", "clippy"] }
