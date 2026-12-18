@@ -1,23 +1,24 @@
 # Configuring paths and multi-board layout
 
-`paths:` sets where the vault's docs and issues trees live — the default `<root>/docs` and `<root>/issues`, an external store, or a monorepo layout — `projects:` switches the issue tree to per-project boards, and `managed_paths:` registers Markdown files managed in place outside those trees. All three keys are file-only, and `nask vault doctor` vets the layout they describe.
+`paths:` sets where the vault's docs and issues trees live — the default `<root>/docs` and `<root>/issues`, an external issues store, or a monorepo layout — `projects:` switches the issue tree to per-project boards, and `managed_paths:` registers Markdown files managed in place outside those trees. All three keys are file-only, and `nask vault doctor` vets the layout they describe.
 
 ## `paths:` — content roots
 
 By default docs live at `<root>/docs` and issues at `<root>/issues`.
-Override them for an external store or a monorepo layout:
+Override them for a monorepo layout, or point `issues` at an external
+store outside the vault root:
 
 ```yaml
 paths:
-  docs: /absolute/or/relative/docs
+  docs: config-docs
   issues: store/issues
 ```
 
 | Aspect | Behaviour |
 | --- | --- |
 | Precedence | `NASK_DOCS_DIR` / `NASK_ISSUES_DIR` env > `paths.docs` / `paths.issues` > default. |
-| Relative paths | Resolve against the vault root. A relative path containing `..` is rejected with a warning (traversal above the root is not allowed); use an absolute path instead. |
-| Absolute paths | Accepted: an external location is an explicit opt-in. `nask vault doctor` checks it exists. |
+| Relative paths | Resolve against the vault root. A relative path containing `..` warns that it escapes the vault root and falls back to the default directory; `nask config check` still exits `0`. |
+| Absolute paths | `paths.issues` may point outside the vault root: an external issues store is an explicit opt-in. `paths.docs` must resolve inside the vault root; an external document store is refused by `doc create` and `doc import`. `nask vault doctor` checks the configured directory exists. |
 | Set-ability | File-only (`config set paths.docs` refuses): a wrong value redirects every content root and can strand the issue tree. |
 | Overlap rules | The resolved roots must be distinct and must not nest, and neither may be the vault root itself — otherwise one file would be scanned twice or keys would go malformed. Discovery rejects such a vault loudly. |
 

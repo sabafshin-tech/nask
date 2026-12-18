@@ -34,10 +34,13 @@ writes the `status_*` keys, or add them to `.nask/nask.yaml`. Its
 sequence runs `open` → `in_progress` → `review` → `fix` → `re_review` →
 `integrate` → `closed`; a rule'd status may only move to its listed
 targets. The close wall gates the transition to `closed`: under the FSM
-only `integrate` may close directly. `deferred` is the universal escape
-hatch — off-sequence and rule-less, enterable from any non-terminal status,
-and free to exit anywhere, including `closed` (so it closes too). A
-vault with `status_fsm: false` leaves transitions free-form. Status
+only `integrate` may close directly (the `deferred` escape hatch closes
+too). `deferred` is the escape hatch — not a universal escape:
+off-sequence and rule-less, enterable from a status whose exit rule
+lists it or from a rule-less status; the CLI error message's
+"enterable from any non-terminal status" overstates it. It is free to
+exit anywhere, including `closed` (so it closes too). A vault with
+`status_fsm: false` leaves transitions free-form. Status
 directories are created for the machine's reachable statuses; `nask
 vault doctor fix` materialises any missing ones.
 
@@ -96,10 +99,11 @@ machine.
 
 ## Archive and reopen
 
-Closing keeps the live issue file in place; compaction folds closed
-issues into the JSONL archive, where the record is the durable
-history. `vault archive hydrate` materialises an archived record back
-to markdown with its slug, comments, history, linked commits, and
+Closing compacts the issue straight into the JSONL archive (the status
+is in the default `archive.archive_statuses` of `[closed]`) and removes
+the markdown file; the archive record is the durable history. `vault
+archive hydrate` materialises an archived record back to markdown with
+its slug, comments, history, linked commits, and
 hand-added fields intact, and leaves both the status and the record
 unchanged — the live file shadows the record. Reopening
 (`issue_update` with `--reopen`) is the status transition back to

@@ -78,16 +78,16 @@ discovered from the working directory at server start.
 | [Nask doc types](nask://reference/doc-types) | `nask://reference/doc-types` | Built-in doc-type catalog and overrides | both |
 | [CLI command index](nask://reference/cli) | `nask://reference/cli` | The command tree and exit codes | human |
 | [Lint rules: nask policy and the rumdl catalogue](nask://reference/lint) | `nask://reference/lint` | Lint policy and the rule catalogue | both |
-| [Configuration reference](nask://config/reference) | `nask://config/reference` | Every `nask.yaml` key | admin |
-| [Configuration overview](nask://config/overview) | `nask://config/overview` | The configuration mental model | admin |
-| [Configuring doc types](nask://config/doc-types) | `nask://config/doc-types` | The `doc_types:` override model | admin |
-| [Configuring issue types and fields](nask://config/issue-types) | `nask://config/issue-types` | The `types:` and `issue_fields:` maps | admin |
-| [Configuring workflows](nask://config/workflows) | `nask://config/workflows` | The `status_*` machine keys | admin |
-| [Configuring templates](nask://config/templates) | `nask://config/templates` | Template layout and shadows | admin |
-| [Configuring conformance, sections, and lint](nask://config/conformance) | `nask://config/conformance` | Conformance, section toggles, lint modes | admin |
-| [Configuring paths and multi-board layout](nask://config/paths) | `nask://config/paths` | Content roots and project scoping | admin |
-| [Configuring tool gating](nask://config/gating) | `nask://config/gating` | The `tools:` block | admin |
-| [Environment overrides](nask://config/environment) | `nask://config/environment` | Environment variables and precedence | admin |
+| [Configuration reference](nask://config/reference) | `nask://config/reference` | Every `nask.yaml` key | both |
+| [Configuration overview](nask://config/overview) | `nask://config/overview` | The configuration mental model | both |
+| [Configuring doc types](nask://config/doc-types) | `nask://config/doc-types` | The `doc_types:` override model | both |
+| [Configuring issue types and fields](nask://config/issue-types) | `nask://config/issue-types` | The `types:` and `issue_fields:` maps | both |
+| [Configuring workflows](nask://config/workflows) | `nask://config/workflows` | The `status_*` machine keys | both |
+| [Configuring templates](nask://config/templates) | `nask://config/templates` | Template layout and shadows | both |
+| [Configuring conformance, sections, and lint](nask://config/conformance) | `nask://config/conformance` | Conformance, section toggles, lint modes | both |
+| [Configuring paths and multi-board layout](nask://config/paths) | `nask://config/paths` | Content roots and project scoping | both |
+| [Configuring tool gating](nask://config/gating) | `nask://config/gating` | The `tools:` block | both |
+| [Environment overrides](nask://config/environment) | `nask://config/environment` | Environment variables and precedence | both |
 
 ## See also
 

@@ -14,8 +14,8 @@ archive/reopen ([Issues: statuses, transitions, and types](nask://guide/issues))
    move freely.
 3. Attempt a close from `open` and read the loud close-wall error
    naming the allowed targets.
-4. Move to `in_progress`, then check a subtask off with the `subtask`
-   op — an unchecked item blocks the close.
+4. Move to `in_progress`, then check every subtask off with the
+   `subtask` op — an unchecked item blocks the close.
 5. Close with a reason, then search the issues scope and confirm the
    archived record is found.
 6. Reopen with `--reopen` and confirm the live file wins.

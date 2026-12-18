@@ -58,10 +58,12 @@ the library defines: the `[global]` rule lists — `enable`, `disable`,
 inclusion, with the optional `flavor` setting, and the `[MD060]` section
 overrides that rule's configuration (`enabled = false` turns it off
 authoritatively; `style = "any"` relaxes the format check). Every other
-per-rule section is ignored: the rule lists and the `MD060` section are
-the supported override surface. `respect-gitignore` and the `exclude`
-globs scope which files are walked, and an unknown rule id is a loud
-error.
+per-rule section and key is ignored: the rule lists and the `MD060`
+section are the supported override surface. `respect-gitignore` is not
+honoured. An `exclude` glob gates Markdown rule findings for matching
+files only; native checks and embedded-block validation still run.
+Unknown rule ids in a `[global]` list are ignored, while `nask vault fmt
+--rules` refuses an unknown id loudly.
 
 ## Native rules
 
@@ -72,26 +74,26 @@ rules follows in the generated section.
 | --- | --- |
 | `PARSE` | a document that does not parse |
 | `SCHEMA` | a frontmatter that fails the type's schema |
-| `VALUE` | a frontmatter value of the wrong type |
+| `VALUE` | an issue `status` or `priority` value outside its allowed set |
 | `WIKILINK` | a wikilink that does not resolve |
-| `MARKDOWN-LINK` | a Markdown link that violates the link rules |
+| `MARKDOWN-LINK` | a Markdown link that does not resolve or uses a non-canonical form |
 | `SELF-LINK` | a body link resolving to its own source node |
 | `LAYOUT` | a managed file outside the expected layout |
-| `PLACEMENT` | a typed document outside its type's directory (a group below it is conformant) |
-| `TYPE` | an issue type that is not configured |
+| `PLACEMENT` | a typed document outside its type's directory (a group below it is conformant) or a register-type document outside its consumer-fixed legal set |
+| `TYPE` | an issue with a missing or unconfigured type |
 | `SUBTASKS` | an issue closed with unchecked subtask items |
 | `HIERARCHY` | an issue closed with open children |
-| `DETAILS` | a `<details>` block without a usable `<summary>` |
+| `DETAILS` | a malformed `<details>` block or one without a `<summary>` |
 | `TABLE-SEPARATOR` | over-long GFM table delimiters |
 | `SLUG-MISMATCH` | an issue filename slug that does not match its title |
 | `MISSING-PROJECT` | a missing `project` field while `projects:` is configured |
 | `UNKNOWN-PROJECT` | a `project` value not in the configured list |
 | `AMBIGUOUS-WIKILINK` | a stem that matches several nodes |
-| `RELATED` | an empty `## Related` section |
-| `RELISSUE` | an issue reference that must be a wikilink |
-| `RELTARGET` | a `## Related` target that does not resolve |
-| `HISTORY` | a History section that violates its append-only shape |
-| `COMMENTS` | a Comments block that violates the thread shape |
+| `RELATED` | a `## Related` section with no links |
+| `RELISSUE` | an `issues/...` path reference that must use a wikilink |
+| `RELTARGET` | a `## Related` target that is unresolved or not canonical source-relative |
+| `HISTORY` | a section after `## History` other than `## Comments` |
+| `COMMENTS` | a malformed comments block, or a section after `## Comments` |
 | `SUPERSEDE-CYCLE` | a supersede graph cycle |
 | `SUPERSEDE-SELF` | a self-referencing supersede edge |
 | `SUPERSEDE-ORPHAN` | a supersede edge whose id does not resolve |

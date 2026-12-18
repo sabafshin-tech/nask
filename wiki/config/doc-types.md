@@ -47,20 +47,25 @@ docs-tree document); unresolved templated declarations are reported as a
 from a display-title fallback.
 
 A `dir` may be declared beside `fields` and `sections`, but it does not
-shape the manifest: it is a placement key, and the entry needs a shape to
-replace (`dir` alone, or `dir` plus `sections` without `fields`, is
-refused by the manifest parser).
+shape the manifest: it is a placement key, and a manifest override needs
+`fields` to pass the manifest parser (`sections` is optional beside
+it). A `dir`-only entry is accepted only as a placement override of a
+built-in type; for a new type the dir loader refuses it as naming no
+doc type.
 
 ## Placement directories
 
 `doc_types.<type>.dir` declares a type's base directory under the docs
-root. It overrides the built-in family for the four placement families
-(`doc` and its knowledge-base siblings, `adr`, `plan`, `research-note`);
-the seven register types (`changelog`, `contributing-guide`,
-`code-of-conduct`, `security-policy`, `vulnerability-advisory`,
-`bug-report`, `agents`) carry no placement and a `dir` declared for one is
-refused. `research-note` may declare only `research`, because its
-category is its subdirectory.
+root. By default, placed types follow their built-in family — knowledge
+base → `knowledge/`, architecture and engineering → `engineering/`,
+research → `research/`, planning → `planning/` — except `adr`, which
+keeps `adr/`, and `research-note`, which keeps `research/<category>/`.
+`dir` overrides that base directory for any placed type; the seven
+register types (`changelog`, `contributing-guide`, `code-of-conduct`,
+`security-policy`, `vulnerability-advisory`, `bug-report`, `agents`)
+carry no placement and a `dir` declared for one is refused.
+`research-note` may declare only `research`, because its category is its
+subdirectory.
 
 The value is a portable relative path: one or more `/`-separated
 segments, each with no leading or trailing dot, no colon, no
@@ -102,7 +107,7 @@ built-ins plus your overrides, exactly what conformance enforces — is
 | `doc_types.<type>.fields.<field>.kind` | Field requirement kind. |
 | `doc_types.<type>.fields.<field>.field_type` | Frontmatter value-type enforcement (FRONTMATTER rule). |
 | `doc_types.<type>.sections` | The section skeleton shallow-replaced per type. |
-| `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in family for the four placement families. File-only, portable-value rule, refused for the register types. |
+| `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in placement directory for a placed type. File-only, portable-value rule, refused for the register types. |
 | `disabled_templates` | Turns built-in templates off (shadows still win). |
 | `doc_sections.<type>.<toggle>` | Auto-section toggles per type (see [conformance configuration](./conformance.md)). |
 

@@ -98,16 +98,16 @@ Prose revisions use the same edit surface, no special block op:
   section end, and the payload is written exactly, so include the
   section's heading and end it with the blank separator that follows
   the section.
-- **Whole issue description** — `issue update --body-file <file>`
-  replaces the full `## Description` and records the body update in
-  history.
+- **Whole issue description** — `issue update --body-file <file>
+  --allow-replace` replaces the full `## Description` and records the
+  body update in history.
 
 Protected surfaces reject all of them: frontmatter fields, `## History`,
 `## Comments`, and a doc's `## Related` — mutate managed content through
 the element ops instead. An issue's `## Description` is unprotected
 prose; when its History is folded into the `<details>` tail, a section
-splice there rejects — use a range splice or `--body-file` for issue
-prose.
+splice there rejects — use a range splice or `--body-file
+--allow-replace` for issue prose.
 
 The payload key is per op family, identical on both transports:
 coordinate splices carry `text` (the `{"kind", "range"|"section",

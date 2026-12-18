@@ -11,9 +11,10 @@ Markdown.
 A document declares its type in frontmatter (`doc`, `adr`,
 `research-note`, ...). The built-in catalog and the `doc_types:`
 override model are in [Nask doc types](../reference/doc-types.md) and
-[Configuring doc types](../config/doc-types.md). Each type has a
-template skeleton under `.nask/templates/docs/<type>/<type>.md`; user
-templates shadow the built-ins at the same path.
+[Configuring doc types](../config/doc-types.md). Each type's template
+skeleton ships in the binary; a user template at
+`.nask/templates/docs/<type>/<type>.md` shadows the built-in of the
+same name.
 
 ## Create from a template
 
@@ -108,9 +109,10 @@ an import gives.
 Create → fill → `validate` → fix findings → re-validate clean.
 
 Findings classes: a missing required section (SECTIONS), a frontmatter
-type mismatch (FRONTMATTER and the schema check), link rules (RELATED —
-`issues/...` path refs and non-http(s) doc links), and the supersede
-graph checks. `vault doctor fix` backfills missing required sections
+type mismatch (FRONTMATTER and the schema check), link rules (RELATED
+for a `## Related` section with no links, RELISSUE for `issues/...`
+path refs, RELTARGET for non-canonical or unresolved Related targets),
+and the supersede graph checks. `vault doctor fix` backfills missing required sections
 from the template skeleton — the recovery when a document is created
 dirty or edited by hand. The conformance severities and the section
 toggles are configured on [Configuring conformance, sections, and

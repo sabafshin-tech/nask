@@ -57,7 +57,8 @@ atom     := "(" or_expr ")"
 
 | field | aliases | matches | notes |
 | --- | --- | --- | --- |
-| `type` | `doc_type` | the frontmatter `type` | maps to BOTH the doc type and the issue type (OR): `type:bug` finds bug issues and docs typed `bug` |
+| `type` | — | the frontmatter `type` | maps to BOTH the doc type and the issue type (OR): `type:bug` finds bug issues and docs typed `bug` |
+| `doc_type` | — | the frontmatter `type` on documents only | matches docs only: `doc_type:bug` finds docs typed `bug`, never bug issues |
 | `status` | — | the frontmatter `status` | exact match; unknown values match nothing rather than erroring |
 | `tags` | `tag`, `label`, `labels` | the `tags` list | exact member match |
 | `priority` | — | the issue priority | declared enum field: named value, rank-ordered (`High`, `Medium`, `Low`, `PriorityUnassigned`); an out-of-set value is a loud error |

@@ -8,10 +8,10 @@ client to the server, see [Using nask as an MCP server](nask://guide/mcp).
 ## Instructions and discovery
 
 The server's instruction text is directive-shaped: the close wall,
-template-following, no hand-editing managed sections, anchor uniqueness,
-validate-after-write, and a pointer to `nask://guide`. It enumerates no
-tool names — the harness already lists the tools. Clients discover the
-server's capabilities through the discovery handshake.
+template-following, no hand-editing frontmatter or links, anchor
+uniqueness, validate-after-write, and a pointer to `nask://guide`. It
+enumerates no tool names — the harness already lists the tools. Clients
+discover the server's capabilities through the discovery handshake.
 
 ## Tools, resources, prompts
 
@@ -23,7 +23,7 @@ server's capabilities through the discovery handshake.
   (`nask://template/{name}`). `resource_get` fetches any served resource
   for clients that cannot read resources directly.
 - **Prompts** are user-invoked templates: `new_adr`, `triage_issue`,
-  and `vault_guide` (a router to the guide index).
+  and `vault_guide` (a vault orientation prompt).
 
 The resource listing carries per-entry discovery metadata: a display
 title, the `text/markdown` MIME type (YAML for the effective schema),

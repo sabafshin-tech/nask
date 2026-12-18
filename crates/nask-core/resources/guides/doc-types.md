@@ -76,9 +76,10 @@ A type may declare NO sections (the shape-free caliber): the SECTIONS
 rule then has nothing to check and `vault doctor fix` has nothing to
 backfill. See the `raw` type below.
 
-Every bundled doc format ships a matching template: `doc create --type
-<type>` renders `.nask`-bundled template skeletons (or a user shadow)
-so conformant docs are one command away.
+Every built-in doc format ships a matching template compiled into the
+binary: `doc create --type <type>` renders the built-in skeleton (or a
+user template at `.nask/templates/docs/<type>/<type>.md` that shadows
+it), so conformant docs are one command away.
 
 ## Built-in types
 
@@ -131,16 +132,34 @@ issues, and issue files validate against the built-in issue spec
 
 ## Placement
 
-The five groups above are the docs-tree placement taxonomy: every
-template-shaped type belongs to one family, and a type's directory
-under `docs/` follows its family. (`raw`, the shape-free caliber, sits
-outside the families.)
+Four of the groups above are the docs-tree placement families:
+knowledge base → `docs/knowledge/`, architecture and engineering →
+`docs/engineering/`, research → `docs/research/`, and planning →
+`docs/planning/`. `raw`, the shape-free caliber, sits outside the
+families.
 
 Two types keep their established homes:
 
-- `adr` — `docs/adr/`, with `ADR-NNNN` numbering welded.
+- `adr` — `docs/adr/`, with `ADR-NNNN` numbering welded; the one
+  architecture-and-engineering type outside `docs/engineering/`.
 - `research-note` — `docs/research/<category>/`, the welded category
   mechanism: the frontmatter `category` matches the subdirectory.
+
+The community and governance types (`changelog`, `contributing-guide`,
+`code-of-conduct`, `security-policy`, `agents`, `bug-report`,
+`vulnerability-advisory`) are register types with no placement
+directory of their own: a consumer fixes the location of `changelog`
+(`CHANGELOG.md`), `contributing-guide` (`.github/CONTRIBUTING.md`,
+`CONTRIBUTING.md`, or `<docs-root>/CONTRIBUTING.md`), `code-of-conduct`
+(`.github/CODE_OF_CONDUCT.md`, `CODE_OF_CONDUCT.md`, or
+`<docs-root>/CODE_OF_CONDUCT.md`), `security-policy`
+(`.github/SECURITY.md`, `SECURITY.md`, or `<docs-root>/SECURITY.md`),
+and `agents` (`AGENTS.md`); `bug-report` and `vulnerability-advisory`
+have no consumer-fixed location.
+
+`doc_types.<type>.dir` overrides the built-in placement directory for
+any placed (non-register) type and is refused for the register types.
+`research-note` may declare only `research`.
 
 Templates are a separate tree with their own layout: templates group by
 shape/variant proximity (`templates/docs/<type>/<type>.md`), while docs

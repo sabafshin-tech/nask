@@ -136,7 +136,7 @@ the config surface reports the file as the source:
 
 ```console
 nask doc create --type doc --title "From config paths"
-/tmp/notes/config-docs/from-config-paths.md
+/tmp/notes/config-docs/knowledge/from-config-paths.md
 nask config get paths.docs
 paths.docs = config-docs [file]
 ```
@@ -146,7 +146,7 @@ directory instead; the variable wins before the file is consulted:
 
 ```console
 NASK_DOCS_DIR=env-docs nask doc create --type doc --title "From env override"
-/tmp/notes/env-docs/from-env-override.md
+/tmp/notes/env-docs/knowledge/from-env-override.md
 NASK_DOCS_DIR=env-docs nask config get paths.docs
 paths.docs = env-docs [env env]
 ```

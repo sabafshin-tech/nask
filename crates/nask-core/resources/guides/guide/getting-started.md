@@ -13,10 +13,17 @@ Run the initialiser in the directory that should hold the vault:
 nask init --prefix NASK
 ```
 
-It creates `docs/`, `issues/`, `.nask/nask.yaml`, and the default
-templates. `--prefix` sets the id prefix for generated ids (default
-`NASK`). `nask init --write-full` writes a fully commented config
-skeleton, and `nask init --workflow fsm` opts into the review-as-state
+It creates `.nask/nask.yaml` (the minimal config: `version` and
+`prefix`), `.nask/.gitignore`, the empty `.nask/index/` directory, and
+the empty `.nask/templates/docs/` and `.nask/templates/issues/`
+directories; the built-in templates ship in the binary. It does not
+create `docs/` or `issues/`: when either tree does not exist yet,
+`nask init` prints a notice about the skipped `.gitignore` file, the
+first write into the tree creates it, and `nask vault doctor fix`
+writes the skipped file afterwards. The vault is usable without that
+step. `--prefix` sets the id prefix for generated ids (default `NASK`).
+`nask init --write-full` writes the full default config with explanatory
+comments, and `nask init --workflow fsm` opts into the review-as-state
 status machine.
 
 ## File the first issue

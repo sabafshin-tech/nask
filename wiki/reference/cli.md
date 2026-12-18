@@ -1,10 +1,10 @@
 # CLI command index
 
-The CLI mirrors the MCP tool surface and adds host-side leaves
-(`nask mcp`, `nask completion`). This page is the command index: the
-top-level tree, the vault family, and the exit-code contract. Every
-command's full grammar, flags, and defaults are one `nask <command>
---help` away.
+The CLI mirrors the MCP tool surface and adds host-side leaves such as
+`nask init`, `nask mcp`, and `nask completion`. This page is the
+command index: the top-level tree, the vault family, and the exit-code
+contract. Every command's full grammar, flags, and defaults are one
+`nask <command> --help` away.
 
 ## Command tree
 

@@ -77,9 +77,11 @@ An unknown value errors loudly — a typo must never silently fall back.
 
 The markdown ruleset (rumdl `MD0xx` enable/disable, `MD060` table style,
 excludes) lives in a vault-root `.rumdl.toml`, not in `nask.yaml`. nask
-consumes that file verbatim; `config` deliberately does not model it —
-it is a foreign tool's file. See the `nask vault lint` help for the exact
-subset honoured.
+reads that file for the supported subset (`[global]` rule lists and
+`flavor`, the `[MD060]` section, and `exclude` globs; `respect-gitignore`
+is not honoured); `config` deliberately does not model it — it is a
+foreign tool's file. See [the lint reference](../reference/lint.md) for
+the supported override surface.
 
 ## See also
 
