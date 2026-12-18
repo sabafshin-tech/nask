@@ -36,7 +36,7 @@ body:
     attributes:
       label: nask version
       description: The output of `nask --version`, or the commit you built from.
-      placeholder: "Example: v0.1.0-beta.1"
+      placeholder: "Example: the full line printed by nask --version"
     validations:
       required: true
   - type: input
