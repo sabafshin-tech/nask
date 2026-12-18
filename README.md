@@ -32,8 +32,10 @@ diff.
 | `issues/` | The issue queue, one directory per status, and the archive of closed issues |
 | `.nask/` | Configuration, templates, and the search index |
 
-A document is frontmatter plus a body, and the type decides what both must
-carry:
+A document is frontmatter plus a body, and the type decides what both must carry. The `id` carries the vault prefix — the quick start creates a `NASK` vault, and the collapsed example below uses the `DEMO` prefix:
+
+<details>
+<summary>Example document</summary>
 
 ```markdown
 ---
@@ -61,12 +63,12 @@ Each retry waits 2^n seconds, up to three attempts; after the third failure the 
 
 ## Related
 
-<!-- - Related docs: [<related doc>](./<related-doc-slug>.md) — <relationship> -->
-<!-- - Related issues: [[PREFIX-xxxx]] — <relationship> -->
+- [Queue operations runbook](./queue-operations-runbook.md) — the runbook the parked batch is handed to.
 ```
 
-`nask vault validate` checks the file against the manifest for its type: the
-frontmatter fields, the required body sections, and the links.
+</details>
+
+`nask vault validate` checks the file against the manifest for its type: the frontmatter fields, the required body sections, and the links.
 
 Repository knowledge and repository work usually live somewhere else: notes in a
 wiki, the backlog in a hosted tracker, the code in git. Keeping them apart costs
