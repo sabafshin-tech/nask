@@ -25,7 +25,7 @@ definition; this script runs it.
 Steps (always run in this order):
   fmt        cargo fmt --all -- --check
   clippy     cargo clippy --workspace --all-targets [-j N] -- -D warnings
-  test       cargo test --workspace [-j N]
+  test       cargo test --workspace --no-fail-fast [-j N]
   doc        RUSTDOCFLAGS="-D warnings" cargo doc --no-deps [-j N]
   placement  cargo xtask placement     (the placement parity gate; needs node)
   audit      cargo audit
@@ -625,7 +625,7 @@ step_argv() {
   case $1 in
     fmt) STEP_ARGV=(cargo fmt --all -- --check) ;;
     clippy) STEP_ARGV=(cargo clippy --workspace --all-targets "${jobs_arg[@]}" -- -D warnings) ;;
-    test) STEP_ARGV=(cargo test --workspace "${jobs_arg[@]}") ;;
+    test) STEP_ARGV=(cargo test --workspace --no-fail-fast "${jobs_arg[@]}") ;;
     doc) STEP_ARGV=(env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps "${jobs_arg[@]}") ;;
     placement) STEP_ARGV=(cargo xtask placement) ;;
     audit) STEP_ARGV=(cargo audit) ;;

@@ -439,7 +439,7 @@ fn documented_commands(jobs: u32) -> Vec<String> {
     vec![
         "cargo fmt --all -- --check".to_owned(),
         format!("cargo clippy --workspace --all-targets -j {jobs} -- -D warnings"),
-        format!("cargo test --workspace -j {jobs}"),
+        format!("cargo test --workspace --no-fail-fast -j {jobs}"),
         format!("cargo doc --no-deps -j {jobs} [RUSTDOCFLAGS=-D warnings]"),
         "cargo xtask placement".to_owned(),
         "cargo audit".to_owned(),
@@ -452,7 +452,7 @@ fn documented_commands_auto() -> Vec<String> {
     vec![
         "cargo fmt --all -- --check".to_owned(),
         "cargo clippy --workspace --all-targets -- -D warnings".to_owned(),
-        "cargo test --workspace".to_owned(),
+        "cargo test --workspace --no-fail-fast".to_owned(),
         "cargo doc --no-deps [RUSTDOCFLAGS=-D warnings]".to_owned(),
         "cargo xtask placement".to_owned(),
         "cargo audit".to_owned(),
