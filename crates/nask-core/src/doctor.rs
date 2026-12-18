@@ -1508,27 +1508,29 @@ fn walked_doc_display(vault: &Vault, destination: &Path) -> String {
     lint::display_path(vault, &doc::walked_spelling(vault, destination))
 }
 
-/// A document error restated for a layout row: the row already names the
-/// source document, so the embedded clause drops the error's own
+/// A document error restated for a layout row: an entry-path refusal whose
+/// text is a predicate clause about the destination drops the error's own
 /// destination self-label and rename-verb phrasing and reads as a statement
-/// about `subject`.
+/// about `subject`; every other error — a noun phrase such as an invalid
+/// category, a config error, or a precondition — stays verbatim.
 fn doc_refusal_detail(error: &doc::DocError, subject: &str) -> String {
-    let raw = error.to_string();
-    let detail = match error {
-        doc::DocError::EntryPath { reason, .. } => reason
-            .strip_prefix("destination `")
-            .and_then(|rest| rest.split_once("` "))
-            .map_or(reason.as_str(), |(_, clause)| clause),
-        _ => raw.as_str(),
+    let doc::DocError::EntryPath { reason, .. } = error else {
+        return error.to_string();
     };
-    let detail = detail.replace(", then rename it again", "").replace(
+    let Some((_, clause)) = reason
+        .strip_prefix("destination `")
+        .and_then(|rest| rest.split_once("` "))
+    else {
+        return reason.clone();
+    };
+    let clause = clause.replace(", then rename it again", "").replace(
         "so the explicit destination carries a number",
         "so the file name carries a number",
     );
-    if detail.starts_with(|character: char| character.is_ascii_lowercase()) {
-        format!("{subject} {detail}")
+    if clause.starts_with(|character: char| character.is_ascii_lowercase()) {
+        format!("{subject} {clause}")
     } else {
-        detail
+        clause
     }
 }
 
@@ -4480,5 +4482,67 @@ mod tests {
             managed.kind,
             DoctorEventKind::Check { healthy: true, .. }
         ));
+    }
+
+    #[test]
+    fn doc_refusal_detail_keeps_noun_phrase_errors_verbatim() {
+        let invalid_category = doc::DocError::InvalidCategory("../outside".to_string());
+        assert_eq!(
+            doc_refusal_detail(&invalid_category, "the destination directory"),
+            "invalid category: ../outside",
+            "a noun-phrase error is never handed a subject prefix"
+        );
+        let config = doc::DocError::Config(
+            "the docs root `docs` resolves outside the vault root".to_string(),
+        );
+        assert_eq!(
+            doc_refusal_detail(&config, "the destination directory"),
+            "config error: the docs root `docs` resolves outside the vault root"
+        );
+        let precondition =
+            doc::DocError::Precondition(crate::mutation::PreconditionError::required("docs/x.md"));
+        assert_eq!(
+            doc_refusal_detail(&precondition, "the document"),
+            precondition.to_string()
+        );
+    }
+
+    #[test]
+    fn doc_refusal_detail_keeps_predicate_clauses_reading_about_their_subject() {
+        let claimed = doc::DocError::EntryPath {
+            path: "docs/adr/ADR-0010-claim.md".to_string(),
+            reason: "destination `docs/adr/ADR-0010-claim.md` claims ADR number ADR-0010, \
+                     which docs/adr/ADR-0010-holder.md already holds: give this document a \
+                     number no other document claims, then rename it again"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&claimed, "the document"),
+            "the document claims ADR number ADR-0010, which docs/adr/ADR-0010-holder.md \
+             already holds: give this document a number no other document claims"
+        );
+        let unmarked = doc::DocError::EntryPath {
+            path: "docs/adr/plain-adr.md".to_string(),
+            reason: "destination `docs/adr/plain-adr.md` carries no ADR number in its file \
+                     name: name it `ADR-NNNN-<slug>.md` so the explicit destination carries a \
+                     number"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&unmarked, "the document"),
+            "the document carries no ADR number in its file name: name it \
+             `ADR-NNNN-<slug>.md` so the file name carries a number"
+        );
+        let symlinked = doc::DocError::EntryPath {
+            path: "docs".to_string(),
+            reason: "destination `docs` has a symlinked component below the docs root \
+                     (`sub`): every directory between the file and the root must be real"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&symlinked, "the destination directory"),
+            "the destination directory has a symlinked component below the docs root (`sub`): \
+             every directory between the file and the root must be real"
+        );
     }
 }

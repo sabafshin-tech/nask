@@ -6633,14 +6633,18 @@ fn doctor_layout_refuses_adr_identity_problems_and_continues_with_other_candidat
     );
     assert!(
         rows.iter().any(|row| row.contains("ADR-0008-conflict.md")
-            && row.contains("ADR-0008")
-            && row.contains("ADR-0009")),
+            && row.contains(
+                "the document names ADR number ADR-0008 in its file name and ADR number \
+                 ADR-0009"
+            )),
         "{rows:?}"
     );
     assert!(
         rows.iter().any(|row| row.contains("ADR-0010-claim.md")
-            && row.contains("already holds")
-            && row.contains("ADR-0010-holder.md")),
+            && row.contains(
+                "the document claims ADR number ADR-0010, which docs/adr/ADR-0010-holder.md \
+                 already holds"
+            )),
         "{rows:?}"
     );
     for row in &rows {
@@ -7258,4 +7262,109 @@ fn doctor_full_dry_run_projects_a_moved_doc_through_the_sections_check() {
         fixed_sections.lines
     );
     fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A scan refusal for a noun-phrase error keeps the error text verbatim:
+/// the row names the source document and then states the refusal, never
+/// handing the error a destination-directory subject.
+#[test]
+fn doctor_layout_refusal_row_keeps_an_invalid_category_error_verbatim() {
+    let vault = init_vault("layout-refusal-invalid-category");
+    let misplaced = vault.docs_dir().join("evil-note.md");
+    write_text_file(
+        &misplaced,
+        concat!(
+            "---\n",
+            "id: NASK-cat001\ntype: research-note\ntitle: Evil\n",
+            "category: \"../outside\"\n",
+            "created: 2026-01-01T00:00:00Z\n",
+            "updated: 2026-01-01T00:00:00Z\n",
+            "---\n\n# Evil\n",
+        ),
+    );
+    let expected = "[LAYOUT] docs/evil-note.md: a document of type `research-note` belongs \
+                    under `docs/research/` — no move: invalid category: ../outside";
+
+    for (label, fix) in [("diagnose", false), ("fix", true)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
+        let check = check_event(&run, "layout");
+        assert_eq!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {check:?}"
+        );
+        assert_eq!(check.lines, vec![expected.to_string()], "{label}");
+        assert!(
+            check
+                .lines
+                .iter()
+                .all(|row| !row.contains("the destination directory")),
+            "{label}: no subject prefix on a noun-phrase error: {:?}",
+            check.lines
+        );
+        assert!(
+            misplaced.is_file(),
+            "{label}: the refused document stays put"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs root resolving outside the vault is a config refusal stated
+/// verbatim in the layout row — the document is named once, and the error's
+/// own `config error:` wording carries the rest.
+#[cfg(unix)]
+#[test]
+fn doctor_layout_refusal_row_keeps_an_external_docs_root_config_error_verbatim() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("layout-refusal-external-docs-root");
+    let outside = temp_dir("layout-external-docs-root");
+    fs::write(
+        outside.join("doc.md"),
+        plain_doc_text("NASK-ext001", "doc", "Outside", "outside body"),
+    )
+    .unwrap();
+    if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+        fs::remove_dir_all(vault.docs_dir()).unwrap();
+    }
+    symlink(&outside, vault.docs_dir()).unwrap();
+    let resolved_outside = fs::canonicalize(&outside).unwrap();
+    let expected = format!(
+        "[LAYOUT] docs/doc.md: a document of type `doc` belongs under `docs/knowledge/` \
+         — no move: config error: the docs root `docs` resolves outside the vault root \
+         (`{}`): an external document store is not supported",
+        resolved_outside.display()
+    );
+
+    for (label, fix) in [("diagnose", false), ("fix", true)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
+        let check = check_event(&run, "layout");
+        assert_eq!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {check:?}"
+        );
+        assert_eq!(check.lines, vec![expected.clone()], "{label}");
+        assert!(
+            check
+                .lines
+                .iter()
+                .all(|row| !row.contains("the destination directory")),
+            "{label}: no subject prefix on a config error: {:?}",
+            check.lines
+        );
+        assert!(
+            outside.join("doc.md").is_file(),
+            "{label}: the refused document stays put"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+    fs::remove_dir_all(&outside).ok();
 }

@@ -3328,7 +3328,21 @@ pub struct TreeOverlay {
 /// ancestor canonicalised with the remaining components literal, so a path
 /// that does not exist yet still keys against its would-be directory.
 fn overlay_key(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    OVERLAY_KEY_PROBES.with(|probes| probes.set(probes.get() + 1));
     crate::doc::resolve_existing_prefix(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+// Counts alias-key probes in unit tests so the empty-overlay fast path is
+// observable without a filesystem probe.
+#[cfg(test)]
+thread_local! {
+    static OVERLAY_KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn overlay_key_probes() -> usize {
+    OVERLAY_KEY_PROBES.with(std::cell::Cell::get)
 }
 
 impl TreeOverlay {
@@ -3387,6 +3401,9 @@ impl TreeOverlay {
     /// for a path the projection did not land.
     #[must_use]
     pub fn origin<'a>(&'a self, path: &'a Path) -> &'a Path {
+        if self.added_keys.is_empty() {
+            return path;
+        }
         self.added_keys
             .get(&overlay_key(path))
             .map_or(path, PathBuf::as_path)
@@ -3394,6 +3411,9 @@ impl TreeOverlay {
 
     /// Whether a projected move vacated `path`, compared alias-free.
     fn is_removed(&self, path: &Path) -> bool {
+        if self.removed_keys.is_empty() {
+            return false;
+        }
         self.removed_keys.contains(&overlay_key(path))
     }
 }
@@ -6601,5 +6621,41 @@ mod lifecycle_key_tests {
         restore_issue(&vault, &issue.id).expect("the id restores");
         assert!(live.exists(), "the record is resurrected at its path");
         fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn empty_overlay_skips_the_alias_lookup() {
+        let overlay = TreeOverlay::default();
+        let path = Path::new("/vault/docs/moved.md");
+        let before = overlay_key_probes();
+        assert_eq!(overlay.origin(path), path);
+        assert!(!overlay.is_removed(path));
+        assert_eq!(
+            overlay_key_probes(),
+            before,
+            "an empty overlay answers origin and removal without canonicalising"
+        );
+    }
+
+    #[test]
+    fn non_empty_overlay_still_canonicalises_alias_lookups() {
+        let mut overlay = TreeOverlay::default();
+        overlay.land(
+            Path::new("/vault/docs/knowledge/a.md"),
+            Path::new("/vault/docs/planning/a.md"),
+        );
+        let before = overlay_key_probes();
+        let origin = overlay.origin(Path::new("/vault/docs/planning/a.md"));
+        assert_eq!(origin, Path::new("/vault/docs/knowledge/a.md"));
+        assert!(overlay.is_removed(Path::new("/vault/docs/knowledge/a.md")));
+        assert!(
+            overlay_key_probes() > before,
+            "a non-empty overlay still canonicalises its alias lookups"
+        );
     }
 }
